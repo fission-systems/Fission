@@ -1,7 +1,7 @@
 //! A user operation that only computes a value, and one that keeps every
 //! register but its output while touching memory or ordering, are not calls:
-//! the return value set before them and the arguments staged before them
-//! survive, and an ordered one stays where it was.
+//! the return value set before them survives, and an ordered one stays where
+//! it was. What a call is passed is read as before.
 
 use super::*;
 
@@ -223,22 +223,29 @@ fn an_ordered_user_operation_keeps_the_return_value() {
     }
 }
 
+/// The argument registers are also where a function computes, so what a call
+/// is passed is read as if nothing were classed: `p[0] = a * b;
+/// __sync_synchronize(); f();` passes `f` nothing.
 #[test]
-fn an_ordered_user_operation_keeps_the_call_arguments() {
-    for (name, output, args) in aarch64_ordered() {
-        let body = [
-            copy(x(0), 5),
-            copy(x(1), 7),
-            userop(9, output, args),
-            call(),
-        ];
-        let code = aarch64(&[(9, name)], &body);
-        assert_eq!(passed_arguments(&code), ["5", "7"], "{name}:\n{code}");
-        assert!(
-            line_of(&code, &format!("{name}(")) < line_of(&code, "sub_401100("),
-            "{name}:\n{code}"
+fn a_classed_user_operation_does_not_change_what_a_call_is_passed() {
+    let barrier = || userop(9, None, vec![cst(2, 4), cst(3, 4)]);
+    let table = [(9, "DataMemoryBarrier")];
+    let scratch = [add(x(0), x(1), x(2)), store(x(3), x(0)), barrier(), call()];
+    let staged = [copy(x(0), 5), copy(x(1), 7), barrier(), call()];
+    for body in [&scratch[..], &staged[..]] {
+        let classed = aarch64(&table, body);
+        let unclassed = render_with(CallingConvention::AArch64, AARCH64, &table, body, false);
+        assert_eq!(
+            passed_arguments(&classed),
+            passed_arguments(&unclassed),
+            "{classed}\n{unclassed}"
         );
     }
+    let code = aarch64(&table, &scratch);
+    assert!(passed_arguments(&code).is_empty(), "{code}");
+
+    let code = aarch64(&table, &[barrier(), copy(x(0), 5), copy(x(1), 7), call()]);
+    assert_eq!(passed_arguments(&code), ["5", "7"], "{code}");
 }
 
 /// Between two stores, and between a store and the load after it: the order
@@ -383,9 +390,6 @@ fn a_value_user_operation_of_the_table_is_a_value() {
     let code = aarch64(&table, &[add(x(0), x(0), x(1)), tbl(x(3))]);
     assert_eq!(returned_value(&code), Some("param_1 + param_2"), "{code}");
 
-    let code = aarch64(&table, &[copy(x(0), 5), copy(x(1), 7), tbl(x(3)), call()]);
-    assert_eq!(passed_arguments(&code), ["5", "7"], "{code}");
-
     // Its result, stored, is computed once.
     let code = aarch64(
         &table,
@@ -441,22 +445,18 @@ fn an_unlisted_user_operation_is_still_a_call() {
 }
 
 /// `lock add [rdi], 1` as the SLEIGH constructor spells it, between the value
-/// computed or staged and its use.
+/// computed and its return.
 #[test]
-fn a_locked_update_keeps_the_return_value_and_the_arguments() {
+fn a_locked_update_keeps_the_return_value() {
     let table = [(1, "LOCK"), (2, "UNLOCK")];
-    let locked = || {
-        vec![
-            userop(1, None, vec![]),
-            load(uniq(0x200, 4), reg(RDI, 8)),
-            add(uniq(0x208, 4), uniq(0x200, 4), cst(1, 4)),
-            store(reg(RDI, 8), uniq(0x208, 4)),
-            userop(2, None, vec![]),
-        ]
-    };
-
-    let mut body = vec![add(reg(RAX, 8), reg(RSI, 8), reg(RDX, 8))];
-    body.extend(locked());
+    let body = [
+        add(reg(RAX, 8), reg(RSI, 8), reg(RDX, 8)),
+        userop(1, None, vec![]),
+        load(uniq(0x200, 4), reg(RDI, 8)),
+        add(uniq(0x208, 4), uniq(0x200, 4), cst(1, 4)),
+        store(reg(RDI, 8), uniq(0x208, 4)),
+        userop(2, None, vec![]),
+    ];
     let code = x86_64(&table, &body);
     assert_eq!(returned_value(&code), Some("param_2 + param_3"), "{code}");
     let update = line_of(&code, "+ 1");
@@ -464,12 +464,6 @@ fn a_locked_update_keeps_the_return_value_and_the_arguments() {
         statement_line(&code, "LOCK();") < update && update < statement_line(&code, "UNLOCK();"),
         "{code}"
     );
-
-    let mut body = vec![copy(reg(RSI, 8), 7), copy(reg(RDI, 8), 0x1000)];
-    body.extend(locked());
-    body.push(call());
-    let code = x86_64(&table, &body);
-    assert_eq!(passed_arguments(&code), ["(int *)(4096)", "7"], "{code}");
 }
 
 /// `crc32 eax, esi`: a value, so what it computes reaches the return and the
@@ -488,15 +482,15 @@ fn an_x86_value_user_operation_is_returned() {
 }
 
 /// `rdtsc` writes a temporary that registers take halves from: it is printed
-/// once, and the arguments staged before it still reach the call.
+/// once, before the call whose arguments are staged after it.
 #[test]
-fn an_ordered_user_operation_with_an_output_keeps_the_arguments() {
+fn an_ordered_user_operation_with_an_output_is_performed_before_the_call() {
     let body = [
-        copy(reg(RDI, 8), 5),
-        copy(reg(RSI, 8), 7),
         userop(9, Some(uniq(0x300, 8)), vec![]),
         half(reg(RBX, 4), uniq(0x300, 8), 4),
         half(reg(RAX, 4), uniq(0x300, 8), 0),
+        copy(reg(RDI, 8), 5),
+        copy(reg(RSI, 8), 7),
         call(),
     ];
     let code = x86_64(&[(9, "rdtsc")], &body);
@@ -787,10 +781,9 @@ fn value_user_operations_with_the_same_inputs_are_not_merged() {
 
 const X86_32: &str = "x86:LE:32:default";
 const ESP: u64 = 0x10;
-const EBP: u64 = 0x14;
 
 /// One 32-bit x86 block of `body`, each op at the address of its instruction,
-/// with `LOCK` as userop 1.
+/// with `LOCK` as userop 1 and `UNLOCK` as userop 2.
 fn x86_32(body: &[(u64, Op)]) -> String {
     let ops = body
         .iter()
@@ -814,6 +807,7 @@ fn x86_32(body: &[(u64, Op)]) -> String {
     };
     let mut options = preview_options_for(CallingConvention::X86_32);
     options.userops.insert(1, "LOCK".to_string());
+    options.userops.insert(2, "UNLOCK".to_string());
     options.userop_classes =
         fission_sleigh::runtime::userop_classes(X86_32, &options.userops).into();
     crate::midend::render_mechanical_preview(&func, "f", 0x40_1000, &options)
@@ -822,11 +816,6 @@ fn x86_32(body: &[(u64, Op)]) -> String {
 
 fn store32(address: Varnode, value: Varnode) -> Op {
     (PcodeOpcode::Store, None, vec![cst(3, 4), address, value])
-}
-
-/// `add esp, k`.
-fn add_esp(k: i64) -> Op {
-    add(reg(ESP, 4), reg(ESP, 4), cst(k, 4))
 }
 
 /// `sub esp, k`.
@@ -858,59 +847,53 @@ fn ret32(address: u64) -> (u64, Op) {
     (address, (PcodeOpcode::Return, None, vec![cst(0, 4)]))
 }
 
-/// `mov [esp], 17; mov [esp+4], 34; lock ...; call`.
-#[test]
-fn an_ordered_user_operation_keeps_x86_32_staged_stack_arguments() {
-    let mut body = vec![
-        (0x40_1000, store32(reg(ESP, 4), cst(17, 4))),
-        (0x40_1004, add(uniq(0x300, 4), reg(ESP, 4), cst(4, 4))),
-        (0x40_1004, store32(uniq(0x300, 4), cst(34, 4))),
-        (0x40_100c, userop(1, None, vec![])),
-    ];
-    body.extend(call32(0x40_100f));
-    body.push(ret32(0x40_1014));
-    let code = x86_32(&body);
-    assert_eq!(passed_arguments(&code), ["17", "34"], "{code}");
-}
-
-/// Arguments written into the incoming parameter slots before an indirect
-/// call: `push ebp; mov ebp, esp; sub esp, 8; mov [ebp+8], 17; mov
-/// [ebp+12], 34; lock ...; call eax`.
-#[test]
-fn an_ordered_user_operation_keeps_x86_32_restaged_arguments() {
-    let slot = |offset: i64, temporary: u64| add(uniq(temporary, 4), reg(EBP, 4), cst(offset, 4));
-    let mut body = push32(0x40_1000, reg(EBP, 4)).to_vec();
-    body.extend([
+/// `lock or dword [esp], 0` at `address`: how GCC orders memory on 32-bit
+/// x86. It rewrites the word at the stack pointer with its own value.
+fn fence32(address: u64) -> [(u64, Op); 5] {
+    [
+        (address, userop(1, None, vec![])),
         (
-            0x40_1001,
-            (PcodeOpcode::Copy, Some(reg(EBP, 4)), vec![reg(ESP, 4)]),
+            address,
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x200, 4)),
+                vec![cst(3, 4), reg(ESP, 4)],
+            ),
         ),
-        (0x40_1003, sub_esp(8)),
-        (0x40_1006, slot(8, 0x300)),
-        (0x40_1006, store32(uniq(0x300, 4), cst(17, 4))),
-        (0x40_100d, slot(12, 0x304)),
-        (0x40_100d, store32(uniq(0x304, 4), cst(34, 4))),
-        (0x40_1014, userop(1, None, vec![])),
-        (0x40_1017, store32(reg(ESP, 4), cst(0x40_1019, 4))),
-        (0x40_1017, (PcodeOpcode::CallInd, None, vec![reg(RAX, 4)])),
-        ret32(0x40_1019),
-    ]);
-    let code = x86_32(&body);
-    assert!(code.contains("(17, 34)"), "{code}");
+        (
+            address,
+            (
+                PcodeOpcode::IntOr,
+                Some(uniq(0x204, 4)),
+                vec![uniq(0x200, 4), cst(0, 4)],
+            ),
+        ),
+        (address, store32(reg(ESP, 4), uniq(0x204, 4))),
+        (address, userop(2, None, vec![])),
+    ]
 }
 
-/// `push 34; mov [g], 1; push 17; call; lock ...; add esp, 8`: the store
-/// ends the run of pushes, and the cleanup past the operation says the call
-/// reads two slots.
+/// `__sync_synchronize(); ext2(17, 34);` as `gcc -m32 -O1` lays it out:
+/// `lock or [esp], 0; sub esp, 8; push 34; push 17; call`.
 #[test]
-fn an_ordered_user_operation_keeps_the_x86_32_caller_cleanup() {
-    let mut body = push32(0x40_1000, cst(34, 4)).to_vec();
-    body.push((0x40_1002, store32(cst(0x40_2000, 4), cst(1, 4))));
-    body.extend(push32(0x40_100c, cst(17, 4)));
-    body.extend(call32(0x40_100e));
-    body.push((0x40_1013, userop(1, None, vec![])));
-    body.push((0x40_1016, add_esp(8)));
-    body.push(ret32(0x40_1019));
+fn a_locked_stack_word_is_not_an_x86_32_argument_of_the_call_after_it() {
+    let mut body = fence32(0x40_1000).to_vec();
+    body.push((0x40_1005, sub_esp(8)));
+    body.extend(push32(0x40_1008, cst(34, 4)));
+    body.extend(push32(0x40_100a, cst(17, 4)));
+    body.extend(call32(0x40_100c));
+    body.push(ret32(0x40_1011));
     let code = x86_32(&body);
     assert_eq!(passed_arguments(&code), ["17", "34"], "{code}");
+}
+
+/// `lock or [esp], 0; call`: the fence's own store is at the slot a first
+/// argument would take.
+#[test]
+fn a_locked_stack_word_gives_a_call_no_x86_32_argument() {
+    let mut body = fence32(0x40_1000).to_vec();
+    body.extend(call32(0x40_1005));
+    body.push(ret32(0x40_100a));
+    let code = x86_32(&body);
+    assert!(passed_arguments(&code).is_empty(), "{code}");
 }

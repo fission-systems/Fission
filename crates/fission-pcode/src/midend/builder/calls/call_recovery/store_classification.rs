@@ -265,23 +265,23 @@ impl<'a> PreviewBuilder<'a> {
             if self.x86_32_stack_push_update(candidate) || self.x86_32_stack_push_store(candidate) {
                 continue;
             }
-            if self.clobbers_call_registers(candidate) {
+            if matches!(
+                candidate.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) {
                 return true;
             }
-            // Allow pure call-setup ops between push and call (target Copy,
-            // etc.), and user operations that keep the registers.
-            if self.is_ordered_userop(candidate)
-                || matches!(
-                    candidate.opcode,
-                    PcodeOpcode::Copy
-                        | PcodeOpcode::Cast
-                        | PcodeOpcode::IntZExt
-                        | PcodeOpcode::IntSExt
-                        | PcodeOpcode::IntAdd
-                        | PcodeOpcode::IntSub
-                        | PcodeOpcode::Load
-                )
-            {
+            // Allow pure call-setup ops between push and call (target Copy, etc.).
+            if matches!(
+                candidate.opcode,
+                PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+                    | PcodeOpcode::IntZExt
+                    | PcodeOpcode::IntSExt
+                    | PcodeOpcode::IntAdd
+                    | PcodeOpcode::IntSub
+                    | PcodeOpcode::Load
+            ) {
                 continue;
             }
             return false;
@@ -355,7 +355,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 return !self.x86_32_call_may_be_handed_slots(block, index, 0, area);
             }
-            if self.leaves_straight_line(candidate) {
+            if candidate.opcode.is_control_flow() {
                 return false;
             }
             if candidate
@@ -505,7 +505,7 @@ impl<'a> PreviewBuilder<'a> {
                     .collect();
                 return (0..slot).all(|earlier| written.contains(&earlier));
             }
-            if self.leaves_straight_line(candidate) {
+            if candidate.opcode.is_control_flow() {
                 return false;
             }
             let reads_stack_pointer =

@@ -159,13 +159,8 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Option<i64> {
-        x86_caller_cleanup_after(
-            block,
-            call_idx,
-            |vn| self.is_x86_32_esp(vn),
-            |op| self.is_classed_userop(op),
-        )
-        .map(|(released, _)| released)
+        x86_caller_cleanup_after(block, call_idx, |vn| self.is_x86_32_esp(vn))
+            .map(|(released, _)| released)
     }
 
     /// Lower a staged store RHS to a frozen value for cdecl CallInd args.
@@ -300,7 +295,7 @@ impl<'a> PreviewBuilder<'a> {
             if Some(prev.address) == call_address {
                 continue;
             }
-            if self.leaves_straight_line(prev) {
+            if prev.opcode.is_control_flow() {
                 if self.call_is_terminal_branchind_artifact(block, prev_idx) {
                     continue;
                 }
@@ -377,7 +372,7 @@ impl<'a> PreviewBuilder<'a> {
                 if Some(prev.address) == call_address {
                     continue;
                 }
-                if self.leaves_straight_line(prev) {
+                if prev.opcode.is_control_flow() {
                     if prev.opcode == PcodeOpcode::CallOther
                         && prev.output.is_none()
                         && Some(prev.address) == call_address

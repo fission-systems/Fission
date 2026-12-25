@@ -45,9 +45,11 @@ pub(super) fn op_is_supervisor_call(
 
 impl PreviewBuilder<'_> {
     /// Whether `op` may overwrite the registers a call may overwrite, and so
-    /// ends a scan for the values a call takes or a `ret` hands back: every
-    /// call, and every user operation that is not classed
-    /// (`options.userop_classes`).
+    /// ends a scan for the value a `ret` hands back: every call, and every
+    /// user operation that is not classed (`options.userop_classes`).
+    ///
+    /// What a call is passed is found as if nothing were classed
+    /// ([`Self::ends_argument_reach`]).
     pub(in crate::midend) fn clobbers_call_registers(&self, op: &PcodeOp) -> bool {
         fission_pcode_ir::clobbers_call_registers(op, &self.options.userop_classes)
     }
@@ -64,13 +66,6 @@ impl PreviewBuilder<'_> {
     /// accesses, so a memory barrier is one for it.
     pub(in crate::midend) fn is_ordered_userop(&self, op: &PcodeOp) -> bool {
         fission_pcode_ir::is_ordered_userop(op, &self.options.userop_classes)
-    }
-
-    /// Whether `op` hands control elsewhere or may, so a scan along the
-    /// straight line before a use stops at it. A classed user operation
-    /// always continues.
-    pub(in crate::midend) fn leaves_straight_line(&self, op: &PcodeOp) -> bool {
-        op.opcode.is_control_flow() && !self.is_classed_userop(op)
     }
 }
 
@@ -408,11 +403,8 @@ impl<'a> PreviewBuilder<'a> {
         let declared_variadic_fixed_arity = type_context
             .and_then(|context| context.function_hints.as_ref())
             .and_then(|hints| hints.variadic_fixed_arity);
-        let mut register_param_aliases = entry_analysis::collect_entry_register_param_aliases(
-            pcode,
-            &register_namer,
-            &options.userop_classes,
-        );
+        let mut register_param_aliases =
+            entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
         let mut stack_pointer_walk_gated =
             entry_analysis::unproven_call_pop_reaches_stack_pointer_with_namer(

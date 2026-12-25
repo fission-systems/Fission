@@ -173,6 +173,19 @@ impl<'a> PreviewBuilder<'a> {
             && !self.call_preserves_argument_register(vn, op)
     }
 
+    /// [`Self::call_clobbers_register_varnode`] for the scans that find what a
+    /// call is passed: there every user operation ends the reach of a
+    /// register, a classed one included.
+    ///
+    /// The argument registers are also where a function computes. Reaching
+    /// back past a barrier, `p[0] = a * b; __sync_synchronize(); f();` passed
+    /// the product to an `f` that takes nothing.
+    pub(in crate::midend) fn ends_argument_reach(&self, vn: &Varnode, op: &PcodeOp) -> bool {
+        op.opcode.is_call()
+            && !self.is_callee_saved_register_varnode(vn)
+            && !self.call_preserves_argument_register(vn, op)
+    }
+
     /// The stack facts of the direct callee of call `op`, read off its body.
     pub(super) fn x86_32_callee_stack_frame(
         &self,

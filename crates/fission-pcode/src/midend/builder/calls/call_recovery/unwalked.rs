@@ -56,7 +56,7 @@ impl PreviewBuilder<'_> {
             if Some(prev.address) == call_address {
                 continue;
             }
-            if self.leaves_straight_line(prev) {
+            if prev.opcode.is_control_flow() {
                 if prev.opcode == PcodeOpcode::CallOther
                     && prev.output.is_none()
                     && Some(prev.address) == call_address
@@ -145,7 +145,7 @@ impl PreviewBuilder<'_> {
             if Some(prev.address) == call_address {
                 continue;
             }
-            if self.leaves_straight_line(prev) {
+            if prev.opcode.is_control_flow() {
                 if prev.opcode == PcodeOpcode::CallOther
                     && prev.output.is_none()
                     && Some(prev.address) == call_address
@@ -465,7 +465,7 @@ impl PreviewBuilder<'_> {
             .iter()
             .skip(call_idx + 1)
             .filter(|op| op.address != call.address)
-            .take_while(|op| !self.leaves_straight_line(op))
+            .take_while(|op| !op.opcode.is_control_flow())
             .find(|op| {
                 op.output
                     .as_ref()
@@ -550,23 +550,23 @@ impl PreviewBuilder<'_> {
                 {
                     continue;
                 }
-                if self.clobbers_call_registers(candidate) {
+                if matches!(
+                    candidate.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+                ) {
                     return true;
                 }
-                // Allow pure call-setup ops between push and call (target Copy,
-                // etc.), and user operations that keep the registers.
-                if self.is_ordered_userop(candidate)
-                    || matches!(
-                        candidate.opcode,
-                        PcodeOpcode::Copy
-                            | PcodeOpcode::Cast
-                            | PcodeOpcode::IntZExt
-                            | PcodeOpcode::IntSExt
-                            | PcodeOpcode::IntAdd
-                            | PcodeOpcode::IntSub
-                            | PcodeOpcode::Load
-                    )
-                {
+                // Allow pure call-setup ops between push and call (target Copy, etc.).
+                if matches!(
+                    candidate.opcode,
+                    PcodeOpcode::Copy
+                        | PcodeOpcode::Cast
+                        | PcodeOpcode::IntZExt
+                        | PcodeOpcode::IntSExt
+                        | PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntSub
+                        | PcodeOpcode::Load
+                ) {
                     continue;
                 }
                 return false;

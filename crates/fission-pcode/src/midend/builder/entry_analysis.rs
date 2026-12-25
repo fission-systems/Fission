@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 pub(super) fn collect_entry_register_param_aliases(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
-    userop_classes: &std::collections::HashMap<u32, fission_pcode_ir::UseropClass>,
 ) -> HashMap<u64, usize> {
     let mut aliases = HashMap::default();
     let Some(entry) = pcode.blocks.first() else {
@@ -16,11 +15,6 @@ pub(super) fn collect_entry_register_param_aliases(
     };
 
     for op in &entry.ops {
-        // A classed user operation keeps every register but its output, so the
-        // copies after it still hold.
-        if fission_pcode_ir::userop_class(op, userop_classes).is_some() {
-            continue;
-        }
         match op.opcode {
             PcodeOpcode::Call
             | PcodeOpcode::CallInd
@@ -1999,14 +1993,11 @@ pub(super) fn stack_pointer_constant_adjustment(
 /// caller cleaning up the arguments it pushed. A `pop` also raises the stack
 /// pointer, but it restores a register as often as it discards an argument,
 /// so it is not counted; a push or `sub esp` is no release. A user-defined
-/// op (`CallOther`) ends the scan, since what it does to the stack is not
-/// known, unless it is a classed one (`is_classed`), which writes no
-/// register it does not declare.
+/// op (`CallOther`) ends the scan: what it does to the stack is not known.
 pub(super) fn x86_caller_cleanup_after(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
     is_stack_pointer: impl Fn(&Varnode) -> bool,
-    is_classed: impl Fn(&PcodeOp) -> bool,
 ) -> Option<(i64, usize)> {
     let call = block.ops.get(call_idx)?;
     let mut first = call_idx + 1;
@@ -2026,10 +2017,11 @@ pub(super) fn x86_caller_cleanup_after(
                 .count();
         let instruction = &block.ops[first..end];
         first = end;
-        if instruction
-            .iter()
-            .any(|op| op.opcode.is_control_flow() && !is_classed(op))
-        {
+        if instruction.iter().any(|op| {
+            op.opcode == PcodeOpcode::CallOther
+                || op.opcode.is_call()
+                || op.opcode.is_control_flow()
+        }) {
             return None;
         }
         let Some(write) = instruction
@@ -2136,24 +2128,6 @@ mod tests {
             successors,
             ops,
         }
-    }
-
-    /// An ordered user operation keeps every register, so a parameter copied
-    /// after it is still that parameter.
-    #[test]
-    fn an_entry_parameter_copy_after_an_ordered_userop_is_an_alias() {
-        let (rbx, rcx) = (reg(0x18, 8), reg(0x08, 8));
-        let func = pcode(vec![
-            op(0, PcodeOpcode::CallOther, None, vec![imm(7, 4)]),
-            op(1, PcodeOpcode::Copy, Some(rbx.clone()), vec![rcx]),
-        ]);
-        let namer = RegisterNamer::from_options(&x64_options());
-        let ordered =
-            std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]);
-        let aliases = collect_entry_register_param_aliases(&func, &namer, &ordered);
-        assert_eq!(aliases.get(&rbx.offset), Some(&0));
-        let unclassed = collect_entry_register_param_aliases(&func, &namer, &Default::default());
-        assert!(unclassed.is_empty());
     }
 
     #[test]
