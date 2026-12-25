@@ -671,6 +671,9 @@ impl<'a> PreviewBuilder<'a> {
                 && !self.return_join_has_primary_return_evidence(idx)
                 && !self.block_has_primary_return_def_before_terminator(idx)
                 && !self.function_has_primary_return_def()
+                && !self
+                    .last_call_barrier(block, term_idx)
+                    .is_some_and(|call| self.function_tail_calls_callee_of(&block.ops[call]))
             {
                 return Ok(None);
             }

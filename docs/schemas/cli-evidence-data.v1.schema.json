@@ -90,6 +90,10 @@
         "function_address": {
           "type": "integer"
         },
+        "incomplete_lift": {
+          "description": "Why the static lift holds only part of the function; absent when it holds all of it.",
+          "type": "string"
+        },
         "function_name": {
           "type": [
             "string",

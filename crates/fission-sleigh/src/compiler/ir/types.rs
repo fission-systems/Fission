@@ -1094,6 +1094,10 @@ impl CompiledConstructTpl {
 )]
 pub enum CompiledTemplateSource {
     SpecDerived,
+    /// The spec declares the constructor `unimpl`: there is no ConstructTpl to
+    /// emit. The constructor still decodes and displays, but lifting it is an
+    /// error, never an instruction without effects.
+    Unimplemented,
 }
 
 #[derive(
@@ -1531,7 +1535,14 @@ impl CompiledTemplateSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SpecDerived => "spec_derived",
+            Self::Unimplemented => "unimplemented",
         }
+    }
+
+    /// Whether the constructor came from the `.sla` tables, with or without a
+    /// p-code body. Operand decoding is the same for both.
+    pub fn is_spec_derived(self) -> bool {
+        matches!(self, Self::SpecDerived | Self::Unimplemented)
     }
 }
 

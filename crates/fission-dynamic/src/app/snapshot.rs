@@ -90,6 +90,7 @@ mod tests {
             symbol_version_names: HashMap::new(),
             cfg_label_leaders: Vec::new(),
             low_bit_mode_starts: Vec::new(),
+            mapped_data_ranges: Vec::new(),
         }
     }
 

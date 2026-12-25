@@ -424,6 +424,9 @@ fn executable_constructor_from_sla_template(
         sla_template.flowthru_operand_index != operand_index
     });
     let template_has_own_pcode = has_non_build_pcode
+        // An `unimpl` wrapper replaced by the operand it displays would lose
+        // the fact that the instruction has no semantics.
+        || sla_template.unimplemented
         // Constructors with an explicit `export` handle (for example VAX
         // `R1_1: M1_1 is M1_1 { export *:1 M1_1; }` or Rabbit `mAbs2`) must
         // materialize their own exported `HandleTpl` rather than letting the
@@ -518,7 +521,11 @@ fn executable_constructor_from_sla_template(
             num_labels: sla_template.constructor_template.num_labels,
             result: sla_template.constructor_template.result.clone(),
             ops: sla_template.constructor_template.ops.clone(),
-            template_source: CompiledTemplateSource::SpecDerived,
+            template_source: if sla_template.unimplemented {
+                CompiledTemplateSource::Unimplemented
+            } else {
+                CompiledTemplateSource::SpecDerived
+            },
         }),
         named_templates: sla_template.named_templates.clone(),
         runtime_ready: unsupported_template_kind.is_none(),
