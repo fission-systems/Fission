@@ -27,7 +27,7 @@ Packages: 42.
 | fission-fuzz | crates/fission-fuzz | 3 | 2 |
 | fission-knowledge | crates/fission-knowledge | 2 | 15 |
 | fission-loader | crates/fission-loader | 3 | 24 |
-| fission-mcp | crates/fission-mcp | 2 | 2 |
+| fission-mcp | crates/fission-mcp | 1 | 2 |
 | fission-midend-core | crates/fission-midend-core | 2 | 21 |
 | fission-midend-normalize | crates/fission-midend-normalize | 5 | 6 |
 | fission-midend-prehir | crates/fission-midend-prehir | 2 | 9 |
@@ -50,5 +50,5 @@ Packages: 42.
 | fission-ttd | crates/fission-ttd | 1 | 11 |
 | fission-util | crates/fission-util | 0 | 34 |
 | fission-wasm | crates/fission-wasm | 5 | 1 |
-| fission-workspace-hack | crates/fission-workspace-hack | 0 | 32 |
+| fission-workspace-hack | crates/fission-workspace-hack | 0 | 31 |
 | xtask | xtask | 0 | 0 |
