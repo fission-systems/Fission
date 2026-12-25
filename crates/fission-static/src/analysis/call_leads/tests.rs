@@ -406,3 +406,41 @@ fn report_is_deterministic() {
     let second = serde_json::to_string(&report(Isa::Arm32, &query)).unwrap();
     assert_eq!(first, second);
 }
+
+#[test]
+fn narrow_immediate_inside_pie_text_is_a_constant_not_code_pointer() {
+    let binary = fixture(Isa::X86_64);
+    let frontend =
+        fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+            binary.load_spec().expect("spec"),
+        )
+        .expect("frontends")
+        .into_iter()
+        .next()
+        .expect("frontend");
+    let abi = ArgumentAbi::for_binary(&binary, 2, 3).expect("abi");
+    let query = LeadsQuery::default();
+    let graph = CallGraph::default();
+    let names = NamedCallGraphView::new(&graph, &binary.functions);
+    let engine = Engine {
+        binary: &binary,
+        abi: &abi,
+        frontend: &frontend,
+        ram_space: 3,
+        graph: &graph,
+        names: &names,
+        query: &query,
+        functions: FxHashMap::default(),
+        coverage: LeadsCoverage::default(),
+    };
+    // 0x1100 is inside `.text` (0x1000..0x1400).
+    assert!(matches!(
+        engine.origin(&Sym::IntConst(0x1100)).kind,
+        OriginKind::Constant { value: 0x1100 }
+    ));
+    // Full pointer-width constant (e.g. RIP-relative lea) still classifies as code.
+    assert!(matches!(
+        engine.origin(&Sym::Const(0x1100)).kind,
+        OriginKind::CodeAddress { address: 0x1100 }
+    ));
+}
