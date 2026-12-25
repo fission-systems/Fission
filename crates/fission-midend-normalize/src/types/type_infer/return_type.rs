@@ -7,6 +7,7 @@
 
 use super::{DefEntry, infer_type_for_binding};
 use crate::prelude::*;
+use crate::recovery::contains_label;
 use crate::{HashMap, HashSet};
 
 /// Re-derive the function's return type from its `return` statements.
@@ -509,14 +510,44 @@ fn is_zero_constant_return(expr: &PreHirExpr) -> bool {
 }
 
 /// Collect all non-Unknown return expression types from a statement list.
+///
+/// A statement no path reaches is no evidence. Structuring can leave the
+/// `return` of a join block behind arms that have all returned, and it reads
+/// the raw return register: an integer by name, whatever the arms return.
 fn collect_return_types(
     stmts: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
     out: &mut Vec<NirType>,
 ) {
+    let mut reached = true;
     for stmt in stmts {
-        collect_return_types_stmt(stmt, defs, known_binding_types, out);
+        reached = reached || contains_label(std::slice::from_ref(stmt));
+        if reached {
+            collect_return_types_stmt(stmt, defs, known_binding_types, out);
+            reached = completes_normally(stmt);
+        }
+    }
+}
+
+/// Whether control can pass from `stmt` to the statement after it.
+fn completes_normally(stmt: &PreHirStmt) -> bool {
+    fn list(stmts: &[PreHirStmt]) -> bool {
+        stmts.iter().fold(true, |reached, stmt| {
+            (reached || contains_label(std::slice::from_ref(stmt))) && completes_normally(stmt)
+        })
+    }
+    match stmt {
+        PreHirStmt::Return(..) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
+            false
+        }
+        PreHirStmt::Block(body) => list(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => list(then_body) || list(else_body),
+        _ => true,
     }
 }
 

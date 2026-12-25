@@ -597,7 +597,7 @@ fn stmt_clobbers(stmt: &PreHirStmt) -> Clobbers {
     stmt_clobbers_list(&[stmt])
 }
 
-fn contains_label(stmts: &[PreHirStmt]) -> bool {
+pub(crate) fn contains_label(stmts: &[PreHirStmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         PreHirStmt::Label(_) => true,
         PreHirStmt::Block(body)

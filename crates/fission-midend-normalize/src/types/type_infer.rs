@@ -501,6 +501,38 @@ mod tests {
         );
     }
 
+    /// A `return` behind arms that have all returned says nothing about the
+    /// return type; one a path still reaches does.
+    #[test]
+    fn an_unreachable_return_is_no_evidence_of_the_return_type() {
+        let double = NirType::Float { bits: 64 };
+        let value = |name: &str| {
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var(name.to_owned())),
+                Default::default(),
+            )]
+        };
+        let returned = |else_body: Vec<PreHirStmt>| {
+            let mut a = make_binding("a");
+            a.ty = double.clone();
+            let mut register = make_binding("xmm0_qa");
+            register.ty = int_ty(64, false);
+            let mut body = vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_owned()),
+                then_body: value("a").into(),
+                else_body: else_body.into(),
+            }];
+            body.extend(value("xmm0_qa"));
+            let mut func = make_func(vec![a, register], body, NirType::Unknown);
+            super::apply_type_inference_pass(&mut func);
+            func.return_type
+        };
+
+        assert_eq!(returned(value("a")), double);
+        assert_eq!(returned(Vec::new()), int_ty(64, false));
+    }
+
     /// If return_type is already known, do not overwrite it.
     #[test]
     fn does_not_overwrite_known_return_type() {

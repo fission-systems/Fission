@@ -461,6 +461,92 @@ fn a_win64_lane_taken_out_of_the_whole_register_is_the_float_argument() {
     assert!(!code.contains("undefined16"), "{code}");
 }
 
+/// A Win64 function of the given blocks, each with its successors; the first
+/// of two successors is the taken one.
+fn win64_blocks(blocks: Vec<(Vec<usize>, Vec<PcodeSpec>)>) -> String {
+    let address = |block: usize| 0x1400_1000 + 0x10 * block as u64;
+    let func = PcodeFunction {
+        blocks: blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, (successors, ops))| PcodeBasicBlock {
+                index: index as u32,
+                start_address: address(index),
+                successors: successors.iter().map(|&block| block as u32).collect(),
+                ops: ops
+                    .into_iter()
+                    .enumerate()
+                    .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+                        seq_num: seq_num as u32,
+                        opcode,
+                        address: address(index) + seq_num as u64,
+                        output,
+                        inputs,
+                        asm_mnemonic: None,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    render_mlil_preview(&func, "f", 0x1400_1000, &preview_options_win64()).expect("preview render")
+}
+
+type PcodeSpec = (PcodeOpcode, Option<Varnode>, Vec<Varnode>);
+
+fn win64_register(offset: u64) -> Varnode {
+    Varnode {
+        space_id: REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+/// `if (a <= b) goto join;` on XMM0 and XMM1.
+fn win64_compare_and_branch(join: i64) -> Vec<PcodeSpec> {
+    let flag = Varnode {
+        space_id: fission_pcode_ir::space::UNIQUE_SPACE_ID,
+        offset: 0x9000,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    vec![
+        (
+            PcodeOpcode::FloatLessEqual,
+            Some(flag.clone()),
+            vec![win64_register(0x1200), win64_register(0x1240)],
+        ),
+        (PcodeOpcode::CBranch, None, vec![cst(join, 8), flag]),
+    ]
+}
+
+/// Both paths return a float argument and the shared `ret` block is left
+/// behind them, reading a register no statement assigns. The statement is
+/// unreachable and says nothing about the return type: C would convert the
+/// arguments to an integer.
+#[test]
+fn a_win64_function_that_returns_a_float_argument_on_two_paths_is_not_an_integer_one() {
+    let (xmm0, xmm1) = (win64_register(0x1200), win64_register(0x1240));
+    let code = win64_blocks(vec![
+        (vec![2, 1], win64_compare_and_branch(0x1400_1020)),
+        (
+            vec![3],
+            vec![
+                (PcodeOpcode::Copy, Some(xmm0.clone()), vec![xmm0.clone()]),
+                (PcodeOpcode::Branch, None, vec![cst(0x1400_1030, 8)]),
+            ],
+        ),
+        (vec![3], vec![(PcodeOpcode::Copy, Some(xmm0), vec![xmm1])]),
+        (vec![], vec![(PcodeOpcode::Return, None, vec![cst(0, 8)])]),
+    ]);
+    assert!(
+        code.contains("double f(double param_1, double param_2)"),
+        "{code}"
+    );
+}
+
 /// SysV groups nothing, so a float register's bank index is not its integer
 /// slot position. A read the builder found to see the caller's value is an
 /// entry parameter; the independent float bank is appended after any existing
