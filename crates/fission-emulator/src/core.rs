@@ -413,4 +413,4 @@ pub struct Emulator {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

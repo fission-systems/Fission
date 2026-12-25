@@ -148,7 +148,10 @@ class RepositoryTests(unittest.TestCase):
                 ".github/workflows/a.yml": workflow(top=CONC),
             }
         )
-        self.assertEqual(self.run_checks(root), {"dependabot": [], "workflow-concurrency": [], "no-scratch": []})
+        self.assertEqual(
+            self.run_checks(root),
+            {"dependabot": [], "workflow-concurrency": [], "no-scratch": [], "manifest-dir": []},
+        )
 
 
 def self_config():
@@ -157,6 +160,71 @@ def self_config():
         "  - package-ecosystem: cargo\n    directory: /\n"
         "  - package-ecosystem: github-actions\n    directory: /\n"
     )
+
+
+class ManifestDirTests(unittest.TestCase):
+    BAKED = 'fn dir() -> &str {\n    env!("CARGO_MANIFEST_DIR")\n}\n'
+
+    def problems(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            return ch.check_manifest_dir(root, sorted(files))
+
+    def test_library_code_is_reported_with_its_line(self):
+        found = self.problems({"crates/a/src/x.rs": self.BAKED})
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("crates/a/src/x.rs:2:"), found[0])
+
+    def test_every_spelling_of_the_compile_time_read_is_reported(self):
+        for read in ('env!("CARGO_MANIFEST_PATH")', 'option_env!("CARGO_MANIFEST_DIR")',
+                     'env!(\n"CARGO_MANIFEST_DIR")'):
+            self.assertEqual(len(self.problems({"crates/a/src/x.rs": f"fn f() {{ {read}; }}\n"})), 1, read)
+
+    def test_code_in_a_test_module_is_accepted(self):
+        for gate in ("#[cfg(test)]\nmod tests {", "#[cfg(all(\n    test,\n    unix\n))]\nmod tests {",
+                     "#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod tests {", "#![cfg(test)]\n"):
+            self.assertEqual(self.problems({"crates/a/src/x.rs": gate + self.BAKED}), [], gate)
+
+    def test_a_gate_on_one_item_or_in_a_comment_does_not_excuse_later_code(self):
+        for above in ("#[cfg(test)]\nmod test_support;\n", "#[cfg(test)]\nuse std::path::Path;\n",
+                      "//! Tests sit under #[cfg(test)] below.\n",
+                      "impl S {\n    #[cfg(test)]\n    mod helpers {}\n}\n",
+                      "#[cfg(test)]\nfn helper() {}\n"):
+            self.assertEqual(len(self.problems({"crates/a/src/x.rs": above + self.BAKED})), 1, above)
+
+    def test_a_gate_that_also_builds_without_test_does_not_excuse_it(self):
+        for gate in ("#[cfg(not(test))]\n", '#[cfg(any(test, feature = "x"))]\n'):
+            self.assertEqual(len(self.problems({"crates/a/src/x.rs": gate + self.BAKED})), 1, gate)
+
+    def test_a_comment_only_mentions_it(self):
+        text = '//! Never `env!("CARGO_MANIFEST_DIR")` here.\nfn f() {}\n'
+        self.assertEqual(self.problems({"crates/a/src/x.rs": text}), [])
+
+    def test_targets_the_cache_does_not_keep_are_accepted(self):
+        for rel in ("crates/a/src/main.rs", "crates/a/src/bin/tool.rs", "crates/a/src/bin/tool/x.rs",
+                    "crates/a/src/x/tests.rs", "crates/a/src/x_tests.rs", "crates/a/tests/it.rs",
+                    "crates/a/build.rs", "crates/a/benches/b.rs"):
+            self.assertEqual(self.problems({rel: self.BAKED}), [], rel)
+
+    def test_only_what_xtask_lib_declares_is_its_library(self):
+        files = {"xtask/src/lib.rs": "pub mod shared;\n", "xtask/src/shared.rs": self.BAKED,
+                 "xtask/src/command.rs": self.BAKED}
+        found = self.problems(files)
+        self.assertEqual([line.split(":")[0] for line in found], ["xtask/src/shared.rs"])
+
+    def test_the_named_fallback_is_accepted_only_beside_a_run_time_read(self):
+        fallback = (f'fn dir() -> PathBuf {{\n    std::env::{ch.RUN_TIME_READ}\n'
+                    '        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)\n}\n')
+        for rel in ch.BAKED_PATH_ALLOWED:
+            self.assertTrue((Path(__file__).resolve().parents[2] / rel).is_file(), rel)
+            self.assertEqual(self.problems({rel: fallback}), [])
+            self.assertEqual(len(self.problems({rel: self.BAKED})), 1, rel)
+            later = self.problems({rel: fallback + "\n" * 4 + self.BAKED})
+            self.assertEqual(len(later), 1, later)
+        self.assertEqual(len(self.problems({"crates/a/src/x.rs": fallback})), 1)
 
 
 class NoScratchTests(unittest.TestCase):

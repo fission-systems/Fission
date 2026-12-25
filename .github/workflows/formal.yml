@@ -70,7 +70,7 @@ jobs:
         if: env.SUITE != 'release'
         with:
           path: ${{ runner.temp }}/lean.tar.zst
-          key: formal-strict-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_ARCHIVE_SHA }}-${{ hashFiles('target/formal-ci/tools.txt', 'formal/**', 'Cargo.toml', 'Cargo.lock', 'crates/fission-solver/**', 'crates/fission-dir/src/formal*', 'crates/fission-dir/src/formal/**', 'xtask/**') }}
+          key: formal-strict-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_ARCHIVE_SHA }}
       - name: Install verified Lean archive
         run: |
           set -euo pipefail

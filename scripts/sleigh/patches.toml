@@ -293,6 +293,11 @@ form = "in-place"
 args = ["x86"]
 
 [[patch]]
+id = "x86_inc_reg_opcode"
+form = "in-out"
+args = ["x86/lockable.sinc"]
+
+[[patch]]
 id = "arm_neon_shift_vcvt"
 form = "in-place"
 args = ["ARM/ARMneon.sinc", "ARM/ARMv8.sinc"]

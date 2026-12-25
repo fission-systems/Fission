@@ -1,3 +1,4 @@
+import json
 import os
 import random
 import re
@@ -98,17 +99,63 @@ class SplitPackagesTests(unittest.TestCase):
         self.assertEqual({pair for pair in pairs if not set(pair) <= WITH_CLI}, set())
 
 
+def cargo_packages(result):
+    """The packages of the test commands the stub cargo received."""
+    return [name for line in result.stdout.splitlines() if line.startswith("ARGS ")
+            for name in re.findall(r"-p (\S+)", line)]
+
+
 class TestCratesPartitionTests(unittest.TestCase):
-    def run_script(self, crates, partition):
-        """The cargo command test_crates.sh runs, from a stub cargo."""
+    def run_script(self, crates, partition, mode="nextest"):
+        """The cargo command test_crates.sh runs, from a stub cargo whose
+        workspace has a library in every package but xtask."""
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "cargo"
-            stub.write_text('#!/bin/sh\necho "ARGS $*"\n')
+            stub.write_text('#!/bin/sh\n'
+                            'if [ "$1" = metadata ]; then cat "$(dirname "$0")/metadata.json"\n'
+                            'else echo "ARGS $*"; fi\n')
             stub.chmod(0o755)
+            metadata = {"packages": [{"name": name, "targets": [{"kind": ["bin" if name == "xtask" else "lib"]}]}
+                                     for name in sorted(WORKSPACE)]}
+            (Path(tmp) / "metadata.json").write_text(json.dumps(metadata))
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "CRATES": ",".join(crates),
                    "PARTITION": partition, "RETRIES": "1", "PROFILE": "debug", "FEATURES": ""}
-            return subprocess.run(["bash", str(REPO / "scripts/ci/test_crates.sh"), "nextest"],
+            return subprocess.run(["bash", str(REPO / "scripts/ci/test_crates.sh"), mode],
                                   env=env, capture_output=True, text=True, check=False)
+
+    def doctested(self, crates, partition):
+        result = self.run_script(crates, partition, "doc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return cargo_packages(result)
+
+    def test_a_package_split_runs_each_crates_doctests_exactly_once(self):
+        crates = sorted(WORKSPACE)
+        ran = []
+        for part in (1, 2, 3):
+            partition = f"packages:{part}/3"
+            doctested = self.doctested(crates, partition)
+            # The job's own nextest packages: doctests reuse that build.
+            built = cargo_packages(self.run_script(crates, partition))
+            self.assertEqual(doctested, [name for name in built if name != "xtask"], partition)
+            ran += doctested
+        self.assertEqual(sorted(ran), sorted(WORKSPACE - {"xtask"}))
+        # The two crates with doctests that run.
+        self.assertEqual([ran.count(name) for name in ("fission-core", "fission-presentation")], [1, 1])
+
+    def test_a_count_split_runs_doctests_in_part_one_only(self):
+        crates = ["fission-cli", "fission-wasm", "xtask"]
+        self.assertEqual(self.doctested(crates, "1/2"), ["fission-cli", "fission-wasm"])
+        self.assertEqual(self.doctested(crates, "2/2"), [])
+        # One job runs them all.
+        self.assertEqual(self.doctested(crates, ""), ["fission-cli", "fission-wasm"])
+
+    def test_a_bad_partition_fails_the_doctests_too(self):
+        for crates, partition in ((["fission-cli", "fission-dynamic"], "packages:4/3"),
+                                  (["fission-cli", "fission-dynamic"], "package:1/3"),
+                                  (["fission-cli"], "packages:2/3")):
+            result = self.run_script(crates, partition, "doc")
+            self.assertNotEqual(result.returncode, 0, partition)
+            self.assertEqual(cargo_packages(result), [], partition)
 
     def test_the_parts_run_every_package_whole(self):
         crates = sorted(WORKSPACE)
