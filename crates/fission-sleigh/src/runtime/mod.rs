@@ -20,7 +20,7 @@ pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{
     attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches, detach_indirect_edges,
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
-    unresolved_indirect_branches, ResolvedDispatch,
+    unresolved_indirect_branches, FunctionLiftError, ResolvedDispatch,
 };
 pub use packed_decode::PackedDecodedPcodeFunction;
 #[cfg(test)]

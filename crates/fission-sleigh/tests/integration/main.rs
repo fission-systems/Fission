@@ -18,6 +18,7 @@ mod implicit_state_operands;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;
+mod unimplemented_pcode;
 mod unlace_provenance;
 mod userop_classes;
 mod word_addressed_branch_targets;

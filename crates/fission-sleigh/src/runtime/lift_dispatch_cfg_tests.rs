@@ -581,6 +581,119 @@ fn a_table_base_hoisted_out_of_the_loop_is_read_through_its_entry_constant() {
     assert!(dispatch.depends_on_cfg);
 }
 
+/// The guard admits three cases, and the next table starts right after the
+/// third: its entries, read against this table's base, still land in the
+/// function. Reading on would list targets the dispatch cannot reach, whether
+/// the dispatch block names the base itself or it was hoisted out of the loop.
+///
+/// The check compares a 4-byte index, or only its low byte (`cmp al, 2`),
+/// whose 256 values the bound search must not mistake for a wider range.
+#[test]
+fn a_displacement_table_is_read_no_further_than_its_guard_proves() {
+    let mut table = displacement_table();
+    table.truncate(3 * 4);
+    for target in [ENTRY + 0x22, ENTRY + 0x66] {
+        table.extend_from_slice(&((target as i64 - TABLE as i64) as i32).to_le_bytes());
+    }
+
+    for (width, hoisted) in [(4, true), (1, true), (4, false), (1, false)] {
+        let mut function = hoisted_displacement_table(false);
+        let index = vn(REG, edx().offset, width);
+        function.blocks[1].ops[0].inputs = vec![konst(2, width), index.clone()];
+        function.blocks[2].ops[0].inputs = vec![index];
+        if !hoisted {
+            let mut base = function.blocks[0].ops[0].clone();
+            base.address = ENTRY + 0x18;
+            function.blocks[2].ops.insert(0, base);
+        }
+
+        let found = resolve(&function, &table);
+
+        let dispatch = found.get(&(ENTRY + 0x1f)).expect("the dispatch resolves");
+        assert_eq!(
+            dispatch.targets,
+            vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50],
+            "a {width}-byte compare, base hoisted: {hoisted}"
+        );
+        assert_eq!(dispatch.depends_on_cfg, hoisted);
+    }
+}
+
+/// The range check bounds the value it compares, not every number computed
+/// from it. Here the dispatch looks the index up in a byte map first, or
+/// doubles it: three checked values then reach a fourth entry, and ending the
+/// table after three would drop it.
+#[test]
+fn a_range_check_does_not_end_a_table_indexed_by_something_else() {
+    let mut table = displacement_table();
+    table.truncate(3 * 4);
+    for target in [ENTRY + 0x60, 0x9000] {
+        table.extend_from_slice(&((target as i64 - TABLE as i64) as i32).to_le_bytes());
+    }
+    let mapped = vn(UNIQ, 0x500, 1);
+    let address = vn(UNIQ, 0x600, 8);
+    let wide = vn(UNIQ, 0x700, 8);
+    let looked_up = vec![
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::IntZExt,
+            Some(wide.clone()),
+            vec![edx()],
+        ),
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::IntAdd,
+            Some(address.clone()),
+            vec![konst(0x3000, 8), wide.clone()],
+        ),
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::Load,
+            Some(mapped.clone()),
+            vec![konst(3, 8), address],
+        ),
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::IntZExt,
+            Some(vn(UNIQ, 0x400, 8)),
+            vec![mapped],
+        ),
+    ];
+    let doubled = vec![
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::IntZExt,
+            Some(wide.clone()),
+            vec![edx()],
+        ),
+        op(
+            ENTRY + 0x18,
+            PcodeOpcode::IntAdd,
+            Some(vn(UNIQ, 0x400, 8)),
+            vec![wide.clone(), wide],
+        ),
+    ];
+
+    for (index_ops, hoisted) in [(&looked_up, true), (&looked_up, false), (&doubled, true)] {
+        let mut function = hoisted_displacement_table(false);
+        function.blocks[2].ops.splice(0..1, index_ops.clone());
+        if !hoisted {
+            let mut base = function.blocks[0].ops[0].clone();
+            base.address = ENTRY + 0x18;
+            function.blocks[2].ops.insert(0, base);
+        }
+
+        let found = resolve(&function, &table);
+
+        let dispatch = found.get(&(ENTRY + 0x1f)).expect("the dispatch resolves");
+        assert_eq!(
+            dispatch.targets,
+            vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50, ENTRY + 0x60],
+            "base hoisted: {hoisted}"
+        );
+    }
+}
+
 /// A case body that rewrites the base before looping back leaves no constant
 /// at the dispatch, and nothing is read.
 #[test]

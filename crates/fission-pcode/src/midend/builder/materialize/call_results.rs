@@ -139,6 +139,14 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// Whether the function shows that a `ret` after `call` may hand the
+    /// call's result on: it writes the return register somewhere, or jumps to
+    /// the same callee elsewhere. Without either, a void call that merely
+    /// precedes a `ret` would be turned into a value.
+    fn call_result_can_be_returned(&self, call: &PcodeOp) -> bool {
+        self.function_has_primary_return_def() || self.function_tail_calls_callee_of(call)
+    }
+
     pub(super) fn call_result_is_observed(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -174,7 +182,7 @@ impl<'a> PreviewBuilder<'a> {
             // (`f(x); return f();`). Same evidence the successor scan below
             // requires; without it, the checks after the loop decide.
             if candidate.opcode == PcodeOpcode::Return {
-                if self.function_has_primary_return_def() {
+                if self.call_result_can_be_returned(&block.ops[op_idx]) {
                     return true;
                 }
                 break;
@@ -197,7 +205,9 @@ impl<'a> PreviewBuilder<'a> {
         // reaches `Return` without redefining the carrier.  Require
         // function-wide primary-return evidence so a genuinely void call is
         // not turned into a value merely because it happens to precede RET.
-        if self.call_result_reaches_return_in_successors(block, &ret_regs) {
+        if self.call_result_can_be_returned(&block.ops[op_idx])
+            && self.call_result_reaches_return_in_successors(block, &ret_regs)
+        {
             return true;
         }
         // CallInd often has no p-code use of RAX before an epilogue Return
@@ -231,9 +241,6 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         ret_regs: &[Varnode],
     ) -> bool {
-        if !self.function_has_primary_return_def() {
-            return false;
-        }
         let mut visited = std::collections::BTreeSet::new();
         block.successors.iter().any(|successor| {
             self.call_result_reaches_return(*successor as usize, ret_regs, &mut visited)

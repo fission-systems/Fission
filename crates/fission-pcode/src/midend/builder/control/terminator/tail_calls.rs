@@ -140,6 +140,40 @@ impl<'a> PreviewBuilder<'a> {
         saw_non_source_call
     }
 
+    /// Whether the function leaves through a jump to the callee `call`
+    /// calls. It then hands that callee's result to its own caller, so what an
+    /// ordinary call to it leaves in the return register can be this
+    /// function's value too, though no instruction here writes the register.
+    pub(in crate::midend::builder) fn function_tail_calls_callee_of(&self, call: &PcodeOp) -> bool {
+        if call.opcode != PcodeOpcode::Call {
+            return false;
+        }
+        let Some(target) = call.inputs.first().map(|input| input.offset) else {
+            return false;
+        };
+        // In a relocatable object the relocation names the callee and the
+        // encoded target does not.
+        let relocated = self.options.relocation_names.get(&call.address);
+        self.pcode.blocks.iter().any(|block| {
+            self.block_terminator_index(block)
+                .and_then(|term_idx| block.ops.get(term_idx))
+                .is_some_and(|jump| {
+                    jump.opcode == PcodeOpcode::Branch
+                        && match (relocated, self.options.relocation_names.get(&jump.address)) {
+                            (Some(callee), Some(jumped)) => callee == jumped,
+                            (None, None) => {
+                                !self.address_to_index.contains_key(&target)
+                                    && jump
+                                        .inputs
+                                        .first()
+                                        .is_some_and(|input| input.offset == target)
+                            }
+                            _ => false,
+                        }
+                })
+        })
+    }
+
     /// A tail call's machine instruction is the jump that leaves the
     /// function. Recorded like an ordinary call's, so a checker can match the
     /// call to the instruction that makes it.
