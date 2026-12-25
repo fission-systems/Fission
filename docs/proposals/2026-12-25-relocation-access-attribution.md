@@ -199,6 +199,12 @@ The loader also applies `R_386_32`, `PC32`, `PLT32` and `GOTOFF` to i386
 objects, gives their undefined symbols 32-bit addresses, and recovers the
 `TLS_LE` addends of a linked i386 image from the symbol table.
 
+A relocatable object's COMMON symbols have no section, and their `st_value` is
+an alignment. The loader gives each one a slot of `st_size` bytes after the
+image, next to the slots of the undefined symbols, and the builder names an
+access only when the name has a declared address; otherwise the address stays
+as it is.
+
 Not covered:
 
 - Thread-local variables of another module reached through their GOT slot
@@ -211,3 +217,5 @@ Not covered:
 - Mach-O, COFF and OMF record no operand kinds.
 - i386 position-independent code keeps the `get_pc_thunk` result in the
   address of a file-static variable.
+- A local-dynamic TLS access loses its `DTPOFF` offset.
+- Mach-O arm64 GOT loads of several globals can print as one variable.
