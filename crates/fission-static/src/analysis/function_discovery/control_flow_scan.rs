@@ -10,7 +10,7 @@ use super::coverage_decode::{
 };
 use super::discovery_diag_enabled;
 use super::ranges::{executable_ranges, is_in_executable_ranges};
-use super::targets::{collect_instruction_targets, normalize_target};
+use super::targets::{collect_instruction_targets, normalize_target, same_section};
 use super::thumb::image_decode_context;
 
 pub(super) struct ControlFlowReferences {
@@ -347,6 +347,7 @@ fn scan_section_references(
     let mut offset = 0usize;
     let mut current = base_address;
     let mut resync = Resync::new(frontend.instruction_alignment());
+    let mut last_auipc: Option<(u32, i64)> = None;
 
     while offset < bytes.len() {
         let remaining = &bytes[offset..];
@@ -390,6 +391,24 @@ fn scan_section_references(
                         jump_targets,
                         jump_edges,
                     );
+                    if let Some((target, is_call)) =
+                        resolve_pc_rel_pair_target(instruction, &mut last_auipc)
+                    {
+                        let norm = normalize_target(binary, target);
+                        if is_in_executable_ranges(norm, executable_ranges) {
+                            if is_call {
+                                call_targets.push(norm);
+                            } else {
+                                jump_edges.push((instruction.address, norm));
+                                let distance = instruction.address.abs_diff(norm);
+                                if distance > 512
+                                    || !same_section(binary, instruction.address, norm)
+                                {
+                                    jump_targets.push(norm);
+                                }
+                            }
+                        }
+                    }
                     facts.collect(binary, instruction, executable_ranges);
                     decoded_count += 1;
                 }
@@ -411,6 +430,22 @@ fn scan_section_references(
                     jump_targets,
                     jump_edges,
                 );
+                if let Some((target, is_call)) =
+                    resolve_pc_rel_pair_target(&instruction, &mut last_auipc)
+                {
+                    let norm = normalize_target(binary, target);
+                    if is_in_executable_ranges(norm, executable_ranges) {
+                        if is_call {
+                            call_targets.push(norm);
+                        } else {
+                            jump_edges.push((instruction.address, norm));
+                            let distance = instruction.address.abs_diff(norm);
+                            if distance > 512 || !same_section(binary, instruction.address, norm) {
+                                jump_targets.push(norm);
+                            }
+                        }
+                    }
+                }
                 facts.collect(binary, &instruction, executable_ranges);
                 facts.collect_literal_words(
                     binary,
@@ -438,4 +473,45 @@ fn scan_section_references(
     }
 
     (decoded_count, issued)
+}
+
+/// Pair an adjacent RISC-V `auipc rd, imm20` with a following `jalr rd, rs1, imm12`
+/// (including `jr imm12(rs1)`) so two-instruction PC-relative calls and tail
+/// jumps surface in linear discovery even when `operands_text` is empty (as in
+/// the fast no-pcode sweep) and when section headers are stripped.
+pub(super) fn resolve_pc_rel_pair_target(
+    instruction: &DecodedInstruction,
+    last_auipc: &mut Option<(u32, i64)>,
+) -> Option<(u64, bool)> {
+    let mnemonic = instruction.mnemonic.as_str();
+    if mnemonic == "auipc" && instruction.bytes.len() == 4 {
+        let word = u32::from_le_bytes(instruction.bytes[..4].try_into().ok()?);
+        if (word & 0x7f) != 0x17 {
+            *last_auipc = None;
+            return None;
+        }
+        let rd = (word >> 7) & 0x1f;
+        let imm = (word & 0xffff_f000) as i32 as i64;
+        let base = (instruction.address as i64).wrapping_add(imm);
+        *last_auipc = Some((rd, base));
+        return None;
+    }
+
+    let (prev_rd, prev_base) = last_auipc.take()?;
+    if !matches!(mnemonic, "jalr" | "jr") || instruction.bytes.len() != 4 {
+        return None;
+    }
+    let word = u32::from_le_bytes(instruction.bytes[..4].try_into().ok()?);
+    if (word & 0x7f) != 0x67 || ((word >> 12) & 0x7) != 0 {
+        return None;
+    }
+    let rd = (word >> 7) & 0x1f;
+    let rs1 = (word >> 15) & 0x1f;
+    if rs1 != prev_rd {
+        return None;
+    }
+    let imm = ((word as i32) >> 20) as i64;
+    let target = (prev_base.wrapping_add(imm) as u64) & !1;
+    let is_call = rd != 0;
+    Some((target, is_call))
 }
