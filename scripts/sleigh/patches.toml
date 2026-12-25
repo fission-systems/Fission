@@ -291,3 +291,8 @@ args = ["x86"]
 id = "x86_xop"
 form = "in-place"
 args = ["x86"]
+
+[[patch]]
+id = "x86_inc_reg_opcode"
+form = "in-out"
+args = ["x86/lockable.sinc"]

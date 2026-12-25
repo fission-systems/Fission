@@ -31,6 +31,7 @@ pub mod emit;
 pub mod host;
 pub mod oracle;
 pub mod rules;
+mod survivors;
 pub mod view;
 
 pub use cert::{Arm, Cost, Edge, Exit, Region};

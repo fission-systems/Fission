@@ -7,20 +7,8 @@
 //! see `platform/mach_layout.rs`.
 //!
 //! Compiled on every host, so every row is tested on every host.
-
-// Which rows and fields a build reads depends on the transports it has.
-#![cfg_attr(
-    not(all(
-        feature = "interactive_runtime",
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "macos",
-            all(target_os = "windows", feature = "windows_native_debugger")
-        )
-    )),
-    allow(dead_code)
-)]
+//!
+//! Shared with `fission-debug-native`; not a stable API.
 
 /// The x86 breakpoint instruction, `INT3`.
 const INT3: &[u8] = &[0xcc];
@@ -30,7 +18,7 @@ const BRK_0: &[u8] = &0xd420_0000u32.to_le_bytes();
 
 /// How the CPU is told to stop after one instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SingleStep {
+pub enum SingleStep {
     /// A bit of the flags register, part of the ordinary thread state.
     TrapFlag { mask: u64 },
     /// A bit of a debug control register (`mdscr_el1.SS` on AArch64).
@@ -38,7 +26,7 @@ pub(crate) enum SingleStep {
 }
 
 impl SingleStep {
-    pub(crate) const fn mask(self) -> u64 {
+    pub const fn mask(self) -> u64 {
         match self {
             Self::TrapFlag { mask } | Self::DebugStateBit { mask } => mask,
         }
@@ -47,7 +35,7 @@ impl SingleStep {
 
 /// One instruction set, as a debugger sees it.
 #[derive(Debug)]
-pub(crate) struct DebugIsa {
+pub struct DebugIsa {
     /// The SLEIGH language this row stands for. Only the conformance tests
     /// read it: no backend picks a row by language yet.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -69,7 +57,7 @@ pub(crate) struct DebugIsa {
 
 /// `#BP` is vector 3 and `#DB` vector 1; `INT3` has executed when `#BP` is
 /// reported. The trap flag is `EFLAGS.TF`, bit 8.
-pub(crate) const X86_64: DebugIsa = DebugIsa {
+pub const X86_64: DebugIsa = DebugIsa {
     language_id: "x86:LE:64:default",
     breakpoint: INT3,
     pc_advance: 1,
@@ -82,14 +70,14 @@ pub(crate) const X86_64: DebugIsa = DebugIsa {
 // Only the tests name this row: the Windows backend takes x86-64's values for
 // WOW64 targets, which are the same.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const X86: DebugIsa = DebugIsa {
+pub const X86: DebugIsa = DebugIsa {
     language_id: "x86:LE:32:default",
     ..X86_64
 };
 
 /// `BRK` reports at the instruction itself, as exception class `0x3C`; a
 /// completed software step is class `0x32` and is armed by `mdscr_el1.SS`.
-pub(crate) const AARCH64: DebugIsa = DebugIsa {
+pub const AARCH64: DebugIsa = DebugIsa {
     language_id: "AARCH64:LE:64:v8A",
     breakpoint: BRK_0,
     pc_advance: 0,

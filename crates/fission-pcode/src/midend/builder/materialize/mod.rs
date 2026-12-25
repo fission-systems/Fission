@@ -2,6 +2,7 @@ use super::*;
 
 mod accumulator;
 mod accumulator_inputs;
+mod branch_inputs;
 mod call_results;
 mod contracts;
 mod cover_diagnostics;
@@ -32,7 +33,9 @@ pub(crate) use instruction_loops::InstructionLoop;
 pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
-pub(in crate::midend::builder) use self::loop_carried::{BlockKeyScan, LoopCarriedDefinitionProof};
+pub(in crate::midend::builder) use self::loop_carried::{
+    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow,
+};
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
 use self::scans::DefinitionReachesReturnProof;
@@ -1132,7 +1135,22 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The statement for `op`'s output, followed by the copy of it that a
+    /// branch lowered ahead of the block reads.
     fn maybe_materialize_output_stmt(
+        &mut self,
+        block_addr: u64,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        op: &PcodeOp,
+    ) -> Result<Option<PreHirStmt>, MlilPreviewError> {
+        let statement =
+            self.materialize_output_stmt(block_addr, block, op_idx, terminator_index, op)?;
+        self.with_branch_copy(block_addr, op, statement)
+    }
+
+    fn materialize_output_stmt(
         &mut self,
         block_addr: u64,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1238,7 +1256,11 @@ impl<'a> PreviewBuilder<'a> {
                 use_op.opcode == PcodeOpcode::Store
                     && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
             });
-        let snapshot_required = call_argument_snapshot_required
+        // A read lowered first has the name this statement assigns, or the
+        // branch reads it: no rule below may leave the statement out.
+        let read_by_name = self.statement_is_required(block, op_idx, terminator_index);
+        let snapshot_required = read_by_name
+            || call_argument_snapshot_required
             || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
@@ -1272,8 +1294,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if !snapshot_required
             && merged_read_claim.is_none()
-            && Self::is_predicate_passthrough_to_terminator(op)
-            && self.output_used_only_by_block_terminator(block, op_idx, terminator_index, output)
+            && self.rebuilt_at_branch(block, op_idx, terminator_index)
         {
             return Ok(None);
         }
@@ -1460,7 +1481,8 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none()
+                if !read_by_name
+                    && merge_lhs_name.is_none()
                     && direct_successor_merge_lhs_name.is_none()
                     && merged_read_claim.is_none()
                 {
@@ -1711,10 +1733,11 @@ impl<'a> PreviewBuilder<'a> {
             );
             name
         } else {
-            let fallback_name = self
-                .ensure_temp_binding_for_output(op, output, preserve_materialization)
-                .name;
-            fallback_name
+            let site = block_idx_for_rhs.map(|block_idx| LoweringSite { block_idx, op_idx });
+            let (name, feeds_loop) =
+                self.unclaimed_output_binding_name(site, (op, output), preserve_materialization);
+            lhs_name_is_proven_loop_carried = feeds_loop;
+            name
         };
         // A name proven loop-carried (`prove_loop_carried_register_update`)
         // already established that THIS definition is the update feeding the
@@ -1811,11 +1834,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => rhs,
         };
-        let assign = PreHirStmt::Assign {
-            origin: Default::default(),
-            lhs: PreHirLValue::Var(lhs_name.clone()),
-            rhs,
-        };
+        let assign = self.assignment_to(MaterializedVarnodeKey::new(output, op), &lhs_name, rhs);
         let lane_assigns = self.wide_register_lane_assignments(output, &lhs_name);
         let mut stmts = vec![assign];
         if let Some(copy) = merge_copy {
