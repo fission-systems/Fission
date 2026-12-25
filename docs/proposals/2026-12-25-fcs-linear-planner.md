@@ -1,7 +1,7 @@
 # FCS one-pass planner: design
 
 **Status:** approved by the repository owner, 2026-12-25 (decisions in section 11). Nothing here is implemented yet. **Base:** `origin/main` at `01dcaa58e`; PR #2842 at `fdda35d75`. PR #2945 (chart pruning) has merged since; it changes what the chart costs, not what it plans.
-**Changes:** [ADR 0038](../adr/0038-one-structurer-architecture.md) decisions 2 and 3 and roadmap steps P3 to P5. Its other decisions stand.
+**Changes:** [ADR 0038](../adr/0038-one-structurer-architecture.md) decisions 1 to 5 (of decision 5, only the copy question it left open), roadmap steps P1 (its PHI half) and P3 to P5, the conditions for removing the drivers, and parts of "What has landed", "What this engine does not decide" and "Consequences". The ADR's amendment of 2026-12-25 lists each change.
 
 Short paths: `fcs/` is `crates/fission-midend-structuring/src/fcs/`, `cfg_analysis/` is next to it, `pass/` is `crates/fission-pcode/src/midend/pass/`. Terms: a *join* is a block with more than one way in; a *certificate* is the tree FCS plans and the checker verifies; the *chart* is today's exhaustive search (`fcs/chart.rs`).
 

@@ -1,7 +1,7 @@
 # ADR 0038: One structurer: the FCS architecture
 
 **Status:** Accepted, 2026-12-22 (the owner set the direction, the roadmap, the
-removal conditions and decision 5); decisions 2 and 3, steps P3 to P5 and the
+removal conditions and decision 5); decisions 1 to 5, steps P3 to P5 and the
 removal conditions amended 2026-12-25  
 **Last verified:** 2026-12-24, against the change that lands the structurer
 behind `FISSION_FCS` on its own (see "What has landed" below)  
@@ -14,6 +14,8 @@ behind `FISSION_FCS` on its own (see "What has landed" below)
 the roadmap below sets the order)
 
 ## What has landed
+
+**Amended 2026-12-25**, see below.
 
 The FCS module, its `StructuringHost` adapter, the `FISSION_FCS` hook (default
 off, default output unchanged), per-edge `return`, tail jumps, `switch`,
@@ -233,6 +235,8 @@ higher there (61 -> 165 on the functions that differ), so that row no longer hol
 
 ## What this engine does not decide (owner, 2026-12-22)
 
+**Amended 2026-12-25**, see below.
+
 Three separate questions, and FCS answers one of them:
 
 | Question | Answered by |
@@ -254,6 +258,8 @@ candidate but an invented fact. FCS's part is to leave that layer something to
 choose from, by offering forms with a cost instead of fixing one early.
 
 ## Consequences
+
+**Amended 2026-12-25**, see below.
 
 - One place decides structure, one checker covers all of it, and a new construct
   has one place to go.
@@ -281,26 +287,47 @@ on 2026-12-25. It changes the points below; the original text above is kept. The
 design is not implemented yet. A "design step" is a row of its delivery table
 (design section 8).
 
-- **Decision 2.** There is no Partition stage. The stages are View, Plan, Emit
-  and Check.
+- **Copies (decisions 1 and 5).** Only a `return` with an empty body and no call
+  may be copied, and such a block need not be placed on its own if every edge
+  into it prints the `return`. A tail jump is printed once and other edges
+  `goto` it; no other shared tail is copied, which settles the choice decision 5
+  left to Plan's cost.
+- **Decision 2.** There is no Partition stage: the stages are View, Plan, Emit
+  and Check. The planner handles loops itself (design section 2.3), and the
+  composition of region candidates in decision 2's text was the chart's.
 - **Decision 3.** One planner plans every region in one pass over the dominator
   tree. The exhaustive search leaves production at every size and stays as a
   test reference for up to 7 blocks (owner, 2026-12-25). Evidence: 135 gotos for
   the exhaustive search against 136 for one pass on 473 distinct real graphs of
   at most 7 blocks [model: counted by a throwaway script, not by Fission code].
-- **Decision 4.** An irreducible edge is a `goto` chosen by the planner. The
-  all-goto certificate is a test control, not a fallback. The linear lowering
-  stays for a body the checker refuses.
+- **Decision 4.** An irreducible edge is a `goto` chosen by the planner, which
+  has no budget to run out of; the all-goto certificate is a test control, not a
+  fallback. The linear lowering stays for a body the checker refuses, and a
+  function the View refuses (design section 2.7) also gets it, with a counted
+  reason: only the planner never declines.
 - **Roadmap.** P3 is design steps 2 to 7. P4 (hierarchical search, sparse
   chart) is dropped. P5 is design steps 8 to 10. FCS chooses `while` and `do`,
-  and the checker checks them; `for` stays in normalize.
-- **Removal conditions.** The M1 rows are replaced by `verify` with checked runs
-  and the counts of design section 9. "Structuring time" means less structuring
-  CPU in total and on each of the 27 binaries timed there. A quality claim or a
-  release still waits for a frozen M2 corpus.
-- **Copies (decisions 1 and 5).** Only a `return` with an empty body and no call
-  may be copied. A block of that kind need not be placed on its own if every
-  edge into it prints the `return`. No other shared tail is copied, which
-  settles the choice decision 5 left to Plan's cost.
-- **PRs #2689 and #2842** are taken apart into the pull requests of design
-  section 8 and closed.
+  and the checker checks them; `for` stays in normalize. Builder and normalize
+  fixes in design steps 1, 6b and 10 do change default output, each in its own
+  pull request.
+- **P1, and what has landed.** P1's PHI half is design step 1
+  (`split_joins.rs`) plus whatever the loop experiment names (design section 8).
+  After that, #2689 is closed and its other repairs are not carried over. #2842
+  is taken apart into that section's pull requests and closed too.
+- **Removal conditions.** M1 is retired, and these rows are replaced:
+  - "Semantic regressions": the stop rule of design section 8, on `verify` with
+    checked runs.
+  - "FreshBench distance" and "Copied code and gotos": the count gate
+    re-measured at step 6c (design section 9); the other counts are reference.
+  - "Structuring time": less structuring CPU in total and on each of the 27
+    binaries timed in design section 9.
+  - "Runaway search": no longer applies; the measures of design section 9 hold
+    planning time.
+
+  A quality claim or a release still waits for a frozen M2 corpus.
+- **What this engine does not decide.** Choices of structure that affect
+  readability are made in the planner (design section 1); no later layer picks
+  among forms that FCS offers with a cost.
+- **Consequences.** The result is not the best within each region either, since
+  the planner searches nothing. P4's repeated comparison no longer applies;
+  design step 4 compares the planner with the exhaustive search.
