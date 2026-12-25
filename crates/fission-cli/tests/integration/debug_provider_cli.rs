@@ -1,0 +1,346 @@
+//! `debug --provider`: a third-party `debug/1` provider behind the CLI
+//! (ADR 0041, RFC 0001).
+
+#![cfg(feature = "debugger")]
+
+use serde_json::Value;
+use std::process::{Command, Output};
+
+const TARGET: &str = r#"{"kind":"pid","pid":4242}"#;
+
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(args)
+        .env_remove("FISSION_CONTRACT")
+        .output()
+        .expect("run fission_cli")
+}
+
+fn refusal(args: &[&str]) -> String {
+    let output = cli(args);
+    assert!(!output.status.success(), "{args:?} was accepted");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn provider_flags_conflict_with_other_backends() {
+    for (args, expected) in [
+        (
+            &["debug", "--emulator", "--provider", "p", "capabilities"][..],
+            "cannot be used with",
+        ),
+        (
+            &[
+                "debug",
+                "--target",
+                "gdb-remote://127.0.0.1:1",
+                "--provider",
+                "p",
+                "capabilities",
+            ],
+            "cannot be used with",
+        ),
+        (
+            &["debug", "--provider-target", TARGET, "capabilities"],
+            "required arguments were not provided",
+        ),
+    ] {
+        let output = cli(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_one_shot_command_refuses_a_provider() {
+    let stderr = refusal(&["debug", "--provider", "p", "regs"]);
+    assert!(
+        stderr.contains("--provider") && stderr.contains("session"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_session_needs_a_provider_target() {
+    let stderr = refusal(&["debug", "--provider", "p", "session", "-c", "regs"]);
+    assert!(stderr.contains("--provider-target"), "{stderr}");
+    // Checked before the provider is looked for.
+    let stderr = refusal(&[
+        "debug",
+        "--provider",
+        "p",
+        "--provider-target",
+        "[1]",
+        "session",
+        "-c",
+        "regs",
+    ]);
+    assert!(stderr.contains("`kind`"), "{stderr}");
+}
+
+#[test]
+fn attach_and_a_binary_path_are_refused() {
+    let base = [
+        "debug",
+        "--provider",
+        "p",
+        "--provider-target",
+        TARGET,
+        "session",
+        "-c",
+        "regs",
+    ];
+    for extra in [
+        &["--attach", "1"][..],
+        &["a.out"],
+        &["--stdin", "in.txt"],
+        &["--rhai", "s.rhai"],
+        &["--arg", "x"],
+    ] {
+        let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+        let stderr = refusal(&args);
+        assert!(
+            stderr.contains("`--provider` cannot be combined with"),
+            "{extra:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_manifest_is_provider_unavailable() {
+    for command in [&["session", "-c", "regs"][..], &["capabilities"]] {
+        let mut args = vec![
+            "--contract",
+            "v1",
+            "debug",
+            "--provider",
+            "/nonexistent/provider.json",
+            "--provider-target",
+            TARGET,
+        ];
+        args.extend_from_slice(command);
+        args.push("--json");
+        let output = cli(&args);
+        assert_eq!(output.status.code(), Some(6), "{command:?}");
+        let body: Value = serde_json::from_slice(&output.stdout).expect("one envelope");
+        assert_eq!(body["error"]["code"], "provider_unavailable");
+        assert_eq!(body["error"]["retryable"], false);
+    }
+}
+
+/// A provider written in `sh`: a process stopped on one thread. `debug.step`
+/// makes it exit without an answer.
+#[cfg(unix)]
+mod fake {
+    use super::*;
+    use fission_util::tempdir::{TempDir, tempdir};
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::process::Stdio;
+
+    const SCRIPT: &str = r#"
+while IFS= read -r line; do
+  id=${line#*\"id\":}
+  id=${id%%[,\}]*}
+  reply() { printf '{"version":1,"id":%s,"result":%s}\n' "$id" "$1"; }
+  case "$line" in
+    *'"method":"hello"'*) reply '{"protocol":1,"peer":{"name":"fake","version":"0.1.0"},"namespaces":[{"name":"debug","version":1,"methods":["debug.attach","debug.detach","debug.registers.read","debug.step"],"notifications":["debug.stopped"],"features":{}}],"capabilities":[],"limits":{"max_frame_bytes":65536,"max_in_flight":1}}' ;;
+    *'"method":"debug.attach"'*) reply '{"arch":"x86_64","language_id":"x86:LE:64:default","contexts":[{"id":7,"kind":"thread"}],"stop":{"reason":"interrupt","context":7,"pc":"0x401000"}}' ;;
+    *'"method":"debug.registers.read"'*) reply '[{"name":"rip","bits":64,"value":"0x401000"}]' ;;
+    *'"method":"debug.step"'*) echo 'fake: going down' >&2; exit 3 ;;
+    *'"method":"debug.detach"'*) reply '{}' ;;
+    *'"method":"$/shutdown"'*) reply '{}'; exit 0 ;;
+  esac
+done
+"#;
+
+    struct Fake {
+        home: TempDir,
+        manifest: PathBuf,
+    }
+
+    impl Fake {
+        fn install() -> Self {
+            Self::with_script(SCRIPT)
+        }
+
+        fn with_script(source: &str) -> Self {
+            let home = tempdir().expect("temporary directory");
+            let script = home.path().join("fake.sh");
+            std::fs::write(&script, source).expect("write script");
+            let manifest = home.path().join("fake.json");
+            let value = json!({
+                "id": "fake",
+                "version": "0.1.0",
+                "protocol": [1],
+                "exec": { "path": "/bin/sh", "args": [script] },
+                "namespaces": [{ "name": "debug", "version": 1 }],
+            });
+            std::fs::write(&manifest, value.to_string()).expect("write manifest");
+            Self { home, manifest }
+        }
+
+        /// Run `debug --provider <fake> ...`, keeping the provider's cache
+        /// inside the temporary directory.
+        fn debug(&self, contract: &[&str], target: &str, command: &[&str]) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+                .args(contract)
+                .arg("debug")
+                .arg("--provider")
+                .arg(&self.manifest)
+                .args(["--provider-target", target])
+                .args(command)
+                .env_remove("FISSION_CONTRACT")
+                .env("HOME", self.home.path())
+                .env("XDG_CACHE_HOME", self.home.path())
+                .env("XDG_CONFIG_HOME", self.home.path())
+                .stdin(Stdio::null())
+                .output()
+                .expect("run fission_cli")
+        }
+    }
+
+    fn report(output: &Output) -> Value {
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "no JSON report ({error}); stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+    }
+
+    #[test]
+    fn a_session_reports_provenance_and_detaches() {
+        let fake = Fake::install();
+        let output = fake.debug(&[], TARGET, &["session", "-c", "regs", "--json"]);
+        let report = report(&output);
+        assert!(output.status.success(), "{report:#}");
+        assert_eq!(report["backend"], "provider");
+        assert_eq!(report["pid"], 4242);
+        assert_eq!(report["results"][0]["status"], "ok", "{report:#}");
+        assert_eq!(report["final"]["pc"], "0x401000");
+        assert_eq!(report["cleanup"]["status"], "detached");
+        let provenance = &report["provenance"]["providers"][0];
+        assert_eq!(provenance["provider"], "fake");
+        assert_eq!(provenance["version"], "0.1.0");
+        assert_eq!(provenance["pinned"], false);
+    }
+
+    #[test]
+    fn a_target_without_a_process_id_has_none() {
+        let fake = Fake::install();
+        let output = fake.debug(
+            &[],
+            r#"{"kind":"dump","path":"core.dmp"}"#,
+            &["session", "-c", "regs", "--json"],
+        );
+        let report = report(&output);
+        assert!(output.status.success(), "{report:#}");
+        assert_eq!(report["pid"], Value::Null);
+    }
+
+    #[test]
+    fn capabilities_report_the_providers_methods() {
+        let fake = Fake::install();
+        let output = fake.debug(&[], TARGET, &["capabilities", "--json"]);
+        let report = report(&output);
+        assert!(output.status.success(), "{report:#}");
+        assert_eq!(report["backend"], "provider");
+        assert_eq!(report["features"], json!({}));
+        assert_eq!(report["provenance"]["providers"][0]["provider"], "fake");
+        let support = |name: &str| {
+            report["operations"]
+                .as_array()
+                .expect("operations")
+                .iter()
+                .find(|entry| entry["operation"] == name)
+                .expect("listed")["support"]["status"]
+                .clone()
+        };
+        assert_eq!(support("attach"), "supported");
+        assert_eq!(support("memory_read"), "unsupported");
+    }
+
+    #[test]
+    fn an_interactive_session_carries_provenance() {
+        let fake = Fake::install();
+        let output = fake.debug(&[], TARGET, &["session", "--interactive", "-c", "regs"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let frames: Vec<Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("frame"))
+            .collect();
+        assert!(output.status.success(), "{stdout}");
+        for (frame, kind) in [
+            (frames.first(), "session_started"),
+            (frames.last(), "session_ended"),
+        ] {
+            let frame = frame.expect("frames");
+            assert_eq!(frame["type"], kind);
+            assert_eq!(frame["backend"], "provider");
+            assert_eq!(frame["provenance"]["providers"][0]["provider"], "fake");
+        }
+        assert_eq!(frames.last().expect("end")["cleanup"]["status"], "detached");
+    }
+
+    #[test]
+    fn a_provider_that_must_be_polled_is_provider_unavailable() {
+        let polled = SCRIPT.replace(r#""features":{}"#, r#""features":{"pull_events":true}"#);
+        let fake = Fake::with_script(&polled);
+        let output = fake.debug(
+            &["--contract", "v1"],
+            TARGET,
+            &["session", "-c", "regs", "--json"],
+        );
+        assert_eq!(output.status.code(), Some(6));
+        assert_eq!(report(&output)["error"]["code"], "provider_unavailable");
+    }
+
+    #[test]
+    fn dropped_notifications_are_counted_in_the_report() {
+        // 1500 log lines before the answer: more than a second may carry.
+        let chatty = SCRIPT.replace(
+            r#"*'"method":"debug.registers.read"'*) "#,
+            r#"*'"method":"debug.registers.read"'*) n=0; while [ $n -lt 1500 ]; do printf '{"version":1,"method":"$/log","params":{}}\n'; n=$((n+1)); done; "#,
+        );
+        let fake = Fake::with_script(&chatty);
+        let output = fake.debug(&[], TARGET, &["session", "-c", "regs", "--json"]);
+        let report = report(&output);
+        assert!(output.status.success(), "{report:#}");
+        let dropped = report["provenance"]["providers"][0]["notifications_dropped"].as_u64();
+        assert!(dropped > Some(0), "{report:#}");
+    }
+
+    #[test]
+    fn a_provider_that_dies_is_provider_failed() {
+        let fake = Fake::install();
+        // Not even `--keep-going` carries on past a dead provider.
+        let commands = [
+            "session",
+            "-c",
+            "step",
+            "-c",
+            "regs",
+            "--keep-going",
+            "--json",
+        ];
+        let output = fake.debug(&[], TARGET, &commands);
+        let report = report(&output);
+        assert!(!output.status.success(), "{report:#}");
+        assert_eq!(
+            report["results"].as_array().map(Vec::len),
+            Some(1),
+            "{report:#}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("provider `fake` failed"), "{stderr}");
+        assert!(stderr.contains("going down"), "{stderr}");
+
+        let output = fake.debug(&["--contract", "v1"], TARGET, &commands);
+        assert_eq!(output.status.code(), Some(1));
+        let body = self::report(&output);
+        assert_eq!(body["error"]["code"], "provider_failed", "{body:#}");
+        assert_eq!(body["error"]["retryable"], true);
+    }
+}

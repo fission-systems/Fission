@@ -185,10 +185,18 @@ impl ProviderExecutionBackend {
     /// An adapter over a provider that has answered `hello`.
     pub fn new(channel: Box<dyn ProviderChannel>) -> FissionResult<Self> {
         let provider = channel.provider_id().to_string();
+        let name = provider.clone();
+        let unusable = move |message: String| {
+            provider_error(ProviderError {
+                provider: name.clone(),
+                class: ErrorClass::Unavailable,
+                code: codes::UNSUPPORTED.to_string(),
+                message,
+                stderr_tail: String::new(),
+            })
+        };
         let Some(namespace) = channel.namespace() else {
-            return Err(FissionError::debug(format!(
-                "the provider `{provider}` serves no debug/1 namespace"
-            )));
+            return Err(unusable("serves no debug/1 namespace".to_string()));
         };
         let methods = namespace.methods.iter().cloned().collect();
         let pushes_stops = namespace
@@ -215,9 +223,8 @@ impl ProviderExecutionBackend {
         // sends one; this adapter follows neither yet.
         for feature in ["pull_events", "async_step"] {
             if backend.flag(feature) {
-                return Err(FissionError::debug(format!(
-                    "the provider `{}` needs `features.{feature}`, which Fission cannot follow yet",
-                    backend.provider
+                return Err(unusable(format!(
+                    "needs `features.{feature}`, which Fission cannot follow yet"
                 )));
             }
         }

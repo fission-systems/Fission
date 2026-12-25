@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 
+use super::debug_provider::{ProviderChoice, ProviderRecord};
 use crate::cli::args::{DebugCommand, DebugSessionArgs, MemoryBpKindArg};
 use fission_debug_native::PlatformDebugger;
 use fission_dynamic::debug::traits::ExecutionBackend;
@@ -318,11 +319,67 @@ pub(super) fn read_guest_stdin(
         .with_context(|| format!("failed to read --stdin file {}", path.display()))
 }
 
+/// A session ready for its first command.
+struct Started {
+    session: DebugSession,
+    /// `None` when a provider's target is not a process id.
+    pid: Option<u32>,
+    thread_id: u32,
+    provider: Option<ProviderRecord>,
+}
+
+/// Attach through a third-party provider. Nothing is launched: the provider
+/// is given a target.
+fn start_provider_session(args: &DebugSessionArgs, choice: &ProviderChoice) -> Result<Started> {
+    for (given, what) in [
+        (
+            args.attach.is_some(),
+            "`--attach`; name the process in `--provider-target`",
+        ),
+        (args.path.is_some(), "a binary launch path"),
+        (args.stdin.is_some(), "`--stdin`"),
+        (args.rhai.is_some(), "`--rhai`"),
+        (!args.args.is_empty(), "`--arg`"),
+    ] {
+        if given {
+            bail!("`--provider` cannot be combined with {what}");
+        }
+    }
+    let target = choice
+        .target
+        .clone()
+        .context("`--provider` sessions need `--provider-target <json>`")?;
+    if args.record {
+        eprintln!(
+            "warning: `--record` is accepted but ignored by provider sessions; \
+             it records only with `debug --emulator session`"
+        );
+    }
+    let (mut backend, record) = super::debug_provider::connect(&choice.selector)?;
+    backend
+        .attach_target(target)
+        .context("failed to attach through the provider")?;
+    let state = backend.get_state();
+    Ok(Started {
+        session: DebugSession {
+            debugger: Box::new(backend),
+            timeline: None,
+        },
+        pid: state.attached_pid,
+        thread_id: state.selected_thread_id().unwrap_or(1),
+        provider: Some(record),
+    })
+}
+
 fn start_session(
     args: &DebugSessionArgs,
     use_emulator: bool,
     remote_target: Option<&fission_dynamic::debug::GdbRemoteTarget>,
-) -> Result<(fission_dynamic::debug::DebugSession, u32, u32)> {
+    provider: Option<&ProviderChoice>,
+) -> Result<Started> {
+    if let Some(choice) = provider {
+        return start_provider_session(args, choice);
+    }
     if let Some(target) = remote_target {
         if args.attach.is_some() {
             bail!("--target cannot be combined with --attach");
@@ -355,14 +412,15 @@ fn start_session(
         let state = backend.get_state();
         let pid = state.attached_pid.unwrap_or(1);
         let thread_id = state.selected_thread_id().unwrap_or(1);
-        return Ok((
-            fission_dynamic::debug::DebugSession {
+        return Ok(Started {
+            session: fission_dynamic::debug::DebugSession {
                 debugger: Box::new(backend),
                 timeline: None,
             },
-            pid,
+            pid: Some(pid),
             thread_id,
-        ));
+            provider: None,
+        });
     }
 
     if use_emulator && args.attach.is_some() {
@@ -409,7 +467,51 @@ fn start_session(
             .with_context(|| format!("failed to launch {path}"))?
     };
     let thread_id = session.debugger.get_state().main_thread_id.unwrap_or(pid);
-    Ok((session, pid, thread_id))
+    Ok(Started {
+        session,
+        pid: Some(pid),
+        thread_id,
+        provider: None,
+    })
+}
+
+/// The `backend` a report names.
+fn backend_name(use_emulator: bool, remote: bool, provider: bool) -> &'static str {
+    if provider {
+        "provider"
+    } else if remote {
+        "gdb_remote"
+    } else if use_emulator {
+        "emulator"
+    } else {
+        "native"
+    }
+}
+
+/// A dead or unusable provider ends a session: every command after it would
+/// fail the same way.
+fn is_provider_failure(error: &anyhow::Error) -> bool {
+    crate::cli::contract::provider_code(error).is_some()
+}
+
+/// Release the target, saying how that went. The second value is a failure of
+/// the provider itself.
+fn release(backend: &mut dyn ExecutionBackend) -> (Value, Option<anyhow::Error>) {
+    let terminal = matches!(
+        backend.get_state().status,
+        DebugStatus::Terminated | DebugStatus::Detached
+    );
+    if terminal || !backend.is_attached() {
+        return (json!({ "status": "not_needed" }), None);
+    }
+    match backend.detach() {
+        Ok(()) => (json!({ "status": "detached" }), None),
+        Err(error) => {
+            let error = anyhow::Error::new(error);
+            let cleanup = json!({ "status": "failed", "error": format!("{error:#}") });
+            (cleanup, Some(error).filter(is_provider_failure))
+        }
+    }
 }
 
 /// Breakpoints and watchpoints someone recorded earlier, put back before the
@@ -506,9 +608,14 @@ fn interactive_command(
         parse_command(command_line).and_then(|command| execute(backend, thread_id, command));
     let events = drain_events(backend);
     let state = session_state_json(backend, thread_id);
+    let mut failure = None;
     let (status, result, error) = match outcome {
         Ok(result) => ("ok", result, Value::Null),
-        Err(error) => ("error", Value::Null, json!(format!("{error:#}"))),
+        Err(error) => {
+            let text = json!(format!("{error:#}"));
+            failure = Some(error).filter(is_provider_failure);
+            ("error", Value::Null, text)
+        }
     };
     let frame = json!({
         "schema_version": 1,
@@ -525,6 +632,9 @@ fn interactive_command(
         "state": state,
     });
     write_json_frame(writer, &frame)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
 
     match state["status"].as_str() {
         Some("terminated") => Ok(Some(InteractiveEndReason::TargetExited)),
@@ -566,42 +676,50 @@ fn run_interactive_session(
     args: DebugSessionArgs,
     use_emulator: bool,
     remote_target: Option<fission_dynamic::debug::GdbRemoteTarget>,
+    provider: Option<ProviderChoice>,
 ) -> Result<()> {
     if args.script.is_some() || args.rhai.is_some() || args.keep_going {
         bail!(
             "--interactive reads commands from stdin and cannot be combined with --script, --rhai, or --keep-going"
         );
     }
-    let backend_name = if remote_target.is_some() {
-        "gdb_remote"
-    } else if use_emulator {
-        "emulator"
-    } else {
-        "native"
+    let backend_name = backend_name(use_emulator, remote_target.is_some(), provider.is_some());
+    let started = start_session(
+        &args,
+        use_emulator,
+        remote_target.as_ref(),
+        provider.as_ref(),
+    );
+    let Started {
+        mut session,
+        pid,
+        thread_id,
+        provider,
+    } = match started {
+        Ok(started) => started,
+        Err(error) => {
+            let stdout = std::io::stdout();
+            let mut output = stdout.lock();
+            let frame = json!({
+                "schema_version": 1,
+                "type": "session_start_failed",
+                "backend": backend_name,
+                "target": {
+                    "path": args.path,
+                    "pid": args.attach,
+                    "url": remote_target.as_ref().map(|t| t.display_label()),
+                },
+                "status": "error",
+                "error": format!("{error:#}"),
+            });
+            write_json_frame(&mut output, &frame)?;
+            return Err(error);
+        }
     };
-    let (mut session, pid, thread_id) =
-        match start_session(&args, use_emulator, remote_target.as_ref()) {
-            Ok(session) => session,
-            Err(error) => {
-                let stdout = std::io::stdout();
-                let mut output = stdout.lock();
-                let frame = json!({
-                    "schema_version": 1,
-                    "type": "session_start_failed",
-                    "backend": backend_name,
-                    "target": {
-                        "path": args.path,
-                        "pid": args.attach,
-                        "url": remote_target.as_ref().map(|t| t.display_label()),
-                    },
-                    "status": "error",
-                    "error": format!("{error:#}"),
-                });
-                write_json_frame(&mut output, &frame)?;
-                return Err(error);
-            }
-        };
-    let session_id = format!("{}-{pid}", std::process::id());
+    let session_id = match pid {
+        Some(pid) => format!("{}-{pid}", std::process::id()),
+        None => format!("{}-provider", std::process::id()),
+    };
     let target = json!({
         "path": args.path,
         "pid": pid,
@@ -613,7 +731,7 @@ fn run_interactive_session(
     let mut output = stdout.lock();
     let run_result = (|| -> Result<InteractiveEndReason> {
         let events = drain_events(session.debugger.as_mut());
-        let started = json!({
+        let mut started = json!({
             "schema_version": 1,
             "type": "session_started",
             "session_id": session_id,
@@ -623,6 +741,9 @@ fn run_interactive_session(
             "events": events,
             "state": session_state_json(session.debugger.as_mut(), thread_id),
         });
+        if let Some(record) = &provider {
+            started["provenance"] = record.provenance();
+        }
         write_json_frame(&mut output, &started)?;
 
         let mut command_index = 0;
@@ -688,35 +809,30 @@ fn run_interactive_session(
         }
     }
 
-    let terminal = matches!(
-        session.debugger.get_state().status,
-        DebugStatus::Terminated | DebugStatus::Detached
-    );
-    let cleanup = if terminal || !session.debugger.is_attached() {
-        json!({ "status": "not_needed" })
-    } else {
-        match session.debugger.detach() {
-            Ok(()) => json!({ "status": "detached" }),
-            Err(error) => json!({ "status": "failed", "error": format!("{error:#}") }),
-        }
-    };
-    let end = interactive_end_frame(
+    let (cleanup, cleanup_failure) = release(session.debugger.as_mut());
+    let mut end = interactive_end_frame(
         session.debugger.as_mut(),
         thread_id,
         &session_id,
         &target,
         backend_name,
-        if run_result.is_err() {
-            "io_error"
-        } else {
-            reason.as_str()
+        match &run_result {
+            Err(error) if is_provider_failure(error) => "provider_failed",
+            Err(_) => "io_error",
+            Ok(_) => reason.as_str(),
         },
         cleanup,
         end_events,
     );
+    if let Some(record) = &provider {
+        end["provenance"] = record.provenance();
+    }
 
     match run_result {
-        Ok(_) => write_json_frame(&mut output, &end),
+        Ok(_) => {
+            write_json_frame(&mut output, &end)?;
+            cleanup_failure.map_or(Ok(()), Err)
+        }
         Err(error) => {
             // A broken output pipe still must not leave a native target traced.
             let _ = write_json_frame(&mut output, &end);
@@ -729,24 +845,30 @@ pub fn run_session(
     args: DebugSessionArgs,
     use_emulator: bool,
     remote_target: Option<fission_dynamic::debug::GdbRemoteTarget>,
+    provider: Option<ProviderChoice>,
 ) -> Result<()> {
     if args.interactive {
-        return run_interactive_session(args, use_emulator, remote_target);
+        return run_interactive_session(args, use_emulator, remote_target, provider);
     }
-    let backend_name = if remote_target.is_some() {
-        "gdb_remote"
-    } else if use_emulator {
-        "emulator"
-    } else {
-        "native"
-    };
+    let backend_name = backend_name(use_emulator, remote_target.is_some(), provider.is_some());
     let target_url = remote_target.as_ref().map(|t| t.display_label());
     let commands = collect_commands(&args)?;
-    let (mut session, pid, thread_id) = start_session(&args, use_emulator, remote_target.as_ref())?;
+    let Started {
+        mut session,
+        pid,
+        thread_id,
+        provider,
+    } = start_session(
+        &args,
+        use_emulator,
+        remote_target.as_ref(),
+        provider.as_ref(),
+    )?;
     let restored = restore_saved_breakpoints(session.debugger.as_mut(), &args);
 
     let mut results: Vec<Value> = Vec::new();
     let mut failed = false;
+    let mut provider_failure = None;
     for line in &commands {
         let outcome = parse_command(line)
             .and_then(|command| execute(session.debugger.as_mut(), thread_id, command));
@@ -760,7 +882,9 @@ pub fn run_session(
             }
             Err(error) => {
                 failed = true;
-                json!({ "status": "error", "error": format!("{error:#}") })
+                let entry = json!({ "status": "error", "error": format!("{error:#}") });
+                provider_failure = Some(error).filter(is_provider_failure);
+                entry
             }
         };
         if let Some(map) = entry.as_object_mut() {
@@ -770,7 +894,7 @@ pub fn run_session(
             }
         }
         results.push(entry);
-        if failed && !args.keep_going {
+        if provider_failure.is_some() || (failed && !args.keep_going) {
             break;
         }
     }
@@ -823,6 +947,13 @@ pub fn run_session(
         // Detach cleanly so remote stubs (QEMU/gdbserver) are not left hung on a dead socket.
         let _ = session.debugger.detach();
     }
+    if let Some(record) = &provider {
+        // The target was not started here: leave it running.
+        let (cleanup, failure) = release(session.debugger.as_mut());
+        provider_failure = provider_failure.or(failure);
+        report["cleanup"] = cleanup;
+        report["provenance"] = record.provenance();
+    }
 
     if let (Some(script), Some(map)) = (script_result, report.as_object_mut()) {
         map.insert("script".into(), script);
@@ -834,6 +965,9 @@ pub fn run_session(
         print_human(&report);
     }
 
+    if let Some(error) = provider_failure {
+        return Err(error);
+    }
     // A failed command is a failed session unless the caller asked to carry
     // on: an agent reading an exit code should not have to parse the JSON to
     // find out something went wrong.

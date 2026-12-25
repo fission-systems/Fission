@@ -3,6 +3,7 @@
 //! One-shot model: each command loads the session state from a private directory,
 //! executes the operation, prints output, and persists state back.
 
+use super::debug_provider::ProviderChoice;
 use crate::cli::args::DebugCommand;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -362,12 +363,39 @@ fn print_hex_dump(addr: u64, data: &[u8], json: bool) {
     }
 }
 
+/// What a provider says it can do, without attaching to anything.
+fn provider_capabilities(selector: &str, as_json: bool) -> Result<()> {
+    use fission_dynamic::debug::ExecutionBackend;
+    let (backend, record) = super::debug_provider::connect(selector)?;
+    let report = backend.capabilities();
+    let provenance = record.provenance();
+    if as_json {
+        let mut value = serde_json::to_value(&report)?;
+        value["features"] = serde_json::to_value(backend.features())?;
+        value["provenance"] = provenance;
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print_capabilities_text(&report);
+        let provider = &provenance["providers"][0];
+        println!(
+            "Provider: {} {}",
+            provider["provider"].as_str().unwrap_or("?"),
+            provider["version"].as_str().unwrap_or("?")
+        );
+    }
+    Ok(())
+}
+
 pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
     let emulator = args.emulator;
     let remote_target = args
         .target
         .as_deref()
         .map(fission_dynamic::debug::GdbRemoteTarget::parse_url)
+        .transpose()?;
+    let provider = args
+        .provider
+        .map(|selector| ProviderChoice::new(selector, args.provider_target.as_deref()))
         .transpose()?;
     let build_session = || super::debug_session::session_builder(emulator).build();
 
@@ -410,8 +438,23 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         );
     }
 
+    if provider.is_some()
+        && !matches!(
+            args.command,
+            DebugCommand::Capabilities(_) | DebugCommand::Session(_)
+        )
+    {
+        anyhow::bail!(
+            "`--provider` requires `debug --provider <id> --provider-target <json> session` \
+             (or `capabilities`): a provider session lasts one invocation"
+        );
+    }
+
     match args.command {
         DebugCommand::Capabilities(capability_args) => {
+            if let Some(choice) = &provider {
+                return provider_capabilities(&choice.selector, capability_args.json);
+            }
             // Constructing a backend is side-effect free. In particular, this
             // path never launches, attaches, or opens a network socket.
             let report = if remote_target.is_some() {
@@ -1177,7 +1220,7 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
              session: run it in `debug --emulator session --record`"
         ),
         DebugCommand::Session(args) => {
-            super::debug_session::run_session(args, emulator, remote_target)
+            super::debug_session::run_session(args, emulator, remote_target, provider)
         }
 
         DebugCommand::Imports(args) => {
