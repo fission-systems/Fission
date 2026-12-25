@@ -34,6 +34,10 @@ pub fn plan(cfg: &Cfg, named: usize) -> Result<Rc<Region>, Decline> {
     if !cfg.is_loop_free() {
         return Err(Decline::Cyclic);
     }
+    debug_assert!(
+        (named..cfg.n()).all(|b| cfg.succ(b).is_empty() && is_arm(cfg, b)),
+        "a node without a label is a leaf with one way in"
+    );
     let shape = Shape::new(cfg);
     let planner = Planner { cfg, named, shape };
     Ok(in_a_row(planner.list(0, None, 0)))

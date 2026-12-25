@@ -17,7 +17,7 @@
 //! - `fcs_loops`: FCS certificates of graphs with cycles and several entries,
 //!   judged by running them;
 //! - `fcs_planner`: the one-pass FCS planner: shapes, random graphs, the nesting
-//!   limit, and long functions;
+//!   limit, long functions, and its `goto`s against the exhaustive search;
 //! - `fcs_run`: what those tests share: an interpreter of emitted statements, a
 //!   walk over the graph to compare it with, a one-line print, and random
 //!   programs with their graphs;

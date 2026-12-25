@@ -269,17 +269,31 @@ fn shallow_and_deep(n: usize) -> Vec<Term> {
         .collect()
 }
 
-/// How the one-pass planner grows with the function. In a `ladder` all tests
-/// share one exit.
+/// The one-pass planner: on the diamonds of [`fcs_planning`], and how it grows
+/// with the function. In a `ladder` all tests share one exit.
 fn fcs_linear_planning() {
     type Shape = (&'static str, fn(usize) -> Vec<Term>);
-    let shapes: [Shape; 2] = [("ladder", ladder), ("shallow_and_deep", shallow_and_deep)];
+    let shapes: [Shape; 5] = [
+        ("diamonds", diamonds),
+        ("crossing", crossing),
+        ("dispatch", dispatch),
+        ("ladder", ladder),
+        ("shallow_and_deep", shallow_and_deep),
+    ];
+    let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {
+        let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
+        let plan_once = || {
+            black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
+        };
+        measure(&format!("fcs_linear_plan_{shape}_n{n}"), iters, plan_once);
+        measure_alloc(&format!("alloc_fcs_linear_plan_{shape}_n{n}"), 1, plan_once);
+    };
+    for n in [4, 6] {
+        bench("diamonds", diamonds, n, 2_000);
+    }
     for (shape, terms) in shapes {
         for n in [512, 1_024, 2_048, 4_096] {
-            let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
-            measure(&format!("fcs_linear_plan_{shape}_n{n}"), 40, || {
-                black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
-            });
+            bench(shape, terms, n, 40);
         }
     }
 }

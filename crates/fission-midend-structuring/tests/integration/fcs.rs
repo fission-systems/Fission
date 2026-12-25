@@ -677,7 +677,7 @@ fn random_cfg(rng: &mut Rng, n: usize) -> Cfg {
     random_cfg_with(rng, n, false)
 }
 
-fn random_cfg_with(rng: &mut Rng, n: usize, switches: bool) -> Cfg {
+pub fn random_cfg_with(rng: &mut Rng, n: usize, switches: bool) -> Cfg {
     loop {
         let terms = random_forward_terms(rng, n, switches);
         if let Ok(cfg) = Cfg::new(relabel(rng, &terms)) {

@@ -6,11 +6,14 @@ use std::slice::from_ref;
 
 use fission_midend_structuring::fcs::cert::{Arm, Edge, Exit, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
+use fission_midend_structuring::fcs::chart::{self, Config, Outcome};
 use fission_midend_structuring::fcs::check::check;
 use fission_midend_structuring::fcs::emit::materialize;
+use fission_midend_structuring::fcs::oracle::oracle;
 use fission_midend_structuring::fcs::planner::{MAX_DEPTH, plan};
+use fission_midend_structuring::fcs::rules::Scope;
 
-use crate::fcs::Rng;
+use crate::fcs::{Rng, random_cfg_with};
 use crate::fcs_large::on_a_small_stack;
 use crate::fcs_run::{St, follows, shape, tables};
 
@@ -113,6 +116,21 @@ fn the_join_fallen_into_comes_first() {
         Ret,
     ];
     let want = "0 switch(1 if!(goto 5) | 2 if!(goto 5) | 3) 4 return L5: 5 return";
+    assert_eq!(planned_shape(terms), want);
+}
+
+/// Three edges fall into 5 and two into 4, but 4 leads to 5.
+#[test]
+fn a_join_waits_for_one_that_leads_to_it() {
+    let terms = vec![
+        Term::switch([1, 2, 3]),
+        Cond(4, 5),
+        Cond(4, 5),
+        Br(5),
+        Br(5),
+        Ret,
+    ];
+    let want = "0 switch(1 if!(goto 5) | 2 if!(goto 5) | 3 goto 5) 4 L5: 5 return";
     assert_eq!(planned_shape(terms), want);
 }
 
@@ -233,7 +251,10 @@ fn every_random_plan_is_accepted_and_runs_like_the_graph() {
         unnamed += cfg.n() - named;
     }
     eprintln!("{conds} ifs, {switches} switches, {jumps} gotos, {unnamed} without a label");
-    assert!(switches * 4 > conds && conds > switches && jumps > 0 && unnamed > 0);
+    assert!(switches * 4 > conds && conds > switches && unnamed > 0);
+    // What the rules gave when this was written. A change of the rules moves it,
+    // and has to say why.
+    assert_eq!(jumps, 156_622);
 }
 
 /// `if`/`else` inside `if`/`else`, `LEVELS` times: block `i` chooses between the
@@ -303,9 +324,129 @@ fn a_loop_is_declined() {
     let declined = |terms, entries| {
         let cfg = Cfg::whole(terms, entries).expect("admitted");
         assert_eq!(plan(&cfg, cfg.n()), Err(Decline::Cyclic));
+        let searched = oracle(&cfg, cfg.n() as u32, Scope::E);
+        assert_eq!(searched.err(), Some(Decline::Cyclic));
     };
     declined(vec![Br(1), Cond(1, 2), Ret], vec![0]);
     declined(vec![Cond(1, 2), Br(0), Ret], vec![0]);
     // No loop, but more than one entry.
     declined(vec![Ret, Ret], vec![0, 1]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a node without a label is a leaf with one way in")]
+fn a_join_without_a_label_is_refused() {
+    let cfg = Cfg::new(vec![Cond(1, 2), Br(3), Br(3), Ret]).expect("admitted");
+    let _ = plan(&cfg, 3);
+}
+
+// ---- against the exhaustive search -----------------------------------------
+
+/// The `goto`s of the best certificate and of the plan, which the checker accepts
+/// and which runs like the graph.
+fn exact_and_planned(cfg: &Cfg) -> (usize, usize) {
+    let config = Config {
+        exact_budget: None,
+        ..Config::default()
+    };
+    let Outcome::Closed(best) = chart::plan(cfg, &config) else {
+        panic!("the search did not finish: {cfg:?}");
+    };
+    let exact = best.cost.g as usize;
+    assert_eq!(gotos(&best.cert).len(), exact, "{cfg:?}");
+    let planned = gotos(&planned(cfg, cfg.n(), 16).0).len();
+    assert!(exact <= planned, "{cfg:?}: the search is exhaustive");
+    (exact, planned)
+}
+
+/// Every terminator of block `b` among `n` that leads to later blocks only.
+fn forward_terms(b: usize, n: usize) -> Vec<Term> {
+    let later = b + 1..n;
+    let mut terms = vec![Ret];
+    terms.extend(later.clone().map(Br));
+    let pairs = later
+        .clone()
+        .flat_map(|x| later.clone().map(move |y| (x, y)));
+    terms.extend(pairs.filter(|(x, y)| x != y).map(|(x, y)| Cond(x, y)));
+    let sets = (0..1usize << later.len()).filter(|set| set.count_ones() >= 2);
+    terms.extend(
+        sets.map(|set| Term::switch(later.clone().filter(|x| set >> (x - b - 1) & 1 == 1))),
+    );
+    terms
+}
+
+/// Every graph of `n` blocks whose edges lead to later blocks.
+fn forward_graphs(n: usize) -> Vec<Cfg> {
+    let mut rows = vec![Vec::new()];
+    for b in 0..n {
+        let terms = forward_terms(b, n);
+        let longer = |row: Vec<Term>| terms.iter().map(move |t| [&row[..], from_ref(t)].concat());
+        rows = rows.into_iter().flat_map(longer).collect();
+    }
+    rows.into_iter()
+        .filter_map(|row| Cfg::new(row).ok())
+        .collect()
+}
+
+#[test]
+fn no_goto_is_lost_on_any_graph_of_up_to_five_blocks() {
+    let (mut graphs_by_size, mut gotos_by_size) = ([0; 5], [0; 5]);
+    for n in 1..=5 {
+        for cfg in forward_graphs(n) {
+            let (exact, planned) = exact_and_planned(&cfg);
+            assert_eq!(planned, exact, "{cfg:?}");
+            graphs_by_size[n - 1] += 1;
+            gotos_by_size[n - 1] += planned;
+        }
+    }
+    assert_eq!(graphs_by_size, [1, 1, 7, 73, 1543]);
+    assert_eq!(gotos_by_size, [0, 0, 0, 22, 1804]);
+}
+
+#[test]
+fn random_graphs_of_six_and_seven_blocks_stay_close() {
+    let mut rng = Rng(0xBB67_AE85_84CA_A73B);
+    let (mut exact_total, mut planned_total) = (0, 0);
+    for round in 0..800 {
+        let cfg = random_cfg_with(&mut rng, 6 + round % 2, round % 4 < 2);
+        let (exact, planned) = exact_and_planned(&cfg);
+        exact_total += exact;
+        planned_total += planned;
+    }
+    eprintln!("random graphs: {planned_total} gotos planned, {exact_total} at best");
+    assert!(exact_total > 0);
+    assert!(
+        planned_total * 100 <= exact_total * 105,
+        "{planned_total} / {exact_total}"
+    );
+}
+
+/// One terminator as the fixture writes it: `S1,2,3`, `C1,2`, `B2` or `R`.
+fn read_term(text: &str) -> Term {
+    let (kind, targets) = text.split_at(1);
+    let targets = targets.split(',').filter(|t| !t.is_empty());
+    let targets: Vec<usize> = targets.map(|t| t.parse().expect("a block")).collect();
+    match (kind, &targets[..]) {
+        ("R", []) => Ret,
+        ("B", [x]) => Br(*x),
+        ("C", [t, f]) => Cond(*t, *f),
+        ("S", _) => Term::switch(targets),
+        _ => panic!("no terminator: {text}"),
+    }
+}
+
+#[test]
+fn real_graphs_of_up_to_seven_blocks_need_one_goto_more() {
+    let graphs = include_str!("../../fixtures/fcs_real_graphs.txt");
+    let (mut count, mut exact_total, mut planned_total) = (0, 0, 0);
+    for line in graphs.lines().filter(|line| !line.starts_with('#')) {
+        let cfg = Cfg::new(line.split(' ').map(read_term).collect()).expect("admitted");
+        let (exact, planned) = exact_and_planned(&cfg);
+        count += 1;
+        exact_total += exact;
+        planned_total += planned;
+    }
+    eprintln!("real graphs: {planned_total} gotos planned, {exact_total} at best");
+    assert_eq!((count, exact_total, planned_total), (473, 135, 136));
 }
