@@ -70,26 +70,34 @@ impl<'a> PreviewBuilder<'a> {
     fn stack_store_ranges(&mut self) -> &[(StackBase, i64, u32)] {
         if self.stack_store_ranges.is_none() {
             let pcode = self.pcode;
-            let mut ranges = Vec::new();
-            for (block_idx, block) in pcode.blocks.iter().enumerate() {
-                for (op_idx, op) in block.ops.iter().enumerate() {
-                    if op.opcode != PcodeOpcode::Store {
-                        continue;
-                    }
-                    let Some(value) = op.inputs.get(2) else {
-                        continue;
-                    };
-                    let site = LoweringSite { block_idx, op_idx };
-                    let previous = self.current_lowering_site.replace(site);
-                    if let Some((base, offset)) = self.stack_address_of_access(op) {
-                        ranges.push((base, offset, value.size));
-                    }
-                    self.current_lowering_site = previous;
-                }
-            }
+            let ranges = pcode
+                .blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block_idx, block)| {
+                    let ops = block.ops.iter().enumerate();
+                    ops.map(move |(op_idx, op)| (LoweringSite { block_idx, op_idx }, op))
+                })
+                .filter_map(|(site, op)| self.stack_range_of_store(site, op))
+                .collect();
             self.stack_store_ranges = Some(ranges);
         }
         self.stack_store_ranges.as_deref().unwrap_or_default()
+    }
+
+    fn stack_range_of_store(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+    ) -> Option<(StackBase, i64, u32)> {
+        if op.opcode != PcodeOpcode::Store {
+            return None;
+        }
+        let width = op.inputs.get(2)?.size;
+        let previous = self.current_lowering_site.replace(site);
+        let address = self.stack_address_of_access(op);
+        self.current_lowering_site = previous;
+        address.map(|(base, offset)| (base, offset, width))
     }
 
     pub(in crate::midend::builder) fn try_stack_slot_lvalue_for_memory_op(
