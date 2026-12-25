@@ -42,6 +42,36 @@ WORKSPACE_WIDE_PATHS = {
 }
 
 
+def _dependency_tables(manifest: dict):
+    """Yield every dependency table (normal, dev, build, target-scoped)."""
+    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    for scope in (manifest, *manifest.get("target", {}).values()):
+        for section in sections:
+            table = scope.get(section)
+            if table:
+                yield table
+
+
+def _member_dependencies(manifest: dict) -> list[dict[str, str]]:
+    """Sorted unique dependency names declared by a Cargo manifest."""
+    names = {
+        spec["package"] if isinstance(spec, dict) and "package" in spec else key
+        for table in _dependency_tables(manifest)
+        for key, spec in table.items()
+    }
+    return [{"name": name} for name in sorted(names)]
+
+
+def _cargo_metadata(root: Path) -> dict:
+    return json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+            cwd=root,
+            text=True,
+        )
+    )
+
+
 def load_workspace_metadata(root: Path = ROOT) -> dict:
     """Read workspace member names, manifest paths and deps via stdlib tomllib.
 
@@ -53,32 +83,16 @@ def load_workspace_metadata(root: Path = ROOT) -> dict:
     workspace_toml = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     members = workspace_toml.get("workspace", {}).get("members", [])
     if any(any(ch in member for ch in "*?[") for member in members):
-        return json.loads(
-            subprocess.check_output(
-                ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
-                cwd=root,
-                text=True,
-            )
-        )
+        return _cargo_metadata(root)
     packages = []
     for member in members:
         manifest_path = root / member / "Cargo.toml"
         data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-        name = data["package"]["name"]
-        dep_names: set[str] = set()
-        scopes = [data, *data.get("target", {}).values()]
-        for scope in scopes:
-            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-                for dep_key, dep_spec in scope.get(section, {}).items():
-                    if isinstance(dep_spec, dict) and "package" in dep_spec:
-                        dep_names.add(dep_spec["package"])
-                    else:
-                        dep_names.add(dep_key)
         packages.append(
             {
-                "name": name,
+                "name": data["package"]["name"],
                 "manifest_path": str(manifest_path),
-                "dependencies": [{"name": dep} for dep in sorted(dep_names)],
+                "dependencies": _member_dependencies(data),
             }
         )
     return {"packages": packages}
