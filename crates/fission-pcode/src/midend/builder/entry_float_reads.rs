@@ -33,6 +33,68 @@ impl<'a> PreviewBuilder<'a> {
     /// The variable for a read of `vn` that no path has replaced since the
     /// entry; `None` for every other read.
     pub(super) fn entry_float_register_read(&mut self, vn: &Varnode) -> Option<PreHirExpr> {
+        let site = self.current_lowering_site?;
+        let block_idx = self.pcode_block_idx(site.block_idx);
+        let register = self.unreplaced_entry_float_register(vn, block_idx, site.op_idx)?;
+        let ops = &self.pcode.blocks[block_idx].ops;
+        let as_bits = match ops.get(site.op_idx) {
+            Some(op) if is_self_cancelling(op) => return None,
+            Some(op) => self.reads_as_bits(ops, site.op_idx, op, vn, TEMPORARY_COPY_DEPTH),
+            None => false,
+        };
+        Some(self.entry_float_variable(&register, as_bits))
+    }
+
+    /// The float argument a value returned in a float register still is, when
+    /// the write at `def_idx` ends a chain of whole copies of it, through
+    /// integer registers too (`dmfc1`, `dmtc1`), with no call or branch on the
+    /// way. The bits end in a float register, so the number is what returns.
+    ///
+    /// Only in a function of one block: the return type comes from every value
+    /// returned, and naming the number on one path of several would make C
+    /// convert it where the others return integers.
+    pub(in crate::midend::builder) fn entry_float_value_returned(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        block_idx: usize,
+        def_idx: usize,
+    ) -> Option<PreHirExpr> {
+        if self.pcode.blocks.len() != 1 {
+            return None;
+        }
+        let ops = block.ops.get(..=def_idx)?;
+        let returned = ops[def_idx].output.as_ref()?;
+        let in_float_register = self
+            .sla_hw_name(returned.offset, returned.size)
+            .is_some_and(|name| self.float_bank_abi().is_float_register(&name));
+        // A branch inside the block guards a conditional move.
+        if !in_float_register || ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch) {
+            return None;
+        }
+        let mut source = whole_copy_source(&ops[def_idx])?.clone();
+        let mut at = def_idx;
+        while let Some(prior) = ops[..at]
+            .iter()
+            .rposition(|op| replaces_register(op, &source))
+        {
+            if ops[prior].output.as_ref() != Some(&source) {
+                return None;
+            }
+            source = whole_copy_source(&ops[prior])?.clone();
+            at = prior;
+        }
+        let register = self.unreplaced_entry_float_register(&source, block_idx, at)?;
+        Some(self.entry_float_variable(&register, false))
+    }
+
+    /// The float argument register `vn` names, if nothing has replaced its
+    /// value on any path from the entry to `op_idx` of `block_idx`.
+    fn unreplaced_entry_float_register(
+        &self,
+        vn: &Varnode,
+        block_idx: usize,
+        op_idx: usize,
+    ) -> Option<std::rc::Rc<EntryFloatRegister>> {
         if vn.is_constant
             || !is_register_space_id(vn.space_id)
             || !matches!(vn.size, 2 | 4 | 8)
@@ -40,24 +102,23 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        let site = self.current_lowering_site?;
         let register = self.entry_float_register(vn)?;
-        let block_idx = self.pcode_block_idx(site.block_idx);
         if *register.replaced_before.get(block_idx)? {
             return None;
         }
         let ops = &self.pcode.blocks[block_idx].ops;
-        if ops[..site.op_idx.min(ops.len())]
+        if ops[..op_idx.min(ops.len())]
             .iter()
             .any(|op| replaces_register(op, vn))
         {
             return None;
         }
-        let as_bits = match ops.get(site.op_idx) {
-            Some(op) if is_self_cancelling(op) => return None,
-            Some(op) => self.reads_as_bits(ops, site.op_idx, op, vn, TEMPORARY_COPY_DEPTH),
-            None => false,
-        };
+        Some(register)
+    }
+
+    /// The variable holding the entry value of `register`, as a number or as
+    /// its bit pattern.
+    fn entry_float_variable(&mut self, register: &EntryFloatRegister, as_bits: bool) -> PreHirExpr {
         let (name, ty) = if as_bits {
             (
                 format!("in_{}_bits", register.name),
@@ -86,7 +147,7 @@ impl<'a> PreviewBuilder<'a> {
                 }),
                 initializer: None,
             });
-        Some(PreHirExpr::Var(name))
+        PreHirExpr::Var(name)
     }
 
     /// The entry value of the low `width` bytes that a `SubPiece` takes out of
@@ -309,6 +370,15 @@ fn replaces_register(op: &PcodeOp, vn: &Varnode) -> bool {
                 && output.offset < vn.offset + u64::from(vn.size)
                 && vn.offset < output.offset + u64::from(output.size)
         })
+}
+
+/// What a `Copy` that moves its whole input reads.
+fn whole_copy_source(op: &PcodeOp) -> Option<&Varnode> {
+    let output = op.output.as_ref()?;
+    (op.opcode == PcodeOpcode::Copy)
+        .then(|| op.inputs.first())
+        .flatten()
+        .filter(|input| input.size == output.size)
 }
 
 /// `x ^ x`, `x - x` and `x == x` make a constant out of any register; they
@@ -701,6 +771,30 @@ mod tests {
                 formal("in_f13", 1, 64)
             );
         }
+    }
+
+    /// `dmfc1 $4, $f12; jr $ra; dmtc1 $4, $f0` hands the argument back. The
+    /// bits pass through an integer register but leave in a float one, so the
+    /// number is returned, not its bit pattern.
+    #[test]
+    fn an_argument_returned_through_an_integer_register_is_returned_as_the_number() {
+        let options = mips64(true);
+        let f12 = options.cspec_float_param_offsets.clone().expect("a bank")[0];
+        let f0 = f12 - 12 * 8;
+        let (a0, ra, pc) = (reg(0x20, 8), reg(0xf8, 8), reg(0x100, 8));
+        let pcode = function(vec![(
+            vec![],
+            vec![
+                op(PcodeOpcode::Copy, Some(a0.clone()), vec![reg(f12, 8)]),
+                op(PcodeOpcode::Copy, Some(pc.clone()), vec![ra]),
+                op(PcodeOpcode::Copy, Some(reg(f0, 8)), vec![a0]),
+                op(PcodeOpcode::Return, None, vec![pc]),
+            ],
+        )]);
+        let code = crate::midend::render_mlil_preview(&pcode, "same", 0x1000, &options)
+            .expect("preview render");
+        assert!(code.contains("double same(double a1)"), "{code}");
+        assert!(code.contains("return a1;"), "{code}");
     }
 
     /// `mov.s $f24, $f12` keeps a float in the float registers; `mfc1` moves
