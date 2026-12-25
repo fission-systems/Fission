@@ -210,8 +210,3 @@ impl PlatformMemory for NoProcessMemory {
         false
     }
 }
-
-/// Create a new platform-specific memory manager
-pub fn new_platform_memory() -> PlatformMemoryImpl {
-    PlatformMemoryImpl::new()
-}

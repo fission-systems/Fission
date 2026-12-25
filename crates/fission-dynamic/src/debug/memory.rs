@@ -22,7 +22,7 @@
 //!   `budget`, or `read_error`) and summarized in [`SparseCoverageSummary`]
 //!   (`observed_bytes + missing_bytes == requested_bytes`).
 
-use super::platform::{PlatformMemory, PlatformMemoryImpl};
+use super::platform::{NoProcessMemory, PlatformMemory};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -786,22 +786,16 @@ pub(crate) fn checked_transfer_len(
 
 /// Memory manager for reading/writing process memory.
 ///
-/// Wraps a [`PlatformMemory`] backend (defaulting to [`PlatformMemoryImpl`]) and
-/// enforces exact-read, explicit-partial, and bounded sparse acquisition contracts.
-pub struct MemoryManager<M: PlatformMemory = PlatformMemoryImpl> {
+/// Wraps a [`PlatformMemory`] backend and enforces exact-read, explicit-partial,
+/// and bounded sparse acquisition contracts. A manager that was not given a
+/// backend has no process: see [`NoProcessMemory`].
+pub struct MemoryManager<M: PlatformMemory = NoProcessMemory> {
     /// Platform-specific (or mock) memory implementation.
     platform: M,
     /// Cached memory regions.
     regions: Vec<MemoryRegion>,
     /// Hard limit on single exact or partial read size.
     max_read_bytes: usize,
-}
-
-impl MemoryManager<PlatformMemoryImpl> {
-    /// Create a new memory manager using the host OS backend.
-    pub fn new() -> Self {
-        Self::with_backend(PlatformMemoryImpl::new())
-    }
 }
 
 impl<M: PlatformMemory> MemoryManager<M> {
@@ -2329,7 +2323,8 @@ mod tests {
             );
         }
 
-        let mut mem = MemoryManager::new();
+        let mut mem =
+            MemoryManager::with_backend(crate::debug::platform::macos::MacOSMemory::new());
         mem.open_process(std::process::id())
             .expect("open self task port");
 
