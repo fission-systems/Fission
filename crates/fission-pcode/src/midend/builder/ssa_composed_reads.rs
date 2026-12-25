@@ -1285,12 +1285,12 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// The write of the temporary the op at `site` copies, and where the
-    /// copied bytes lie in it, when the copy can be skipped: the write is of
-    /// the same instruction, with no branch between, so it runs exactly when
-    /// the copy does and holds the same bytes. SLEIGH moves a vector through
-    /// temporaries lane by lane, and reading each lane from the value the
-    /// lanes came from makes them one value again.
+    /// The copy that wrote the temporary the op at `site` copies, and where
+    /// the copied bytes lie in it, when the later copy can be skipped: both
+    /// are of one instruction, with no branch between, so the earlier one runs
+    /// exactly when the later does and holds the same bytes. SLEIGH moves a
+    /// vector through temporaries lane by lane, and reading each lane from the
+    /// copy the lanes came from makes them one value again.
     fn copied_temporary(&self, site: SsaOpSite) -> Option<(SsaOpSite, &'a Varnode, u32)> {
         let op = self.operation_at(site)?;
         let input = op.inputs.first()?;
@@ -1325,6 +1325,11 @@ impl<'a> PreviewBuilder<'a> {
         }
         let writer = self.operation_at(written_at)?;
         let written = writer.output.as_ref()?;
+        // Only another copy is skipped to. Anything else, a load above all,
+        // keeps the lowering it has where its result is first read.
+        if writer.opcode != PcodeOpcode::Copy {
+            return None;
+        }
         let between = self
             .pcode
             .blocks
@@ -1339,10 +1344,6 @@ impl<'a> PreviewBuilder<'a> {
                 )
             })
             || written.size > 16
-            || matches!(
-                pcode_output_type_from_size(writer.opcode, written.size),
-                NirType::Float { .. }
-            )
             || input.offset < written.offset
             || input.offset + u64::from(input.size) > written.offset + u64::from(written.size)
         {
