@@ -1,3 +1,4 @@
+use crate::loader::SectionInfo;
 use fission_core::common::types::FunctionInfo;
 use gimli::{BaseAddresses, EhFrame, RunTimeEndian, UnwindSection};
 
@@ -70,6 +71,26 @@ pub(crate) fn parse_eh_frame(
     functions
 }
 
+/// Drop `.eh_frame` FDE entries whose start address falls inside `.plt` or
+/// `.plt.sec`. Linkers emit a single unwind record covering the PLT stub table,
+/// which is not a function and otherwise shadows the per-stub import entries
+/// created by `resolve_elf_plt_stub_imports`.
+pub(crate) fn drop_eh_frame_plt_entries(
+    functions: &mut Vec<FunctionInfo>,
+    sections: &[SectionInfo],
+) {
+    functions.retain(|func| {
+        !sections.iter().any(|section| {
+            matches!(section.name.as_str(), ".plt" | ".plt.sec")
+                && func.address >= section.virtual_address
+                && func.address
+                    < section
+                        .virtual_address
+                        .saturating_add(section.virtual_size.max(section.file_size))
+        })
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +128,48 @@ mod tests {
         assert_eq!(funcs.len(), 1);
         assert_eq!(funcs[0].size, 0x50);
         assert_eq!(funcs[0].source_section.as_deref(), Some(".eh_frame"));
+    }
+
+    #[test]
+    fn drop_eh_frame_plt_entries_removes_plt_and_plt_sec_fdes_only() {
+        let sections = vec![
+            SectionInfo {
+                name: ".plt.sec".to_string(),
+                virtual_address: 0x1070,
+                virtual_size: 0x30,
+                file_offset: 0x70,
+                file_size: 0x30,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            },
+            SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1100,
+                virtual_size: 0x200,
+                file_offset: 0x100,
+                file_size: 0x200,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            },
+        ];
+        let mut funcs = vec![
+            FunctionInfo {
+                address: 0x1070,
+                size: 0x30,
+                origin: Some("elf-eh_frame".to_string()),
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x1189,
+                size: 0x20,
+                origin: Some("elf-eh_frame".to_string()),
+                ..Default::default()
+            },
+        ];
+        drop_eh_frame_plt_entries(&mut funcs, &sections);
+        let addrs: Vec<u64> = funcs.iter().map(|f| f.address).collect();
+        assert_eq!(addrs, vec![0x1189]);
     }
 }

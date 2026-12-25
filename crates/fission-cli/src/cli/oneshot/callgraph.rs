@@ -23,15 +23,7 @@ fn write_callgraph(cli: &OneShotArgs, binary: &LoadedBinary, stdout: &mut dyn Wr
     }
     let index = build_xref_index(binary, true);
     let graph = CallGraph::build_from_binary_index(binary, &index, 0x40);
-    let mut functions: Vec<_> = binary
-        .functions
-        .iter()
-        .filter(|function| {
-            cli.callgraph_function
-                .is_none_or(|entry| function.address == entry)
-        })
-        .collect();
-    functions.sort_by_key(|function| function.address);
+    let functions = unique_functions(binary, cli.callgraph_function);
 
     if cli.json {
         let mut nodes = Vec::new();
@@ -226,18 +218,46 @@ pub fn build_protocol_callgraph(
     }
 }
 
+/// Sort and deduplicate functions by entry address using the loader's
+/// canonical winner selection so a callgraph emits at most one node per
+/// address.
+fn unique_functions(
+    binary: &LoadedBinary,
+    selected: Option<u64>,
+) -> Vec<&fission_core::common::types::FunctionInfo> {
+    let mut functions: Vec<_> = binary
+        .functions
+        .iter()
+        .filter(|function| selected.is_none_or(|entry| function.address == entry))
+        .collect();
+    functions.sort_by_key(|function| function.address);
+    let mut deduped: Vec<&fission_core::common::types::FunctionInfo> =
+        Vec::with_capacity(functions.len());
+    for func in functions {
+        match deduped.last_mut() {
+            Some(current) if current.address == func.address => {
+                if fission_loader::loader::function_view::prefers_function_entry(func, current) {
+                    *current = func;
+                }
+            }
+            _ => deduped.push(func),
+        }
+    }
+    deduped
+}
+
 /// What to call the function on the other end of an edge.
 ///
 /// The node line has always carried a name; the edges under it were bare
 /// addresses, so reading `__tmainCRTStartup calls 0x1400027d0 twice` meant
-/// going back to `list` for every line. The name is in the same table the
-/// node's came from.
+/// going back to `list` for every line. Use `display_name()` so stripped
+/// functions match their `sub_<hex>` node label instead of `-`.
 fn edge_label(binary: &LoadedBinary, address: u64) -> String {
     match binary.function_at_exact(address) {
-        Some(function) if !function.name.is_empty() => function.name.clone(),
-        // An edge can land on an import thunk or a block the discovery pass
-        // never made a function of; those genuinely have no name to give.
-        _ => "-".to_string(),
+        Some(function) => function.display_name().into_owned(),
+        // An edge can land on a block the discovery pass never made a function
+        // of; those genuinely have no name to give.
+        None => "-".to_string(),
     }
 }
 
@@ -248,7 +268,7 @@ mod tests {
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
 
     #[test]
-    fn edge_label_resolves_known_function_names() {
+    fn edge_label_resolves_known_and_stripped_function_names() {
         let binary = LoadedBinaryBuilder::new("test.bin".into(), DataBuffer::Heap(vec![0; 16]))
             .format("TEST")
             .image_base(0x1000)
@@ -258,10 +278,44 @@ mod tests {
                 size: 16,
                 ..Default::default()
             })
+            .add_function(FunctionInfo {
+                name: String::new(),
+                address: 0x1189,
+                size: 16,
+                ..Default::default()
+            })
             .build()
             .expect("fixture");
 
         assert_eq!(edge_label(&binary, 0x1000), "helper_func");
+        assert_eq!(edge_label(&binary, 0x1189), "sub_1189");
         assert_eq!(edge_label(&binary, 0x9999), "-");
+    }
+
+    #[test]
+    fn unique_functions_emits_one_node_per_address() {
+        let binary = LoadedBinaryBuilder::new("test.bin".into(), DataBuffer::Heap(vec![0; 16]))
+            .format("TEST")
+            .image_base(0x1000)
+            .add_function(FunctionInfo {
+                name: "sub_1070".into(),
+                address: 0x1070,
+                size: 48,
+                ..Default::default()
+            })
+            .add_function(FunctionInfo {
+                name: "getenv".into(),
+                address: 0x1070,
+                size: 16,
+                is_import: true,
+                is_thunk_like: true,
+                ..Default::default()
+            })
+            .build()
+            .expect("fixture");
+
+        let nodes = unique_functions(&binary, None);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].address, 0x1070);
     }
 }
