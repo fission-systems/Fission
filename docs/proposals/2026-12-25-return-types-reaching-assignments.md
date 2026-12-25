@@ -71,7 +71,12 @@ compiled function:
 5. **Shown to fit.** Where a literal is wider than the type the other returns
    settle on, every returned value must be shown to fit. A call result is not
    (its type is the call site's placeholder), nor is a parameter's entry value.
-   The ported code returned one byte of a call result on armv7.
+   The ported code returned one byte of a call result on armv7. Without that
+   proof the type is as wide as the widest literal, whichever return comes
+   first, and `narrow_zero_extended_return_width` leaves it so. The pass runs
+   many times per function, so that step asks the question again instead of
+   relying on the first run. Without this `alph_decode` in fceumm (`0xf9b31`)
+   returned a `malloc` result as `int`.
 6. **32-bit floor.** A byte or a flag beside a wider literal gives `int`, as
    sub-register evidence already does in `narrow_zero_extended_return_width`.
    The proof of rule 5 reads the body, and a body can be wrong: on armv7
@@ -143,38 +148,38 @@ ISA-agnostic check (ADR 0009):
 
 ## 8. Results
 
-Base: `main` at 56bafe964 (with #2976). `quick-release` builds of both, no cache.
-Inputs are stripped binaries of the retired M1 corpus, used for comparison and
-`verify` only: 12 x86-64 (13,166 functions) and the ARM and AArch64 set (9,317).
-FreshBench: not measured, no M2 corpus frozen yet.
+Base: `main` at 0a1fe3992, which has #3008 and #3012. `quick-release` builds of
+both, no cache. Inputs are stripped binaries of the retired M1 corpus, used for
+comparison and `verify` only: 12 x86-64 (13,166 functions) and the ARM and
+AArch64 set (9,317). FreshBench: not measured, no M2 corpus frozen yet.
 
 ### Return types against DWARF
 
 | Was -> is | x86-64 | ARM, AArch64 |
 |---|---:|---:|
-| code changed | 333 | 127 |
-| return type changed | 293 | 89 |
-| narrower than DWARF -> exact | 5 | 5 |
+| code changed | 342 | 127 |
+| return type changed | 303 | 89 |
+| narrower than DWARF -> exact | 6 | 5 |
 | narrower -> same width, other sign or kind | 18 | 5 |
 | wider -> exact | 54 | 0 |
 | wider -> same width | 6 | 0 |
 | wider -> wider | 44 | 6 |
-| same width -> exact | 29 | 17 |
+| same width -> exact | 27 | 17 |
 | same width -> same width | 4 | 3 |
 | exact -> same width, other sign or kind | 9 | 0 |
-| exact -> wider | 27 | 9 |
-| same width -> wider | 25 | 4 |
+| exact -> wider | 29 | 9 |
+| same width -> wider | 29 | 4 |
 | same width -> narrower | 1 | 0 |
-| `void` in DWARF | 71 | 33 |
+| `void` in DWARF | 76 | 33 |
 | no DWARF, or other | 0 | 7 |
 
 The one type now narrower than DWARF is `readInt` in iotkit (`0x1bb00`, `uint` to
 `ushort`, `int` in DWARF). The machine ends in `movzwl %ax, %eax`, so 16 bits
 hold what it returns.
 
-52 x86-64 functions and 13 ARM ones became wider than DWARF. Most return a byte
-or `bool` that is now `int`, or a register the body does not show to fit.
-Seven of them were exact 32-bit types and are 64-bit now.
+58 x86-64 functions and 13 ARM ones became wider than DWARF: 38 of the x86-64
+ones are 64-bit now, because the body does not show that a returned value fits
+less. The others return a byte or `bool` and are `int` or `uint`.
 
 ### A compiled test source
 
@@ -185,8 +190,8 @@ MIPS and mingw):
 |---|---:|---:|
 | return type narrower than the source | 136 | 111 |
 | ... of which narrowed by this change | | 0 |
-| 32-bit images printed as `42949xxxxx` | 227 | 195 |
-| casts in the mingw builds | 295 | 291 |
+| 32-bit images printed as `42949xxxxx` | 229 | 198 |
+| casts in the mingw builds | 299 | 296 |
 
 Four `long long` functions that `main` already cuts to `uint` are `int` now. In
 `b4` (three of the four) the source returns `0xffffffff`, and `-1` replaces the
@@ -196,46 +201,53 @@ right value (section 4).
 
 | Was -> is | x86-64 | ARM, AArch64 | CI sample |
 |---|---:|---:|---:|
-| functions | 334 | 135 | 95 |
+| functions | 343 | 135 | 96 |
 | `diverged` -> `equivalent` | 3 | 0 | 0 |
 | `inconclusive` -> `equivalent` | 1 | 0 | 0 |
 | `diverged` -> `inconclusive` | 5 | 0 | 1 |
 | `equivalent` -> `inconclusive` | 3 | 0 | 0 |
 | `equivalent` -> `diverged` | 1 | 0 | 0 |
-| `inconclusive` -> `diverged` | 1 | 0 | 0 |
-| same verdict | 320 | 135 | 94 |
+| `inconclusive` -> `diverged` | 2 | 0 | 0 |
+| same verdict | 328 | 135 | 95 |
 
 - To `equivalent`, 32 runs checked each: conserver `0x409290`, iotkit `0xce20`,
   simavr-gcc `0x29ad2`, tinypki `0xb330`.
-- fceumm-clang `0x94d10` (32 runs to 18) is `void` in DWARF. `main` declared a
-  byte, and `verify` masked the machine value to it. At register width it shows
-  that the body gives 1 where the machine leaves 4294967041.
-- fceumm-gcc `0x6eea9`, `0xa9b26` and `0xdbbc2` (32 runs to 23 or 24) are `void`
-  too: at the wider type some runs depend on unknown register bits.
-- fceumm-clang `0xa44d0` (1 run to 3): the body sign-extends a 32-bit result, on
-  `main` too, and the wider type shows it.
+- `equivalent` -> `diverged`: fceumm-clang `0x94d10` (32 runs to 18), `void` in
+  DWARF. `main` declared a byte, and `verify` masked the machine value to it. At
+  register width it shows that the body gives 1 where the machine leaves
+  4294967041.
+- `equivalent` -> `inconclusive`: fceumm-gcc `0x6eea9`, `0xa9b26` and `0xdbbc2`
+  (32 runs to 23 or 24) are `void` too. At the wider type some runs depend on
+  unknown register bits.
+- `inconclusive` -> `diverged`: fceumm-clang `0xa44d0` (1 run to 3) and `0xd3ce0`
+  (31 to 3, `void`). The body sign-extends a 32-bit value, and the 64-bit type
+  shows it.
 
-The candidate mode of FCS gives the same verdict changes. With FCS forced, over
-323, 122 and 71 functions, five x86-64 ones become `equivalent` and eight
-lose it:
+With FCS forced (334, 122 and 71 functions; `0x1bb00` is again the only narrower
+type), five x86-64 functions become `equivalent` and eight lose it:
 
 - `diverged` -> `equivalent`, 32 runs each: tinypki `0x8db0`, fceumm-gcc
   `0xbde06` and `0xe6d00`, the three rows the FCS plan names.
   `inconclusive` -> `equivalent`: fceumm-clang `0xc7b70` and `0xe6380`.
   `diverged` -> `inconclusive`: picsim `0x244a0` and `0x2ae00`, and one function
   of the CI sample.
-- `equivalent` -> `diverged`: `0x94d10`, as above. `inconclusive` -> `diverged`:
-  `0xa44d0`, as above.
+- `equivalent` -> `diverged`: `0x94d10`. `inconclusive` -> `diverged`: `0xa44d0`
+  and `0xd3ce0`. All three as above.
 - `equivalent` -> `inconclusive`, seven in fceumm-gcc. `0x7884a`, `0x933ea`,
   `0xa9b26` and `0xb160c` are `void` in DWARF. `0x80282`, `0x8da31` and
   `0x8dac5` return `uint8_t` and are now `int` or `uint`: wider than needed, so
   register bits the source does not define are compared.
 
+The candidate mode of FCS was measured on an earlier version of this change only.
+There it gave the same verdict changes as the default.
+
 ### Tests
 
 - `cargo nextest run -p fission-midend-normalize -p fission-pcode
-  -p fission-decompiler`: 3,636 passed, 3 skipped. Clippy is clean for the crate.
-- Each rule was switched off in turn (30 variants) and at least one test failed
+  -p fission-decompiler`: 3,663 passed, 3 skipped. Clippy is clean for the crate.
+- `scripts/ci/verify_gate.py`, 63 fixtures: no new divergence, all 54 baseline
+  entries reproduce.
+- Each rule was switched off in turn (31 variants) and at least one test failed
   each time; with all rules on, none failed.
-- CPU for the 12 x86-64 binaries, one run each on a loaded machine: 197.0 s
-  before, 192.0 s after. That shows no large cost and no more.
+- CPU for the 12 x86-64 binaries, one run each on a loaded machine: 196.6 s
+  before, 196.7 s after. That shows no large cost and no more.

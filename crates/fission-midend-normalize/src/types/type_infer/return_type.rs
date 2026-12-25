@@ -59,30 +59,19 @@ pub(super) fn rederive_return_type(
     let consensus =
         |candidates: &[NirType]| return_consensus(candidates, body, defs, known_binding_types);
 
+    if let Some(wide) = kept_wide_type(&all, body, params, defs, known_binding_types) {
+        *return_type = wide;
+        return false;
+    }
     // A literal constrains the return type but does not vote for it, as long
     // as the other returns settle the type on their own: otherwise the choice
     // among `return (int)x` and `return 4294967295` would follow which of the
     // two happens to come first in the text. The chosen integer type must then
-    // hold every literal. Where a literal is wider than that type, dropping its
-    // vote can narrow the result, so every returned value must be shown to fit.
+    // hold every literal.
     if settles_without_literals(&others) {
         let chosen = consensus(&others);
-        let shown_to_fit = value_bits(&chosen).is_none_or(|bits| {
-            let fit = ValueFit {
-                body,
-                params,
-                known_binding_types,
-                bits: bits.max(32),
-            };
-            // A returned byte does not say how wide the register is that it
-            // was extended into, and 4294967291 in a 64-bit register is -5
-            // only in an `int` function: the two alone settle nothing.
-            let width_unknown =
-                bits < 32 && literals.iter().any(|l| l.bits > 32 && l.is_negative_at(32));
-            !literals.iter().any(|l| l.bits > bits) || (!width_unknown && fit.holds_every_return())
-        });
         let holds_integers = value_bits(&chosen).is_some() || matches!(chosen, NirType::Ptr(_));
-        if shown_to_fit && (holds_integers || literals.is_empty()) {
+        if literals.is_empty() || (holds_integers && !width_unknown(&chosen, &literals)) {
             *return_type = hold_literals(chosen, &literals);
             return negative && *return_type == int;
         }
@@ -101,6 +90,57 @@ pub(super) fn rederive_return_type(
     // register-wide value another return hands back.
     *return_type = hold_literals(register_wide(chosen, &others), &literals);
     negative && *return_type == int
+}
+
+/// Whether a returned byte and a literal settle nothing between them.
+///
+/// The byte does not say how wide the register is that it was extended into,
+/// and 4294967291 in a 64-bit register is -5 only in an `int` function.
+fn width_unknown(chosen: &NirType, literals: &[ReturnLiteral]) -> bool {
+    value_bits(chosen).is_some_and(|bits| {
+        bits < 32 && literals.iter().any(|l| l.bits > 32 && l.is_negative_at(32))
+    })
+}
+
+/// The type of a function that returns a literal wider than the type its other
+/// returns settle on, when one of them is not shown to fit anything narrower:
+/// as wide as the widest literal, whichever return comes first. `None` when the
+/// literals do not have to decide the width.
+fn kept_wide_type(
+    all: &[ReturnCandidate],
+    body: &[PreHirStmt],
+    params: &[PreHirBinding],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> Option<NirType> {
+    let literals: Vec<ReturnLiteral> = all.iter().filter_map(|c| c.literal).collect();
+    let others: Vec<NirType> = all
+        .iter()
+        .filter(|c| c.literal.is_none())
+        .map(|c| c.ty.clone())
+        .collect();
+    if !settles_without_literals(&others) {
+        return None;
+    }
+    let chosen = return_consensus(&others, body, defs, known_binding_types);
+    let bits = value_bits(&chosen)?;
+    let widest = literals.iter().map(|l| l.bits).max()?;
+    if widest <= bits || width_unknown(&chosen, &literals) {
+        return None;
+    }
+    let fit = ValueFit {
+        body,
+        params,
+        known_binding_types,
+        bits: bits.max(32),
+    };
+    (!fit.holds_every_return()).then(|| {
+        let wide = NirType::Int {
+            bits: widest,
+            signed: false,
+        };
+        hold_literals(wide, &literals)
+    })
 }
 
 /// The width of an integer type, `None` for any other.
@@ -1766,6 +1806,18 @@ pub(super) fn narrow_zero_extended_return_width(
         || (effective_bits == *return_bits && !candidate_signed && candidate_bits >= 32)
     {
         return false;
+    }
+    // This pass runs again on a type it settled itself. The candidates above
+    // read a variable by its first assignment and miss wider writes in a body
+    // with `goto`, so ask again whether the width was kept for a reason.
+    if effective_bits < *return_bits {
+        let mut all = Vec::new();
+        let reaching = reaching_return_types(&func.body, defs, known_binding_types);
+        collect_return_types(&func.body, defs, known_binding_types, &reaching, &mut all);
+        let wide = kept_wide_type(&all, &func.body, &func.params, defs, known_binding_types);
+        if wide.is_some() {
+            return false;
+        }
     }
     // Sub-32 evidence still contributes signedness, but the ABI width is 32.
     let candidate = NirType::Int {

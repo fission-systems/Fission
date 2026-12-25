@@ -4223,6 +4223,70 @@ mod tests {
         assert_eq!(returned_with(load_of(int_ty(8, false))), int_ty(32, true));
     }
 
+    /// `r = *p; if (c) { r = f(); return r; } return 0;`: the same with the call
+    /// result returned first. A value not shown to fit keeps the literal's width
+    /// whichever return comes first.
+    #[test]
+    fn a_call_result_returned_before_a_literal_is_not_cut_to_an_int() {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "r",
+                int_ty(64, false),
+                NirBindingOrigin::Temp,
+            )],
+            vec![
+                assign_var("r", load_of(int_ty(8, false))),
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var("c".into()),
+                    origin: Default::default(),
+                    then_body: vec![
+                        assign_var("r", u64_call()),
+                        return_expr(PreHirExpr::Var("r".into())),
+                    ]
+                    .into(),
+                    else_body: vec![].into(),
+                },
+                return_expr(PreHirExpr::Const(0, int_ty(64, false))),
+            ],
+            NirType::Unknown,
+        );
+        rederive_only(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// The pass runs more than once. The narrowing step reads the first
+    /// assignment of `r` as a byte too, and gives up on a body with `goto` when
+    /// it looks for wider writes. It must not cut, on any run, what was kept
+    /// wide because the call result may not fit.
+    #[test]
+    fn a_return_kept_wide_is_not_narrowed_afterwards() {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "r",
+                int_ty(64, false),
+                NirBindingOrigin::Temp,
+            )],
+            vec![
+                assign_var("r", load_of(int_ty(8, false))),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: vec![PreHirStmt::Goto("out".into())].into(),
+                    else_body: vec![].into(),
+                },
+                assign_var("r", u64_call()),
+                return_expr(PreHirExpr::Var("r".into())),
+                PreHirStmt::Label("out".into()),
+                return_expr(PreHirExpr::Const(0, int_ty(64, false))),
+            ],
+            NirType::Unknown,
+        );
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
     /// `return *p; ... r = 4294967291; return r;`: a literal reached
     /// through a variable widens the type like one returned directly.
     #[test]
