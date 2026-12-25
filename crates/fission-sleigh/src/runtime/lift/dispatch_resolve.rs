@@ -54,25 +54,28 @@ pub struct ResolvedDispatch {
     pub targets: Vec<u64>,
     /// Whether the table was found with facts about the rest of the CFG --
     /// a constant flowing in from another block, or the bound a predecessor's
-    /// range check puts on the index -- rather than from the dispatch block
-    /// alone. Such a fact holds for the CFG the resolver was shown, and the
-    /// decode loop shows it a CFG that is missing every edge it has not found
-    /// yet, so the caller re-checks these once the CFG is complete.
+    /// range check puts on a narrow table's index -- rather than from the
+    /// dispatch block alone. Such a fact holds for the CFG the resolver was
+    /// shown, and the decode loop shows it a CFG that is missing every edge it
+    /// has not found yet, so the caller re-checks these once the CFG is
+    /// complete. A range check also ends a table the block names itself; that
+    /// only removes entries past it, and is not counted here.
     pub depends_on_cfg: bool,
 }
 
 /// [`resolve_indirect_branch_targets`], saying for each dispatch whether its
 /// answer rests on facts from outside the dispatch block.
 ///
-/// A dispatch block is read on its own first, exactly as it always was. Only
-/// when that finds no table does the reader look further: at the constants
-/// every path into the block agrees on (conditional constant propagation over
-/// the decoded CFG, `fission_pcode_ir`'s analysis), which is where a table
-/// address hoisted out of a loop lives; and, for an entry narrower than four
-/// bytes, at the range check that guards the index. A byte entry can only be
-/// read against a proven bound: every byte value points somewhere near the
-/// base, so "read until a target leaves the function" -- what ends a 4- or
-/// 8-byte table -- would never end it.
+/// A dispatch block is read on its own first; a range check into the block,
+/// when there is one, ends that table. Only when the block names no table does
+/// the reader look further: at the constants every path into the block agrees
+/// on (conditional constant propagation over the decoded CFG,
+/// `fission_pcode_ir`'s analysis), which is where a table address hoisted out
+/// of a loop lives; and, for an entry narrower than four bytes, at the range
+/// check that guards the index. A byte entry can only be read against a proven
+/// bound: every byte value points somewhere near the base, so "read until a
+/// target leaves the function" -- what ends a 4- or 8-byte table -- would
+/// never end it.
 pub fn resolve_indirect_branch_dispatches(
     function: &PcodeFunction,
     entry_address: u64,
@@ -120,11 +123,25 @@ pub fn resolve_indirect_branch_dispatches(
         let Some(local) = dispatch_at_branch(&block.ops) else {
             continue;
         };
-        if let Some(targets) = table.read_address_or_displacement_table(local) {
+        if let Some(targets) = table.read_address_or_displacement_table(local, None) {
+            // The block names its table, but where it ends is still the range
+            // check's to say: the next table may follow, and its entries land
+            // in the function too. A dispatch the check does not bound, or
+            // whose bounded read finds no table, keeps the unbounded answer.
+            let bounded = local
+                .index_source
+                .filter(|_| local.index_exact)
+                .and_then(|index| {
+                    let facts = cfg_facts
+                        .get_or_insert_with(|| DispatchCfgFacts::new(function, little_endian))
+                        .as_ref()?;
+                    let cases = facts.guard_case_count(block_idx, index)?;
+                    table.read_address_or_displacement_table(local, Some(cases))
+                });
             found.insert(
                 source,
                 ResolvedDispatch {
-                    targets,
+                    targets: bounded.unwrap_or(targets),
                     depends_on_cfg: false,
                 },
             );
@@ -141,10 +158,12 @@ pub fn resolve_indirect_branch_dispatches(
         }) else {
             continue;
         };
-        let targets = table.read_address_or_displacement_table(value).or_else(|| {
-            let cases = facts.guard_case_count(block_idx, value.index_source?)?;
-            table.read_narrow_scaled_table(value, cases)
-        });
+        let cases = value
+            .index_source
+            .and_then(|index| facts.guard_case_count(block_idx, index));
+        let targets = table
+            .read_address_or_displacement_table(value, cases.filter(|_| value.index_exact))
+            .or_else(|| table.read_narrow_scaled_table(value, cases?));
         if let Some(targets) = targets {
             found.insert(
                 source,
@@ -175,8 +194,14 @@ impl TableWindow<'_> {
     /// A table of 4- or 8-byte absolute addresses, or of displacements from
     /// the constant the dispatch adds back. In read-only data it ends when a
     /// target leaves the function; an inline table ends where decoded
-    /// instructions resume.
-    fn read_address_or_displacement_table(&self, value: Dispatch) -> Option<Vec<u64>> {
+    /// instructions resume. Either ends after `cases` entries when a range
+    /// check proves that many: what follows may be another table, whose
+    /// entries can land in the function too.
+    fn read_address_or_displacement_table(
+        &self,
+        value: Dispatch,
+        cases: Option<u64>,
+    ) -> Option<Vec<u64>> {
         const MAX_JUMP_TABLE_CASES: u64 = 4096;
         if value.opaque {
             return None;
@@ -213,7 +238,11 @@ impl TableWindow<'_> {
             && internal_byte_offset(self.entry_address, self.bytes.len(), table_base).is_some();
         let mut targets = Vec::new();
         let mut inline_table_terminated = !inline_table;
-        for ordinal in 0..MAX_JUMP_TABLE_CASES {
+        let limit = cases.map_or(MAX_JUMP_TABLE_CASES, |cases| {
+            cases.min(MAX_JUMP_TABLE_CASES)
+        });
+        let mut entries_read = 0;
+        for ordinal in 0..limit {
             let Some(entry_addr) = ordinal
                 .checked_mul(entry_width_u64)
                 .and_then(|delta| table_base.checked_add(delta))
@@ -259,7 +288,10 @@ impl TableWindow<'_> {
             if !targets.contains(&target) {
                 targets.push(target);
             }
+            entries_read = ordinal + 1;
         }
+        // Every case the range check admits was read: the table ends there.
+        inline_table_terminated |= cases == Some(entries_read);
         // One entry proves nothing -- any four readable bytes that happen
         // to point into the function would pass. An inline table must also
         // end exactly where decoded instructions resume; stopping at an
@@ -468,9 +500,12 @@ impl<'a> DispatchCfgFacts<'a> {
             )?;
             Some((cond != 0) == dispatch_on_taken)
         };
-        // The values that enter the dispatch must be exactly `0..cases`.
+        // The values that enter the dispatch must be exactly `0..cases`. A
+        // seed narrower than the exhaustive range is tried over its own values
+        // only: a byte has no 256, and seeding one would wrap to zero and read
+        // as a value past the bound entering the dispatch.
         let mut cases = None;
-        for value in 0..=EXHAUSTIVE {
+        for value in 0..=EXHAUSTIVE.min(size_mask) {
             match (enters_dispatch(value)?, cases) {
                 (true, None) => {}
                 (false, None) => cases = Some(value),
