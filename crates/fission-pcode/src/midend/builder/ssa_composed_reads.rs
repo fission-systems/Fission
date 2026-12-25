@@ -1011,12 +1011,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 if self.constant_piece(site, &storage).is_none()
                     && self.offset_in_extension_source(site, &storage).is_none()
-                    && (op.opcode == PcodeOpcode::CallOther
-                        || matches!(
-                            pcode_output_type_from_size(op.opcode, output.size),
-                            NirType::Float { .. }
-                        )
-                        || (output.size > 16 && storage.size != output.size))
+                    && (matches!(
+                        pcode_output_type_from_size(op.opcode, output.size),
+                        NirType::Float { .. }
+                    ) || (output.size > 16 && storage.size != output.size))
                 {
                     return Err(Refused::Unexpressible);
                 }
@@ -1400,7 +1398,16 @@ impl<'a> PreviewBuilder<'a> {
             block: site.block_idx as u32,
             op: site.op_idx as u32,
         };
-        let value_name = self.composed_reads.snapshots.get(&at).cloned();
+        // A user operation is copied from the variable it binds, after it.
+        let value_name = self
+            .composed_reads
+            .snapshots
+            .get(&at)
+            .filter(|_| {
+                self.operation_at(at)
+                    .is_some_and(|op| op.opcode != PcodeOpcode::CallOther)
+            })
+            .cloned();
         let source_name = self.composed_reads.extension_sources.get(&at).cloned();
         let mut stmts = Vec::new();
         if value_name.is_none() && source_name.is_none() {
@@ -1428,6 +1435,42 @@ impl<'a> PreviewBuilder<'a> {
             stmts.push(assign(&name, held(value, input.size)));
         }
         stmts
+    }
+
+    /// The copy of a user operation's result, taken after the statement that
+    /// binds it, `bound`: lowering the operation again would run it twice.
+    pub(super) fn composed_userop_copy(
+        &mut self,
+        site: LoweringSite,
+        bound: Option<&PreHirStmt>,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Option<PreHirStmt> {
+        let at = SsaOpSite {
+            block: site.block_idx as u32,
+            op: site.op_idx as u32,
+        };
+        let name = self.composed_reads.snapshots.get(&at)?.clone();
+        let op = self.operation_at(at)?;
+        if op.opcode != PcodeOpcode::CallOther {
+            return None;
+        }
+        let size = op.output.as_ref()?.size;
+        let value = match bound {
+            Some(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(result),
+                ..
+            }) => Ok(PreHirExpr::Var(result.clone())),
+            // No statement binds it, so the copy is where it runs.
+            None => {
+                visiting.clear();
+                self.lower_def_op_at(site, op, visiting)
+            }
+            Some(_) => Ok(unrecovered_value(composed_type(size))),
+        };
+        Some(assign(
+            &name,
+            value.unwrap_or_else(|_| unrecovered_value(composed_type(size))),
+        ))
     }
 
     /// The temporaries assigned from an unrecovered value, directly or

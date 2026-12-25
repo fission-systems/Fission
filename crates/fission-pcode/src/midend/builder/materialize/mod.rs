@@ -589,6 +589,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 },
             )?;
+            let userop_copy = self.composed_userop_copy(site, maybe_stmt.as_ref(), &mut visiting);
             match maybe_stmt {
                 // An op whose output the emission plan names in pieces lowers
                 // to several assignments. They join the block as statements
@@ -607,6 +608,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 _ => {}
             }
+            body.extend(userop_copy);
             op_idx += 1;
         }
         fill_stmt_origins(&mut body[stamped..], stamp);

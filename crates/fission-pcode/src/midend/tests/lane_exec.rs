@@ -710,3 +710,30 @@ fn a_user_operation_replaces_only_its_output() {
         |_, source| source[..16].to_vec(),
     );
 }
+
+/// `movq xmm0, [rdi]; movdqu xmm1, [rdi+16]; pshuflw xmm0, xmm0, 0x1b;
+/// psubw xmm0, xmm1; movups [rsi], xmm0`. Each lane of the difference reads
+/// the same lane of the user operation's result after the lanes below it were
+/// written.
+#[test]
+fn the_lanes_of_a_user_operation_result_are_read_from_it() {
+    check_x86_64(
+        &[
+            0xf3, 0x0f, 0x7e, 0x07, 0xf3, 0x0f, 0x6f, 0x4f, 0x10, 0xf2, 0x0f, 0x70, 0xc0, 0x1b,
+            0x66, 0x0f, 0xf9, 0xc1, 0x0f, 0x11, 0x06, 0xc3,
+        ],
+        &[&[SOURCE, DESTINATION]],
+        16,
+        // The test's user operation gives zero.
+        |_, source| {
+            source[16..32]
+                .chunks(2)
+                .flat_map(|lane| {
+                    u16::from_le_bytes([lane[0], lane[1]])
+                        .wrapping_neg()
+                        .to_le_bytes()
+                })
+                .collect()
+        },
+    );
+}
