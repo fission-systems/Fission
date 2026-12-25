@@ -111,6 +111,7 @@ impl LinuxEnv {
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
         simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("fputs", Box::new(stdio::Fputs));
         simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
         simos.register_procedure("putc", Box::new(stdio::Fputc));
         simos.register_procedure("fputc", Box::new(stdio::Fputc));

@@ -143,7 +143,10 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     let file = emu.read_arg(arg)?;
     match LinuxStdio::file_fd(emu, file) {
         Some(fd) => Ok(Ok(fd)),
-        None => Ok(Err(fail(emu, EBADF)?)),
+        None => {
+            tracing::warn!("stdio: unknown FILE * 0x{file:X} (returning EBADF)");
+            Ok(Err(fail(emu, EBADF)?))
+        }
     }
 }
 
@@ -221,6 +224,27 @@ impl SimProcedure for Fwrite {
         tracing::info!("SimProcedure: fwrite(fd {fd}, {size} x {count}) -> {items}");
         emu.write_return_val(items)?;
         Ok(HleResult::Continue)
+    }
+}
+
+/// `int fputs(const char *s, FILE *stream)`: writes `s` without its NUL
+/// terminator and returns a non-negative count (or `EOF`).
+pub struct Fputs;
+impl SimProcedure for Fputs {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s_addr = emu.read_arg(0)?;
+        let fd = match stream_fd(emu, 1)? {
+            Ok(fd) => fd,
+            Err(done) => return Ok(done),
+        };
+        let s = read_string(emu, s_addr)?;
+        match write_stream(emu, fd, s.as_bytes()) {
+            Some(n) => {
+                emu.write_return_val(n as u64)?;
+                Ok(HleResult::Continue)
+            }
+            None => fail(emu, EBADF),
+        }
     }
 }
 
@@ -489,5 +513,35 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn fputs_writes_to_stdout_and_stderr_and_rejects_unknown_stream() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"via fputs\n\0")
+            .unwrap();
+
+        let stdout = stream(&mut emu, 1);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stdout).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 10);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"via fputs\n");
+
+        let stderr = stream(&mut emu, 2);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stderr).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.guest_stderr_bytes(), b"via fputs\n");
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
     }
 }
