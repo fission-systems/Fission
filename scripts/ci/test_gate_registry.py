@@ -8,6 +8,7 @@ from change_plan import classify_facts, explain, plan
 from gate_registry import FACTS, GATES, PACKAGE_FLAGS, PATH_FLAGS, package_flags, path_flags, resolve
 
 ROOT = Path("/repo")
+REPO = Path(__file__).resolve().parents[2]
 
 
 def package(name, deps=()):
@@ -74,8 +75,30 @@ class GateRegistryTests(unittest.TestCase):
         flags = package_flags({"fission-cli", "fission-dynamic"})
         self.assertEqual(set(flags), PACKAGE_FLAGS)
         self.assertEqual({flag for flag, enabled in flags.items() if enabled},
-                         {"run_cli_smoke", "run_cli_alt_feature_checks",
-                          "run_interactive_runtime_tests"})
+                         {"run_cli_smoke", "run_cli_alt_feature_checks"})
+
+    def test_a_job_the_core_jobs_cover_is_not_required(self):
+        _, facts = classify_facts(["Cargo.lock"], "merge_group")
+        self.assertIn("test-linux-debugger", resolve(facts, {"fission-cli"})["required_jobs"])
+        self.assertIn("test-linux-debugger",
+                      resolve(facts, {"fission-cli", "fission-dynamic"})["required_jobs"])
+        every = resolve(facts, {"fission-cli", "fission-debug-native", "fission-dynamic"})
+        self.assertNotIn("test-linux-debugger", every["required_jobs"])
+        self.assertIn("test-linux", every["required_jobs"])
+        record = next(r for r in every["gates"] if r["flag"] == "run_debugger_tests")
+        self.assertTrue(record["skipped"] and not record["selected"])
+
+    def test_ci_switches_off_a_covered_job_with_the_selectors_answer(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        switched = [gate.flag for gate in GATES if gate.covered_by or gate.needs_any]
+        self.assertEqual(switched, ["run_debugger_tests", "run_macos_test"])
+        for flag in switched:
+            # The job and CI Summary both read this output.
+            self.assertIn(
+                f"      {flag}: ${{{{ steps.filter.outputs.{flag} == 'true' "
+                f"&& steps.impact.outputs.{flag}_skipped != 'true' }}}}\n",
+                workflow,
+            )
 
     def test_explanation_combines_path_and_reverse_dependency_impact(self):
         result = explain(["crates/leaf/src/lib.rs"], "merge_group", METADATA, ROOT)
@@ -129,6 +152,30 @@ class GateRegistryTests(unittest.TestCase):
                 _, facts = classify_facts([path], "pull_request")
                 jobs = resolve(facts, set())["required_jobs"]
                 self.assertIn("release-cli", jobs)
+
+    def test_every_change_checks_the_gate_lists_against_the_crates(self):
+        # A Rust-only change does not run Script Checks, so the guards in
+        # test_gate_inputs.py run in the job every change runs, unconditionally.
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  changes:\n", 1)[1].split("\n  debug-cli:\n", 1)[0]
+        steps = [step for step in job.split("\n      - ")
+                 if "run: python3 scripts/ci/test_gate_inputs.py\n" in step]
+        self.assertEqual(len(steps), 1, job)
+        self.assertNotRegex(steps[0], r"(?m)^        if:")
+
+    def test_ci_passes_every_subcheck_of_the_test_job_to_it(self):
+        # An input that is not passed defaults to false: the suite never runs
+        # and the job stays green.
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        outputs = workflow.split("\n  changes:\n", 1)[1].split("    steps:\n", 1)[0]
+        job = workflow.split("\n  test-linux:\n", 1)[1].split("\n  test-linux-debugger:\n", 1)[0]
+        subchecks = [gate for gate in GATES if gate.parent == "run_tests"]
+        self.assertGreaterEqual(len(subchecks), 5)
+        for gate in subchecks:
+            step = "impact" if gate.package else "filter"
+            self.assertIn(f"      {gate.flag}: ${{{{ steps.{step}.outputs.{gate.flag} }}}}\n", outputs)
+            self.assertIn(
+                f"      {gate.flag}: ${{{{ needs.changes.outputs.{gate.flag} == 'true' }}}}\n", job)
 
     def test_simple_summary_contract_matches_registry(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()

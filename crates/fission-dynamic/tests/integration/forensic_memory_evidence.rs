@@ -804,3 +804,12 @@ fn section_va_range_past_u64_max_is_rejected() {
         .expect_err("a wrapping section range must be rejected");
     assert!(err.contains("overflow"), "unexpected error: {err}");
 }
+
+#[test]
+fn the_default_memory_manager_has_no_process() {
+    let mut memory: MemoryManager = MemoryManager::default();
+    assert!(matches!(
+        memory.open_process(std::process::id()),
+        Err(MemoryError::NoProcess)
+    ));
+}

@@ -293,6 +293,11 @@ form = "in-place"
 args = ["x86"]
 
 [[patch]]
+id = "x86_inc_reg_opcode"
+form = "in-out"
+args = ["x86/lockable.sinc"]
+
+[[patch]]
 id = "aarch64_neon_operands"
 form = "in-out"
 args = ["AARCH64/AARCH64neon.sinc"]

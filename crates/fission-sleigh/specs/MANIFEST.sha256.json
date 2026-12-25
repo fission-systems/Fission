@@ -9627,8 +9627,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/lockable.sinc",
-      "sha256": "50b3bdd44e12bb7d0846aef4aa31640f34fa73ae1980250e8174d7008893ce23",
-      "size": 32820,
+      "sha256": "0e26ab22d58ef65d279f6131945af0f55f5c2831580758b6f418bbb8d967330c",
+      "size": 32880,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/lockable.sinc"
     },
     {

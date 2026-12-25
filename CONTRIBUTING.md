@@ -221,7 +221,7 @@ did not touch (see [`AGENTS.md`](./AGENTS.md)).
 
 Fission is a **Cargo workspace**. There is **no** single-crate `src/analysis` layout; contributor-facing layout lives under [`crates/`](./crates/) per crate.
 
-**Authoritative map:** [`docs/PROJECT_MAP.md`](./docs/PROJECT_MAP.md) — workspace members, `benchmark/`, `docs/`, `utils/`, `vendor/`, and CI roots.
+**Authoritative map:** [`docs/PROJECT_MAP.md`](./docs/PROJECT_MAP.md) — workspace members, `benchmark/`, `docs/`, `vendor/`, and CI roots.
 
 **Ownership table:** [`AGENTS.md`](./AGENTS.md) — where to implement fixes (“canonical owner”), anti-patterns, and how quality is measured.
 

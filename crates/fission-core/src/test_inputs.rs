@@ -11,7 +11,7 @@
 //!   (z3, python3, the Swift demangler). CI installs it where the test runs
 //!   and sets [`REQUIRE_ENV`]; there, absence is a failure. Elsewhere the test
 //!   says why and returns.
-//! - **Checked in** (`utils/`, `testdata/`): absence is a broken checkout, so
+//! - **Checked in** (`fixtures/`, compiled-in data): absence is a broken checkout, so
 //!   the test `expect`s it and never skips.
 //! - **Local data only** (a benchmark corpus, gitignored sources): the test is
 //!   `#[ignore = "..."]`, so nextest reports it as ignored, and panics when an

@@ -2,7 +2,7 @@ use super::init::X86_FALLBACK_USEROPS;
 use super::*;
 use fission_ttd::{CapabilitySupport, TimelinePositionKind, TtdBackend};
 
-fn fixture_emulator() -> Emulator {
+pub(crate) fn fixture_emulator() -> Emulator {
     fixture_emulator_with(Box::new(crate::os::LinuxEnv::new()))
 }
 
