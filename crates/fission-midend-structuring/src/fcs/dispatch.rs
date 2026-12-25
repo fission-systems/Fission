@@ -9,7 +9,7 @@
 //!
 //! A block below the first is dropped by this, so it must do nothing but
 //! compare: what it computes may not be read by anything that stays
-//! ([`Original::is_read_after`]). [`check_view`](super::check::check_view)
+//! ([`Original::is_read_after`]). [`check_view`](super::check_view::check_view)
 //! follows single values through the original blocks and compares where they
 //! leave.
 

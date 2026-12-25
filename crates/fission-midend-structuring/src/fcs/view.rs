@@ -15,7 +15,7 @@
 //! ([`StructuringHost::lower_return_join_expr_for_predecessor`]). An edge with
 //! its own answer *leaves the function there*: it stops being an edge into the
 //! join. The planner needs no rule for either, and
-//! [`check_view`](super::check::check_view) compares the result with the original
+//! [`check_view`](super::check_view::check_view) compares the result with the original
 //! graph edge by edge.
 
 use std::collections::{BTreeMap, BTreeSet};

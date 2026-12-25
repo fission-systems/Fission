@@ -17,6 +17,7 @@
 //! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
+//! - [`check_view`]: the same for the graph planned over (ADR 0038);
 //! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`dispatch`]: the blocks that choose one way by one value (ADR 0038, P2);
 //! - [`view`]: the abstract graph and every question put to the host (ADR 0038);
@@ -31,6 +32,7 @@ pub mod cfg;
 pub mod chart;
 pub mod check;
 mod check_dispatch;
+pub mod check_view;
 pub mod dispatch;
 pub mod emit;
 pub mod host;

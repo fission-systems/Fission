@@ -17,7 +17,7 @@ use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
-use fission_midend_structuring::fcs::check::check_view;
+use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,

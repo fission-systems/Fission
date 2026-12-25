@@ -14,7 +14,8 @@ use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
-use fission_midend_structuring::fcs::check::{Clause, check_view};
+use fission_midend_structuring::fcs::check::Clause;
+use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::emit::{CaseTable, Tables};
 use fission_midend_structuring::fcs::host::{
