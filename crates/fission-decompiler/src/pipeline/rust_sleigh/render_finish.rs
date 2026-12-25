@@ -67,6 +67,7 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         &reg_map,
     ) {
         options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+        options.cspec_return_thunk_targets = resolved.callfixup_targets("x86_return_thunk");
         options.cspec_callother_noops = resolved.callother_noops().into_iter().collect();
         let register_bits = |bits: &fission_pcode::midend::cspec::CspecRegisterBits| {
             (bits.register.clone(), bits.mask, bits.value)
