@@ -106,10 +106,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: solver-${{ runner.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # PR saves pushed the repo cache past its 10 GB cap; sccache + main seed it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -251,8 +255,10 @@ jobs:
         uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: qemu-diff
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # Reuse main's Linux debug test cache (already compiles fission-emulator).
+          # Never save here so qemu-diff cannot race test-linux part 1 on that key.
+          shared-key: fission-test-${{ runner.os }}-debug
+          save-if: false
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -326,7 +332,8 @@ jobs:
         if: env.SHARED_CLI != 'true'
         with:
           shared-key: premerge-fixtures-${{ runner.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # PR saves wrote 4 duplicate macOS entries (1.20 GB) against the 10 GB cap.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the CLI
         if: env.SHARED_CLI != 'true'
         shell: bash
