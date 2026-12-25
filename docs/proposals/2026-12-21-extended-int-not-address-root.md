@@ -92,13 +92,17 @@ signed or unsigned, whatever the target type (`(long)`, `(ulong)`, `(uchar *)`).
 The operand decides, because the bits above it are already gone. A cast of a
 pointer-width value, including a change of sign, is followed as before.
 
-Can a real pointer be refused? Only one whose binding is typed narrower than a
-pointer and which is dereferenced only under a cast; the body then reads only
-the narrow part. In the 49 functions that change on the default path (section 8)
-every parameter that lost a pointer type was read and is an index or a value. A
-target with 64-bit registers and 32-bit pointers (x32, AArch64 ILP32, MIPS n32)
-would have `(ulong)p` as a real address, and `pointer_bits` says 64 there; none
-was measured.
+Can a real pointer be refused? Only where the cast's operand is narrower than a
+pointer: a binding typed narrower than a pointer that is dereferenced only under a
+cast, or a narrow expression inside the address (a 32-bit `a1 - 24576`). In both
+the body reads only the narrow part, because the upper bits are already gone. In
+the 49 functions that change on the default path (section 8) every parameter that
+lost a pointer type was read and is an index or a value.
+
+On targets with 64-bit registers and 32-bit pointers (AArch64 ILP32, arm64_32,
+MIPS n32), `pointer_bits` follows the container: a 32-bit ELF or Mach-O loads with
+`is_64bit` false, so it is 32 and a 32-bit `p` is still followed. This is read
+from the code, not measured. x32 does not load at all.
 
 32-bit targets: `pointer_bits` is 32, so an `int` cast is followed as before and
 only a 16-bit or narrower operand is refused.
