@@ -739,6 +739,7 @@ repository settings.
 ## Resource bundle (`utils/`) assets
 
 Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. `utils/` is not tracked (ADR 0032): a checkout's copy holds only the gitignored packer inputs (`utils/source/`), and the manifest is [`RESOURCES.md`](RESOURCES.md).
+
 | Asset | How it is published | Who uses it |
 |-------|---------------------|-------------|
 | **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |

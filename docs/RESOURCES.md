@@ -8,9 +8,9 @@ This file was `utils/MANIFEST.md` until ADR 0032 moved it here. A checkout's `ut
 
 Everything the decompiler loads at runtime is a **`.fpk`** — a sorted-record container with a sparse first-key index over independently compressed blocks (see [`crates/fission-signatures/src/fpk.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-signatures/src/fpk.rs)). The upstream files those are built from live under `utils/source/`, which is **gitignored**: it is 491M and nothing reads it at runtime.
 
-That split is what makes this tree committable at all — 156M tracked instead of ~570M — and committing it is the point. The previous arrangement downloaded a `fission-utils.tar.gz` bundle from an `assets-v*` release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.
+The packed artifacts are committed with the crates that compile them in (below); `source/` is not. An earlier arrangement downloaded a `fission-utils.tar.gz` bundle from an `assets-v*` release tag; that bundle silently diverged from the tree it claimed to mirror, and no one could see it because git did not track either side.
 
-**Regenerating a `.fpk` requires `source/`.** Repopulate it from the release bundle or the upstream projects in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md), run the relevant `repack_signatures` subcommand (`crates/fission-signatures/README.md` lists them), and commit the resulting `.fpk`.
+**Regenerating a `.fpk` requires `source/`.** Repopulate it from the upstream projects in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md), run the relevant `repack_signatures` subcommand (`crates/fission-signatures/README.md` lists them), and commit the resulting `.fpk`.
 
 ## Release packaging
 
