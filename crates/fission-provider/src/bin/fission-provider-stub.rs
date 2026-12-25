@@ -2,9 +2,10 @@
 //!
 //! The first argument chooses the handshake: `ok`, `v0`, `other-namespace`,
 //! `silent-hello` or `ignore-shutdown`. After that, the method name chooses
-//! the behaviour.
+//! the behaviour. `helper` is not a provider: it is what the `helper` method
+//! starts, a process that lives on its own.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use serde_json::{Value, json};
 
@@ -56,6 +57,49 @@ fn hello(mode: &str, id: &Value) {
     }
 }
 
+/// Write `message` for as long as anyone reads it. Many lines go out in one
+/// write, so that the reader never catches up.
+fn forever(message: &Value) {
+    let lines = format!("{message}\n").repeat(500);
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    while out.write_all(lines.as_bytes()).is_ok() {}
+}
+
+/// Print a port and accept connections on it. One that sends `q` ends the
+/// process; so does a minute.
+fn helper() -> std::io::Result<()> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    println!("{}", listener.local_addr()?.port());
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        std::process::exit(0);
+    });
+    for connection in listener.incoming() {
+        let mut byte = [0u8; 1];
+        if matches!(connection?.read(&mut byte), Ok(1)) && byte == *b"q" {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Start [`helper`] in another process and return its port.
+fn start_helper() -> std::io::Result<u16> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("helper")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut line = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        std::io::BufReader::new(stdout).read_line(&mut line)?;
+    }
+    line.trim().parse().map_err(std::io::Error::other)
+}
+
 fn environment() -> Value {
     let names: Vec<String> = std::env::vars_os()
         .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -70,6 +114,10 @@ fn environment() -> Value {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "ok".to_string());
+    if mode == "helper" {
+        let _ = helper();
+        return;
+    }
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut pending = None;
@@ -112,6 +160,17 @@ fn main() {
                 }
                 answer(&id, json!({}));
             }
+            // These two never answer.
+            "stop-forever" => forever(
+                &json!({"version": 1, "method": "debug.stopped", "params": {"reason": "step"}}),
+            ),
+            "ask-forever" => {
+                forever(&json!({"version": 1, "id": 77, "method": "analysis.info", "params": {}}));
+            }
+            "helper" => match start_helper() {
+                Ok(port) => answer(&id, json!(port)),
+                Err(_) => refuse(&id, "target"),
+            },
             "bad" => refuse(&id, "invalid_params"),
             "continue" => {
                 answer(&id, json!({}));
