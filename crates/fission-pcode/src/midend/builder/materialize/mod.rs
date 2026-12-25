@@ -227,6 +227,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         body.extend(lowered);
         self.append_ssa_edge_copies(block_idx, &mut body)?;
+        self.append_split_join_copies(block_idx, &mut body);
         if let Some(started) = stage_started {
             eprintln!(
                 "[DIAG] lower_block_stmts ops: block={} ops={} elapsed_ms={:.3}",
@@ -2142,6 +2143,8 @@ mod fcs_switch_tests;
 mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
+#[cfg(test)]
+mod split_join_tests;
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.
