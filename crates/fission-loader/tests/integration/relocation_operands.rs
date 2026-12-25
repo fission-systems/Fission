@@ -129,3 +129,50 @@ fn an_rv32_objects_low_parts_are_marked_unapplied() {
     assert_eq!(kinds("table"), [RelocationOperandKind::UnappliedLow]);
     assert_eq!(kinds("second"), [RelocationOperandKind::ThreadAccess]);
 }
+
+/// A COMMON symbol's `st_value` is its alignment, not an address. Named there,
+/// `x` and `y` shared address 4: only `x` had a declaration, and stores to `y`
+/// were removed as writes to an unread local.
+#[test]
+fn common_symbols_get_slots_of_their_own() {
+    for fixture in [
+        "x64_common_object.o",
+        "x86_common_object.o",
+        "arm_common_object.o",
+    ] {
+        let binary = load(fixture);
+        let [x, y, table] = ["x", "y", "table"].map(|name| global_address(&binary, name));
+        let mut blocks = [(x, 4), (y, 4), (table, 64)];
+        blocks.sort_unstable();
+        for [(start, size), (next, _)] in blocks.array_windows() {
+            assert!(start + size <= *next, "{fixture}: {blocks:x?}");
+        }
+        assert_eq!(
+            binary.global_symbol_sizes.get(&table),
+            Some(&64),
+            "{fixture}"
+        );
+        assert!(!binary.global_symbols.contains_key(&4), "{fixture}");
+    }
+}
+
+#[test]
+fn relocations_against_common_symbols_hold_their_slots() {
+    let x64 = load("x64_common_object.o");
+    for name in ["x", "y"] {
+        let address = global_address(&x64, name);
+        let [(site, operand)] = operands_of(&x64, name)[..] else {
+            panic!("one operand of {name}");
+        };
+        // The field is the last four bytes of its instruction.
+        assert_eq!((site + 4).wrapping_add_signed(operand.value), address);
+    }
+    let i386 = load("x86_common_object.o");
+    for name in ["x", "y", "table"] {
+        let address = global_address(&i386, name);
+        let [(_, operand)] = operands_of(&i386, name)[..] else {
+            panic!("one operand of {name}");
+        };
+        assert_eq!(operand.value as u64, address, "{name}");
+    }
+}

@@ -90,7 +90,13 @@ impl ElfLoader {
                 .map(|shdr| extract_cstring(&strtab_data, shdr.sh_name as usize))
                 .collect();
             let external_slots = if is_relocatable {
-                ExternalSlots::for_relocatable_64(bytes, &shdrs, &section_addresses, endian)
+                ExternalSlots::for_relocatable_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    header.machine,
+                )
             } else {
                 ExternalSlots::default()
             };
@@ -478,10 +484,16 @@ impl ElfLoader {
                 .iter()
                 .map(|shdr| extract_cstring(&strtab_data, shdr.sh_name as usize))
                 .collect();
-            // A 32-bit object's undefined symbols need 32-bit addresses its
-            // relocations can hold.
-            let external_slots = if is_relocatable && header.machine == EM_386 {
-                ExternalSlots::for_relocatable_32(bytes, &shdrs, &section_addresses, endian)
+            // A 32-bit object's undefined and COMMON symbols need 32-bit
+            // addresses its relocations can hold.
+            let external_slots = if is_relocatable {
+                ExternalSlots::for_relocatable_32(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    header.machine,
+                )
             } else {
                 ExternalSlots::default()
             };
@@ -536,7 +548,7 @@ impl ElfLoader {
                         &mut low_bit_mode_starts,
                         &external_slots,
                         endian,
-                        header.machine == EM_ARM,
+                        header.machine,
                     );
                 }
             }
@@ -608,6 +620,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -618,6 +631,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None

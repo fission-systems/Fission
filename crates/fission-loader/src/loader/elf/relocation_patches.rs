@@ -225,6 +225,10 @@ pub(super) fn riscv_relocation_patches_64(
 /// allocated section. The block is not mapped, so nothing decodes there; a
 /// relocation now has a distinct target that carries the symbol's name, and
 /// the instruction decodes as what it is once linked.
+///
+/// A COMMON symbol has no address before the link either (`st_value` is its
+/// alignment), so it gets a slot too, `st_size` bytes long, after the
+/// undefined ones.
 #[derive(Debug, Default)]
 pub(super) struct ExternalSlots {
     /// `(symbol table section index, symbol index)` -> slot address.
@@ -234,6 +238,22 @@ pub(super) struct ExternalSlots {
 
 const EXTERNAL_SLOT_SIZE: u64 = 8;
 const EXTERNAL_BLOCK_ALIGN: u64 = 0x1000;
+
+/// Whether a symbol is only reserved, not placed: a COMMON one (`-fcommon`),
+/// whose section index says so and whose `st_value` is its alignment.
+pub(super) fn is_common_symbol(st_shndx: u16, st_type: u8, machine: u16) -> bool {
+    st_type != STT_TLS
+        && (st_shndx == SHN_COMMON
+            || (machine == EM_X86_64 && st_shndx == SHN_X86_64_LCOMMON)
+            || (machine == EM_MIPS && st_shndx == SHN_MIPS_SCOMMON))
+}
+
+struct CommonSymbol {
+    key: (usize, usize),
+    name: String,
+    alignment: u64,
+    size: u64,
+}
 
 /// The first slot of the external block: the page after the last allocated
 /// section.
@@ -259,12 +279,42 @@ impl ExternalSlots {
         self.by_symbol.insert(key, address);
     }
 
+    /// Give each COMMON symbol its own `size` bytes below `limit`. One that
+    /// does not fit gets no address.
+    fn assign_commons(&mut self, next: &mut u64, commons: Vec<CommonSymbol>, limit: u64) {
+        for common in commons {
+            let alignment = common
+                .alignment
+                .clamp(EXTERNAL_SLOT_SIZE, EXTERNAL_BLOCK_ALIGN)
+                .next_power_of_two();
+            let Some(start) = next.checked_next_multiple_of(alignment) else {
+                continue;
+            };
+            let Some(end) = common
+                .size
+                .max(1)
+                .checked_next_multiple_of(EXTERNAL_SLOT_SIZE)
+                .and_then(|length| start.checked_add(length))
+                .filter(|&end| end <= limit)
+            else {
+                continue;
+            };
+            *next = end;
+            self.by_name.insert(common.name, start);
+            self.by_symbol.insert(common.key, start);
+        }
+    }
+
+    /// The slots of a 32-bit object. Only i386 relocations are applied against
+    /// undefined symbols; COMMON symbols need an address on every machine.
     pub(super) fn for_relocatable_32(
         full_data: &[u8],
         shdrs: &[Elf32Shdr],
         section_addresses: &[u64],
         endian: Endian,
+        machine: u16,
     ) -> Self {
+        let mut commons = Vec::new();
         let mut next = first_external_slot(
             shdrs
                 .iter()
@@ -304,16 +354,28 @@ impl ExternalSlots {
                 let Ok(symbol) = Elf32Sym::parse(&reader, offset) else {
                     break;
                 };
-                if symbol.st_shndx != SHN_UNDEF {
+                let common = is_common_symbol(symbol.st_shndx, symbol.st_info & 0xf, machine);
+                if !common && (symbol.st_shndx != SHN_UNDEF || machine != EM_386) {
                     continue;
                 }
                 let Some(name) = symbol_name_32(full_data, symtab, strtab, symbol_index, endian)
                 else {
                     continue;
                 };
-                slots.assign(&mut next, (symtab_index, symbol_index), name);
+                let key = (symtab_index, symbol_index);
+                if common {
+                    commons.push(CommonSymbol {
+                        key,
+                        name,
+                        alignment: u64::from(symbol.st_value),
+                        size: u64::from(symbol.st_size),
+                    });
+                } else {
+                    slots.assign(&mut next, key, name);
+                }
             }
         }
+        slots.assign_commons(&mut next, commons, 1 << 32);
         slots
     }
 
@@ -322,7 +384,9 @@ impl ExternalSlots {
         shdrs: &[Elf64Shdr],
         section_addresses: &[u64],
         endian: Endian,
+        machine: u16,
     ) -> Self {
+        let mut commons = Vec::new();
         let mut next = first_external_slot(
             shdrs
                 .iter()
@@ -360,16 +424,27 @@ impl ExternalSlots {
                 let Ok(symbol) = Elf64Sym::parse(&reader, offset) else {
                     break;
                 };
-                if symbol.st_shndx != SHN_UNDEF {
+                let common = is_common_symbol(symbol.st_shndx, symbol.st_info & 0xf, machine);
+                if !common && symbol.st_shndx != SHN_UNDEF {
                     continue;
                 }
                 let Some(name) = symbol_name_64(full_data, symtab, strtab, symbol_index, endian)
                 else {
                     continue;
                 };
+                if common {
+                    commons.push(CommonSymbol {
+                        key: (symtab_index, symbol_index),
+                        name,
+                        alignment: symbol.st_value,
+                        size: symbol.st_size,
+                    });
+                    continue;
+                }
                 slots.assign(&mut next, (symtab_index, symbol_index), name);
             }
         }
+        slots.assign_commons(&mut next, commons, u64::MAX);
         slots
     }
 
@@ -570,6 +645,7 @@ pub(super) fn loongarch_relocation_patches_32(
     shdrs: &[Elf32Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -608,6 +684,7 @@ pub(super) fn loongarch_relocation_patches_32(
             let symbol_index = (r_info >> 8) as usize;
             let Some(symbol_value) =
                 symbol_value_32(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };
@@ -676,6 +753,7 @@ pub(super) fn arm_relocation_patches_32(
     shdrs: &[Elf32Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -716,6 +794,7 @@ pub(super) fn arm_relocation_patches_32(
             let symbol_index = (r_info >> 8) as usize;
             let Some(symbol_value) =
                 symbol_value_32(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };

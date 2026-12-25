@@ -21,9 +21,10 @@ mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
     apply_u64_relocation_patches, arm_relocation_patches_32, i386_linked_tls_addends,
-    i386_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
-    riscv_relocation_patches_64, x86_64_relocation_patches_64,
+    i386_relocation_patches_32, is_common_symbol, loongarch_relocation_patches_32,
+    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
+    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
+    x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -78,9 +79,13 @@ const _SHN_LORESERVE: u16 = 0xff00;
 const SHN_XINDEX: u16 = 0xffff;
 const PN_XNUM: u16 = 0xffff;
 const SHN_ABS: u16 = 0xfff1;
+const SHN_COMMON: u16 = 0xfff2;
+const SHN_X86_64_LCOMMON: u16 = 0xff02;
+const SHN_MIPS_SCOMMON: u16 = 0xff03;
 const STT_NOTYPE: u8 = 0;
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
+const STT_TLS: u8 = 6;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
