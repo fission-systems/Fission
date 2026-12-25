@@ -145,7 +145,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: fission-shared-debug-cli-${{ runner.os }}
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and seal the debug CLI
         run: |
@@ -180,6 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -206,6 +207,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_DEBUG_CLI != 'true'
         with:
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build local debug CLI
         if: env.SHARED_DEBUG_CLI != 'true'
@@ -262,6 +264,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -333,7 +336,7 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --all-targets \
             -p fission-debug-native -p fission-dynamic -p fission-cli -p fission-util -p fission-core \
-            -p fission-decompiler \
+            -p fission-decompiler -p fission-provider \
             -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest

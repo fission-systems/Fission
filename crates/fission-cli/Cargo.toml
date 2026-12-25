@@ -38,7 +38,16 @@ path = "src/lib.rs"
 # gates its Win32 backend on `target_os = "windows"` and the `windows` crate is
 # a Windows-only dependency -- so on Linux and macOS it changes no code.
 default = ["allocator-mimalloc", "debugger", "script", "windows_native_debugger", "fuzz"]
-debugger = ["script", "dep:fission-dynamic", "dep:fission-debug-native", "dep:windows-sys", "fission-script/emulator"]
+debugger = [
+    "script",
+    "dep:fission-dynamic",
+    "dep:fission-debug-native",
+    "dep:fission-provider",
+    "dep:fission-plugin-protocol",
+    "fission-dynamic/provider",
+    "dep:windows-sys",
+    "fission-script/emulator",
+]
 # The `script` command's Rhai host. Off in builds that embed the library
 # without a command line (the wasm module).
 script = ["dep:fission-script"]
@@ -81,6 +90,8 @@ fission-crypto = { path = "../fission-crypto" }
 fission-mcp = { path = "../fission-mcp" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
 fission-debug-native = { path = "../fission-debug-native", optional = true }
+fission-provider = { path = "../fission-provider", optional = true }
+fission-plugin-protocol = { workspace = true, optional = true }
 tracing = "0.1"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }

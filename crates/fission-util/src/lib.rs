@@ -10,5 +10,6 @@ pub mod hex;
 #[cfg(windows)]
 pub mod job;
 pub mod lru;
+pub mod process_tree;
 pub mod sha256;
 pub mod tempdir;

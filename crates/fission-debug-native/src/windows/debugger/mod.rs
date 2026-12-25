@@ -396,7 +396,7 @@ pub fn start_event_loop(
                             Some(fission_dynamic::debug::types::DebugEvent::Exception {
                                 code: code_raw,
                                 address,
-                                first_chance: is_first,
+                                first_chance: Some(is_first),
                             })
                         }
                     },

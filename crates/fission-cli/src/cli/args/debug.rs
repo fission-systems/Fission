@@ -21,6 +21,21 @@ pub struct DebugArgs {
     #[arg(long, global = true, conflicts_with = "emulator")]
     pub target: Option<String>,
 
+    /// Debug through a third-party `debug/1` provider: an id in the Fission
+    /// configuration directory (`providers/<id>.json`) or a manifest path
+    #[arg(
+        long,
+        global = true,
+        value_name = "ID",
+        conflicts_with_all = ["emulator", "target"]
+    )]
+    pub provider: Option<String>,
+
+    /// The provider's target, a JSON object with a string `kind`, for example
+    /// `{"kind":"pid","pid":1234}`
+    #[arg(long, global = true, value_name = "JSON", requires = "provider")]
+    pub provider_target: Option<String>,
+
     #[command(subcommand)]
     pub command: DebugCommand,
 }
