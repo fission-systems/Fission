@@ -961,6 +961,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#debugging-through-a-provider" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debugging through a provider
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#arguments-and-standard-input-emulator-sessions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2673,6 +2684,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#debugging-through-a-provider" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Debugging through a provider
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#arguments-and-standard-input-emulator-sessions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3467,6 +3489,63 @@ does not guarantee that every guest architecture or instruction is supported.</p
 <p>Treat a supported operation as an implementation capability, not as proof
 that a target exists, is accessible, or will execute successfully. Inspect the
 per-operation conditions and handle runtime errors and partial analysis.</p>
+<h3 id="debugging-through-a-provider">Debugging through a provider<a class="headerlink" href="#debugging-through-a-provider" title="Permanent link">&para;</a></h3>
+<p><code>--provider</code> runs a third-party debugger that speaks <code>debug/1</code>
+(<a href="https://github.com/fission-systems/fission-plugin-api/blob/main/docs/rfcs/0001-general-extension-protocol.md">RFC 0001</a>,
+<a href="../adr/0041-native-debugger-provider/">ADR 0041</a>) as a process of its own:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>fission_cli<span class="w"> </span>debug<span class="w"> </span>--provider<span class="w"> </span>windbg<span class="w"> </span>capabilities<span class="w"> </span>--json
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>fission_cli<span class="w"> </span>debug<span class="w"> </span>--provider<span class="w"> </span>windbg<span class="w"> </span>--provider-target<span class="w"> </span><span class="s1">'{"kind":"pid","pid":1234}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">    </span>session<span class="w"> </span>-c<span class="w"> </span>regs<span class="w"> </span>-c<span class="w"> </span>step<span class="w"> </span>--json
+</span></code></pre></div>
+<p>The value is an id, read from <code>providers/&lt;id&gt;.json</code> under the Fission
+configuration directory (<code>~/.config/fission</code> on Linux,
+<code>~/Library/Application Support/fission</code> on macOS, <code>%APPDATA%\fission</code> on
+Windows), or the path of a manifest (a value with <code>/</code> or <code>\</code>, or ending in
+<code>.json</code>). The manifest names the executable and, optionally, its digest:</p>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="p">{</span>
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="w">  </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"windbg"</span><span class="p">,</span>
+</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0.1.0"</span><span class="p">,</span>
+</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a><span class="w">  </span><span class="nt">"protocol"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
+</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a><span class="w">  </span><span class="nt">"exec"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"C:\\tools\\fission-provider-windbg.exe"</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-33-6"><a id="__codelineno-33-6" name="__codelineno-33-6" href="#__codelineno-33-6"></a><span class="w">  </span><span class="nt">"namespaces"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"debug"</span><span class="p">,</span><span class="w"> </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="p">}],</span>
+</span><span id="__span-33-7"><a id="__codelineno-33-7" name="__codelineno-33-7" href="#__codelineno-33-7"></a><span class="w">  </span><span class="nt">"permissions"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"env"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"SystemRoot"</span><span class="p">,</span><span class="w"> </span><span class="s2">"TEMP"</span><span class="p">,</span><span class="w"> </span><span class="s2">"TMP"</span><span class="p">]</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-33-8"><a id="__codelineno-33-8" name="__codelineno-33-8" href="#__codelineno-33-8"></a><span class="w">  </span><span class="nt">"limits"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"request_timeout_ms"</span><span class="p">:</span><span class="w"> </span><span class="mi">40000</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-33-9"><a id="__codelineno-33-9" name="__codelineno-33-9" href="#__codelineno-33-9"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>Set <code>limits.request_timeout_ms</code> above the longest wait the provider makes on its
+own. A request that runs past it is cancelled, and a provider that does not
+answer the cancel is killed, with every process it started. <strong>Killing a
+debugger can end the process it is debugging</strong> (Windows does). The default is
+10 seconds; the WinDbg provider waits up to 30 seconds in <code>attach</code>, <code>step</code> and
+<code>detach</code>, hence 40 above.</p>
+<p>The provider is not sandboxed: its environment is cleared except for the names
+in <code>permissions.env</code>, and network, filesystem and child processes are reported
+as unconfined. A <code>sha256</code> member pins the executable; a mismatch starts
+nothing.</p>
+<p>Processes the provider started are ended with it when Fission kills it, and
+also when it crashes or exits before Fission has its answer to <code>$/shutdown</code>.
+They are left alone when it exits by itself after that, and when they left its
+process group.</p>
+<p>A provider may send 256 MiB in one session. Fission keeps up to 1,024 unread
+notifications (4 MiB); further ones are dropped and counted, except stops. A
+provider that passes the session limit, fills that queue with stops or does not
+read its input is stopped.</p>
+<p>A provider session lasts one invocation, so only <code>capabilities</code> and <code>session</code>
+(scripted or <code>--interactive</code>) accept <code>--provider</code>. <code>--provider-target</code> is a
+JSON object with a string <code>kind</code>; the provider defines the rest. Nothing is
+launched, so a binary path, <code>--attach</code>, <code>--arg</code>, <code>--stdin</code> and <code>--rhai</code> are
+refused. The session detaches when it ends, and fails when the provider cannot
+release the target.</p>
+<p>The report has <code>"backend": "provider"</code>, <code>provenance.providers</code> (id, version,
+digest, whether it was pinned, confinement and dropped notifications),
+<code>cleanup</code>, and <code>pid</code> when the target names a process (else <code>null</code>).
+<code>capabilities</code> adds the provider's <code>features</code>. A provider that cannot be used
+is <code>provider_unavailable</code> (exit 6); one that crashes, times out or breaks the
+protocol is <code>provider_failed</code> (exit 1, retryable) and ends the session even
+with <code>--keep-going</code>; the target is still detached if the provider can. A target
+operation that fails keeps its ordinary error. <code>write</code> in a <code>watchpoint_hit</code>
+event is <code>null</code> for an <code>access</code> watchpoint: the protocol does not say which
+access stopped the target.</p>
 <h3 id="arguments-and-standard-input-emulator-sessions">Arguments and standard input (emulator sessions)<a class="headerlink" href="#arguments-and-standard-input-emulator-sessions" title="Permanent link">&para;</a></h3>
 <p><code>debug --emulator session ./prog.elf --arg NAME --arg -v --stdin input.bin</code>
 launches the program with <code>argv = [./prog.elf, NAME, -v]</code> (<code>--arg</code> is
@@ -3482,8 +3561,8 @@ own arguments, so <code>debug init --emulator PATH --stdin FILE</code> passes <c
 <p>An emulator session started with <code>--record</code> keeps a snapshot every
 <code>--record-interval</code> instructions (default 64) and one at launch, so it can move
 backwards:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>fission_cli<span class="w"> </span>debug<span class="w"> </span>--emulator<span class="w"> </span>session<span class="w"> </span>./guest.elf<span class="w"> </span>--record<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>back-step<span class="w"> </span>-c<span class="w"> </span>regs<span class="w"> </span>-c<span class="w"> </span><span class="s1">'seek 1'</span><span class="w"> </span>-c<span class="w"> </span>regs<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>fission_cli<span class="w"> </span>debug<span class="w"> </span>--emulator<span class="w"> </span>session<span class="w"> </span>./guest.elf<span class="w"> </span>--record<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="w">  </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>step<span class="w"> </span>-c<span class="w"> </span>back-step<span class="w"> </span>-c<span class="w"> </span>regs<span class="w"> </span>-c<span class="w"> </span><span class="s1">'seek 1'</span><span class="w"> </span>-c<span class="w"> </span>regs<span class="w"> </span>--json
 </span></code></pre></div>
 <p><code>back-step</code> returns to the previous instruction and <code>seek &lt;STEP&gt;</code> to any
 instruction count, backwards or forwards; registers and memory are exact,
@@ -3585,8 +3664,8 @@ where it was. It also works after the program has exited or crashed. Without
 debugger interface (it used to exit 0 off Windows without setting anything).</p>
 <hr />
 <h2 id="sandbox-execution-evidence">Sandbox Execution Evidence<a class="headerlink" href="#sandbox-execution-evidence" title="Permanent link">&para;</a></h2>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./challenge.elf<span class="w"> </span>--json<span class="w"> </span>--max-inst<span class="w"> </span><span class="m">10000</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="w">  </span>--fail-on-budget<span class="w"> </span>--max-hle-misses<span class="w"> </span><span class="m">0</span><span class="w"> </span>--max-unknown-syscalls<span class="w"> </span><span class="m">0</span><span class="w"> </span>--<span class="w"> </span>candidate
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./challenge.elf<span class="w"> </span>--json<span class="w"> </span>--max-inst<span class="w"> </span><span class="m">10000</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="w">  </span>--fail-on-budget<span class="w"> </span>--max-hle-misses<span class="w"> </span><span class="m">0</span><span class="w"> </span>--max-unknown-syscalls<span class="w"> </span><span class="m">0</span><span class="w"> </span>--<span class="w"> </span>candidate
 </span></code></pre></div>
 <p><code>--json</code> emits one JSON document on host stdout; guest stdout is captured in
 <code>guest_output.stdout</code>, and guest stderr in <code>guest_output.stderr</code>. Both are byte
@@ -3597,8 +3676,8 @@ The capture is retained VFS descriptor 1/2 content, not a redirection transcript
 <p>Use <code>--stdin-mock TEXT</code> for short UTF-8 input. For arbitrary bytes, including
 NUL, use <code>--stdin-file PATH</code>; <code>--stdin-file -</code> reads raw bytes from this
 process's stdin. The two options are mutually exclusive:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./protocol.elf<span class="w"> </span>--stdin-file<span class="w"> </span>request.bin<span class="w"> </span>--json
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>cat<span class="w"> </span>request.bin<span class="w"> </span><span class="p">|</span><span class="w"> </span>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./protocol.elf<span class="w"> </span>--stdin-file<span class="w"> </span>-<span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./protocol.elf<span class="w"> </span>--stdin-file<span class="w"> </span>request.bin<span class="w"> </span>--json
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>cat<span class="w"> </span>request.bin<span class="w"> </span><span class="p">|</span><span class="w"> </span>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./protocol.elf<span class="w"> </span>--stdin-file<span class="w"> </span>-<span class="w"> </span>--json
 </span></code></pre></div>
 <p>A successful CLI process means the sandbox/report command completed. Inspect
 <code>halt_requested</code>, the guest <code>exit_code</code>, output and quality budgets to determine
@@ -3609,9 +3688,9 @@ input. An instruction-bound run without a guest exit is incomplete.</p>
 that depends on it. With <code>--json</code> the report's <code>symbolic</code> section has the
 per-stash counts and, for every path that reached a <code>--find</code> address or ended,
 the input values that drive execution down it:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./crackme.elf<span class="w"> </span>--stdin-mock<span class="w"> </span>X<span class="w"> </span>--sym-explore<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="w">  </span>--find<span class="w"> </span>0x4000a2<span class="w"> </span>--avoid<span class="w"> </span>0x4000ab<span class="w"> </span>--json
-</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="c1"># "symbolic": { "found": [ { "pc": 4194466, "inputs": [ { "name": "stdin_140737488350712", "value": 65 } ] } ], ... }</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./crackme.elf<span class="w"> </span>--stdin-mock<span class="w"> </span>X<span class="w"> </span>--sym-explore<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a><span class="w">  </span>--find<span class="w"> </span>0x4000a2<span class="w"> </span>--avoid<span class="w"> </span>0x4000ab<span class="w"> </span>--json
+</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a><span class="c1"># "symbolic": { "found": [ { "pc": 4194466, "inputs": [ { "name": "stdin_140737488350712", "value": 65 } ] } ], ... }</span>
 </span></code></pre></div>
 <p>Inputs are named <code>stdin_&lt;address&gt;</code> after the buffer byte they were read into,
 in read order; a program that reads into one buffer twice has two inputs of
@@ -3633,9 +3712,9 @@ are parked in <code>errored</code>, not <code>deadended</code>. Give the program
   for example a loaded file buffer at a known address.</li>
 </ul>
 <h3 id="time-travel-and-snapshots">Time travel and snapshots<a class="headerlink" href="#time-travel-and-snapshots" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--ttd-record<span class="w"> </span><span class="m">1</span><span class="w"> </span>--ttd-seek<span class="w"> </span><span class="m">8</span><span class="w"> </span>--ttd-read<span class="w"> </span>0x400078:4<span class="w"> </span>--json
-</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--snapshot-at<span class="w"> </span>0x401000<span class="w"> </span>--snapshot-out<span class="w"> </span>at_main.snapshot
-</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--restore-snapshot<span class="w"> </span>at_main.snapshot<span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--ttd-record<span class="w"> </span><span class="m">1</span><span class="w"> </span>--ttd-seek<span class="w"> </span><span class="m">8</span><span class="w"> </span>--ttd-read<span class="w"> </span>0x400078:4<span class="w"> </span>--json
+</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--snapshot-at<span class="w"> </span>0x401000<span class="w"> </span>--snapshot-out<span class="w"> </span>at_main.snapshot
+</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./guest.elf<span class="w"> </span>--restore-snapshot<span class="w"> </span>at_main.snapshot<span class="w"> </span>--json
 </span></code></pre></div>
 <p>After <code>--ttd-seek</code> the report's <code>ttd_state</code> holds the step, the PC, the general
 registers and every <code>--ttd-read ADDR:SIZE</code> range. A seek before the first
@@ -3690,9 +3769,9 @@ with conventional status 134 without simulating guest SIGABRT delivery. See the
 measured <a href="../CRACKME_WORKFLOW/">crackme workflow</a> for a complete solve and replay.</p>
 <h2 id="identify-command">Identify Command<a class="headerlink" href="#identify-command" title="Permanent link">&para;</a></h2>
 <p><code>identify</code> names library functions that were statically linked into a binary:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>fission_cli<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--json
-</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>fission_cli<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--function<span class="w"> </span>0x401130
-</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a>fission_cli<span class="w"> </span>--signature-path<span class="w"> </span>sigs<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>fission_cli<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--json
+</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>fission_cli<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--function<span class="w"> </span>0x401130
+</span><span id="__span-39-3"><a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a>fission_cli<span class="w"> </span>--signature-path<span class="w"> </span>sigs<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--json
 </span></code></pre></div>
 <p>It reports two sources: FunctionDB tables and, in a separate <code>flirt</code> block,
 IDA FLIRT <code>.sig</code> files you supply (<a href="#ida-flirt-signatures">above</a>). It does not
@@ -3725,10 +3804,10 @@ the binary holding no known library code.</p>
 <h2 id="evidence-command">Evidence Command<a class="headerlink" href="#evidence-command" title="Permanent link">&para;</a></h2>
 <p>Runtime observations are kept in their own file and read only when asked for.
 <code>decomp</code> and every other command ignore them (ADR 0020).</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./app.elf<span class="w"> </span>--indirect-trace-out<span class="w"> </span>run1.json
-</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./app.elf<span class="w"> </span>--indirect-trace-out<span class="w"> </span>run2.json<span class="w"> </span>--<span class="w"> </span>other
-</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a>fission_cli<span class="w"> </span>evidence<span class="w"> </span>import<span class="w"> </span>./app.elf<span class="w"> </span>run1.json<span class="w"> </span>run2.json<span class="w"> </span>--store<span class="w"> </span>app.evidence.json
-</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a>fission_cli<span class="w"> </span>evidence<span class="w"> </span>explain<span class="w"> </span>./app.elf<span class="w"> </span>--addr<span class="w"> </span>0x10012a0<span class="w"> </span>--store<span class="w"> </span>app.evidence.json<span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./app.elf<span class="w"> </span>--indirect-trace-out<span class="w"> </span>run1.json
+</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./app.elf<span class="w"> </span>--indirect-trace-out<span class="w"> </span>run2.json<span class="w"> </span>--<span class="w"> </span>other
+</span><span id="__span-40-3"><a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a>fission_cli<span class="w"> </span>evidence<span class="w"> </span>import<span class="w"> </span>./app.elf<span class="w"> </span>run1.json<span class="w"> </span>run2.json<span class="w"> </span>--store<span class="w"> </span>app.evidence.json
+</span><span id="__span-40-4"><a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a>fission_cli<span class="w"> </span>evidence<span class="w"> </span>explain<span class="w"> </span>./app.elf<span class="w"> </span>--addr<span class="w"> </span>0x10012a0<span class="w"> </span>--store<span class="w"> </span>app.evidence.json<span class="w"> </span>--json
 </span></code></pre></div>
 <ul>
 <li><code>--indirect-trace-out</code> records each distinct indirect call and jump with the
@@ -3753,10 +3832,10 @@ only, and one JSON evidence file with no coordination between concurrent
 <code>import</code>s.</p>
 <h2 id="verify-command">Verify Command<a class="headerlink" href="#verify-command" title="Permanent link">&para;</a></h2>
 <p><code>verify</code> checks the printed pseudocode against the machine code it came from.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>--json
-</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
-</span><span id="__span-39-3"><a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addresses-file<span class="w"> </span>addrs.txt<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
-</span><span id="__span-39-4"><a id="__codelineno-39-4" name="__codelineno-39-4" href="#__codelineno-39-4"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--jobs<span class="w"> </span><span class="m">8</span><span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>--json
+</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
+</span><span id="__span-41-3"><a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addresses-file<span class="w"> </span>addrs.txt<span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
+</span><span id="__span-41-4"><a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--jobs<span class="w"> </span><span class="m">8</span><span class="w"> </span>&gt;<span class="w"> </span>verify.jsonl
 </span></code></pre></div>
 <p>A batch verifies several functions at once: <code>--jobs N</code> workers, by default
 the available cores up to 4 (<code>--jobs 1</code> verifies one at a time). Each worker
@@ -3891,8 +3970,8 @@ what it rests on:</p>
   assumptions.</li>
 </ul>
 <p>Symbolic options:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>symbolic<span class="w"> </span>--return-mode<span class="w"> </span>exact-scalar<span class="w"> </span>--json
-</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>symbolic<span class="w"> </span>--check-paths<span class="w"> </span>--check-reachability<span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>symbolic<span class="w"> </span>--return-mode<span class="w"> </span>exact-scalar<span class="w"> </span>--json
+</span><span id="__span-42-2"><a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--addr<span class="w"> </span>0x1139<span class="w"> </span>--tier<span class="w"> </span>symbolic<span class="w"> </span>--check-paths<span class="w"> </span>--check-reachability<span class="w"> </span>--json
 </span></code></pre></div>
 <p><code>--return-mode</code> chooses how return values are compared: <code>language-value</code>
 (default; integer values, a width or signedness difference recorded as an
@@ -3902,7 +3981,7 @@ partition is trusted (<code>discharged_by_construction</code>); <code>--check-pa
 solver re-check coverage and exclusivity, and <code>--check-reachability</code> asks
 whether each return path can be reached. Both cost solver time per path.</p>
 <p>Checking the checker (<code>--mutate</code>):</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--mutate<span class="w"> </span>--mutate-sites<span class="w"> </span><span class="m">2</span><span class="w"> </span>--runs<span class="w"> </span><span class="m">64</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--mutate<span class="w"> </span>--mutate-sites<span class="w"> </span><span class="m">2</span><span class="w"> </span>--runs<span class="w"> </span><span class="m">64</span>
 </span></code></pre></div>
 <p><code>--mutate</code> measures the verifier rather than the decompiler (ADR 0021,</p>
 <h1 id="1684-for-every-tier-that-calls-a-function-equivalent-it-re-runs-that">1684). For every tier that calls a function <code>equivalent</code>, it re-runs that<a class="headerlink" href="#1684-for-every-tier-that-calls-a-function-equivalent-it-re-runs-that" title="Permanent link">&para;</a></h1>
@@ -3928,7 +4007,7 @@ before you call a kill rate good or bad. A mutant that one tier kills and
 another lets survive marks a blind spot of the second. Each mutant costs one
 more tier run, so lower <code>--runs</code> for a batch.</p>
 <p>Checking the oracle (<code>--cross-check-oracle</code>):</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>concrete<span class="w"> </span>--cross-check-oracle<span class="w"> </span>--runs<span class="w"> </span><span class="m">64</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>fission_cli<span class="w"> </span>verify<span class="w"> </span>./a.out<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>concrete<span class="w"> </span>--cross-check-oracle<span class="w"> </span>--runs<span class="w"> </span><span class="m">64</span>
 </span></code></pre></div>
 <p>Every verdict above trusts the emulator to say what the machine code does.
 <code>--cross-check-oracle</code> checks that trust (ADR 0021, #1684). It runs each
@@ -3957,11 +4036,11 @@ out which before you trust a verdict that rests on the emulator.</p>
 <h2 id="call-command">Call Command<a class="headerlink" href="#call-command" title="Permanent link">&para;</a></h2>
 <p><code>call</code> runs one function of the binary in the emulator with the arguments you
 give, from a freshly loaded image each time, and reports how it ended.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>add<span class="w"> </span>--arg<span class="w"> </span><span class="m">2</span><span class="w"> </span>--arg<span class="w"> </span><span class="m">3</span><span class="w"> </span>--json
-</span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401130<span class="w"> </span>--arg<span class="w"> </span>-1<span class="w"> </span>--arg<span class="w"> </span>0x10<span class="w"> </span>--json
-</span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>reload_after_call<span class="w"> </span>--stub-calls<span class="w"> </span><span class="m">0</span><span class="w"> </span>--json
-</span><span id="__span-43-4"><a id="__codelineno-43-4" name="__codelineno-43-4" href="#__codelineno-43-4"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>check<span class="w"> </span>--arg-str<span class="w"> </span>hunter2<span class="w"> </span>--json
-</span><span id="__span-43-5"><a id="__codelineno-43-5" name="__codelineno-43-5" href="#__codelineno-43-5"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>sum_bytes<span class="w"> </span>--arg-bytes<span class="w"> </span><span class="m">410042</span><span class="w"> </span>--arg<span class="w"> </span><span class="m">3</span><span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>add<span class="w"> </span>--arg<span class="w"> </span><span class="m">2</span><span class="w"> </span>--arg<span class="w"> </span><span class="m">3</span><span class="w"> </span>--json
+</span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401130<span class="w"> </span>--arg<span class="w"> </span>-1<span class="w"> </span>--arg<span class="w"> </span>0x10<span class="w"> </span>--json
+</span><span id="__span-45-3"><a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>reload_after_call<span class="w"> </span>--stub-calls<span class="w"> </span><span class="m">0</span><span class="w"> </span>--json
+</span><span id="__span-45-4"><a id="__codelineno-45-4" name="__codelineno-45-4" href="#__codelineno-45-4"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>check<span class="w"> </span>--arg-str<span class="w"> </span>hunter2<span class="w"> </span>--json
+</span><span id="__span-45-5"><a id="__codelineno-45-5" name="__codelineno-45-5" href="#__codelineno-45-5"></a>fission_cli<span class="w"> </span>call<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>sum_bytes<span class="w"> </span>--arg-bytes<span class="w"> </span><span class="m">410042</span><span class="w"> </span>--arg<span class="w"> </span><span class="m">3</span><span class="w"> </span>--json
 </span></code></pre></div>
 <p>Arguments are passed in the order their flags appear. <code>--arg</code> supplies a
 decimal, <code>0x</code> hex, or negative integer (taken as the 64-bit two's complement).
@@ -3988,13 +4067,13 @@ feature, on by default); a build with <code>--no-default-features</code> and wit
 <code>--features fuzz</code> parses it and answers that it is not compiled in. It
 searches for inputs that crash a function or a whole program, running every
 execution in the emulator, guided by block-edge coverage. Design: <code>docs/proposals/2026-12-04-fission-fuzz.md</code>.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>parse<span class="w"> </span>--execs<span class="w"> </span><span class="m">50000</span><span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
-</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401000<span class="w"> </span>--arg<span class="w"> </span>ptr<span class="w"> </span>--arg<span class="w"> </span>len<span class="w"> </span>--seed<span class="w"> </span><span class="m">7</span><span class="w"> </span>--stop-on-crash<span class="w"> </span>--json
-</span><span id="__span-44-3"><a id="__codelineno-44-3" name="__codelineno-44-3" href="#__codelineno-44-3"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--stdin<span class="w"> </span>--execs<span class="w"> </span><span class="m">20000</span><span class="w"> </span>--json
-</span><span id="__span-44-4"><a id="__codelineno-44-4" name="__codelineno-44-4" href="#__codelineno-44-4"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--file<span class="w"> </span>input.bin<span class="w"> </span>--argv<span class="w"> </span>input.bin<span class="w"> </span>--dict<span class="w"> </span>tokens.txt<span class="w"> </span>--json
-</span><span id="__span-44-5"><a id="__codelineno-44-5" name="__codelineno-44-5" href="#__codelineno-44-5"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--corpus<span class="w"> </span>seeds<span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
-</span><span id="__span-44-6"><a id="__codelineno-44-6" name="__codelineno-44-6" href="#__codelineno-44-6"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--target-module<span class="w"> </span>HELPER.DLL<span class="w"> </span>--sibling-dir<span class="w"> </span>beside-the-parser<span class="w"> </span>--json
-</span><span id="__span-44-7"><a id="__codelineno-44-7" name="__codelineno-44-7" href="#__codelineno-44-7"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--minidump<span class="w"> </span>crash.dmp<span class="w"> </span>--corpus<span class="w"> </span>seeds<span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>parse<span class="w"> </span>--execs<span class="w"> </span><span class="m">50000</span><span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
+</span><span id="__span-46-2"><a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401000<span class="w"> </span>--arg<span class="w"> </span>ptr<span class="w"> </span>--arg<span class="w"> </span>len<span class="w"> </span>--seed<span class="w"> </span><span class="m">7</span><span class="w"> </span>--stop-on-crash<span class="w"> </span>--json
+</span><span id="__span-46-3"><a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--stdin<span class="w"> </span>--execs<span class="w"> </span><span class="m">20000</span><span class="w"> </span>--json
+</span><span id="__span-46-4"><a id="__codelineno-46-4" name="__codelineno-46-4" href="#__codelineno-46-4"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--file<span class="w"> </span>input.bin<span class="w"> </span>--argv<span class="w"> </span>input.bin<span class="w"> </span>--dict<span class="w"> </span>tokens.txt<span class="w"> </span>--json
+</span><span id="__span-46-5"><a id="__codelineno-46-5" name="__codelineno-46-5" href="#__codelineno-46-5"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--corpus<span class="w"> </span>seeds<span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
+</span><span id="__span-46-6"><a id="__codelineno-46-6" name="__codelineno-46-6" href="#__codelineno-46-6"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--target-module<span class="w"> </span>HELPER.DLL<span class="w"> </span>--sibling-dir<span class="w"> </span>beside-the-parser<span class="w"> </span>--json
+</span><span id="__span-46-7"><a id="__codelineno-46-7" name="__codelineno-46-7" href="#__codelineno-46-7"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--minidump<span class="w"> </span>crash.dmp<span class="w"> </span>--corpus<span class="w"> </span>seeds<span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
 </span></code></pre></div>
 <ul>
 <li>With <code>--addr</code> or <code>--name</code>, one function is called per execution. The input
@@ -4072,12 +4151,12 @@ runs the binary's code, so use this only on binaries you may run.</p>
 <p><code>decomp</code> is the canonical human-facing decompilation entrypoint.</p>
 <h3 id="required-target-selection">Required target selection<a class="headerlink" href="#required-target-selection" title="Permanent link">&para;</a></h3>
 <p>Exactly one of these must be provided:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>--addr<span class="w"> </span>&lt;ADDR&gt;
-</span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>--all
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>--addr<span class="w"> </span>&lt;ADDR&gt;
+</span><span id="__span-47-2"><a id="__codelineno-47-2" name="__codelineno-47-2" href="#__codelineno-47-2"></a>--all
 </span></code></pre></div>
 <p>Examples:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
-</span><span id="__span-46-2"><a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--limit<span class="w"> </span><span class="m">25</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-48-1"><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
+</span><span id="__span-48-2"><a id="__codelineno-48-2" name="__codelineno-48-2" href="#__codelineno-48-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--limit<span class="w"> </span><span class="m">25</span>
 </span></code></pre></div>
 <p>An address that no discovered function starts at is decompiled as
 <code>sub_&lt;addr&gt;</code>. When that address (from <code>--addr</code> or <code>--addresses-file</code>) lies
@@ -4125,9 +4204,9 @@ scope).</p>
 </ul>
 <p><strong>Python</strong> output is CPython 3.10+ code meant to be read and run. It starts
 with a header naming the runtime it needs, then <code>from fission_rt import *</code>:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a><span class="c1"># Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .</span>
-</span><span id="__span-47-2"><a id="__codelineno-47-2" name="__codelineno-47-2" href="#__codelineno-47-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">fission_rt</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>
-</span><span id="__span-47-3"><a id="__codelineno-47-3" name="__codelineno-47-3" href="#__codelineno-47-3"></a><span class="c1"># target: ptr_bits=64 little-endian</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-49-1"><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a><span class="c1"># Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .</span>
+</span><span id="__span-49-2"><a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">fission_rt</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>
+</span><span id="__span-49-3"><a id="__codelineno-49-3" name="__codelineno-49-3" href="#__codelineno-49-3"></a><span class="c1"># target: ptr_bits=64 little-endian</span>
 </span></code></pre></div>
 <p><code>fission_cli runtime python --out &lt;dir&gt;</code> writes <code>fission_rt.py</code> (standard
 library only). What C does implicitly is spelled with its short helpers:</p>
@@ -4163,13 +4242,13 @@ library only). What C does implicitly is spelled with its short helpers:</p>
 </ul>
 <p>To run a printed function, import it next to <code>fission_rt.py</code> and set the
 runtime up the way the header says before the first call:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-48-1"><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">fission_rt</span><span class="o">,</span><span class="w"> </span><span class="nn">f</span>                      <span class="c1"># f.py: the printed function</span>
-</span><span id="__span-48-2"><a id="__codelineno-48-2" name="__codelineno-48-2" href="#__codelineno-48-2"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">mem</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span><span class="n">ptr_bits</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">big_endian</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>  <span class="c1"># the "# target:" line</span>
-</span><span id="__span-48-3"><a id="__codelineno-48-3" name="__codelineno-48-3" href="#__codelineno-48-3"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">mem</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="mh">0x8049000</span><span class="p">,</span> <span class="n">image_bytes</span><span class="p">)</span>  <span class="c1"># memory the function reads</span>
-</span><span id="__span-48-4"><a id="__codelineno-48-4" name="__codelineno-48-4" href="#__codelineno-48-4"></a><span class="n">f</span><span class="o">.</span><span class="n">strlen</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="o">...</span>                  <span class="c1"># each "# extern def" it calls</span>
-</span><span id="__span-48-5"><a id="__codelineno-48-5" name="__codelineno-48-5" href="#__codelineno-48-5"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">register</span><span class="p">(</span><span class="mh">0x8049100</span><span class="p">,</span> <span class="n">handler</span><span class="p">)</span>   <span class="c1"># targets of icall(p, ...)</span>
-</span><span id="__span-48-6"><a id="__codelineno-48-6" name="__codelineno-48-6" href="#__codelineno-48-6"></a><span class="nb">print</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">f</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
-</span><span id="__span-48-7"><a id="__codelineno-48-7" name="__codelineno-48-7" href="#__codelineno-48-7"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">frame</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>                  <span class="c1"># release locals between calls</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-50-1"><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">fission_rt</span><span class="o">,</span><span class="w"> </span><span class="nn">f</span>                      <span class="c1"># f.py: the printed function</span>
+</span><span id="__span-50-2"><a id="__codelineno-50-2" name="__codelineno-50-2" href="#__codelineno-50-2"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">mem</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span><span class="n">ptr_bits</span><span class="o">=</span><span class="mi">32</span><span class="p">,</span> <span class="n">big_endian</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>  <span class="c1"># the "# target:" line</span>
+</span><span id="__span-50-3"><a id="__codelineno-50-3" name="__codelineno-50-3" href="#__codelineno-50-3"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">mem</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="mh">0x8049000</span><span class="p">,</span> <span class="n">image_bytes</span><span class="p">)</span>  <span class="c1"># memory the function reads</span>
+</span><span id="__span-50-4"><a id="__codelineno-50-4" name="__codelineno-50-4" href="#__codelineno-50-4"></a><span class="n">f</span><span class="o">.</span><span class="n">strlen</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">p</span><span class="p">:</span> <span class="o">...</span>                  <span class="c1"># each "# extern def" it calls</span>
+</span><span id="__span-50-5"><a id="__codelineno-50-5" name="__codelineno-50-5" href="#__codelineno-50-5"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">register</span><span class="p">(</span><span class="mh">0x8049100</span><span class="p">,</span> <span class="n">handler</span><span class="p">)</span>   <span class="c1"># targets of icall(p, ...)</span>
+</span><span id="__span-50-6"><a id="__codelineno-50-6" name="__codelineno-50-6" href="#__codelineno-50-6"></a><span class="nb">print</span><span class="p">(</span><span class="n">f</span><span class="o">.</span><span class="n">f</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+</span><span id="__span-50-7"><a id="__codelineno-50-7" name="__codelineno-50-7" href="#__codelineno-50-7"></a><span class="n">fission_rt</span><span class="o">.</span><span class="n">frame</span><span class="o">.</span><span class="n">reset</span><span class="p">()</span>                  <span class="c1"># release locals between calls</span>
 </span></code></pre></div>
 <p>Without <code>configure</code>, pointers are 64-bit little-endian. An extern that is
 never bound raises <code>NameError</code> (C names that collide with a Python keyword,
@@ -4202,20 +4281,20 @@ local LLVM version; <code>va_start</code> lowers to a declared external
 <code>fission_va_start(ptr)</code> helper, as in the Go and Rust outputs, not a
 version-specific LLVM intrinsic. Verify the module with LLVM's own tools (an
 LLVM toolchain with opaque pointers, such as 18 or 22):</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-49-1"><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>llvm-ir<span class="w"> </span>--no-header<span class="w"> </span>&gt;<span class="w"> </span>f.ll
-</span><span id="__span-49-2"><a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a>llvm-as<span class="w"> </span>f.ll<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>opt<span class="w"> </span>-passes<span class="o">=</span>verify<span class="w"> </span>-disable-output<span class="w"> </span>f.ll
-</span><span id="__span-49-3"><a id="__codelineno-49-3" name="__codelineno-49-3" href="#__codelineno-49-3"></a><span class="c1"># version matrix over several installed toolchains:</span>
-</span><span id="__span-49-4"><a id="__codelineno-49-4" name="__codelineno-49-4" href="#__codelineno-49-4"></a>python3<span class="w"> </span>scripts/ci/llvm_ir_version_matrix.py<span class="w"> </span>--cli<span class="w"> </span>target/debug/fission_cli<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-49-5"><a id="__codelineno-49-5" name="__codelineno-49-5" href="#__codelineno-49-5"></a><span class="w">  </span>--llvm-bin<span class="w"> </span>/opt/homebrew/opt/llvm/bin
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-51-1"><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>llvm-ir<span class="w"> </span>--no-header<span class="w"> </span>&gt;<span class="w"> </span>f.ll
+</span><span id="__span-51-2"><a id="__codelineno-51-2" name="__codelineno-51-2" href="#__codelineno-51-2"></a>llvm-as<span class="w"> </span>f.ll<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>opt<span class="w"> </span>-passes<span class="o">=</span>verify<span class="w"> </span>-disable-output<span class="w"> </span>f.ll
+</span><span id="__span-51-3"><a id="__codelineno-51-3" name="__codelineno-51-3" href="#__codelineno-51-3"></a><span class="c1"># version matrix over several installed toolchains:</span>
+</span><span id="__span-51-4"><a id="__codelineno-51-4" name="__codelineno-51-4" href="#__codelineno-51-4"></a>python3<span class="w"> </span>scripts/ci/llvm_ir_version_matrix.py<span class="w"> </span>--cli<span class="w"> </span>target/debug/fission_cli<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-51-5"><a id="__codelineno-51-5" name="__codelineno-51-5" href="#__codelineno-51-5"></a><span class="w">  </span>--llvm-bin<span class="w"> </span>/opt/homebrew/opt/llvm/bin
 </span></code></pre></div>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-50-1"><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>rust
-</span><span id="__span-50-2"><a id="__codelineno-50-2" name="__codelineno-50-2" href="#__codelineno-50-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--lang<span class="w"> </span>go<span class="w"> </span>--json
-</span><span id="__span-50-3"><a id="__codelineno-50-3" name="__codelineno-50-3" href="#__codelineno-50-3"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>python<span class="w"> </span>--no-header<span class="w"> </span>&gt;<span class="w"> </span>f.py
-</span><span id="__span-50-4"><a id="__codelineno-50-4" name="__codelineno-50-4" href="#__codelineno-50-4"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-52-1"><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>rust
+</span><span id="__span-52-2"><a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--lang<span class="w"> </span>go<span class="w"> </span>--json
+</span><span id="__span-52-3"><a id="__codelineno-52-3" name="__codelineno-52-3" href="#__codelineno-52-3"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--lang<span class="w"> </span>python<span class="w"> </span>--no-header<span class="w"> </span>&gt;<span class="w"> </span>f.py
+</span><span id="__span-52-4"><a id="__codelineno-52-4" name="__codelineno-52-4" href="#__codelineno-52-4"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.
 </span></code></pre></div>
 <h4 id="-timeout-ms-ms"><code>--timeout-ms &lt;MS&gt;</code><a class="headerlink" href="#-timeout-ms-ms" title="Permanent link">&para;</a></h4>
 <p>Per-function watchdog in milliseconds (default 300000, five minutes; <code>0</code> turns it off).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-51-1"><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--timeout-ms<span class="w"> </span><span class="m">1500</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-53-1"><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--timeout-ms<span class="w"> </span><span class="m">1500</span>
 </span></code></pre></div>
 <p>The watchdog only stops a render that is stuck. How far a render gets in wall
 time depends on the machine and how loaded it is, so a row it stops is not a
@@ -4228,8 +4307,8 @@ flag.</p>
 <h4 id="-work-limit-namevalue"><code>--work-limit &lt;NAME=VALUE&gt;</code><a class="headerlink" href="#-work-limit-namevalue" title="Permanent link">&para;</a></h4>
 <p>Override one deterministic work limit. May be repeated; for the same name the
 last flag wins.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-52-1"><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-52-2"><a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a><span class="w">  </span>--work-limit<span class="w"> </span><span class="nv">structuring_total_work</span><span class="o">=</span><span class="m">50000</span><span class="w"> </span>--work-limit<span class="w"> </span><span class="nv">sese_region_proof_calls</span><span class="o">=</span><span class="m">2000</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-54-1"><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-54-2"><a id="__codelineno-54-2" name="__codelineno-54-2" href="#__codelineno-54-2"></a><span class="w">  </span>--work-limit<span class="w"> </span><span class="nv">structuring_total_work</span><span class="o">=</span><span class="m">50000</span><span class="w"> </span>--work-limit<span class="w"> </span><span class="nv">sese_region_proof_calls</span><span class="o">=</span><span class="m">2000</span>
 </span></code></pre></div>
 <p>A work limit counts a unit of work, not time, so a given value trips at the same
 point on any machine and under any load. <code>--timeout-ms</code> is the wall-clock
@@ -4299,8 +4378,8 @@ bounded separately by the lift's instruction and byte budgets.</p>
 <code>fission.toml</code>; a flag overrides the file, and a key left out keeps the default.
 An unknown name, a missing <code>=</code>, or a value that is not a non-negative integer is
 rejected when the command line is parsed.</p>
-<div class="language-toml highlight"><pre><span></span><code><span id="__span-53-1"><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a><span class="k">[decompiler.work_limits]</span>
-</span><span id="__span-53-2"><a id="__codelineno-53-2" name="__codelineno-53-2" href="#__codelineno-53-2"></a><span class="n">structuring_total_work</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">50000</span>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-55-1"><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a><span class="k">[decompiler.work_limits]</span>
+</span><span id="__span-55-2"><a id="__codelineno-55-2" name="__codelineno-55-2" href="#__codelineno-55-2"></a><span class="n">structuring_total_work</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">50000</span>
 </span></code></pre></div>
 <p>With <code>--json</code>, each result's <code>preview_build_stats</code> reports how close the
 function came to each limit: <code>resource_&lt;name&gt;_peak</code> is the highest value the
@@ -4328,8 +4407,8 @@ removed. Passing it is now an error.</p>
 <p>By default, <code>decomp --all</code> filters imported functions and the zero-size <code>register_frame_ctor</code>
 runtime wrapper so batch throughput reflects user-facing functions rather than CRT/runtime noise.</p>
 <p>Use this flag to restore compatibility/forensics coverage of those non-user functions:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-54-1"><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--include-nonuser-functions<span class="w"> </span>--json
-</span><span id="__span-54-2"><a id="__codelineno-54-2" name="__codelineno-54-2" href="#__codelineno-54-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--jobs<span class="w"> </span><span class="m">4</span><span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-56-1"><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--include-nonuser-functions<span class="w"> </span>--json
+</span><span id="__span-56-2"><a id="__codelineno-56-2" name="__codelineno-56-2" href="#__codelineno-56-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--jobs<span class="w"> </span><span class="m">4</span><span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="output-control">Output control<a class="headerlink" href="#output-control" title="Permanent link">&para;</a></h3>
 <h4 id="-json"><code>--json</code><a class="headerlink" href="#-json" title="Permanent link">&para;</a></h4>
@@ -4337,7 +4416,7 @@ runtime wrapper so batch throughput reflects user-facing functions rather than C
 <p>Use this for automation and pipelines.</p>
 <h4 id="-output-file"><code>--output &lt;FILE&gt;</code><a class="headerlink" href="#-output-file" title="Permanent link">&para;</a></h4>
 <p>Writes output to a file instead of stdout.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-55-1"><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--output<span class="w"> </span>out.c
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-57-1"><a id="__codelineno-57-1" name="__codelineno-57-1" href="#__codelineno-57-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--output<span class="w"> </span>out.c
 </span></code></pre></div>
 <h4 id="-verbose"><code>--verbose</code><a class="headerlink" href="#-verbose" title="Permanent link">&para;</a></h4>
 <p>Emits extra progress and setup detail.</p>
@@ -4373,7 +4452,7 @@ with the other per-function declarations.</p>
 <p>Each object includes a stable <code>code</code>, <code>severity</code>, <code>global_name</code>, <code>resolution</code>,
 and <code>declarations</code> array. Each declaration entry contains its emitted spelling
 and an example function that supplied it.</p>
-<div class="language-json highlight"><pre><span></span><code><span id="__span-56-1"><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a><span class="p">{</span><span class="nt">"code"</span><span class="p">:</span><span class="s2">"project_global_declaration_disagreement"</span><span class="p">,</span><span class="nt">"severity"</span><span class="p">:</span><span class="s2">"warning"</span><span class="p">,</span><span class="nt">"analysis_status"</span><span class="p">:</span><span class="s2">"incomplete"</span><span class="p">,</span><span class="nt">"global_name"</span><span class="p">:</span><span class="s2">"tmp_140007020"</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"Per-function renders disagree on the declaration for global `tmp_140007020`; compatibility is unresolved."</span><span class="p">,</span><span class="nt">"resolution"</span><span class="p">:</span><span class="s2">"first_declaration_emitted"</span><span class="p">,</span><span class="nt">"declarations"</span><span class="p">:[{</span><span class="nt">"declaration"</span><span class="p">:</span><span class="s2">"uint * tmp_140007020;"</span><span class="p">,</span><span class="nt">"function"</span><span class="p">:</span><span class="s2">"reads_as_pointer"</span><span class="p">},{</span><span class="nt">"declaration"</span><span class="p">:</span><span class="s2">"uint tmp_140007020;"</span><span class="p">,</span><span class="nt">"function"</span><span class="p">:</span><span class="s2">"reads_as_scalar"</span><span class="p">}]}</span>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-58-1"><a id="__codelineno-58-1" name="__codelineno-58-1" href="#__codelineno-58-1"></a><span class="p">{</span><span class="nt">"code"</span><span class="p">:</span><span class="s2">"project_global_declaration_disagreement"</span><span class="p">,</span><span class="nt">"severity"</span><span class="p">:</span><span class="s2">"warning"</span><span class="p">,</span><span class="nt">"analysis_status"</span><span class="p">:</span><span class="s2">"incomplete"</span><span class="p">,</span><span class="nt">"global_name"</span><span class="p">:</span><span class="s2">"tmp_140007020"</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"Per-function renders disagree on the declaration for global `tmp_140007020`; compatibility is unresolved."</span><span class="p">,</span><span class="nt">"resolution"</span><span class="p">:</span><span class="s2">"first_declaration_emitted"</span><span class="p">,</span><span class="nt">"declarations"</span><span class="p">:[{</span><span class="nt">"declaration"</span><span class="p">:</span><span class="s2">"uint * tmp_140007020;"</span><span class="p">,</span><span class="nt">"function"</span><span class="p">:</span><span class="s2">"reads_as_pointer"</span><span class="p">},{</span><span class="nt">"declaration"</span><span class="p">:</span><span class="s2">"uint tmp_140007020;"</span><span class="p">,</span><span class="nt">"function"</span><span class="p">:</span><span class="s2">"reads_as_scalar"</span><span class="p">}]}</span>
 </span></code></pre></div>
 <h4 id="-project"><code>--project</code><a class="headerlink" href="#-project" title="Permanent link">&para;</a></h4>
 <p>Combines the selected functions into one translation unit with shared
@@ -4397,10 +4476,10 @@ recovered variables/mappings. Conflicts with <code>--benchmark</code>.</p>
 with <code>decomp --lang python</code> imports. The module is compiled into the binary,
 uses only the Python standard library (CPython 3.10+), and starts with the API
 number the printed header asks for (<code># fission_rt api 1</code>).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-57-1"><a id="__codelineno-57-1" name="__codelineno-57-1" href="#__codelineno-57-1"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>&gt;<span class="w"> </span>fission_rt.py
-</span><span id="__span-57-2"><a id="__codelineno-57-2" name="__codelineno-57-2" href="#__codelineno-57-2"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.
-</span><span id="__span-57-3"><a id="__codelineno-57-3" name="__codelineno-57-3" href="#__codelineno-57-3"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>lib/fission_rt.py<span class="w"> </span>--force
-</span><span id="__span-57-4"><a id="__codelineno-57-4" name="__codelineno-57-4" href="#__codelineno-57-4"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-59-1"><a id="__codelineno-59-1" name="__codelineno-59-1" href="#__codelineno-59-1"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>&gt;<span class="w"> </span>fission_rt.py
+</span><span id="__span-59-2"><a id="__codelineno-59-2" name="__codelineno-59-2" href="#__codelineno-59-2"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.
+</span><span id="__span-59-3"><a id="__codelineno-59-3" name="__codelineno-59-3" href="#__codelineno-59-3"></a>fission_cli<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>lib/fission_rt.py<span class="w"> </span>--force
+</span><span id="__span-59-4"><a id="__codelineno-59-4" name="__codelineno-59-4" href="#__codelineno-59-4"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>runtime<span class="w"> </span>python<span class="w"> </span>--out<span class="w"> </span>.<span class="w"> </span>--json
 </span></code></pre></div>
 <ul>
 <li><code>--out DIR</code> writes <code>DIR/fission_rt.py</code>; any other path is the file itself.</li>
@@ -4414,18 +4493,18 @@ number the printed header asks for (<code># fission_rt api 1</code>).</p>
 <h2 id="info-command">Info Command<a class="headerlink" href="#info-command" title="Permanent link">&para;</a></h2>
 <p><code>info</code> is the metadata and binary inventory surface.</p>
 <h3 id="base-form">Base form<a class="headerlink" href="#base-form" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-58-1"><a id="__codelineno-58-1" name="__codelineno-58-1" href="#__codelineno-58-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe
 </span></code></pre></div>
 <h3 id="sectionimportexport-views">Section/import/export views<a class="headerlink" href="#sectionimportexport-views" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-59-1"><a id="__codelineno-59-1" name="__codelineno-59-1" href="#__codelineno-59-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--sections
-</span><span id="__span-59-2"><a id="__codelineno-59-2" name="__codelineno-59-2" href="#__codelineno-59-2"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--imports
-</span><span id="__span-59-3"><a id="__codelineno-59-3" name="__codelineno-59-3" href="#__codelineno-59-3"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--exports
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--sections
+</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--imports
+</span><span id="__span-61-3"><a id="__codelineno-61-3" name="__codelineno-61-3" href="#__codelineno-61-3"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--exports
 </span></code></pre></div>
 <p>If none of those flags are provided, <code>info</code> falls back to the base metadata view.</p>
 <h3 id="pe-imports-by-ordinal">PE imports by ordinal<a class="headerlink" href="#pe-imports-by-ordinal" title="Permanent link">&para;</a></h3>
 <p>A PE can import a function by number instead of by name (old Inso/Outside In filters import their whole I/O API from <code>ISGDI32.DLL</code> this way). The importer holds only the DLL's file name and the number, so without more evidence <code>info --imports</code>, <code>disasm</code>, <code>xrefs</code> and <code>decomp</code> show <code>ISGDI32.DLL!ISGDI32.DLL:Ordinal_102</code>. The number means something in the exporting DLL's export directory, so that is where Fission looks:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>fission_cli<span class="w"> </span>--library-path<span class="w"> </span>./libs<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--imports
-</span><span id="__span-60-2"><a id="__codelineno-60-2" name="__codelineno-60-2" href="#__codelineno-60-2"></a>fission_cli<span class="w"> </span>--library-path<span class="w"> </span>./libs<span class="w"> </span>--library-path<span class="w"> </span>./other<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x401000
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a>fission_cli<span class="w"> </span>--library-path<span class="w"> </span>./libs<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--imports
+</span><span id="__span-62-2"><a id="__codelineno-62-2" name="__codelineno-62-2" href="#__codelineno-62-2"></a>fission_cli<span class="w"> </span>--library-path<span class="w"> </span>./libs<span class="w"> </span>--library-path<span class="w"> </span>./other<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x401000
 </span></code></pre></div>
 <ul>
 <li><strong>Where it looks.</strong> The directory of the file being analysed first (the Windows application directory), then each <code>--library-path DIR</code> in the order given. <code>--library-path</code> is global and repeatable; a directory that does not exist is an error (<code>input_not_found</code>), not a silent no-op. It is read by the one-shot analysis commands; the other commands warn that they ignore it.</li>
@@ -4436,8 +4515,8 @@ number the printed header asks for (<code># fission_rt api 1</code>).</p>
 </ul>
 <h3 id="detection-detections">Detection (<code>--detections</code>)<a class="headerlink" href="#detection-detections" title="Permanent link">&para;</a></h3>
 <p>Add <code>--detections</code> on the base metadata path (without <code>--sections</code>, <code>--imports</code>, or <code>--exports</code>) to run integrated binary identification: the loader's section, import, string, entry-point and symbol rules, plus the packer its packing analysis identifies, listed once. Human output appends a <strong>Detections</strong> block; with <code>--json</code>, the payload gains a <code>detections</code> array (<code>detection_type</code>, <code>name</code>, <code>version</code>, <code>details</code>, <code>confidence</code>).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--detections
-</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--detections<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--detections
+</span><span id="__span-63-2"><a id="__codelineno-63-2" name="__codelineno-63-2" href="#__codelineno-63-2"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--detections<span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="identity-identity">Identity (<code>--identity</code>)<a class="headerlink" href="#identity-identity" title="Permanent link">&para;</a></h3>
 <p><code>--identity --json</code> emits the evidence-backed identity report: detections with
@@ -4447,19 +4526,19 @@ TLS directory presence, the TLS callback count and their addresses
 kinds, the CodeView record (<code>codeview</code>: PDB <code>path</code>, <code>guid</code>, <code>age</code>, what a symbol
 server indexes it by) -- and <code>rich_header</code> with its <code>records</code> (<code>product_id</code>,
 <code>build_number</code>, <code>count</code> per contributing tool).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--identity<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--identity<span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="json-mode">JSON mode<a class="headerlink" href="#json-mode" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--sections<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe<span class="w"> </span>--sections<span class="w"> </span>--json
 </span></code></pre></div>
 <p>Use JSON mode when another tool needs to consume the inventory.</p>
 <hr />
 <h2 id="list-command">List Command<a class="headerlink" href="#list-command" title="Permanent link">&para;</a></h2>
 <p><code>list</code> prints discovered functions for a binary.</p>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe
-</span><span id="__span-64-2"><a id="__codelineno-64-2" name="__codelineno-64-2" href="#__codelineno-64-2"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
-</span><span id="__span-64-3"><a id="__codelineno-64-3" name="__codelineno-64-3" href="#__codelineno-64-3"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--facts<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe
+</span><span id="__span-66-2"><a id="__codelineno-66-2" name="__codelineno-66-2" href="#__codelineno-66-2"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
+</span><span id="__span-66-3"><a id="__codelineno-66-3" name="__codelineno-66-3" href="#__codelineno-66-3"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--facts<span class="w"> </span>--json
 </span></code></pre></div>
 <p>Typical workflow:</p>
 <ol>
@@ -4472,22 +4551,22 @@ server indexes it by) -- and <code>rich_header</code> with its <code>records</co
 <p><code>disasm</code> is the address-targeted disassembly surface; a function can also be named instead of addressed.</p>
 <h3 id="required-option">Required option<a class="headerlink" href="#required-option" title="Permanent link">&para;</a></h3>
 <p>Exactly one of:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>--addr<span class="w"> </span>&lt;ADDR&gt;
-</span><span id="__span-65-2"><a id="__codelineno-65-2" name="__codelineno-65-2" href="#__codelineno-65-2"></a>--name<span class="w"> </span>&lt;NAME&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a>--addr<span class="w"> </span>&lt;ADDR&gt;
+</span><span id="__span-67-2"><a id="__codelineno-67-2" name="__codelineno-67-2" href="#__codelineno-67-2"></a>--name<span class="w"> </span>&lt;NAME&gt;
 </span></code></pre></div>
 <p><code>--name</code> selects the function with that exact name, as <code>list</code> prints it, the
 same way <code>decomp --name</code> does (see "Disassemble by address" above for the
 errors).</p>
 <h3 id="windowed-instruction-output">Windowed instruction output<a class="headerlink" href="#windowed-instruction-output" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
-</span><span id="__span-66-2"><a id="__codelineno-66-2" name="__codelineno-66-2" href="#__codelineno-66-2"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--count<span class="w"> </span><span class="m">64</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
+</span><span id="__span-68-2"><a id="__codelineno-68-2" name="__codelineno-68-2" href="#__codelineno-68-2"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--count<span class="w"> </span><span class="m">64</span>
 </span></code></pre></div>
 <p><code>--count N</code> (default 20) returns up to <code>N</code> instructions. The byte window grows
 with <code>N</code> (about <code>N</code> x 16 bytes, at least 1 KiB, never past the end of the
 section and capped at 16 MiB), so a large count is not cut short at 1 KiB.</p>
 <p>When fewer than <code>N</code> instructions come back, stderr says so, in text and JSON
 mode alike, and names where decoding stopped:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a>warning: disasm returned 4096 of 10000 instructions; stopped at 0x401000 (end of section)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-69-1"><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a>warning: disasm returned 4096 of 10000 instructions; stopped at 0x401000 (end of section)
 </span></code></pre></div>
 <p>The reasons are <code>end of section</code>, <code>byte window cap</code> (16 MiB of code requested in one
 window), and <code>bytes at this address do not decode</code>. A short result is never
@@ -4505,27 +4584,27 @@ text. Rows without such a target have no <code>note</code> key. The listing itse
 changed: re-run <code>disasm --addr &lt;target&gt;</code> to see the code the branch reaches.
 Only the address-window form annotates; <code>--function</code> output does not.</p>
 <h3 id="full-function-output">Full-function output<a class="headerlink" href="#full-function-output" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--function
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-70-1"><a id="__codelineno-70-1" name="__codelineno-70-1" href="#__codelineno-70-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--function
 </span></code></pre></div>
 <h3 id="json-mode_1">JSON mode<a class="headerlink" href="#json-mode_1" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-69-1"><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--function<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--function<span class="w"> </span>--json
 </span></code></pre></div>
 <hr />
 <h2 id="strings-command">Strings Command<a class="headerlink" href="#strings-command" title="Permanent link">&para;</a></h2>
 <p><code>strings</code> extracts printable strings from the binary image.</p>
 <h3 id="examples_1">Examples<a class="headerlink" href="#examples_1" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-70-1"><a id="__codelineno-70-1" name="__codelineno-70-1" href="#__codelineno-70-1"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe
-</span><span id="__span-70-2"><a id="__codelineno-70-2" name="__codelineno-70-2" href="#__codelineno-70-2"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe<span class="w"> </span>--min-len<span class="w"> </span><span class="m">8</span>
-</span><span id="__span-70-3"><a id="__codelineno-70-3" name="__codelineno-70-3" href="#__codelineno-70-3"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe<span class="w"> </span>--min-len<span class="w"> </span><span class="m">8</span><span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-72-1"><a id="__codelineno-72-1" name="__codelineno-72-1" href="#__codelineno-72-1"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe
+</span><span id="__span-72-2"><a id="__codelineno-72-2" name="__codelineno-72-2" href="#__codelineno-72-2"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe<span class="w"> </span>--min-len<span class="w"> </span><span class="m">8</span>
+</span><span id="__span-72-3"><a id="__codelineno-72-3" name="__codelineno-72-3" href="#__codelineno-72-3"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>app.exe<span class="w"> </span>--min-len<span class="w"> </span><span class="m">8</span><span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="default-threshold">Default threshold<a class="headerlink" href="#default-threshold" title="Permanent link">&para;</a></h3>
 <p>If <code>--min-len</code> is not provided, the current default is <code>4</code>.</p>
 <hr />
 <h2 id="string-leads-and-call-relationships">String Leads and Call Relationships<a class="headerlink" href="#string-leads-and-call-relationships" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>sample.elf<span class="w"> </span>--contains<span class="w"> </span><span class="s1">'error'</span><span class="w"> </span>--context<span class="w"> </span>--json
-</span><span id="__span-71-2"><a id="__codelineno-71-2" name="__codelineno-71-2" href="#__codelineno-71-2"></a>fission_cli<span class="w"> </span>callgraph<span class="w"> </span>sample.elf<span class="w"> </span>--function<span class="w"> </span>0x1002000<span class="w"> </span>--json
-</span><span id="__span-71-3"><a id="__codelineno-71-3" name="__codelineno-71-3" href="#__codelineno-71-3"></a>fission_cli<span class="w"> </span>xrefs<span class="w"> </span>sample.elf<span class="w"> </span>--to<span class="w"> </span>0x1000190<span class="w"> </span>--json
-</span><span id="__span-71-4"><a id="__codelineno-71-4" name="__codelineno-71-4" href="#__codelineno-71-4"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>sample.elf<span class="w"> </span>--addr<span class="w"> </span>0x1002000<span class="w"> </span>--function
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>sample.elf<span class="w"> </span>--contains<span class="w"> </span><span class="s1">'error'</span><span class="w"> </span>--context<span class="w"> </span>--json
+</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a>fission_cli<span class="w"> </span>callgraph<span class="w"> </span>sample.elf<span class="w"> </span>--function<span class="w"> </span>0x1002000<span class="w"> </span>--json
+</span><span id="__span-73-3"><a id="__codelineno-73-3" name="__codelineno-73-3" href="#__codelineno-73-3"></a>fission_cli<span class="w"> </span>xrefs<span class="w"> </span>sample.elf<span class="w"> </span>--to<span class="w"> </span>0x1000190<span class="w"> </span>--json
+</span><span id="__span-73-4"><a id="__codelineno-73-4" name="__codelineno-73-4" href="#__codelineno-73-4"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>sample.elf<span class="w"> </span>--addr<span class="w"> </span>0x1002000<span class="w"> </span>--function
 </span></code></pre></div>
 <p><code>strings --contains TEXT</code> filters by a case-sensitive literal substring. Add
 <code>--section NAME</code> (repeatable) and <code>--min-len N</code> to narrow the listing further.
@@ -4567,9 +4646,9 @@ filtered. Edges are derived from the same canonical index as <code>xrefs</code>;
 indirect calls and jump-only tail calls are not asserted as complete call edges.</p>
 <hr />
 <h2 id="source-to-sink-leads-leads">Source-to-Sink Leads (<code>leads</code>)<a class="headerlink" href="#source-to-sink-leads-leads" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-72-1"><a id="__codelineno-72-1" name="__codelineno-72-1" href="#__codelineno-72-1"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--json
-</span><span id="__span-72-2"><a id="__codelineno-72-2" name="__codelineno-72-2" href="#__codelineno-72-2"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--source<span class="w"> </span>nvram_get<span class="w"> </span>--source<span class="w"> </span>websGetVar:ret<span class="w"> </span>--json
-</span><span id="__span-72-3"><a id="__codelineno-72-3" name="__codelineno-72-3" href="#__codelineno-72-3"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--no-default-sinks<span class="w"> </span>--sink<span class="w"> </span>doSystemCmd:0<span class="w"> </span>--max-depth<span class="w"> </span><span class="m">6</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-74-1"><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--json
+</span><span id="__span-74-2"><a id="__codelineno-74-2" name="__codelineno-74-2" href="#__codelineno-74-2"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--source<span class="w"> </span>nvram_get<span class="w"> </span>--source<span class="w"> </span>websGetVar:ret<span class="w"> </span>--json
+</span><span id="__span-74-3"><a id="__codelineno-74-3" name="__codelineno-74-3" href="#__codelineno-74-3"></a>fission_cli<span class="w"> </span>leads<span class="w"> </span>httpd<span class="w"> </span>--no-default-sinks<span class="w"> </span>--sink<span class="w"> </span>doSystemCmd:0<span class="w"> </span>--max-depth<span class="w"> </span><span class="m">6</span>
 </span></code></pre></div>
 <p><code>leads</code> lists every call (or tail jump) to a sink import -- by default
 <code>system</code>, <code>popen</code>, <code>exec*</code>, <code>strcpy</code>, <code>strcat</code>, <code>strncpy</code>, <code>memcpy</code>,
@@ -4639,16 +4718,16 @@ by its content hash. Names and function signatures are applied automatically on
 subsequent analysis commands; notes and debugger stops are also retained.
 <code>--no-db</code> requests analysis without these decisions. Saving a project does not
 modify the input binary.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-73-1"><a id="__codelineno-73-1" name="__codelineno-73-1" href="#__codelineno-73-1"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>name<span class="w"> </span>0x140001000<span class="w"> </span>parse_header<span class="w"> </span>--json
-</span><span id="__span-73-2"><a id="__codelineno-73-2" name="__codelineno-73-2" href="#__codelineno-73-2"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>sig<span class="w"> </span>0x140001000<span class="w"> </span><span class="s1">'int (const char *buf, int len)'</span><span class="w"> </span>--json
-</span><span id="__span-73-3"><a id="__codelineno-73-3" name="__codelineno-73-3" href="#__codelineno-73-3"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>note<span class="w"> </span>0x140001008<span class="w"> </span><span class="s1">'check length before reading'</span><span class="w"> </span>--json
-</span><span id="__span-73-4"><a id="__codelineno-73-4" name="__codelineno-73-4" href="#__codelineno-73-4"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>bp<span class="w"> </span>0x140001008<span class="w"> </span>--json
-</span><span id="__span-73-5"><a id="__codelineno-73-5" name="__codelineno-73-5" href="#__codelineno-73-5"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>show<span class="w"> </span>--json
-</span><span id="__span-73-6"><a id="__codelineno-73-6" name="__codelineno-73-6" href="#__codelineno-73-6"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span><span class="nb">history</span><span class="w"> </span>--json
-</span><span id="__span-73-7"><a id="__codelineno-73-7" name="__codelineno-73-7" href="#__codelineno-73-7"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>undo<span class="w"> </span>--json
-</span><span id="__span-73-8"><a id="__codelineno-73-8" name="__codelineno-73-8" href="#__codelineno-73-8"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>redo<span class="w"> </span>--json
-</span><span id="__span-73-9"><a id="__codelineno-73-9" name="__codelineno-73-9" href="#__codelineno-73-9"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>apply-report<span class="w"> </span>--json
-</span><span id="__span-73-10"><a id="__codelineno-73-10" name="__codelineno-73-10" href="#__codelineno-73-10"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>recover<span class="w"> </span>--dry-run<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-75-1"><a id="__codelineno-75-1" name="__codelineno-75-1" href="#__codelineno-75-1"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>name<span class="w"> </span>0x140001000<span class="w"> </span>parse_header<span class="w"> </span>--json
+</span><span id="__span-75-2"><a id="__codelineno-75-2" name="__codelineno-75-2" href="#__codelineno-75-2"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>sig<span class="w"> </span>0x140001000<span class="w"> </span><span class="s1">'int (const char *buf, int len)'</span><span class="w"> </span>--json
+</span><span id="__span-75-3"><a id="__codelineno-75-3" name="__codelineno-75-3" href="#__codelineno-75-3"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>note<span class="w"> </span>0x140001008<span class="w"> </span><span class="s1">'check length before reading'</span><span class="w"> </span>--json
+</span><span id="__span-75-4"><a id="__codelineno-75-4" name="__codelineno-75-4" href="#__codelineno-75-4"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>bp<span class="w"> </span>0x140001008<span class="w"> </span>--json
+</span><span id="__span-75-5"><a id="__codelineno-75-5" name="__codelineno-75-5" href="#__codelineno-75-5"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>show<span class="w"> </span>--json
+</span><span id="__span-75-6"><a id="__codelineno-75-6" name="__codelineno-75-6" href="#__codelineno-75-6"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span><span class="nb">history</span><span class="w"> </span>--json
+</span><span id="__span-75-7"><a id="__codelineno-75-7" name="__codelineno-75-7" href="#__codelineno-75-7"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>undo<span class="w"> </span>--json
+</span><span id="__span-75-8"><a id="__codelineno-75-8" name="__codelineno-75-8" href="#__codelineno-75-8"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>redo<span class="w"> </span>--json
+</span><span id="__span-75-9"><a id="__codelineno-75-9" name="__codelineno-75-9" href="#__codelineno-75-9"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>apply-report<span class="w"> </span>--json
+</span><span id="__span-75-10"><a id="__codelineno-75-10" name="__codelineno-75-10" href="#__codelineno-75-10"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>recover<span class="w"> </span>--dry-run<span class="w"> </span>--json
 </span></code></pre></div>
 <p><code>watch ADDR [--size N] [--read] [--no-write]</code> records a data watchpoint (a
 write watch of one byte by default) that debug sessions restore along with the
@@ -4664,9 +4743,9 @@ monotonically. A changed edit after undo discards that redo branch; a no-op
 preserves it. History survives process restarts. It records decisions, not
 binary patches, regenerated analysis, wall-clock times, or analyst identity.</p>
 <p>To compare a saved snapshot of the <strong>same binary</strong>:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-74-1"><a id="__codelineno-74-1" name="__codelineno-74-1" href="#__codelineno-74-1"></a>cp<span class="w"> </span>sample.exe.fission.json<span class="w"> </span>before.fission.json
-</span><span id="__span-74-2"><a id="__codelineno-74-2" name="__codelineno-74-2" href="#__codelineno-74-2"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>note<span class="w"> </span>0x140001008<span class="w"> </span><span class="s1">'confirmed length check'</span>
-</span><span id="__span-74-3"><a id="__codelineno-74-3" name="__codelineno-74-3" href="#__codelineno-74-3"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>diff<span class="w"> </span>before.fission.json<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-76-1"><a id="__codelineno-76-1" name="__codelineno-76-1" href="#__codelineno-76-1"></a>cp<span class="w"> </span>sample.exe.fission.json<span class="w"> </span>before.fission.json
+</span><span id="__span-76-2"><a id="__codelineno-76-2" name="__codelineno-76-2" href="#__codelineno-76-2"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>note<span class="w"> </span>0x140001008<span class="w"> </span><span class="s1">'confirmed length check'</span>
+</span><span id="__span-76-3"><a id="__codelineno-76-3" name="__codelineno-76-3" href="#__codelineno-76-3"></a>fission_cli<span class="w"> </span>db<span class="w"> </span>sample.exe<span class="w"> </span>diff<span class="w"> </span>before.fission.json<span class="w"> </span>--json
 </span></code></pre></div>
 <p><code>diff</code> returns <code>{"changes": [...]}</code> in deterministic decision/address order,
 from current project (<code>before</code>) to the supplied project (<code>after</code>). It ignores
@@ -4716,9 +4795,9 @@ apply changes. <code>show</code>, <code>history</code>, and <code>diff</code> ne
 <p><code>patch</code> changes bytes at an address and writes the result to a <strong>new file</strong>.
 The input binary is never modified.</p>
 <h3 id="examples_2">Examples<a class="headerlink" href="#examples_2" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-75-1"><a id="__codelineno-75-1" name="__codelineno-75-1" href="#__codelineno-75-1"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--nop<span class="w"> </span><span class="m">5</span>
-</span><span id="__span-75-2"><a id="__codelineno-75-2" name="__codelineno-75-2" href="#__codelineno-75-2"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--nop<span class="w"> </span><span class="m">5</span><span class="w"> </span>--output<span class="w"> </span>patched.exe
-</span><span id="__span-75-3"><a id="__codelineno-75-3" name="__codelineno-75-3" href="#__codelineno-75-3"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--bytes<span class="w"> </span><span class="s2">"31 c0 c3"</span><span class="w"> </span>--output<span class="w"> </span>patched.exe<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-77-1"><a id="__codelineno-77-1" name="__codelineno-77-1" href="#__codelineno-77-1"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--nop<span class="w"> </span><span class="m">5</span>
+</span><span id="__span-77-2"><a id="__codelineno-77-2" name="__codelineno-77-2" href="#__codelineno-77-2"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--nop<span class="w"> </span><span class="m">5</span><span class="w"> </span>--output<span class="w"> </span>patched.exe
+</span><span id="__span-77-3"><a id="__codelineno-77-3" name="__codelineno-77-3" href="#__codelineno-77-3"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001760<span class="w"> </span>--bytes<span class="w"> </span><span class="s2">"31 c0 c3"</span><span class="w"> </span>--output<span class="w"> </span>patched.exe<span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="options">Options<a class="headerlink" href="#options" title="Permanent link">&para;</a></h3>
 <table>
@@ -4782,23 +4861,23 @@ carried; <code>patch</code> does not recompute either.</p>
 <h2 id="inventory-function-facts">Inventory Function Facts<a class="headerlink" href="#inventory-function-facts" title="Permanent link">&para;</a></h2>
 <p>This subcommand emits whole-binary function facts as JSONL plus an optional summary JSON.</p>
 <h3 id="basic-example">Basic example<a class="headerlink" href="#basic-example" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-76-1"><a id="__codelineno-76-1" name="__codelineno-76-1" href="#__codelineno-76-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-76-2"><a id="__codelineno-76-2" name="__codelineno-76-2" href="#__codelineno-76-2"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-76-3"><a id="__codelineno-76-3" name="__codelineno-76-3" href="#__codelineno-76-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-78-1"><a id="__codelineno-78-1" name="__codelineno-78-1" href="#__codelineno-78-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-78-2"><a id="__codelineno-78-2" name="__codelineno-78-2" href="#__codelineno-78-2"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-78-3"><a id="__codelineno-78-3" name="__codelineno-78-3" href="#__codelineno-78-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
 </span></code></pre></div>
 <p>By default, whole-binary inventory selection also filters imported functions and the zero-size
 <code>register_frame_ctor</code> runtime wrapper. Use <code>--include-nonuser-functions</code> when you intentionally
 want full compatibility/forensics coverage.</p>
 <h3 id="restrict-to-one-address">Restrict to one address<a class="headerlink" href="#restrict-to-one-address" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-77-1"><a id="__codelineno-77-1" name="__codelineno-77-1" href="#__codelineno-77-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-77-2"><a id="__codelineno-77-2" name="__codelineno-77-2" href="#__codelineno-77-2"></a><span class="w">  </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-77-3"><a id="__codelineno-77-3" name="__codelineno-77-3" href="#__codelineno-77-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-79-1"><a id="__codelineno-79-1" name="__codelineno-79-1" href="#__codelineno-79-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-79-2"><a id="__codelineno-79-2" name="__codelineno-79-2" href="#__codelineno-79-2"></a><span class="w">  </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-79-3"><a id="__codelineno-79-3" name="__codelineno-79-3" href="#__codelineno-79-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
 </span></code></pre></div>
 <h3 id="address-file-input">Address file input<a class="headerlink" href="#address-file-input" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-78-1"><a id="__codelineno-78-1" name="__codelineno-78-1" href="#__codelineno-78-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-78-2"><a id="__codelineno-78-2" name="__codelineno-78-2" href="#__codelineno-78-2"></a><span class="w">  </span>--addresses-file<span class="w"> </span>addrs.txt<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-78-3"><a id="__codelineno-78-3" name="__codelineno-78-3" href="#__codelineno-78-3"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-78-4"><a id="__codelineno-78-4" name="__codelineno-78-4" href="#__codelineno-78-4"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-80-1"><a id="__codelineno-80-1" name="__codelineno-80-1" href="#__codelineno-80-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-80-2"><a id="__codelineno-80-2" name="__codelineno-80-2" href="#__codelineno-80-2"></a><span class="w">  </span>--addresses-file<span class="w"> </span>addrs.txt<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-80-3"><a id="__codelineno-80-3" name="__codelineno-80-3" href="#__codelineno-80-3"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-80-4"><a id="__codelineno-80-4" name="__codelineno-80-4" href="#__codelineno-80-4"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
 </span></code></pre></div>
 <h3 id="batch-shaping-options">Batch shaping options<a class="headerlink" href="#batch-shaping-options" title="Permanent link">&para;</a></h3>
 <ul>
@@ -4816,13 +4895,13 @@ want full compatibility/forensics coverage.</p>
 <h2 id="inventory-preview-candidates">Inventory Preview Candidates<a class="headerlink" href="#inventory-preview-candidates" title="Permanent link">&para;</a></h2>
 <p>This subcommand emits preview candidate inventory rows or performs preview candidate batch scans.</p>
 <h3 id="inventory-view">Inventory view<a class="headerlink" href="#inventory-view" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-79-1"><a id="__codelineno-79-1" name="__codelineno-79-1" href="#__codelineno-79-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>preview-candidates<span class="w"> </span>app.exe<span class="w"> </span>--inventory
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-81-1"><a id="__codelineno-81-1" name="__codelineno-81-1" href="#__codelineno-81-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>preview-candidates<span class="w"> </span>app.exe<span class="w"> </span>--inventory
 </span></code></pre></div>
 <h3 id="batch-view">Batch view<a class="headerlink" href="#batch-view" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-80-1"><a id="__codelineno-80-1" name="__codelineno-80-1" href="#__codelineno-80-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>preview-candidates<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-80-2"><a id="__codelineno-80-2" name="__codelineno-80-2" href="#__codelineno-80-2"></a><span class="w">  </span>--batch<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-80-3"><a id="__codelineno-80-3" name="__codelineno-80-3" href="#__codelineno-80-3"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-80-4"><a id="__codelineno-80-4" name="__codelineno-80-4" href="#__codelineno-80-4"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-82-1"><a id="__codelineno-82-1" name="__codelineno-82-1" href="#__codelineno-82-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>preview-candidates<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-82-2"><a id="__codelineno-82-2" name="__codelineno-82-2" href="#__codelineno-82-2"></a><span class="w">  </span>--batch<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-82-3"><a id="__codelineno-82-3" name="__codelineno-82-3" href="#__codelineno-82-3"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-82-4"><a id="__codelineno-82-4" name="__codelineno-82-4" href="#__codelineno-82-4"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
 </span></code></pre></div>
 <h3 id="common-selectors">Common selectors<a class="headerlink" href="#common-selectors" title="Permanent link">&para;</a></h3>
 <ul>
@@ -4843,7 +4922,7 @@ want full compatibility/forensics coverage.</p>
 <hr />
 <h2 id="json-and-automation-notes">JSON And Automation Notes<a class="headerlink" href="#json-and-automation-notes" title="Permanent link">&para;</a></h2>
 <h3 id="sandbox-taint-completeness">Sandbox taint completeness<a class="headerlink" href="#sandbox-taint-completeness" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-81-1"><a id="__codelineno-81-1" name="__codelineno-81-1" href="#__codelineno-81-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>app.elf<span class="w"> </span>--stdin-mock<span class="w"> </span>A<span class="w"> </span>--taint<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>app.elf<span class="w"> </span>--stdin-mock<span class="w"> </span>A<span class="w"> </span>--taint<span class="w"> </span>--json
 </span></code></pre></div>
 <p>Control-taint tracking retains at most 128 simultaneously active scopes. The
 taint object reports <code>control_tracking_complete: false</code> and increments
@@ -4969,18 +5048,18 @@ that still sets it loads as before and the key is ignored.</p>
 <hr />
 <h2 id="recommended-workflows">Recommended Workflows<a class="headerlink" href="#recommended-workflows" title="Permanent link">&para;</a></h2>
 <h3 id="human-inspection-workflow">Human inspection workflow<a class="headerlink" href="#human-inspection-workflow" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-82-1"><a id="__codelineno-82-1" name="__codelineno-82-1" href="#__codelineno-82-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe
-</span><span id="__span-82-2"><a id="__codelineno-82-2" name="__codelineno-82-2" href="#__codelineno-82-2"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
-</span><span id="__span-82-3"><a id="__codelineno-82-3" name="__codelineno-82-3" href="#__codelineno-82-3"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
-</span><span id="__span-82-4"><a id="__codelineno-82-4" name="__codelineno-82-4" href="#__codelineno-82-4"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--ghidra-compat
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>info<span class="w"> </span>app.exe
+</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>fission_cli<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
+</span><span id="__span-84-3"><a id="__codelineno-84-3" name="__codelineno-84-3" href="#__codelineno-84-3"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
+</span><span id="__span-84-4"><a id="__codelineno-84-4" name="__codelineno-84-4" href="#__codelineno-84-4"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--ghidra-compat
 </span></code></pre></div>
 <h3 id="small-local-batch-workflow">Small local batch workflow<a class="headerlink" href="#small-local-batch-workflow" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--limit<span class="w"> </span><span class="m">10</span><span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--limit<span class="w"> </span><span class="m">10</span><span class="w"> </span>--json
 </span></code></pre></div>
 <h3 id="operator-inventory-workflow">Operator inventory workflow<a class="headerlink" href="#operator-inventory-workflow" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-84-3"><a id="__codelineno-84-3" name="__codelineno-84-3" href="#__codelineno-84-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-86-1"><a id="__codelineno-86-1" name="__codelineno-86-1" href="#__codelineno-86-1"></a>fission_cli<span class="w"> </span>inventory<span class="w"> </span>function-facts<span class="w"> </span>app.exe<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-86-2"><a id="__codelineno-86-2" name="__codelineno-86-2" href="#__codelineno-86-2"></a><span class="w">  </span>--output-jsonl<span class="w"> </span>rows.jsonl<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-86-3"><a id="__codelineno-86-3" name="__codelineno-86-3" href="#__codelineno-86-3"></a><span class="w">  </span>--summary-json<span class="w"> </span>summary.json
 </span></code></pre></div>
 <h3 id="benchmark-adjacent-decomp-workflow">Benchmark-adjacent decomp workflow<a class="headerlink" href="#benchmark-adjacent-decomp-workflow" title="Permanent link">&para;</a></h3>
 <p>For quality measurement, use FreshBench; see <a href="../BENCHMARK_FRESHBENCH/"><code>BENCHMARK_FRESHBENCH.md</code></a>.</p>
@@ -4997,18 +5076,18 @@ that still sets it loads as before and the key is ignored.</p>
 <hr />
 <h2 id="validation">Validation<a class="headerlink" href="#validation" title="Permanent link">&para;</a></h2>
 <p>Minimum validation for CLI surface changes:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>fission-cli
-</span><span id="__span-85-2"><a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>cargo<span class="w"> </span>check<span class="w"> </span>-p<span class="w"> </span>fission-cli
-</span><span id="__span-85-3"><a id="__codelineno-85-3" name="__codelineno-85-3" href="#__codelineno-85-3"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-87-1"><a id="__codelineno-87-1" name="__codelineno-87-1" href="#__codelineno-87-1"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>fission-cli
+</span><span id="__span-87-2"><a id="__codelineno-87-2" name="__codelineno-87-2" href="#__codelineno-87-2"></a>cargo<span class="w"> </span>check<span class="w"> </span>-p<span class="w"> </span>fission-cli
+</span><span id="__span-87-3"><a id="__codelineno-87-3" name="__codelineno-87-3" href="#__codelineno-87-3"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli
 </span></code></pre></div>
 <p>Useful manual checks:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-86-1"><a id="__codelineno-86-1" name="__codelineno-86-1" href="#__codelineno-86-1"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>--help
-</span><span id="__span-86-2"><a id="__codelineno-86-2" name="__codelineno-86-2" href="#__codelineno-86-2"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>info<span class="w"> </span>--help
-</span><span id="__span-86-3"><a id="__codelineno-86-3" name="__codelineno-86-3" href="#__codelineno-86-3"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>list<span class="w"> </span>--help
-</span><span id="__span-86-4"><a id="__codelineno-86-4" name="__codelineno-86-4" href="#__codelineno-86-4"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>disasm<span class="w"> </span>--help
-</span><span id="__span-86-5"><a id="__codelineno-86-5" name="__codelineno-86-5" href="#__codelineno-86-5"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>decomp<span class="w"> </span>--help
-</span><span id="__span-86-6"><a id="__codelineno-86-6" name="__codelineno-86-6" href="#__codelineno-86-6"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>strings<span class="w"> </span>--help
-</span><span id="__span-86-7"><a id="__codelineno-86-7" name="__codelineno-86-7" href="#__codelineno-86-7"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>inventory<span class="w"> </span>--help
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-88-1"><a id="__codelineno-88-1" name="__codelineno-88-1" href="#__codelineno-88-1"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>--help
+</span><span id="__span-88-2"><a id="__codelineno-88-2" name="__codelineno-88-2" href="#__codelineno-88-2"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>info<span class="w"> </span>--help
+</span><span id="__span-88-3"><a id="__codelineno-88-3" name="__codelineno-88-3" href="#__codelineno-88-3"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>list<span class="w"> </span>--help
+</span><span id="__span-88-4"><a id="__codelineno-88-4" name="__codelineno-88-4" href="#__codelineno-88-4"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>disasm<span class="w"> </span>--help
+</span><span id="__span-88-5"><a id="__codelineno-88-5" name="__codelineno-88-5" href="#__codelineno-88-5"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>decomp<span class="w"> </span>--help
+</span><span id="__span-88-6"><a id="__codelineno-88-6" name="__codelineno-88-6" href="#__codelineno-88-6"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>strings<span class="w"> </span>--help
+</span><span id="__span-88-7"><a id="__codelineno-88-7" name="__codelineno-88-7" href="#__codelineno-88-7"></a>cargo<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--<span class="w"> </span>inventory<span class="w"> </span>--help
 </span></code></pre></div>
 <h2 id="decompilation-line-provenance">Decompilation line provenance<a class="headerlink" href="#decompilation-line-provenance" title="Permanent link">&para;</a></h2>
 <p>JSON decompilation includes <code>line_mappings</code>, the map for the single output
@@ -5039,7 +5118,7 @@ renumbered by position. No code or effect transformation is added.</p>
 (<a href="../adr/0015-single-output-surface/">ADR 0015</a>); <code>--layer</code> itself was removed
 before 1.0.</p>
 <h2 id="agent-guide-skill">Agent guide (<code>skill</code>)<a class="headerlink" href="#agent-guide-skill" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-87-1"><a id="__codelineno-87-1" name="__codelineno-87-1" href="#__codelineno-87-1"></a>fission_cli<span class="w"> </span>skill
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-89-1"><a id="__codelineno-89-1" name="__codelineno-89-1" href="#__codelineno-89-1"></a>fission_cli<span class="w"> </span>skill
 </span></code></pre></div>
 <p>Prints <code>crates/fission-cli/SKILL.md</code>, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
@@ -5047,11 +5126,11 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.</p>
 <h3 id="installing-the-guide-for-coding-agents-skill-install">Installing the guide for coding agents (<code>skill --install</code>)<a class="headerlink" href="#installing-the-guide-for-coding-agents-skill-install" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-88-1"><a id="__codelineno-88-1" name="__codelineno-88-1" href="#__codelineno-88-1"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w">                        </span><span class="c1"># every agent found in your home directory</span>
-</span><span id="__span-88-2"><a id="__codelineno-88-2" name="__codelineno-88-2" href="#__codelineno-88-2"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dry-run<span class="w">              </span><span class="c1"># print the paths, write nothing</span>
-</span><span id="__span-88-3"><a id="__codelineno-88-3" name="__codelineno-88-3" href="#__codelineno-88-3"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dir<span class="w"> </span>.claude/skills<span class="w">   </span><span class="c1"># DIR/fission/SKILL.md instead</span>
-</span><span id="__span-88-4"><a id="__codelineno-88-4" name="__codelineno-88-4" href="#__codelineno-88-4"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--force<span class="w">                </span><span class="c1"># also replace a SKILL.md that differs</span>
-</span><span id="__span-88-5"><a id="__codelineno-88-5" name="__codelineno-88-5" href="#__codelineno-88-5"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--json
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-90-1"><a id="__codelineno-90-1" name="__codelineno-90-1" href="#__codelineno-90-1"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w">                        </span><span class="c1"># every agent found in your home directory</span>
+</span><span id="__span-90-2"><a id="__codelineno-90-2" name="__codelineno-90-2" href="#__codelineno-90-2"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dry-run<span class="w">              </span><span class="c1"># print the paths, write nothing</span>
+</span><span id="__span-90-3"><a id="__codelineno-90-3" name="__codelineno-90-3" href="#__codelineno-90-3"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dir<span class="w"> </span>.claude/skills<span class="w">   </span><span class="c1"># DIR/fission/SKILL.md instead</span>
+</span><span id="__span-90-4"><a id="__codelineno-90-4" name="__codelineno-90-4" href="#__codelineno-90-4"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--force<span class="w">                </span><span class="c1"># also replace a SKILL.md that differs</span>
+</span><span id="__span-90-5"><a id="__codelineno-90-5" name="__codelineno-90-5" href="#__codelineno-90-5"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--json
 </span></code></pre></div>
 <p><code>--install</code> writes the same bytes <code>fission_cli skill</code> prints as
 <code>fission/SKILL.md</code> in the user skill directory of each coding agent present on
@@ -5112,9 +5191,9 @@ all outcomes. It exits 1 outside contract mode; contract mode returns
 Schema: <code>fission_cli schema skill</code>
 (<a href="../schemas/cli-skill-data.v1.schema.json"><code>cli-skill-data.v1.schema.json</code></a>).</p>
 <h2 id="mcp-server-mcp">MCP server (<code>mcp</code>)<a class="headerlink" href="#mcp-server-mcp" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-89-1"><a id="__codelineno-89-1" name="__codelineno-89-1" href="#__codelineno-89-1"></a>fission_cli<span class="w"> </span>mcp
-</span><span id="__span-89-2"><a id="__codelineno-89-2" name="__codelineno-89-2" href="#__codelineno-89-2"></a>fission_cli<span class="w"> </span>mcp<span class="w"> </span>--tools<span class="w"> </span>static
-</span><span id="__span-89-3"><a id="__codelineno-89-3" name="__codelineno-89-3" href="#__codelineno-89-3"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-91-1"><a id="__codelineno-91-1" name="__codelineno-91-1" href="#__codelineno-91-1"></a>fission_cli<span class="w"> </span>mcp
+</span><span id="__span-91-2"><a id="__codelineno-91-2" name="__codelineno-91-2" href="#__codelineno-91-2"></a>fission_cli<span class="w"> </span>mcp<span class="w"> </span>--tools<span class="w"> </span>static
+</span><span id="__span-91-3"><a id="__codelineno-91-3" name="__codelineno-91-3" href="#__codelineno-91-3"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
 </span></code></pre></div>
 <p>Serves the CLI's production commands to AI agents as a Model Context Protocol
 server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
@@ -5353,10 +5432,10 @@ text. Combine <code>--contract v1</code> (or <code>FISSION_CONTRACT=v1</code>) w
 command's <code>--json</code> flag. <code>debug session --interactive</code> has a separate JSON
 Lines protocol, <code>schema</code> and plain <code>skill</code> return their own documents
 (<code>skill --install --json</code> is a contract command), and <code>mcp</code> is a JSON-RPC server that sets the contract on each call it makes. Design: <a href="../proposals/2026-10-26-agent-first-cli-contract/"><code>proposals/2026-10-26-agent-first-cli-contract.md</code></a>.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-90-1"><a id="__codelineno-90-1" name="__codelineno-90-1" href="#__codelineno-90-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
-</span><span id="__span-90-2"><a id="__codelineno-90-2" name="__codelineno-90-2" href="#__codelineno-90-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
-</span><span id="__span-90-3"><a id="__codelineno-90-3" name="__codelineno-90-3" href="#__codelineno-90-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
-</span><span id="__span-90-4"><a id="__codelineno-90-4" name="__codelineno-90-4" href="#__codelineno-90-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-92-1"><a id="__codelineno-92-1" name="__codelineno-92-1" href="#__codelineno-92-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
+</span><span id="__span-92-2"><a id="__codelineno-92-2" name="__codelineno-92-2" href="#__codelineno-92-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
+</span><span id="__span-92-3"><a id="__codelineno-92-3" name="__codelineno-92-3" href="#__codelineno-92-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
+</span><span id="__span-92-4"><a id="__codelineno-92-4" name="__codelineno-92-4" href="#__codelineno-92-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
 </span></code></pre></div>
 <ul>
 <li>stdout is exactly one JSON document, success or failure; logs stay on stderr.</li>
