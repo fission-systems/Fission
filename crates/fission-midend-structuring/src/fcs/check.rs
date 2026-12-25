@@ -12,6 +12,11 @@
 //! behind the loop. Each of those must be the block the function's own edge goes
 //! to.
 //!
+//! `while (c)` and `do .. while (c)` are that loop with `if (!c) break;` first or
+//! last, and are followed as such. A `while` prints nothing else of the block it
+//! asks, so that block's body must be empty. A `continue` of a `do` goes to the
+//! test and not to the first block, so it realizes no edge.
+//!
 //! It proves that the output realizes exactly the CFG's edges over unchanged
 //! bodies. It does not prove that lowering was right (that is `verify`'s job).
 //!
@@ -82,9 +87,12 @@ enum Tail {
     },
     /// The arm of each distinct target, in slot order.
     Switch(Vec<(usize, Vec<Item>)>),
-    /// Repeated without a test. The item is no block of its own; its label is
-    /// its first block's.
-    Loop(Vec<Item>),
+    /// The item is no block of its own; its label is its first block's. The block
+    /// that a form asks is the first or last of `body`, with its test.
+    Loop {
+        form: LoopForm,
+        body: Vec<Item>,
+    },
 }
 
 /// The pseudo block index of a statement that only jumps.
@@ -101,7 +109,17 @@ impl Item {
 
     /// Whether a block stands here.
     fn is_block(&self) -> bool {
-        self.b != JUMP_ITEM && !matches!(self.term, Tail::Loop(_))
+        self.b != JUMP_ITEM && !matches!(self.term, Tail::Loop { .. })
+    }
+
+    /// Whether a block stands here that does no more after its body than leave
+    /// the loop or go on.
+    fn tests_the_loop(&self) -> bool {
+        let Tail::If { then_, else_, .. } = &self.term else {
+            return false;
+        };
+        let leaves = |arm: &Item| arm.b == JUMP_ITEM && matches!(arm.term, Tail::Break);
+        matches!(then_.as_slice(), [arm] if leaves(arm)) && else_.is_empty()
     }
 }
 
@@ -202,6 +220,8 @@ struct Expander<'a> {
     /// The labels not placed yet. The outermost thing that starts at a block has
     /// its label.
     targeted: Cell<u64>,
+    /// The blocks whose bodies print nothing.
+    empty: &'a [bool],
 }
 
 impl Expander<'_> {
@@ -246,17 +266,29 @@ impl Expander<'_> {
         (body, after): (&Region, After),
     ) -> Result<Vec<Item>, CheckError> {
         let head = body.entry();
-        if form != LoopForm::Forever {
+        let label = self.take_label(head);
+        let body = self.region(body)?;
+        let asked = match form {
+            LoopForm::Forever => None,
+            LoopForm::While => Some(body.first()),
+            LoopForm::DoWhile => Some(body.last()),
+        };
+        if asked.is_some_and(|item| !item.is_some_and(Item::tests_the_loop)) {
             return err(
                 Clause::Malformed,
                 format!("the loop at block {head} has no {form:?} test"),
             );
         }
-        let label = self.take_label(head);
+        if form == LoopForm::While && !self.empty[head] {
+            return err(
+                Clause::Own,
+                format!("a while would lose the statements of block {head}"),
+            );
+        }
         let mut items = vec![Item {
             b: head,
             label,
-            term: Tail::Loop(self.region(body)?),
+            term: Tail::Loop { form, body },
         }];
         items.extend(match after {
             After::Flow => None,
@@ -333,9 +365,17 @@ impl Expander<'_> {
     }
 }
 
-fn expand(cfg: &Cfg, r: &Region, targeted: u64) -> Result<Vec<Item>, CheckError> {
-    let targeted = Cell::new(targeted);
-    Expander { cfg, targeted }.region(r)
+fn expand(
+    (cfg, empty): (&Cfg, &[bool]),
+    r: &Region,
+    targeted: u64,
+) -> Result<Vec<Item>, CheckError> {
+    let expander = Expander {
+        cfg,
+        targeted: Cell::new(targeted),
+        empty,
+    };
+    expander.region(r)
 }
 
 // ---- comparison with the emitted statements -----------------------------
@@ -347,6 +387,20 @@ struct Cursor<'a, B, T> {
 }
 
 impl<'a, B, T> Cursor<'a, B, T> {
+    fn new(got: &'a [Stmt<B, T>]) -> Cursor<'a, B, T> {
+        Cursor { got, pos: 0 }
+    }
+
+    fn expect_end(&self) -> Result<(), CheckError> {
+        match self.pos == self.got.len() {
+            true => Ok(()),
+            false => err(
+                Clause::Own,
+                "emitted statements continue past the certificate",
+            ),
+        }
+    }
+
     fn next(&mut self, want: &str) -> Result<&'a Stmt<B, T>, CheckError> {
         let s = self.got.get(self.pos);
         self.pos += 1;
@@ -375,6 +429,25 @@ impl<'a, B, T> Cursor<'a, B, T> {
     }
 }
 
+/// A test is the host's condition of block `b`, with the polarity `negated`.
+fn compare_test<B, T: PartialEq>(
+    b: usize,
+    negated: bool,
+    tables: &Tables<B, T>,
+    (cond, got): (&T, bool),
+) -> Result<(), CheckError> {
+    if tables.terms[b].as_ref() != Some(cond) {
+        return err(
+            Clause::Pol,
+            format!("test of block {b} is not the host's condition"),
+        );
+    }
+    match got == negated {
+        true => Ok(()),
+        false => err(Clause::Pol, format!("polarity of block {b}")),
+    }
+}
+
 fn compare_if<B: PartialEq, T: PartialEq>(
     b: usize,
     (negated, then_, else_): (bool, &[Item], &[Item]),
@@ -393,15 +466,7 @@ fn compare_if<B: PartialEq, T: PartialEq>(
             format!("block {b} has no test after its body"),
         );
     };
-    if tables.terms[b].as_ref() != Some(cond) {
-        return err(
-            Clause::Pol,
-            format!("test of block {b} is not the host's condition"),
-        );
-    }
-    if *n2 != negated {
-        return err(Clause::Pol, format!("polarity of block {b}"));
-    }
+    compare_test(b, negated, tables, (cond, *n2))?;
     compare(then_, tables, t2)?;
     compare(else_, tables, e2)
 }
@@ -494,25 +559,49 @@ fn compare_return<B, T: PartialEq>(
     }
 }
 
+/// A `while` states the first block of `body` by its test alone; a `do` prints
+/// the body of the last one and then asks its test.
 fn compare_loop<B: PartialEq, T: PartialEq>(
-    (item, body): (&Item, &[Item]),
+    (item, form, body): (&Item, LoopForm, &[Item]),
     tables: &Tables<B, T>,
     cur: &mut Cursor<B, T>,
 ) -> Result<(), CheckError> {
     if item.label {
         cur.expect_label(item.b)?;
     }
-    match cur.next("a loop")? {
-        Stmt::Loop {
-            test: LoopTest::Forever,
-            body: got,
-        } => compare(body, tables, got),
-        Stmt::Loop { .. } => err(
-            Clause::Eval,
-            format!("the loop at block {} asks a test", item.b),
-        ),
-        _ => err(Clause::Own, format!("no loop starts at block {}", item.b)),
+    let Stmt::Loop { test, body: got } = cur.next("a loop")? else {
+        return err(Clause::Own, format!("no loop starts at block {}", item.b));
+    };
+    let (asked, rest, got_test) = match (form, test) {
+        (LoopForm::Forever, LoopTest::Forever) => return compare(body, tables, got),
+        (LoopForm::While, LoopTest::While { cond, negated }) => {
+            (body.first(), body.get(1..), (cond, *negated))
+        }
+        (LoopForm::DoWhile, LoopTest::DoWhile { cond, negated }) => {
+            let rest = body.split_last().map(|(_, rest)| rest);
+            (body.last(), rest, (cond, *negated))
+        }
+        _ => {
+            return err(
+                Clause::Eval,
+                format!("the loop at block {} is no {form:?}", item.b),
+            );
+        }
+    };
+    let (Some(asked), Some(rest)) = (asked, rest) else {
+        return err(Clause::Malformed, "a loop without a block");
+    };
+    let Tail::If { negated, .. } = asked.term else {
+        return err(Clause::Malformed, format!("block {} is no test", asked.b));
+    };
+    // The item says when to leave, the loop when to stay.
+    compare_test(asked.b, !negated, tables, got_test)?;
+    let mut inside = Cursor::new(got);
+    compare_items(rest, tables, &mut inside)?;
+    if form == LoopForm::DoWhile {
+        compare_head(asked, tables, &mut inside)?;
     }
+    inside.expect_end()
 }
 
 fn compare_item<B: PartialEq, T: PartialEq>(
@@ -520,8 +609,8 @@ fn compare_item<B: PartialEq, T: PartialEq>(
     tables: &Tables<B, T>,
     cur: &mut Cursor<B, T>,
 ) -> Result<(), CheckError> {
-    if let Tail::Loop(body) = &item.term {
-        return compare_loop((item, body), tables, cur);
+    if let Tail::Loop { form, body } = &item.term {
+        return compare_loop((item, *form, body), tables, cur);
     }
     if item.b == JUMP_ITEM {
         return cur.expect_jump(&item.term);
@@ -537,26 +626,28 @@ fn compare_item<B: PartialEq, T: PartialEq>(
             else_,
         } => compare_if(item.b, (*negated, then_, else_), tables, cur),
         Tail::Switch(arms) => compare_switch(item.b, arms, tables, cur),
-        Tail::Loop(_) => err(Clause::Malformed, "a loop is no block"),
+        Tail::Loop { .. } => err(Clause::Malformed, "a loop is no block"),
     }
 }
 
+fn compare_items<B: PartialEq, T: PartialEq>(
+    items: &[Item],
+    tables: &Tables<B, T>,
+    cur: &mut Cursor<B, T>,
+) -> Result<(), CheckError> {
+    let mut items = items.iter();
+    items.try_for_each(|item| compare_item(item, tables, cur))
+}
+
+/// The statements are the items and nothing more.
 fn compare<B: PartialEq, T: PartialEq>(
     items: &[Item],
     tables: &Tables<B, T>,
     got: &[Stmt<B, T>],
 ) -> Result<(), CheckError> {
-    let mut cur = Cursor { got, pos: 0 };
-    for item in items {
-        compare_item(item, tables, &mut cur)?;
-    }
-    if cur.pos != got.len() {
-        return err(
-            Clause::Own,
-            "emitted statements continue past the certificate",
-        );
-    }
-    Ok(())
+    let mut cur = Cursor::new(got);
+    compare_items(items, tables, &mut cur)?;
+    cur.expect_end()
 }
 
 // ---- C-edge / C-cont: rebuild the CFG from textual flow ------------------
@@ -569,7 +660,8 @@ struct Around {
     /// From a `break`. `None` where it would not leave a loop: outside of any,
     /// and in a `switch` of the loop, which it would leave instead.
     broken: Option<usize>,
-    /// From a `continue`.
+    /// From a `continue`. `None` outside of any loop, and in a `do`, whose
+    /// test it would go to instead of a block.
     next_round: Option<usize>,
 }
 
@@ -593,7 +685,7 @@ impl Around {
 fn first(list: &[Item], around: Around) -> Option<usize> {
     match list.first() {
         Some(Item {
-            term: Tail::Loop(body),
+            term: Tail::Loop { body, .. },
             ..
         }) => first(body, Around::default()),
         Some(item) if item.b == JUMP_ITEM => around.jumped(&item.term),
@@ -669,12 +761,12 @@ fn flow(list: &[Item], around: Around, out: &mut Vec<Realized>) {
                     flow(arm, nested, out);
                 }
             }
-            Tail::Loop(body) => {
+            Tail::Loop { form, body } => {
                 let top = first(body, Around::default());
                 let nested = Around {
                     end: top,
                     broken: rest,
-                    next_round: top,
+                    next_round: top.filter(|_| *form != LoopForm::DoWhile),
                 };
                 flow(body, nested, out);
             }
@@ -689,7 +781,7 @@ fn nested_lists(term: &Tail) -> Vec<&[Item]> {
     match term {
         Tail::If { then_, else_, .. } => vec![then_, else_],
         Tail::Switch(arms) => arms.iter().map(|(_, arm)| arm.as_slice()).collect(),
-        Tail::Loop(body) => vec![body],
+        Tail::Loop { body, .. } => vec![body],
         Tail::Fall | Tail::Goto(_) | Tail::Break | Tail::Continue | Tail::Ret => Vec::new(),
     }
 }
@@ -714,7 +806,7 @@ impl Legal {
     /// The same for the lists nested in an item.
     fn inside(self, term: &Tail) -> Legal {
         match term {
-            Tail::Loop(_) => Legal {
+            Tail::Loop { .. } => Legal {
                 breaks: true,
                 continues: true,
             },
@@ -795,7 +887,7 @@ fn sibling(e: Edge) -> Edge {
 /// A loop's label names the block its body starts at.
 fn check_loop_heads(items: &[Item]) -> Result<(), CheckError> {
     for item in items {
-        if let Tail::Loop(body) = &item.term
+        if let Tail::Loop { body, .. } = &item.term
             && first(body, Around::default()) != Some(item.b)
         {
             return err(
@@ -863,8 +955,13 @@ pub fn check<B: PartialEq, T: PartialEq>(
     cert: &[Rc<Region>],
     emitted: &[Stmt<B, T>],
 ) -> Result<(), CheckError> {
-    let sizes = [tables.bodies.len(), tables.terms.len(), tables.cases.len()];
-    if sizes != [cfg.n(); 3] {
+    let sizes = [
+        tables.bodies.len(),
+        tables.terms.len(),
+        tables.cases.len(),
+        tables.empty.len(),
+    ];
+    if sizes != [cfg.n(); 4] {
         return err(Clause::Prov, "the body table does not cover every block");
     }
     if cert.len() != cfg.entries().len() {
@@ -883,7 +980,7 @@ pub fn check<B: PartialEq, T: PartialEq>(
     let mut realized = Vec::new();
     let mut items = Vec::new();
     for region in cert {
-        let list = expand(cfg, region, targeted)?;
+        let list = expand((cfg, &tables.empty), region, targeted)?;
         starts.push(first(&list, Around::default()));
         flow(&list, Around::default(), &mut realized);
         items.extend(list);
@@ -1065,9 +1162,15 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
         view.tables.bodies.len(),
         view.tables.terms.len(),
         view.tables.cases.len(),
+        view.tables.empty.len(),
     ];
-    if sizes != [n; 3] || view.blocks.len() > n {
+    if sizes != [n; 4] || view.blocks.len() > n {
         return err(Clause::Prov, "the view's table does not cover every node");
+    }
+    // `check` takes the table's word for it.
+    let bodies = view.tables.bodies.iter().map(Vec::is_empty);
+    if !bodies.eq(view.tables.empty.iter().copied()) {
+        return err(Clause::Prov, "the view is wrong about which body is empty");
     }
     if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");

@@ -11,11 +11,13 @@ use fission_midend_structuring::fcs::cert::{After, Arm, Edge, Exit, LoopForm, Re
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::chart::{Config, Outcome, plan};
 use fission_midend_structuring::fcs::check::{Clause, check};
-use fission_midend_structuring::fcs::emit::{EmitError, LoopTest, Stmt, materialize};
+use fission_midend_structuring::fcs::emit::{EmitError, LoopTest, Stmt, Tables, materialize};
 use fission_midend_structuring::fcs::seed::all_gotos;
 
 use crate::fcs::Rng;
-use crate::fcs_run::{St, follows, random_program, shape, tables, with_exits, with_loops};
+use crate::fcs_run::{
+    St, follows, random_program, shape, tables, tables_with_empty, with_exits, with_loops,
+};
 
 fn emitted(cfg: &Cfg, cert: &[Rc<Region>]) -> Vec<St> {
     materialize(cfg, cert, &tables(cfg)).expect("materialized")
@@ -250,33 +252,40 @@ fn switch_to(targets: &[usize]) -> Term {
 
 /// `cert` prints as `want`, is accepted, and runs like the graph.
 fn assert_shape(cfg: &Cfg, cert: &Rc<Region>, want: &str) {
-    let stmts = emitted(cfg, from_ref(cert));
+    assert_shape_with(cfg, &[], cert, want);
+}
+
+/// The same where the blocks in `empty` print nothing.
+fn assert_shape_with(cfg: &Cfg, empty: &[usize], cert: &Rc<Region>, want: &str) {
+    let tables = tables_with_empty(cfg, empty);
+    let stmts = materialize(cfg, from_ref(cert), &tables).expect("materialized");
     assert_eq!(shape(&stmts), want);
-    assert_eq!(check(cfg, &tables(cfg), from_ref(cert), &stmts), Ok(()));
+    assert_eq!(check(cfg, &tables, from_ref(cert), &stmts), Ok(()));
     assert!(follows(cfg, &stmts, 64), "{want}");
 }
 
 #[test]
 fn a_loop_tested_at_the_top() {
-    let cfg = whole(&[Term::Br(1), Term::Cond(2, 3), Term::Br(1), Term::Ret]);
-    let body = [asks(1, past(1, 0), leaves(1, 1)), falls(2)];
-    let cert = all_of([falls(0), repeats(After::Flow, body), returns(3)]);
+    let (cfg, cert) = tested_at_the_top(false);
     assert_shape(&cfg, &cert, "0 loop(1 if!(break) 2) 3 return");
 }
 
 #[test]
 fn a_loop_tested_at_the_bottom() {
-    let cfg = whole(&[Term::Br(1), Term::Br(2), Term::Cond(1, 3), Term::Ret]);
-    let body = [falls(1), asks(2, past(2, 0), leaves(2, 1))];
-    let cert = all_of([falls(0), repeats(After::Flow, body), returns(3)]);
+    let (cfg, cert) = tested_at_the_bottom();
     assert_shape(&cfg, &cert, "0 loop(1 2 if!(break)) 3 return");
+}
+
+fn repeating_itself() -> (Cfg, Rc<Region>) {
+    let cfg = whole(&[Term::Cond(0, 1), Term::Ret]);
+    let body = [asks(0, past(0, 0), leaves(0, 1))];
+    let cert = all_of([repeats(After::Flow, body), returns(1)]);
+    (cfg, cert)
 }
 
 #[test]
 fn a_block_that_repeats_itself() {
-    let cfg = whole(&[Term::Cond(0, 1), Term::Ret]);
-    let body = [asks(0, past(0, 0), leaves(0, 1))];
-    let cert = all_of([repeats(After::Flow, body), returns(1)]);
+    let (cfg, cert) = repeating_itself();
     assert_shape(&cfg, &cert, "loop(0 if!(break)) 1 return");
 }
 
@@ -478,12 +487,7 @@ fn a_form_without_its_test_is_refused() {
     let (cfg, cert) = endless(After::Flow);
     let stmts = emitted(&cfg, from_ref(&cert));
     for form in [LoopForm::While, LoopForm::DoWhile] {
-        let tested = with_loops(&cert, &|_, body, after| Region::Loop {
-            form,
-            body: Rc::clone(body),
-            after,
-        });
-        let tested = [Rc::new(tested)];
+        let tested = [formed(&cert, form)];
         let refused = materialize(&cfg, &tested, &tables(&cfg));
         assert_eq!(refused, Err(EmitError::BadForm(1)));
         let error = check(&cfg, &tables(&cfg), &tested, &stmts).expect_err("no test");
@@ -507,6 +511,262 @@ fn a_test_the_certificate_does_not_have_is_rejected() {
     assert_eq!(error.clause, Clause::Eval);
 }
 
+// ---- loops with a test --------------------------------------------------------
+
+/// `cert` with every loop in the form `form`.
+fn formed(cert: &Region, form: LoopForm) -> Rc<Region> {
+    Rc::new(with_loops(cert, &|_, body, after| Region::Loop {
+        form,
+        body: Rc::clone(body),
+        after,
+    }))
+}
+
+/// `0 loop(1 if(break) 2) 3 return`; `swapped` has the arms of block 1 the
+/// other way round.
+fn tested_at_the_top(swapped: bool) -> (Cfg, Rc<Region>) {
+    let (test, asked) = match swapped {
+        false => (Term::Cond(2, 3), asks(1, past(1, 0), leaves(1, 1))),
+        true => (Term::Cond(3, 2), asks(1, leaves(1, 0), past(1, 1))),
+    };
+    let cfg = whole(&[Term::Br(1), test, Term::Br(1), Term::Ret]);
+    let body = [asked, falls(2)];
+    let cert = all_of([falls(0), repeats(After::Flow, body), returns(3)]);
+    (cfg, cert)
+}
+
+fn tested_at_the_bottom() -> (Cfg, Rc<Region>) {
+    let cfg = whole(&[Term::Br(1), Term::Br(2), Term::Cond(1, 3), Term::Ret]);
+    let body = [falls(1), asks(2, past(2, 0), leaves(2, 1))];
+    let cert = all_of([falls(0), repeats(After::Flow, body), returns(3)]);
+    (cfg, cert)
+}
+
+#[test]
+fn a_test_at_the_top_is_a_while() {
+    for (swapped, want) in [
+        (false, "0 while 1(2) 3 return"),
+        (true, "0 while !1(2) 3 return"),
+    ] {
+        let (cfg, cert) = tested_at_the_top(swapped);
+        let cert = formed(&cert, LoopForm::While);
+        assert_shape_with(&cfg, &[1], &cert, want);
+    }
+}
+
+#[test]
+fn a_test_at_the_bottom_is_a_do() {
+    let (cfg, cert) = tested_at_the_bottom();
+    let cert = formed(&cert, LoopForm::DoWhile);
+    assert_shape(&cfg, &cert, "0 do(1 2) while 2 3 return");
+}
+
+/// The one block of such a loop is its first and its last.
+#[test]
+fn a_block_that_repeats_itself_is_either_form() {
+    let (cfg, cert) = repeating_itself();
+    let first = formed(&cert, LoopForm::While);
+    assert_shape_with(&cfg, &[0], &first, "while 0() 1 return");
+    let last = formed(&cert, LoopForm::DoWhile);
+    assert_shape(&cfg, &last, "do(0) while 0 1 return");
+}
+
+/// A `continue` of a `while` asks its test, and so does a jump to the label in
+/// front of it.
+#[test]
+fn a_continue_in_a_while_starts_a_round() {
+    let cfg = whole(&[
+        Term::Br(1),
+        Term::Cond(2, 4),
+        Term::Cond(1, 3),
+        Term::Br(1),
+        Term::Ret,
+    ]);
+    let looped = |again: Exit| {
+        let body = [
+            asks(1, past(1, 0), leaves(1, 1)),
+            asks(2, Arm::Transfer(again), past(2, 1)),
+            falls(3),
+        ];
+        let cert = all_of([falls(0), repeats(After::Flow, body), returns(4)]);
+        formed(&cert, LoopForm::While)
+    };
+    let continued = looped(Exit::Continue(edge(2, 0)));
+    let want = "0 while 1(2 if(continue) 3) 4 return";
+    assert_shape_with(&cfg, &[1], &continued, want);
+    let jumped = looped(Exit::Goto(edge(2, 0)));
+    let want = "0 L1: while 1(2 if(goto 1) 3) 4 return";
+    assert_shape_with(&cfg, &[1], &jumped, want);
+}
+
+/// `while (c)` would lose the statements of the block that computes `c`.
+#[test]
+fn a_while_over_a_block_with_statements_is_rejected() {
+    let (cfg, cert) = tested_at_the_top(false);
+    let cert = [formed(&cert, LoopForm::While)];
+    let lossy = materialize(&cfg, &cert, &tables_with_empty(&cfg, &[1])).expect("materialized");
+    assert_eq!(shape(&lossy), "0 while 1(2) 3 return");
+    let error = check(&cfg, &tables(&cfg), &cert, &lossy).expect_err("block 1 is lost");
+    assert_eq!(error.clause, Clause::Own);
+    let refused = materialize(&cfg, &cert, &tables(&cfg));
+    assert_eq!(refused, Err(EmitError::BadForm(1)));
+}
+
+/// It would go to the test at the end and skip the block in front of it.
+#[test]
+fn a_continue_in_a_do_loop_is_rejected() {
+    let cfg = whole(&[Term::Br(1), Term::Cond(1, 2), Term::Cond(1, 3), Term::Ret]);
+    let looped = |again: Exit| {
+        let body = [
+            asks(1, Arm::Transfer(again), past(1, 1)),
+            asks(2, past(2, 0), leaves(2, 1)),
+        ];
+        let cert = all_of([falls(0), repeats(After::Flow, body), returns(3)]);
+        formed(&cert, LoopForm::DoWhile)
+    };
+    let continued = looped(Exit::Continue(edge(1, 0)));
+    let stmts = emitted(&cfg, from_ref(&continued));
+    assert_eq!(shape(&stmts), "0 do(1 if(continue) 2) while 2 3 return");
+    assert_eq!(rejected(&cfg, &[continued]), Clause::Edge);
+    assert!(!follows(&cfg, &stmts, 64));
+
+    let jumped = looped(Exit::Goto(edge(1, 0)));
+    let want = "0 L1: do(1 if(goto 1) 2) while 2 3 return";
+    assert_shape(&cfg, &jumped, want);
+}
+
+/// Both loops of these tests with their statements, to be changed.
+fn both_tested() -> [(Cfg, Rc<Region>, Tables<usize, usize>); 2] {
+    let (top, while_) = tested_at_the_top(false);
+    let (bottom, do_) = tested_at_the_bottom();
+    let (at_top, at_bottom) = (tables_with_empty(&top, &[1]), tables(&bottom));
+    [
+        (top, formed(&while_, LoopForm::While), at_top),
+        (bottom, formed(&do_, LoopForm::DoWhile), at_bottom),
+    ]
+}
+
+/// The clause that refuses the statements of `cert` after `edit` of its loop.
+fn refused_after(
+    (cfg, cert, tables): &(Cfg, Rc<Region>, Tables<usize, usize>),
+    edit: &dyn Fn(&mut LoopTest<usize>, &mut Vec<St>),
+) -> Clause {
+    let mut stmts = materialize(cfg, from_ref(cert), tables).expect("materialized");
+    assert_eq!(check(cfg, tables, from_ref(cert), &stmts), Ok(()));
+    let looped = stmts.iter_mut().find_map(|s| match s {
+        Stmt::Loop { test, body } => Some((test, body)),
+        _ => None,
+    });
+    let (test, body) = looped.expect("a loop");
+    edit(test, body);
+    let error = check(cfg, tables, from_ref(cert), &stmts);
+    error.expect_err("the loop is another one").clause
+}
+
+fn asked(test: &mut LoopTest<usize>) -> (&mut usize, &mut bool) {
+    match test {
+        LoopTest::While { cond, negated } | LoopTest::DoWhile { cond, negated } => (cond, negated),
+        LoopTest::Forever => panic!("no test"),
+    }
+}
+
+#[test]
+fn a_test_with_the_wrong_polarity_is_rejected() {
+    for program in &both_tested() {
+        let flipped = refused_after(program, &|test, _| {
+            let negated = asked(test).1;
+            *negated = !*negated;
+        });
+        assert_eq!(flipped, Clause::Pol, "{:?}", program.1);
+    }
+}
+
+#[test]
+fn a_loop_that_asks_another_test_is_rejected() {
+    for program in &both_tested() {
+        let of_another_block = refused_after(program, &|test, _| *asked(test).0 = 0);
+        assert_eq!(of_another_block, Clause::Pol, "{:?}", program.1);
+        let elsewhere = refused_after(program, &|test, _| {
+            *test = match *test {
+                LoopTest::While { cond, negated } => LoopTest::DoWhile { cond, negated },
+                LoopTest::DoWhile { cond, negated } => LoopTest::While { cond, negated },
+                LoopTest::Forever => panic!("no test"),
+            }
+        });
+        assert_eq!(elsewhere, Clause::Eval, "{:?}", program.1);
+        let nowhere = refused_after(program, &|test, _| *test = LoopTest::Forever);
+        assert_eq!(nowhere, Clause::Eval, "{:?}", program.1);
+    }
+}
+
+/// The last block of a `while` that is lost, that of a `do` in front of its
+/// test, and a statement too many in each.
+#[test]
+fn a_tested_loop_with_another_body_is_rejected() {
+    for program in &both_tested() {
+        let shorter = refused_after(program, &|_, body| {
+            assert_eq!(body.pop(), Some(Stmt::Body(2)));
+        });
+        assert_eq!(shorter, Clause::Own, "{:?}", program.1);
+        let longer = refused_after(program, &|_, body| body.push(Stmt::Body(2)));
+        assert_eq!(longer, Clause::Own, "{:?}", program.1);
+    }
+}
+
+/// Each has block 1 in a loop, but it does more than decide between going on and
+/// leaving, or does not stand where the form asks it.
+#[test]
+fn a_test_that_does_not_fit_the_form_is_refused() {
+    let looped = |terms: &[Term], body: Vec<Rc<Region>>| {
+        let last = returns(terms.len() - 1);
+        let cert = all_of([falls(0), repeats(After::Flow, body), last]);
+        (whole(terms), cert)
+    };
+    // `if (c) { 2; break; }`.
+    let exit = Exit::Break(edge(2, 0));
+    let leaves_through_2 = Arm::Nested(Rc::new(Region::Basic { block: 2, exit }));
+    let through_a_block = looped(
+        &[Term::Br(1), Term::Cond(2, 1), Term::Br(3), Term::Ret],
+        vec![asks(1, leaves_through_2, past(1, 1))],
+    );
+    // `if (c) break; else goto 1;`.
+    let by_a_jump = looped(
+        &[Term::Br(1), Term::Cond(2, 1), Term::Ret],
+        vec![asks(1, leaves(1, 0), goto(1, 1))],
+    );
+    let both = [LoopForm::While, LoopForm::DoWhile];
+    let (at_the_top, at_the_bottom) = (tested_at_the_top(false), tested_at_the_bottom());
+    let cases = [
+        (through_a_block, &both[..]),
+        (by_a_jump, &both[..]),
+        (at_the_top, &both[1..]),
+        (at_the_bottom, &both[..1]),
+    ];
+    for ((cfg, cert), forms) in &cases {
+        let tables = tables_with_empty(cfg, &[1, 2]);
+        let as_forever = materialize(cfg, from_ref(cert), &tables).expect("materialized");
+        let good = check(cfg, &tables, from_ref(cert), &as_forever);
+        assert_eq!(good, Ok(()), "{cert:?}");
+        for &form in *forms {
+            let cert = [formed(cert, form)];
+            let refused = materialize(cfg, &cert, &tables);
+            assert_eq!(refused, Err(EmitError::BadForm(1)), "{cert:?}");
+            let error = check(cfg, &tables, &cert, &as_forever).expect_err("no such form");
+            assert_eq!(error.clause, Clause::Malformed, "{cert:?}");
+        }
+    }
+}
+
+#[test]
+fn a_table_that_does_not_say_which_bodies_are_empty_is_rejected() {
+    let (cfg, cert) = tested_at_the_top(false);
+    let stmts = emitted(&cfg, from_ref(&cert));
+    let mut short = tables(&cfg);
+    short.empty.pop();
+    let error = check(&cfg, &short, from_ref(&cert), &stmts).expect_err("one is missing");
+    assert_eq!(error.clause, Clause::Prov);
+}
+
 // ---- random programs with loops ----------------------------------------------
 
 /// What a program has in it.
@@ -517,14 +777,18 @@ struct Seen {
     switch_in_loop: bool,
     breaks: bool,
     continues: bool,
+    whiles: bool,
+    do_whiles: bool,
 }
 
 impl Seen {
     fn look(&mut self, list: &[St], in_loop: bool) {
         for stmt in list {
             match stmt {
-                Stmt::Loop { body, .. } => {
+                Stmt::Loop { test, body } => {
                     self.loops = true;
+                    self.whiles |= matches!(test, LoopTest::While { .. });
+                    self.do_whiles |= matches!(test, LoopTest::DoWhile { .. });
                     self.nested_loops |= in_loop;
                     self.look(body, true);
                 }
@@ -549,10 +813,12 @@ fn every_random_program_is_accepted_and_runs_like_its_graph() {
     let mut rng = Rng(0x0123_4567_89AB_CDEF);
     let (mut with_loop, mut with_break_and_continue) = (0, 0);
     let (mut nested_loops, mut with_switch_in_loop) = (0, 0);
+    let (mut whiles, mut do_whiles) = (0, 0);
     for round in 0..2_000 {
-        let (cfg, cert) = random_program(&mut rng, 3 + round % 12);
-        let stmts = emitted(&cfg, from_ref(&cert));
-        let verdict = check(&cfg, &tables(&cfg), from_ref(&cert), &stmts);
+        let (cfg, cert, empty) = random_program(&mut rng, 3 + round % 12);
+        let tables = tables_with_empty(&cfg, &empty);
+        let stmts = materialize(&cfg, from_ref(&cert), &tables).expect("materialized");
+        let verdict = check(&cfg, &tables, from_ref(&cert), &stmts);
         assert_eq!(verdict, Ok(()), "{} for {cfg:?}", shape(&stmts));
         assert!(follows(&cfg, &stmts, 24), "{} for {cfg:?}", shape(&stmts));
         let mut seen = Seen::default();
@@ -561,10 +827,13 @@ fn every_random_program_is_accepted_and_runs_like_its_graph() {
         with_break_and_continue += usize::from(seen.breaks && seen.continues);
         nested_loops += usize::from(seen.nested_loops);
         with_switch_in_loop += usize::from(seen.switch_in_loop);
+        whiles += usize::from(seen.whiles);
+        do_whiles += usize::from(seen.do_whiles);
     }
     let counts = format!(
         "{with_loop} loop, {with_break_and_continue} break and continue, \
-         {nested_loops} nested, {with_switch_in_loop} switch in loop"
+         {nested_loops} nested, {with_switch_in_loop} switch in loop, \
+         {whiles} while, {do_whiles} do"
     );
     println!("{counts}");
     assert!(
@@ -574,9 +843,11 @@ fn every_random_program_is_accepted_and_runs_like_its_graph() {
             && with_switch_in_loop > 100,
         "{counts}"
     );
+    assert!(whiles > 100 && do_whiles > 100, "{counts}");
 }
 
-/// `cert` with one way out of a block, or the way on behind one loop, changed.
+/// `cert` with one way out of a block, the form of one loop, or the way on behind
+/// it changed.
 fn one_changed(rng: &mut Rng, cfg: &Cfg, cert: &Region) -> Region {
     let loops = Cell::new(0);
     with_loops(cert, &|_, body, _| {
@@ -586,14 +857,20 @@ fn one_changed(rng: &mut Rng, cfg: &Cfg, cert: &Region) -> Region {
     let kind = rng.below(4);
     if loops.get() > 0 && rng.below(4) == 0 {
         let (chosen, to) = (rng.below(loops.get()), rng.below(cfg.n()));
+        let other = [After::Flow, After::Goto(to), After::Break, After::Continue][kind];
+        let another = [LoopForm::Forever, LoopForm::While, LoopForm::DoWhile][rng.below(3)];
+        let changes_the_form = rng.below(2) == 0;
         let at = Cell::new(0);
         return with_loops(cert, &|form, body, after| {
-            let is_it = at.replace(at.get() + 1) == chosen;
-            let other = [After::Flow, After::Goto(to), After::Break, After::Continue][kind];
+            let (form, after) = match at.replace(at.get() + 1) == chosen {
+                true if changes_the_form => (another, after),
+                true => (form, other),
+                false => (form, after),
+            };
             Region::Loop {
                 form,
                 body: Rc::clone(body),
-                after: if is_it { other } else { after },
+                after,
             }
         });
     }
@@ -615,16 +892,18 @@ fn what_the_checker_accepts_runs_like_the_graph() {
     let mut rng = Rng(0xDEAD_10CC_ABCD_EF01);
     let (mut accepted, mut refused) = (0, 0);
     for round in 0..4_000 {
-        let (cfg, cert) = random_program(&mut rng, 3 + round % 12);
+        let (cfg, cert, empty) = random_program(&mut rng, 3 + round % 12);
         let changed = Rc::new(one_changed(&mut rng, &cfg, &cert));
         if changed == cert {
             continue;
         }
-        // Two arms left out are no statement at all.
-        let Ok(stmts) = materialize(&cfg, from_ref(&changed), &tables(&cfg)) else {
+        // Two arms left out are no statement at all, and a loop may not fit its
+        // new form.
+        let tables = tables_with_empty(&cfg, &empty);
+        let Ok(stmts) = materialize(&cfg, from_ref(&changed), &tables) else {
             continue;
         };
-        match check(&cfg, &tables(&cfg), from_ref(&changed), &stmts) {
+        match check(&cfg, &tables, from_ref(&changed), &stmts) {
             Ok(()) => {
                 accepted += 1;
                 assert!(follows(&cfg, &stmts, 32), "{} for {cfg:?}", shape(&stmts));

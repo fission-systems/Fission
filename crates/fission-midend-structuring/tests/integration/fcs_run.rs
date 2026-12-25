@@ -19,9 +19,17 @@ use crate::fcs::Rng;
 
 pub type St = Stmt<usize, usize>;
 
-/// Block `b` has body `b` and terminator `b`. A `switch` goes to its `i`-th
-/// target for the value `i`, to the last one by default.
+/// Block `b` has body `b`, which prints something, and terminator `b`. A
+/// `switch` goes to its `i`-th target for the value `i`, to the last one by
+/// default.
 pub fn tables(cfg: &Cfg) -> Tables<usize, usize> {
+    tables_with_empty(cfg, &[])
+}
+
+/// The same, the bodies of the blocks in `empty` printing nothing. Where such a
+/// body stands it is a [`Stmt::Body`] like any other, so that a run records the
+/// block.
+pub fn tables_with_empty(cfg: &Cfg, empty: &[usize]) -> Tables<usize, usize> {
     let cases = |b| match cfg.term(b) {
         Term::Switch(set) => {
             let values: Vec<(i64, usize)> = (0..).zip(bits(set)).collect();
@@ -34,6 +42,7 @@ pub fn tables(cfg: &Cfg) -> Tables<usize, usize> {
         bodies: (0..cfg.n()).collect(),
         terms: (0..cfg.n()).map(Some).collect(),
         cases: (0..cfg.n()).map(cases).collect(),
+        empty: (0..cfg.n()).map(|b| empty.contains(&b)).collect(),
     }
 }
 
@@ -139,7 +148,7 @@ impl Machine<'_> {
                 negated,
                 then_,
                 else_,
-            } => match (self.choices.choose(*cond, 2) == 0) != *negated {
+            } => match self.holds(*cond, *negated) {
                 true => self.list(then_),
                 false => self.list(else_),
             },
@@ -154,22 +163,38 @@ impl Machine<'_> {
                     left => left,
                 }
             }
-            Stmt::Loop {
-                test: LoopTest::Forever,
-                body,
-            } => self.rounds(body),
-            Stmt::Loop { .. } => unimplemented!("a loop with a test"),
+            Stmt::Loop { test, body } => self.rounds(test, body),
         }
     }
 
-    /// Run a loop's body until something leaves the loop.
-    fn rounds(&mut self, body: &[St]) -> Left {
+    /// Whether the test of block `cond` holds this time.
+    fn holds(&mut self, cond: usize, negated: bool) -> bool {
+        (self.choices.choose(cond, 2) == 0) != negated
+    }
+
+    /// Run a loop's body until something leaves the loop. A `while` test is all
+    /// that is printed of its block, so asking it visits the block; the block of
+    /// a `do` test stands in the body. A `continue` goes to either test.
+    fn rounds(&mut self, test: &LoopTest<usize>, body: &[St]) -> Left {
         loop {
+            if self.trace.len() == STEPS {
+                return Left::Over;
+            }
+            if let LoopTest::While { cond, negated } = test {
+                self.trace.push(*cond);
+                if !self.holds(*cond, *negated) {
+                    return Left::End;
+                }
+            }
             match self.list(body) {
-                Left::End | Left::Continue if self.trace.len() < STEPS => {}
-                Left::End | Left::Continue => return Left::Over,
+                Left::End | Left::Continue => {}
                 Left::Break => return Left::End,
                 left => return left,
+            }
+            if let LoopTest::DoWhile { cond, negated } = test
+                && !self.holds(*cond, *negated)
+            {
+                return Left::End;
             }
         }
     }
@@ -210,6 +235,7 @@ pub fn follows(cfg: &Cfg, stmts: &[St], runs: u64) -> bool {
 
 /// The statements as one line, for a test to state a shape.
 pub fn shape(stmts: &[St]) -> String {
+    let not = |negated: &bool| if *negated { "!" } else { "" };
     let one = |s: &St| match s {
         Stmt::Label(b) => format!("L{b}:"),
         Stmt::Body(b) => format!("{b}"),
@@ -223,7 +249,7 @@ pub fn shape(stmts: &[St]) -> String {
             else_,
             ..
         } => {
-            let not = if *negated { "!" } else { "" };
+            let not = not(negated);
             match else_.is_empty() {
                 true => format!("if{not}({})", shape(then_)),
                 false => format!("if{not}({} | {})", shape(then_), shape(else_)),
@@ -233,11 +259,18 @@ pub fn shape(stmts: &[St]) -> String {
             let arms: Vec<String> = cases.iter().map(|c| shape(&c.body)).collect();
             format!("switch({})", arms.join(" | "))
         }
-        Stmt::Loop {
-            test: LoopTest::Forever,
-            body,
-        } => format!("loop({})", shape(body)),
-        Stmt::Loop { .. } => unimplemented!("a loop with a test"),
+        Stmt::Loop { test, body } => {
+            let body = shape(body);
+            match test {
+                LoopTest::Forever => format!("loop({body})"),
+                LoopTest::While { cond, negated } => {
+                    format!("while {}{cond}({body})", not(negated))
+                }
+                LoopTest::DoWhile { cond, negated } => {
+                    format!("do({body}) while {}{cond}", not(negated))
+                }
+            }
+        }
     };
     stmts.iter().map(one).collect::<Vec<_>>().join(" ")
 }
@@ -307,8 +340,12 @@ enum Way {
 /// the way on behind it.
 enum Piece {
     Block(usize, Ending),
-    Loop(Vec<Piece>, Way),
+    Loop(Wish, Vec<Piece>, Way),
 }
+
+/// Which form a loop takes if its text allows both tests. `None`: neither, even
+/// if it could.
+type Wish = Option<LoopForm>;
 
 enum Ending {
     Jump(Way),
@@ -326,8 +363,34 @@ enum Branch {
 fn head(piece: &Piece) -> usize {
     match piece {
         Piece::Block(b, _) => *b,
-        Piece::Loop(body, _) => head(&body[0]),
+        Piece::Loop(_, body, _) => head(&body[0]),
     }
+}
+
+/// The block of a piece that only decides between going on and leaving the loop
+/// around it.
+fn asks_to_go_on(piece: &Piece) -> Option<usize> {
+    use Branch::Leaves;
+    match piece {
+        Piece::Block(b, Ending::Cond([Leaves(Way::Fall), Leaves(Way::Break)]))
+        | Piece::Block(b, Ending::Cond([Leaves(Way::Break), Leaves(Way::Fall)])) => Some(*b),
+        _ => None,
+    }
+}
+
+/// Whether a `continue` in `list` belongs to the loop around it.
+fn continues(list: &[Piece]) -> bool {
+    let is_one = |way: &Way| matches!(way, Way::Continue);
+    let in_branch = |branch: &Branch| match branch {
+        Branch::Leaves(way) => is_one(way),
+        Branch::Holds(list) => continues(list),
+    };
+    list.iter().any(|piece| match piece {
+        Piece::Loop(_, _, way) | Piece::Block(_, Ending::Jump(way)) => is_one(way),
+        Piece::Block(_, Ending::Return) => false,
+        Piece::Block(_, Ending::Cond(arms)) => arms.iter().any(in_branch),
+        Piece::Block(_, Ending::Switch(arms)) => arms.iter().any(in_branch),
+    })
 }
 
 /// How deep lists stand in one another.
@@ -361,7 +424,7 @@ impl Drafter<'_> {
         }
     }
 
-    /// A list of exactly `blocks` blocks, at least one.
+    /// A list of exactly `blocks` blocks.
     fn list(&mut self, blocks: usize, within: Within) -> Vec<Piece> {
         let mut left = blocks;
         let mut list = Vec::new();
@@ -371,6 +434,39 @@ impl Drafter<'_> {
             left -= self.next - before;
         }
         list
+    }
+
+    /// The body of a loop, of exactly `blocks` blocks: often with a test of the
+    /// loop first or last.
+    fn body(&mut self, blocks: usize, within: Within) -> Vec<Piece> {
+        let mut list = Vec::new();
+        let mut left = blocks;
+        if self.rng.below(2) == 0 {
+            list.push(self.loop_test());
+            left -= 1;
+        }
+        let ends_in_a_test = left > 0 && self.rng.below(2) == 0;
+        left -= usize::from(ends_in_a_test);
+        list.extend(self.list(left, within));
+        if ends_in_a_test {
+            list.push(self.loop_test());
+        }
+        list
+    }
+
+    fn loop_test(&mut self) -> Piece {
+        let b = self.next;
+        self.next += 1;
+        let mut arms = [Branch::Leaves(Way::Fall), Branch::Leaves(Way::Break)];
+        if self.rng.below(2) == 0 {
+            arms.reverse();
+        }
+        Piece::Block(b, Ending::Cond(arms))
+    }
+
+    /// Half of the loops take a form with a test if they can.
+    fn wish(&mut self) -> Wish {
+        [None, None, Some(LoopForm::While), Some(LoopForm::DoWhile)][self.rng.below(4)]
     }
 
     /// A piece of at most `left` blocks. The text ends in a `return`.
@@ -386,8 +482,8 @@ impl Drafter<'_> {
                 may_break: true,
                 may_continue: true,
             };
-            let body = self.list(blocks, inside);
-            return Piece::Loop(body, self.way(within, 6));
+            let body = self.body(blocks, inside);
+            return Piece::Loop(self.wish(), body, self.way(within, 6));
         }
         let b = self.next;
         self.next += 1;
@@ -444,13 +540,15 @@ struct Place {
 /// Reads a drafted text: the certificate that says the same, and where each
 /// block's edges go. `None` where control falls off the end of the text, or two
 /// arms of a `switch` lead to one block.
-struct Reader {
+struct Reader<'a> {
     terms: Vec<Option<Term>>,
+    /// The blocks whose bodies print nothing.
+    empty: &'a [usize],
     /// The first block of each piece of the lists around.
     visible: Vec<usize>,
 }
 
-impl Reader {
+impl Reader<'_> {
     fn target(&self, way: Way, place: Place) -> Option<usize> {
         match way {
             Way::Fall => place.end,
@@ -479,7 +577,9 @@ impl Reader {
     fn piece(&mut self, piece: &Piece, place: Place) -> Option<Region> {
         let (b, ending) = match piece {
             Piece::Block(b, ending) => (*b, ending),
-            Piece::Loop(body, way) => return self.repeated(body, *way, place),
+            Piece::Loop(wish, body, way) => {
+                return self.repeated(self.form(*wish, body), (body, *way), place);
+            }
         };
         let (term, region) = match ending {
             Ending::Return => (Term::Ret, Region::Return(b)),
@@ -509,7 +609,29 @@ impl Reader {
         Some(region)
     }
 
-    fn repeated(&mut self, body: &[Piece], way: Way, place: Place) -> Option<Region> {
+    /// The form the text of a loop allows: a `while` prints nothing of the
+    /// block it asks, and the `continue` of a `do` would skip the last block.
+    fn form(&self, wish: Wish, body: &[Piece]) -> LoopForm {
+        let Some(wish) = wish else {
+            return LoopForm::Forever;
+        };
+        let is_empty = |b| self.empty.contains(&b);
+        let first = asks_to_go_on(&body[0]).is_some_and(is_empty);
+        let last = asks_to_go_on(&body[body.len() - 1]).is_some() && !continues(body);
+        match (first, last) {
+            (true, true) => wish,
+            (true, false) => LoopForm::While,
+            (false, true) => LoopForm::DoWhile,
+            (false, false) => LoopForm::Forever,
+        }
+    }
+
+    fn repeated(
+        &mut self,
+        form: LoopForm,
+        (body, way): (&[Piece], Way),
+        place: Place,
+    ) -> Option<Region> {
         let top = Some(head(&body[0]));
         let behind = self.target(way, place);
         let after = match way {
@@ -524,7 +646,7 @@ impl Reader {
             again: top,
         };
         Some(Region::Loop {
-            form: LoopForm::Forever,
+            form,
             body: self.list(body, inside)?,
             after,
         })
@@ -575,14 +697,16 @@ fn exit(way: Way, edge: Edge) -> Exit {
     }
 }
 
-/// A random structured program of `blocks` blocks and the graph it is a program
-/// of.
-pub fn random_program(rng: &mut Rng, blocks: usize) -> (Cfg, Rc<Region>) {
+/// A random structured program of `blocks` blocks, the graph it is a program of,
+/// and which blocks are empty: a third of them.
+pub fn random_program(rng: &mut Rng, blocks: usize) -> (Cfg, Rc<Region>, Vec<usize>) {
     loop {
+        let empty: Vec<usize> = (0..blocks).filter(|_| rng.below(3) == 0).collect();
         let mut drafter = Drafter { rng, next: 0 };
         let text = drafter.list(blocks, Within::default());
         let mut reader = Reader {
             terms: vec![None; blocks],
+            empty: &empty,
             visible: Vec::new(),
         };
         let Some(region) = reader.list(&text, Place::default()) else {
@@ -593,7 +717,7 @@ pub fn random_program(rng: &mut Rng, blocks: usize) -> (Cfg, Rc<Region>) {
             .into_iter()
             .map(|t| t.expect("every block is read"));
         if let Ok(cfg) = Cfg::whole(terms.collect(), vec![0]) {
-            return (cfg, region);
+            return (cfg, region, empty);
         }
     }
 }

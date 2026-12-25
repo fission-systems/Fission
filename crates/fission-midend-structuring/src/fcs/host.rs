@@ -255,29 +255,32 @@ fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
 /// A loop as a statement. `test` is the condition to go on and whether it is
 /// negated.
 fn loop_stmt(form: LoopForm, test: Option<(&HostTerm, bool)>, body: Vec<PreHirStmt>) -> PreHirStmt {
-    match (form, test) {
-        (LoopForm::Forever, None) => PreHirStmt::While {
-            cond: PreHirExpr::Const(1, NirType::Bool),
-            body: Rc::new(body),
-            origin: StmtOrigin::NONE,
-        },
-        _ => unreachable!("only a loop without a test is materialized"),
+    let body = Rc::new(body);
+    let (cond, origin) = match test {
+        None => (PreHirExpr::Const(1, NirType::Bool), StmtOrigin::NONE),
+        Some((HostTerm::Cond(cond, origin), negated)) => {
+            let cond = match negated {
+                true => negate_expr(cond.clone()),
+                false => cond.clone(),
+            };
+            (cond, *origin)
+        }
+        Some(_) => unreachable!("a loop's test carries a Cond terminator"),
+    };
+    match form {
+        LoopForm::Forever | LoopForm::While => PreHirStmt::While { cond, body, origin },
+        LoopForm::DoWhile => PreHirStmt::DoWhile { body, cond, origin },
     }
 }
 
-/// Statements of the abstract program, as `PreHirStmt`s.
+/// Statements of the abstract program, as `PreHirStmt`s. `label` names a node.
 ///
-/// `None` when a `goto` goes to a node that is no block: a `return` of one arm
-/// of a `switch` has no address to name it by. It has one way in, so no best
-/// plan jumps there.
+/// `None` when a `goto` goes to a node that has no name.
 fn to_pre_hir(
-    host: &impl StructuringHost,
-    blocks: &[usize],
+    label: &dyn Fn(usize) -> Option<String>,
     stmts: &[Stmt<HostBody, HostTerm>],
 ) -> Option<Vec<PreHirStmt>> {
-    let label = |node: usize| Some(block_label(host.block_target_key(*blocks.get(node)?)));
-    let nested =
-        |stmts: &[Stmt<HostBody, HostTerm>]| Some(Rc::new(to_pre_hir(host, blocks, stmts)?));
+    let nested = |stmts: &[Stmt<HostBody, HostTerm>]| Some(Rc::new(to_pre_hir(label, stmts)?));
     let mut out = Vec::new();
     for s in stmts {
         match s {
@@ -294,7 +297,7 @@ fn to_pre_hir(
                         (LoopForm::DoWhile, Some((cond, *negated)))
                     }
                 };
-                out.push(loop_stmt(form, test, to_pre_hir(host, blocks, body)?))
+                out.push(loop_stmt(form, test, to_pre_hir(label, body)?))
             }
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
@@ -416,7 +419,10 @@ fn attempt<H: StructuringHost>(
     if let Err(error) = check(&view.cfg, &view.tables, from_ref(&plan.cert), &stmts) {
         return HostOutcome::Rejected { plan, error };
     }
-    match to_pre_hir(host, &view.blocks, &stmts) {
+    // A node that is no block, the `return` of one arm of a `switch`, has no
+    // address to name it by. It has one way in, so no best plan jumps there.
+    let label = |node: usize| Some(block_label(host.block_target_key(*view.blocks.get(node)?)));
+    match to_pre_hir(&label, &stmts) {
         Some(body) => HostOutcome::Emitted { plan, body },
         None => HostOutcome::Declined(HostDecline::TableDrift),
     }
@@ -480,7 +486,105 @@ fn run_attempt<H: StructuringHost>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Decline, HostDecline, HostOutcome, enabled_from};
+    use super::*;
+
+    /// The test of a block at address `0x40`.
+    fn test() -> HostTerm {
+        HostTerm::Cond(PreHirExpr::Var("c".into()), StmtOrigin::at(0x40))
+    }
+
+    /// Whether the test is negated, and the condition that is then printed.
+    fn polarities() -> [(bool, PreHirExpr); 2] {
+        let cond = PreHirExpr::Var("c".into());
+        [(false, cond.clone()), (true, negate_expr(cond))]
+    }
+
+    #[test]
+    fn a_first_test_is_a_while() {
+        for (negated, cond) in polarities() {
+            let body = vec![PreHirStmt::Label("inside".into())];
+            let want = PreHirStmt::While {
+                cond,
+                body: Rc::new(body.clone()),
+                origin: StmtOrigin::at(0x40),
+            };
+            let got = loop_stmt(LoopForm::While, Some((&test(), negated)), body);
+            assert_eq!(got, want);
+            // Any two origins are equal, so the address is asked for.
+            assert_eq!(got.origin().address(), Some(0x40));
+        }
+    }
+
+    #[test]
+    fn a_last_test_is_a_do_while() {
+        for (negated, cond) in polarities() {
+            let body = vec![PreHirStmt::Label("inside".into())];
+            let want = PreHirStmt::DoWhile {
+                body: Rc::new(body.clone()),
+                cond,
+                origin: StmtOrigin::at(0x40),
+            };
+            let got = loop_stmt(LoopForm::DoWhile, Some((&test(), negated)), body);
+            assert_eq!(got, want);
+            // Any two origins are equal, so the address is asked for.
+            assert_eq!(got.origin().address(), Some(0x40));
+        }
+    }
+
+    #[test]
+    fn an_untested_loop_repeats_forever() {
+        let body = vec![PreHirStmt::Label("inside".into())];
+        let want = PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body: Rc::new(body.clone()),
+            origin: StmtOrigin::NONE,
+        };
+        let got = loop_stmt(LoopForm::Forever, None, body);
+        assert_eq!(got, want);
+        assert_eq!(got.origin().address(), None);
+    }
+
+    /// `do { while (1) { if (c) break; else continue; } } while (!c);`
+    #[test]
+    fn a_break_and_a_continue_stay_what_they_are() {
+        let leaves = Stmt::If {
+            cond: test(),
+            negated: false,
+            then_: vec![Stmt::Break],
+            else_: vec![Stmt::Continue],
+        };
+        let inner = Stmt::Loop {
+            test: LoopTest::Forever,
+            body: vec![leaves],
+        };
+        let outer = Stmt::Loop {
+            test: LoopTest::DoWhile {
+                cond: test(),
+                negated: true,
+            },
+            body: vec![inner],
+        };
+        let got = to_pre_hir(&|_| None, &[outer]).expect("no label to name");
+
+        let [(_, cond), (_, negated)] = polarities();
+        let leaves = PreHirStmt::If {
+            cond,
+            then_body: Rc::new(vec![PreHirStmt::Break]),
+            else_body: Rc::new(vec![PreHirStmt::Continue]),
+            origin: StmtOrigin::at(0x40),
+        };
+        let inner = PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body: Rc::new(vec![leaves]),
+            origin: StmtOrigin::NONE,
+        };
+        let outer = PreHirStmt::DoWhile {
+            body: Rc::new(vec![inner]),
+            cond: negated,
+            origin: StmtOrigin::at(0x40),
+        };
+        assert_eq!(got, [outer]);
+    }
 
     #[test]
     fn a_decline_reason_is_a_stable_word_without_indices() {

@@ -35,6 +35,7 @@ fn tables_with(n: usize, body: impl Fn(usize) -> u32) -> Tables<u32, u32> {
         bodies: (0..n).map(&body).collect(),
         terms: (0..n).map(|b| Some(100 + b as u32)).collect(),
         cases: vec![None; n],
+        empty: vec![false; n],
     }
 }
 

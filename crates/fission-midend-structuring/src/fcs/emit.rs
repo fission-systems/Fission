@@ -45,6 +45,9 @@ pub struct Tables<B, T> {
     pub bodies: Vec<B>,
     pub terms: Vec<Option<T>>,
     pub cases: Vec<Option<CaseTable>>,
+    /// Whether the body of each block prints nothing. Only then may a `while`
+    /// ask the block's condition and leave the body out.
+    pub empty: Vec<bool>,
 }
 
 /// The test of a loop. Its condition says to go on, unless it is `negated`.
@@ -191,6 +194,22 @@ fn head<B: Clone, T: Clone>(
     out.push(Stmt::Body(tables.bodies[b].clone()));
 }
 
+/// The condition to stay in the loop, and whether it is negated, if `stmt` does
+/// nothing but leave the loop or go on: `if (c) break;`.
+fn stays_if<B, T: Clone>(stmt: &Stmt<B, T>) -> Option<(T, bool)> {
+    match stmt {
+        Stmt::If {
+            cond,
+            negated,
+            then_,
+            else_,
+        } if matches!(then_.as_slice(), [Stmt::Break]) && else_.is_empty() => {
+            Some((cond.clone(), !negated))
+        }
+        _ => None,
+    }
+}
+
 /// What materialization reads while it walks the certificate.
 struct Emitter<'a, B, T> {
     cfg: &'a Cfg,
@@ -224,22 +243,37 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
     }
 
     /// `body` repeated, its label in front: jumping there starts a round, from
-    /// inside the loop as from outside.
+    /// inside the loop as from outside. A test at its start or end moves into the
+    /// loop's head or foot.
     fn repeated(
         &self,
         form: LoopForm,
         (body, after): (&Region, After),
         out: &mut Vec<Stmt<B, T>>,
     ) -> Result<(), EmitError> {
-        let test = match form {
-            LoopForm::Forever => LoopTest::Forever,
-            LoopForm::While | LoopForm::DoWhile => return Err(EmitError::BadForm(body.entry())),
-        };
+        let head = body.entry();
+        let misfit = EmitError::BadForm(head);
         let mut inside = Vec::new();
         self.region(body, &mut inside)?;
         if let Some(Stmt::Label(_)) = inside.first() {
             out.push(inside.remove(0));
         }
+        let test = match form {
+            LoopForm::Forever => LoopTest::Forever,
+            LoopForm::While => {
+                // The test stands behind the body of its block.
+                let test = inside.get(1).and_then(stays_if);
+                let prints_only_the_test = |_: &_| self.tables.empty[head];
+                let (cond, negated) = test.filter(prints_only_the_test).ok_or(misfit)?;
+                inside.drain(..2);
+                LoopTest::While { cond, negated }
+            }
+            LoopForm::DoWhile => {
+                let (cond, negated) = inside.last().and_then(stays_if).ok_or(misfit)?;
+                inside.pop();
+                LoopTest::DoWhile { cond, negated }
+            }
+        };
         out.push(Stmt::Loop { test, body: inside });
         out.extend(match after {
             After::Flow => None,
