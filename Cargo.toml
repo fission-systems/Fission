@@ -40,6 +40,7 @@ members = [
     "crates/fission-crypto",
     "crates/fission-wasm",
     "crates/fission-debug-native",
+    "crates/fission-provider",
     "xtask",
 ]
 
@@ -50,6 +51,8 @@ members = [
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
 
 [workspace.dependencies]
+# The extension protocol (RFC 0001), until it is published. Listed in deny.toml.
+fission-plugin-protocol = { git = "https://github.com/fission-systems/fission-plugin-api", rev = "02e4c86785431ec6474162b7e86670b9bc69bcf2" }
 # One pin for the consumer crate and for the tests that build FPK3 images.
 fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "930e74fbca0a8b83d5085e60e235704e001a9203" }
 

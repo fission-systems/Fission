@@ -1,0 +1,20 @@
+[package]
+name = "fission-provider"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Host side of the Fission extension protocol: start a provider, negotiate, enforce caps and record provenance"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["fission", "provider", "protocol"]
+categories = ["development-tools"]
+
+[dependencies]
+fission-plugin-protocol.workspace = true
+fission-util = { path = "../fission-util" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[lints]
+workspace = true
