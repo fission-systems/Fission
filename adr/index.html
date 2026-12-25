@@ -2003,6 +2003,10 @@
 <td><a href="0040-remove-function-id/">0040</a></td>
 <td>Function ID (Ghidra-style FID) is removed: the knowledge base identifies by bytes with trust and ambiguity handling, and FID's higher rank let it override a correct name; <code>identify</code> and <code>resources status</code> output changes, and without an FKB image no library identification is bundled (Accepted 2026-12-24)</td>
 </tr>
+<tr>
+<td><a href="0041-native-debugger-provider/">0041</a></td>
+<td>The Linux, macOS and Windows live debuggers and rr leave <code>fission-dynamic</code> for <code>fission-debug-native</code> and run as a <code>debug/1</code> provider, started from the same <code>fission_cli</code> executable; the <code>debug</code> contract is unchanged; supersedes ADR 0025 section 5 for those backends (Accepted, 2026-12-25)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
