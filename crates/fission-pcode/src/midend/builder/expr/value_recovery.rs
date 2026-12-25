@@ -1054,16 +1054,60 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(PreHirExpr::Var(name)));
         }
-        let op = &pred_block.ops[def_idx];
-        let expr = self.lower_def_op_at(
+        self.lower_block_exit_value(pred_idx, def_idx, vn, visiting)
+            .map(Some)
+    }
+
+    /// The value the write at `def_idx` leaves in `vn`. A cmov's write does
+    /// not happen on every path through its block, so it is selected against
+    /// what the register held at the branch that skips it.
+    fn lower_block_exit_value(
+        &mut self,
+        block_idx: usize,
+        def_idx: usize,
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        let pcode = self.pcode;
+        let block = &pcode.blocks[block_idx];
+        let op = &block.ops[def_idx];
+        let written = self.lower_def_op_at(
             LoweringSite {
-                block_idx: pred_idx,
+                block_idx,
                 op_idx: def_idx,
             },
             op,
             visiting,
         )?;
-        Ok(Some(self.project_alias_def_expr(vn, op, expr)))
+        let written = self.project_alias_def_expr(vn, op, written);
+        let Some(&(branch_idx, _)) = self
+            .same_block_forward_cmov_spans(block)
+            .iter()
+            .find(|&&(branch_idx, target)| branch_idx < def_idx && def_idx < target)
+        else {
+            return Ok(written);
+        };
+        let Some(prior_idx) = self.last_alias_def_in_block(block, branch_idx, vn) else {
+            return Err(MlilPreviewError::LoweringFailed);
+        };
+        let kept = self.lower_block_exit_value(block_idx, prior_idx, vn, visiting)?;
+        let Some(cond_vn) = block.ops[branch_idx].inputs.last().cloned() else {
+            return Err(MlilPreviewError::LoweringFailed);
+        };
+        let cond = self.with_lowering_site(
+            LoweringSite {
+                block_idx,
+                op_idx: branch_idx,
+            },
+            |this| this.lower_varnode(&cond_vn, visiting),
+        )?;
+        // The branch is taken when the write is skipped.
+        Ok(PreHirExpr::Select {
+            cond: Box::new(cond),
+            then_expr: Box::new(kept),
+            else_expr: Box::new(written),
+            ty: type_from_size(vn.size, false),
+        })
     }
 
     pub(super) fn try_lower_zero_extended_partial_register(

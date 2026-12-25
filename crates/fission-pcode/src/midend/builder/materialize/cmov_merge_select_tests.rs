@@ -262,3 +262,119 @@ fn a_return_after_a_cmov_reads_the_guarded_variable() {
         "the return does not read the guarded variable: {value}"
     );
 }
+
+/// `if (rdi >= 2) { eax = 300; cmovz eax, ecx (200) } else { eax = 100 }`,
+/// then one store of `eax` after the join, in the p-code shape SLEIGH gives
+/// x86-64: the cmov holds its source in a temporary and skips the 32-bit write
+/// with a branch to the next instruction.
+fn cmov_as_the_last_write_of_one_side() -> PcodeFunction {
+    let (rax, eax, rcx, ecx) = (reg(0, 8), reg(0, 4), reg(8, 8), reg(8, 4));
+    let (rdi, rsi, rdx) = (reg(0x38, 8), reg(0x30, 8), reg(0x10, 8));
+    let (less, zero, held, skip) = (uniq(0x10, 1), reg(0x206, 1), uniq(0x30, 4), uniq(0x40, 1));
+    let write = |seq, address, out: &Varnode, value| {
+        mk(
+            seq,
+            address,
+            PcodeOpcode::Copy,
+            Some(out.clone()),
+            vec![Varnode::constant(value, 8)],
+        )
+    };
+    let b0 = vec![
+        mk(
+            0,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(less.clone()),
+            vec![rdi, Varnode::constant(2, 8)],
+        ),
+        // `jl` to the arm that only writes 100.
+        cbranch(1, 0x1004, 0x1040, less),
+    ];
+    let b1 = vec![
+        mk(
+            2,
+            0x1010,
+            PcodeOpcode::IntEqual,
+            Some(zero.clone()),
+            vec![rsi, Varnode::constant(0, 8)],
+        ),
+        write(3, 0x1014, &rcx, 200),
+        write(4, 0x1018, &rax, 300),
+        mk(5, 0x101c, PcodeOpcode::Copy, Some(held.clone()), vec![ecx]),
+        mk(
+            6,
+            0x101c,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+        mk(
+            7,
+            0x101c,
+            PcodeOpcode::BoolNegate,
+            Some(skip.clone()),
+            vec![zero],
+        ),
+        cbranch(8, 0x101c, 0x1020, skip),
+        mk(9, 0x101c, PcodeOpcode::Copy, Some(eax.clone()), vec![held]),
+        mk(
+            10,
+            0x1020,
+            PcodeOpcode::Branch,
+            None,
+            vec![Varnode::constant(0x1050, 8)],
+        ),
+    ];
+    let b2 = vec![write(11, 0x1040, &rax, 100)];
+    let b3 = vec![
+        mk(
+            12,
+            0x1050,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(0, 8), rdx, eax],
+        ),
+        mk(
+            13,
+            0x1054,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 8)],
+        ),
+    ];
+    let blk = |index, start, successors, ops| PcodeBasicBlock {
+        index,
+        start_address: start,
+        successors,
+        ops,
+    };
+    PcodeFunction {
+        blocks: vec![
+            blk(0, 0x1000, vec![2, 1], b0),
+            blk(1, 0x1010, vec![3], b1),
+            blk(2, 0x1040, vec![3], b2),
+            blk(3, 0x1050, Vec::new(), b3),
+        ],
+    }
+}
+
+#[test]
+fn a_cmov_is_not_the_unconditional_value_its_block_passes_to_the_join() {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    let pcode = cmov_as_the_last_write_of_one_side();
+    let mut options = test_options();
+    options.calling_convention = crate::midend::CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "cmov_last_write", 0x1000, &options).expect("render");
+
+    // 300 is what the block leaves when the cmov does not move.
+    assert!(
+        code.contains("300"),
+        "the value the cmov keeps was folded away:\n{code}"
+    );
+}
