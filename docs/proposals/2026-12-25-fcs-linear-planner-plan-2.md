@@ -10,7 +10,9 @@
 
 **Spec:** [`2026-12-25-fcs-linear-planner.md`](2026-12-25-fcs-linear-planner.md), steps 5 and 6 of section 8. It follows [plan 1](2026-12-25-fcs-linear-planner-plan-1.md). Whole graphs for irreducible functions (step 7), `Leave` (8), the short-circuit fold (9) and section 2.7 (10) are later plans.
 
-Code was read on `perf/fcs-no-size-limit` while plan 1 Task 6 was in progress; `planner::plan`, `BitCfg` and `check_view.rs` are taken from plan 1's Interfaces. #2842 is `fdda35d75`, #2689 is `ac2f0b750`. Short paths: `S/` is `crates/fission-midend-structuring/src/`, `T/` is `crates/fission-midend-structuring/tests/integration/`, `B/` is `crates/fission-pcode/src/midend/builder/`.
+Code was read on `perf/fcs-no-size-limit` (not on `origin` yet) while plan 1 Task 6 was in progress; `planner::plan`, `BitCfg` and `check_view.rs` are taken from plan 1's Interfaces. #2842 is `fdda35d75`, #2689 is `ac2f0b750`. #2842 holds every commit of #2689 but that last one, so it does **not** contain `ac2f0b750`; what comes from that commit is read from #2689. Short paths: `S/` is `crates/fission-midend-structuring/src/`, `T/` is `crates/fission-midend-structuring/tests/integration/`, `B/` is `crates/fission-pcode/src/midend/builder/`.
+
+Two reports named below live outside the repository: the **takeover report** of 2026-12-24, with its harness scripts and reproducers (`f93`, `f181` and the others), and the **real-world report** of 2026-12-25, with its list of binaries (URL and SHA-256) and its scripts.
 
 **[model]** marks a result of a throwaway Python script of the rules in Task 3, written for this plan and not kept. It is a prediction, not a Rust result.
 
@@ -93,13 +95,15 @@ Record the SHA-256 and commit of both binaries; equal hashes make a comparison v
 | PR | Branch | Task | Design | Opens when | Checks besides CI and FULL | Stops when |
 |---|---|---|---|---|---|---|
 | E | `docs/fcs-plan-2` | 1 | - | now | `doc_drift.py` | - |
-| F | `feat/fcs-planner-loops` | 3, 4 | 5 | plan 1's PR D has merged | goto totals, benches | a program is refused or runs unlike its graph; decision 1's bound |
+| F | `feat/fcs-planner-loops` | 3, 4 | 5 | plan 1's PR D has merged | goto totals, benches; BYTES (12 forced hashes) if H has merged | a program is refused or runs unlike its graph; decision 1's bound; STOP on a forced difference |
 | G | `feat/fcs-view-cycles` | 5 | 6c, prepared | plan 1's PR C has merged | BYTES (24 hashes) | any hash differs |
 | H | `feat/fcs-uses-planner` | 6 | 6a | D, G and the four loop-free repairs of design row 1 have merged | BYTES (12 default hashes), STOP, ROBUST, planning time | STOP; a default hash differs; a budget or size decline is left |
 | I | `refactor/fcs-chart-to-tests` | 10 | 6a | H has merged | BYTES (24 hashes) | any hash differs |
 | J | `fix/unread-entry-saves` | 2 | 6b | now | REPAIR (Task 9) | REPAIR |
 | K1.. | one per repair | 9 | 6b | the experiment names it | REPAIR | REPAIR |
 | L | `feat/fcs-loops` | 7, 11 | 6c | F, H, J and every K have merged | BYTES (12 default hashes), STOP, ROBUST, the #2842 gate, planning time | any of them |
+
+**Deviation from design section 8 (ruling, 2026-12-25).** The design puts step 6a after step 5. Here H does not wait for F: 6a needs only the loop-free planner, and the owner asked for speed. Safeguard: if H has merged when F opens or is updated, F also passes BYTES on forced-FCS output, because the plans of loop-free graphs must not change. Any difference goes through STOP.
 
 **ROBUST** is one forced run over the 29 binaries of the real-world report (fetched by URL and SHA-256, never executed), against the same build's default run. It stops on a panic, a crash, or a function that times out or fails only when forced. It reports declines by reason and by block count.
 
@@ -116,7 +120,7 @@ Work starts before the PR it depends on has merged: branch from that PR's branch
 This is safe for these reasons:
 
 - **The lanes own disjoint files.** The exceptions are `benches/throughput.rs`, where each lane adds functions of its own, and one call of `planner::plan` in `host.rs`, whose new argument the later of F and H supplies.
-- **No lane can change what another one measures.** F is called by tests only. G is byte-identical by its gate. The host reads graphs with `Cfg::new`, which refuses cycles, until PR L.
+- **No lane can change what another one measures.** F is called by tests only until H has merged; from then on the host calls its planner for loop-free functions, so F also passes BYTES on forced-FCS output. G is byte-identical by its gate. The host reads graphs with `Cfg::new`, which refuses cycles, until PR L.
 - **Every gate builds from the merge base and the PR's head**, so what lands in between is in both binaries. If a PR on this list lands between a gate and the queue and touches a crate the gate depends on, merge `origin/main` and run the gate again.
 
 The longest chain is: plan 1 Task 7, then 5, 6, 7, 8, 9, 11, with Task 3 beside it and done before Task 8's main arms. To shorten it, Task 8's first arm needs neither PR F nor any merge, and Task 11's reference tree is ready from Task 2.
@@ -148,7 +152,7 @@ Two independent halves; give them to two people.
 
 **Interfaces (2a):** Produces, for Tasks 4, 8 and 11:
 
-- `REF`: a throwaway tree, `origin/main` with #2842 (which contains #2689) merged. Where a repair has since landed in another form, take `main`'s form.
+- `REF`: a throwaway tree, `origin/main` with #2842 (`fdda35d75`) and #2689's last commit `ac2f0b750` merged; #2842 lacks that commit, and the two merge without conflict. Where a repair has since landed in another form, take `main`'s form.
 - `fcs_gate.py` with the commands `sweep CLI LABEL ARM`, `verify CLI LABEL ARM LIST`, `stop BEFORE AFTER` and `count LABEL_A LABEL_B`. `stop` implements STOP. `count` prints `goto` and `switch` totals over the functions FCS took in both.
 - `loop_graphs.txt`: one line per graph, `<gotos> <terms>`, terms as in plan 1's fixture (`S1,2,3 B2 R C1,2`).
 
@@ -157,7 +161,7 @@ Two independent halves; give them to two people.
 
 | Tag | Repair | Source |
 |---|---|---|
-| `widen` | zero extensions stay unsigned across a widening | `ac2f0b750` (`widening.rs`, `cast_wide.rs`), `7b0f7a548` |
+| `widen` | zero extensions stay unsigned across a widening | `ac2f0b750` (`widening.rs`, `cast_wide.rs`; #2689 only), `7b0f7a548` (#2842) |
 | `branchcond` | test the value before the branch overwrites it | `b612419b1` (`branch_condition.rs`) |
 | `guarded` | a guarded tail keeps the binding's name | `guarded_tail/bodies.rs` |
 | `selects` | a merged value is not chosen by what an arm overwrote | `1f8995e19`, `9198db012`, `53e1f5949` |
@@ -285,7 +289,7 @@ fn several_entries_are_declined() { /* Err(Decline::BadEntry) */ }
 - [ ] **Step 2: Write the test** `loops_need_no_more_gotos_than_in_2842`. It asserts the number of graphs in each part, that the checker accepts each plan, and with decision 1: `real_planned <= real_reference` and `random_planned * 100 <= random_reference * 105`. Without decision 1, both parts use `<=`.
 - [ ] **Step 3: Run it.** On a miss, print the graphs where the planner needs more and sort them by shape. A shape that repeats asks for a better rule in Task 3, never for a search. **If the bound still fails, stop and take the list to the owner; do not change a number.**
 - [ ] **Step 4: Add benches** `fcs_linear_plan_{loops,exits,nest}_n{512,1024,2048,4096}`: loops of 3 blocks in a row; one loop where every second block has its own exit; loops nested 16 deep, repeated. Expected: p50 grows at most 2.3 times per doubling.
-- [ ] **Step 5: Commit**, run FULL, check that `git grep -n "planner::" -- 'crates/*/src'` finds no production caller besides PR H's, open PR F. `git commit -m "test(fcs): compare planned loops with PR 2842"`
+- [ ] **Step 5: Commit**, run FULL, check that `git grep -n "planner::" -- 'crates/*/src'` finds no production caller besides PR H's, open PR F. If H has merged by then, or merges before F does, also run BYTES on forced-FCS output; a difference goes through STOP. `git commit -m "test(fcs): compare planned loops with PR 2842"`
 
 ---
 
@@ -432,7 +436,7 @@ The list is not known yet, so this is a procedure. Repeat it for each required r
 
 **Order.** `widen`, `branchcond`, `guarded`, `condexe` and `labels` are independent of each other: one worktree each, in parallel. `selects`, `carriers`, `stale` share one rebuild mechanism: one worktree, stacked in that order. New host defects are independent unless they touch that mechanism. Whoever merges second merges `origin/main` and runs REPAIR's last three points again.
 
-- [ ] **Step 1: Port from `main`**, not from the experiment tree: only the source commits of Task 2's table, in their final form at `fdda35d75`, fitted to what has landed since.
+- [ ] **Step 1: Port from `main`**, not from the experiment tree: only the source commits of Task 2's table, in their final form at `fdda35d75`, fitted to what has landed since. `widen` is the exception: `fdda35d75` does not contain `ac2f0b750`, so it is ported from `ac2f0b750` and `7b0f7a548` together (both change `widening.rs`).
 - [ ] **Step 2: Write the failing test** at the owner (`B/` or normalize) from the invariant, not from a binary. For the known blockers, use the reproducers of the takeover report (`f93` and `f63` are row 1's; `f181` for `selects`; `s1` for `carriers`; `f11` for `stale`).
 - [ ] **Step 3: Implement**, see it pass, break it, see it fail, restore.
 - [ ] **Step 4: Run REPAIR:**

@@ -36,7 +36,7 @@ each.
 
 | | A | B | C |
 |---|---|---|---|
-| Why it is here | a loop known to break without the entry-save repair | loop-free, 13 blocks or more | a loop |
+| Why it is here | a loop #2842 found to break without the entry-save repair | loop-free, 13 blocks or more | a loop |
 | Binary | A | S | S |
 | Address | `0x40ff3b` | `0x6ed0` | `0x6db0` |
 | Decline | `cyclic`, 13 blocks | `too-many-blocks`, 23 blocks | `cyclic`, 17 blocks |
@@ -67,8 +67,10 @@ output stand after its first `return`, and nothing before that `return` jumps to
 them.
 
 **How B and C were chosen.** A real-world run of 2026-12-25 over 29 downloaded
-binaries kept decline tallies, not lists of functions, so the list was made
-again for one of the 29 (binary S) with the build above:
+binaries (its report, binary list and scripts are outside the repository, as is
+the takeover report of 2026-12-24 that plan 2 takes reproducers from) kept
+decline tallies, not lists of functions, so the list was made again for one of
+the 29 (binary S) with the build above:
 `decomp --all --no-db --json --no-stats --jobs 1`, forced as above. A decline
 line belongs to the function whose `build_hir done: fn=0x..` line follows it;
 the `pipeline start` lines also name callees that are only previewed. Of the
@@ -81,7 +83,7 @@ for C (default output `diverged` on its 3 checked runs; not looked into).
 
 - [ ] SLEIGH/raw p-code:
 - [ ] Builder/materialize:
-- [ ] Normalize: only for the loop blocker of anchor A, which is fixed first
+- [ ] Normalize: #2842 found the loop blocker of anchor A here; not reproduced
       (see Evidence)
 - [x] Structuring: `crates/fission-midend-structuring/src/fcs/`
 - [ ] Type/data recovery:
@@ -102,8 +104,9 @@ stays above the planner's 12 blocks once shared returns and foldable comparisons
 are taken off; a plan that needs more than `HOST_EXACT_BUDGET` (200,000 rule
 applications) ends as `budget`.
 
-The first owner of the wrong fact in anchor A's break is normalize, not
-structuring. It is repaired there first, in its own PR (plan 2, PR J).
+PR #2842's finding, not reproduced here, is that anchor A's break starts in
+normalize, not in structuring. Plan 2 repairs it there first, in its own PR
+(PR J).
 
 ## 3. Generality / Invariant Proof
 
@@ -172,7 +175,8 @@ Comparable coverage:
   `follow.rs` are not reused: they encode the old drivers' choices (design
   section 5).
 - Possible interaction with existing passes:
-  - a real loop in the body changes what normalize's cleanups remove (anchor A);
+  - a real loop in the body changes what normalize's cleanups remove (#2842's
+    finding on anchor A);
   - normalize's `recovery/for_loops.rs` may still turn a `while` into `for`;
   - the checker proves edges and bodies, not that a value is assigned on the
     right side of a backward edge. Only `verify` can show that, so loops go live
@@ -202,10 +206,11 @@ Comparable coverage:
     `fission-midend-*` crates, and CI
   - Expected signal: pass.
 - [ ] Focused rows, the three anchors, forced FCS and `verify` with 32 runs:
-  - Expected after 6a: B gets an FCS body, or a counted refusal from the View;
-    A and C are still declined as `cyclic`.
-  - Expected after 6c: A, B and C get an FCS body, or a counted refusal, and no
-    verdict goes from `equivalent` to `diverged`. No readability claim.
+  - Expected after 6a: B gets an FCS body, or a counted refusal from the View,
+    and does not become `diverged`; A and C are still declined as `cyclic`.
+  - Expected after 6c: A, B and C get an FCS body, or a counted refusal. A does
+    not go from `equivalent` to `diverged`, and neither B nor C, `inconclusive`
+    today, becomes `diverged`. No readability claim.
 - [ ] Smoke or automation sample: the PR table below.
 - [ ] Optional related checks: benches `fcs_linear_plan_*` and `fcs_view_*`;
       p50 grows at most 2.3 times per doubling.
@@ -222,7 +227,7 @@ failure; REPAIR: a repair's effect, default output, verify gate and CPU):
 | PR | Content | Checks besides CI and the crate tests | Stops when |
 |---|---|---|---|
 | E | this proposal and plan 2 | `doc_drift.py` | - |
-| F | loops and irreducible graphs in the planner, tests only | goto totals against #2842, benches | a program is refused or runs unlike its graph; the planner needs more gotos than allowed |
+| F | loops and irreducible graphs in the planner, tests only | goto totals against #2842, benches; BYTES (forced) if H has merged | a program is refused or runs unlike its graph; the planner needs more gotos than allowed; STOP on a forced difference |
 | G | View and its checker on graphs with cycles | BYTES, 24 hashes | any hash differs |
 | H | 6a: FCS uses the planner for loop-free functions | BYTES (default), STOP, ROBUST, planning time | STOP; a default hash differs; a budget or size decline is left |
 | I | the exhaustive search moves to test code | BYTES, 24 hashes | any hash differs |
