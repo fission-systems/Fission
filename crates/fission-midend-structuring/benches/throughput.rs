@@ -1,15 +1,24 @@
-//! Microbenchmarks for `fission-midend-structuring` CFG analysis and boolean
-//! queries on small synthetic graphs and formulas (zero external deps).
+//! Microbenchmarks for `fission-midend-structuring` CFG analysis, boolean
+//! queries and FCS planning on small synthetic graphs and formulas, and of FCS
+//! emission and checking on large ones (zero external deps).
 //!
 //! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
-use fission_midend_core::ir::NirType;
+use fission_midend_core::ir::{NirType, StmtOrigin};
 use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
 use fission_midend_structuring::bdd::GuardBdds;
 use fission_midend_structuring::boolean;
 use fission_midend_structuring::cfg_analysis::DominanceFrontier;
 use fission_midend_structuring::cfg_analysis::util::{
     compute_rpo, cooper_intersect, reachable_from, reverse_reachable_from,
+};
+use fission_midend_structuring::fcs::check_view::check_view;
+use fission_midend_structuring::fcs::dispatch::{Original, Widths};
+use fission_midend_structuring::fcs::host::HostConfig;
+use fission_midend_structuring::fcs::seed::all_gotos;
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
+use fission_midend_structuring::fcs::{
+    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -168,7 +177,184 @@ fn chain_formula(atoms: usize) -> PreHirExpr {
     expr
 }
 
+/// `if`/`else` after `if`/`else`, each joining before the next.
+fn diamonds(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match (last - b, b % 3) {
+            (0, _) => Term::Ret,
+            (1 | 2, 0) => Term::Br(b + 1),
+            (_, 0) => Term::Cond(b + 1, b + 2),
+            (_, 1) => Term::Br((b + 2).min(last)),
+            _ => Term::Br(b + 1),
+        })
+        .collect()
+}
+
+/// Tests that all leave for one block, as a short-circuit condition does.
+fn ladder(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match last - b {
+            0 | 1 => Term::Ret,
+            2 => Term::Br(b + 1),
+            _ => Term::Cond(b + 1, last),
+        })
+        .collect()
+}
+
+/// A `switch` whose arms meet in the last block.
+fn dispatch(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match b {
+            0 => Term::switch(1..last),
+            _ if b == last => Term::Ret,
+            _ => Term::Br(last),
+        })
+        .collect()
+}
+
+/// Every test skips one block, so no arm is a region of its own.
+fn crossing(n: usize) -> Vec<Term> {
+    let last = n - 1;
+    (0..n)
+        .map(|b| match last - b {
+            0 => Term::Ret,
+            1 => Term::Br(last),
+            _ => Term::Cond(b + 1, b + 2),
+        })
+        .collect()
+}
+
+/// FCS planning alone, as a host run configures it (Exact, with a budget).
+/// `work` and the outcome are part of the line: they must not move when only
+/// the speed does.
+fn fcs_planning() {
+    type Shape = (&'static str, fn(usize) -> Vec<Term>);
+    let shapes: [Shape; 4] = [
+        ("diamonds", diamonds),
+        ("ladder", ladder),
+        ("dispatch", dispatch),
+        ("crossing", crossing),
+    ];
+    let config = HostConfig::default().fcs;
+    for (shape, terms) in shapes {
+        for n in [4usize, 6, 8, 10, 12] {
+            let cfg = Cfg::new(terms(n)).expect("an admitted graph");
+            let start = Instant::now();
+            let ended = match plan(&cfg, &config) {
+                Outcome::Closed(p) => format!("cost={:?} work={}", p.cost.lex(), p.work),
+                Outcome::Inconclusive { work } => format!("no plan, work={work}"),
+                Outcome::Declined(why) => format!("declined: {why:?}"),
+            };
+            let once = start.elapsed().as_nanos().max(1);
+            println!("fcs_plan_{shape}_n{n}: {ended}");
+            let iters = (100_000_000 / once).clamp(3, 2_000) as usize;
+            measure(&format!("fcs_plan_{shape}_n{n}"), iters, || {
+                black_box(plan(black_box(&cfg), black_box(&config)));
+            });
+            measure_alloc(&format!("alloc_fcs_plan_{shape}_n{n}"), 1, || {
+                black_box(plan(black_box(&cfg), black_box(&config)));
+            });
+        }
+    }
+}
+
+/// One `switch` with `arms` arms, each a `return`.
+fn wide_switch(arms: usize) -> Vec<Term> {
+    let returns = (1..=arms).map(|_| Term::Ret);
+    std::iter::once(Term::switch(1..=arms))
+        .chain(returns)
+        .collect()
+}
+
+/// About a tenth of a second of `f`, by what one run takes.
+fn measure_for_a_while(name: &str, mut f: impl FnMut()) {
+    let start = Instant::now();
+    f();
+    let once = start.elapsed().as_nanos().max(1);
+    let iters = (100_000_000 / once).clamp(20, 2_000) as usize;
+    measure(name, iters, f);
+}
+
+/// The table of `cfg`, each target of a `switch` having one value.
+fn numbered_tables(cfg: &Cfg) -> Tables<usize, usize> {
+    let cases = |b| match cfg.term(b) {
+        Term::Switch(to) => {
+            let values = (0..).zip(to.iter().copied()).collect();
+            Some(CaseTable::new(values, None))
+        }
+        _ => None,
+    };
+    Tables {
+        bodies: (0..cfg.n()).collect(),
+        terms: (0..cfg.n()).map(Some).collect(),
+        cases: (0..cfg.n()).map(cases).collect(),
+        empty: vec![false; cfg.n()],
+    }
+}
+
+/// A host's table of a `cfg` without a `switch`. No block prints anything, and
+/// each test reads a variable of its own.
+fn host_tables(cfg: &Cfg) -> HostTables {
+    let term = |b| match cfg.term(b) {
+        Term::Cond(..) => Some(HostTerm::Cond(var(&format!("t{b}")), StmtOrigin::NONE)),
+        Term::Ret => Some(HostTerm::Ret(None, StmtOrigin::NONE)),
+        _ => None,
+    };
+    HostTables {
+        bodies: vec![Vec::new(); cfg.n()],
+        terms: (0..cfg.n()).map(term).collect(),
+        cases: vec![None; cfg.n()],
+        empty: vec![true; cfg.n()],
+    }
+}
+
+/// FCS emission and its two checkers. Twice the graph is to cost about twice
+/// the time.
+fn fcs_checking() {
+    type Shape = (&'static str, fn(usize) -> Vec<Term>);
+    let shapes: [Shape; 2] = [("jumps", diamonds), ("switch", wide_switch)];
+    let sizes = [512usize, 1_024, 2_048, 4_096];
+    for (shape, terms) in shapes {
+        for n in sizes {
+            let cfg = Cfg::new(terms(n)).expect("an admitted graph");
+            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg));
+            let stmts = materialize(&cfg, &cert, &tables).expect("emitted");
+            assert_eq!(check(&cfg, &tables, &cert, &stmts), Ok(()));
+            measure_for_a_while(&format!("fcs_emit_{shape}_n{n}"), || {
+                let _ = black_box(materialize(black_box(&cfg), &cert, &tables));
+            });
+            measure_for_a_while(&format!("fcs_check_{shape}_n{n}"), || {
+                let _ = black_box(check(black_box(&cfg), &tables, &cert, &stmts));
+            });
+        }
+    }
+    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    for n in sizes {
+        let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
+        let tables = host_tables(&cfg);
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &own,
+            computes_only: &vec![true; n],
+            widths: &widths,
+        };
+        let view = rewrite(from).expect("a view");
+        assert_eq!(view.blocks.len(), n);
+        assert_eq!(check_view(from, &view), Ok(()));
+        measure_for_a_while(&format!("fcs_check_view_n{n}"), || {
+            let _ = black_box(check_view(black_box(from), &view));
+        });
+    }
+}
+
 fn main() {
+    fcs_planning();
+    fcs_checking();
+
     let (successors, predecessors) = synthetic_cfg(96);
     let node_count = successors.len();
     let facts = CfgFactCache::analyze(&successors, &predecessors);

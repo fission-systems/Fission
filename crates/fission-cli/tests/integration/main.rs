@@ -15,6 +15,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod aarch64_csel_cli;
+mod aarch64_vector_userop_cli;
 mod analysis_cache_cli;
 mod analysis_db_cli;
 mod archive_member_cli;
@@ -28,6 +29,7 @@ mod contract_v1_cli;
 mod crypto_search_cli;
 mod debug_capabilities_cli;
 mod debug_oneshot_cli;
+mod debug_provider_cli;
 mod decomp_arm_hard_float_param_cli;
 mod decomp_arm_userop_noop_cli;
 mod decomp_layout_cli;

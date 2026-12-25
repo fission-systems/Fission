@@ -179,6 +179,21 @@ fn a_digest_mismatch_starts_nothing() {
 }
 
 #[test]
+fn the_first_failure_is_the_one_reported_later() {
+    let stub = stub("ok");
+    let mut session = start(&stub);
+    session.call("noise-after", json!({})).expect("call");
+    // Whoever waits for a notification sees it first, and may drop it.
+    let first = session
+        .next_notification(Duration::from_secs(30))
+        .expect_err("not a protocol line");
+    assert!(first.message.contains("lost the target"), "{first}");
+    let later = broken(&mut session, "echo");
+    assert!(later.message.contains("lost the target"), "{later}");
+    assert_eq!(later.code, "transport");
+}
+
+#[test]
 fn a_provider_that_ignores_shutdown_is_killed() {
     let mut stub = stub("ignore-shutdown");
     stub.options.timeouts.shutdown_grace = Duration::from_millis(300);
@@ -190,4 +205,122 @@ fn a_provider_that_ignores_shutdown_is_killed() {
     }
     // Well under the stub's own minute of ignoring end of input.
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn stops_nobody_reads_end_the_session_before_the_byte_budget() {
+    let stub = stub("ok");
+    let mut session = start(&stub);
+    let error = broken(&mut session, "stop-forever");
+    assert_eq!(error.code, "resource_exhausted");
+    assert!(error.message.contains("unread"), "{error}");
+    assert_dead(&mut session);
+}
+
+#[test]
+fn requests_from_a_provider_that_reads_no_answers_end_the_session() {
+    let stub = stub("ok");
+    let mut session = start(&stub);
+    let error = broken(&mut session, "ask-forever");
+    assert_eq!(error.code, "resource_exhausted");
+    assert!(error.message.contains("does not read"), "{error}");
+    assert_dead(&mut session);
+}
+
+/// Each window of the rate cap would add its thousand.
+#[test]
+fn unread_notifications_are_bounded_and_a_stop_still_gets_through() {
+    let stub = stub("ok");
+    let mut session = start(&stub);
+    for _ in 0..3 {
+        session.call("flood", json!({})).expect("flood");
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    session.call("continue", json!({})).expect("continue");
+    // The stop follows that answer; the next one makes sure it was read.
+    session.call("echo", json!({})).expect("echo");
+    let mut queued = Vec::new();
+    while let Some(notification) = session.queued_notification() {
+        queued.push(notification.method);
+    }
+    assert!(queued.len() <= 1024, "{} are queued", queued.len());
+    assert_eq!(queued.last().map(String::as_str), Some("debug.stopped"));
+    assert!(session.provenance().notifications_dropped >= 3 * 1500 - 1024);
+}
+
+/// A stub that can open sockets: on Windows that takes `SystemRoot`.
+fn stub_with_helper() -> Stub {
+    stub_with("ok", |manifest| {
+        manifest["permissions"] = json!({"env": ["SystemRoot"]});
+    })
+}
+
+fn helper_answers(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+fn start_helper(session: &mut Session) -> u16 {
+    let port = session.call("helper", json!({})).expect("helper");
+    let port = port.as_u64().and_then(|port| u16::try_from(port).ok());
+    let port = port.expect("a port");
+    assert!(helper_answers(port));
+    port
+}
+
+#[test]
+fn killing_a_provider_ends_what_it_started() {
+    let mut stub = stub_with_helper();
+    stub.options.timeouts.cancel_grace = Duration::from_millis(300);
+    for dropped in [false, true] {
+        stub.options.timeouts.request = Some(Duration::from_secs(30));
+        let mut session = start(&stub);
+        let port = start_helper(&mut session);
+        if dropped {
+            drop(session);
+        } else {
+            broken(&mut session, "crash");
+        }
+        // It would live for a minute.
+        let until = Instant::now() + Duration::from_secs(20);
+        while helper_answers(port) {
+            assert!(Instant::now() < until, "the helper outlived its provider");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A provider that ended on its own may have left a target it launched and
+/// released: that is not Fission's to kill.
+#[test]
+fn a_clean_shutdown_leaves_what_the_provider_left() {
+    use std::io::Write as _;
+    let stub = stub_with_helper();
+    let mut session = start(&stub);
+    let port = start_helper(&mut session);
+    session.shutdown().expect("shutdown");
+    drop(session);
+    let mut helper = std::net::TcpStream::connect(("127.0.0.1", port)).expect("still running");
+    helper.write_all(b"q").expect("end the helper");
+}
+
+#[test]
+fn provider_text_cannot_drive_the_terminal() {
+    let error = ProviderError {
+        provider: "stub".to_string(),
+        class: ErrorClass::Failed,
+        code: "target".to_string(),
+        message: "a\u{1b}]0;title\u{7}b\u{9b}2J".to_string(),
+        stderr_tail: "one\n\ttwo\u{1b}[2J".to_string(),
+    };
+    let remote = CallError::Remote(fission_plugin_protocol::Error::new("target", "\u{1b}[2J"));
+    for text in [error.to_string(), remote.to_string()] {
+        assert!(
+            !text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+            "{text:?}"
+        );
+        assert!(text.contains("\\u{1b}"), "{text}");
+    }
+    assert!(error.to_string().contains("one\n\ttwo"), "{error}");
 }

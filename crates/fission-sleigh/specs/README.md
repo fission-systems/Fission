@@ -164,6 +164,9 @@ and logged here.
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
 | 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | Require `reg_opcode=0` on `:INC^lockx` m8/m16/m32/m64 (`lockable.sinc`, `scripts/sleigh/apply_x86_inc_reg_opcode.py`): FE /2-/7 and FF /7 are invalid (#UD) per Intel SDM Vol. 2 opcode map groups 4 and 5; closes `x86_64 accepts rexrex+inc` (#2888) and the `inc` / `i386 lock+*` baseline entries; no other digest moved | #2888 |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Advanced SIMD user ops pass the operands the instruction reads (accumulator, lane size, complex pair, the source of a scalar narrow) and name the right operation and destination; the by-element SUDOT/USDOT/BFDOT forms lift; control: the unchanged source passed all digests first and no other digest moved | `apply_aarch64_neon_operands.py` |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | `SQABS` saturates (p-code for a scalar, the new `NEON_sqabs` user op for a vector); the fixed-point `.4H`/`.8H` `SCVTF`/`UCVTF` read their own shift and the fixed-point `UCVTF` passes `fbits` in 4 bytes; control: no other digest moved | `apply_aarch64_neon_sat_abs_int_to_fp.py` |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | A user op writing a B, H, S, D or 64-bit vector destination (NEON and SVE), and the W-register destinations of the SVE scalar and FEAT_CSSC forms, zero the rest of the register as plain p-code forms do; control: no other digest moved | `apply_aarch64_userop_dest_zero_extend.py` |
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -506,6 +509,38 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   sizes of `DUP` and of every `LD1*` (and the `LD1W` gather and `.D` forms) keep their
   old-destination argument; the other `WHILE*`
   families (`WHILEGE`, SVE2) do not exist in 12.2.
+- `AARCH64/AARCH64neon.sinc` (and the three `AARCH64*` digests in `compiled.sha256`):
+  Advanced SIMD user ops have no p-code body, so their operand list is the only record of
+  what the instruction reads (Arm ARM C7.2). `SDOT`, `UDOT`, `FCMLA`, `BFDOT` and the
+  `.8H`/`.4S` `UQRSHRN2` read `Vd`; `SUDOT`, `USDOT` and `BFDOT` by element pass the
+  4-byte element group (upstream passed a subtable with no export, so they did not lift)
+  and their Q=0 forms write 64 bits; `FCMLA` passes its arrangement's lane size, and by
+  element the whole complex pair; `URHADD .2S` passes 4; `UQRSHRN2 .4S`, `SQRSHRN .8B`,
+  `SMAXP .16B` and `FMAXP Dd, Vn.2D` call their own user op; `SRHADD` writes `Vd`, not
+  `Vn`; `FRSQRTS Hd` reads `Hm`; the scalar `SQSHRN`/`SQSHRUN` forms read `Vn`, not `Vd`;
+  `URSHR Dd` takes the 64-bit shift immediate, so the emulator's `shift + 64` workaround
+  is gone. Upstream has these too; the declarations of the user ops are unchanged.
+  Re-apply with `scripts/sleigh/apply_aarch64_neon_operands.py`.
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
+  `AARCH64*` digests in `compiled.sha256`): `SQABS` lifted as the wrapping `MP_INT_ABS`
+  user op, so the most negative value stayed negative. A scalar form is now p-code that
+  saturates and a vector form calls `NEON_sqabs` with the lane size (FPSR.QC is not
+  modelled). The fixed-point `.4H`/`.8H` `SCVTF`/`UCVTF` read their shift with the 32-bit
+  table and got `fbits + 16`, which the emulator handler undid; they use the 16-bit one,
+  and the handler's workaround is gone. The fixed-point `UCVTF` forms passed `fbits` as
+  one byte, the size of a lane size constant, so `ucvtf d0, d1, #2` read like a
+  conversion of 2-byte lanes; it is 4 bytes, as for `SCVTF`. The conversions stay user
+  ops: the decompiler does not put per-lane part writes back into the register, and it
+  prints the p-code forms of the unsigned and fixed-point ones wrongly. Re-apply with
+  `scripts/sleigh/apply_aarch64_neon_sat_abs_int_to_fp.py`.
+- `AARCH64/AARCH64neon.sinc`, `AARCH64/AARCH64sve.sinc` and `AARCH64/AARCH64base.sinc` (and
+  the three `AARCH64*` digests in `compiled.sha256`): a write of `V[d, width]` or
+  `X[d, 32]` zero-extends into the whole register (Arm ARM), which plain p-code forms
+  did and 446 user-op and CSSC constructors did not, so the old upper bits survived in
+  the lift. Each now ends with `zext_zb`/`zext_zh`/`zext_zs`/`zext_zd` or `zext_rs`;
+  `SQRDMLAH`/`SQRDMLSH`, whose one constructor covers several widths, are split on the
+  size field or Q. 128-bit writes still leave the SVE bits 255:128 alone, in user-op and
+  plain forms alike. Re-apply with `scripts/sleigh/apply_aarch64_userop_dest_zero_extend.py`.
 - `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
   sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
   NZCV = 0011; upstream's `op2 f<= op1` is false for a NaN); scalar `VCVT` from a signed or

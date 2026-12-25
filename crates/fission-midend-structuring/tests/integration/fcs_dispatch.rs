@@ -13,8 +13,9 @@ use fission_midend_core::ir::{
 use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
-use fission_midend_structuring::fcs::cfg::{Cfg, Term};
-use fission_midend_structuring::fcs::check::{Clause, check_view};
+use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
+use fission_midend_structuring::fcs::check::Clause;
+use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::emit::{CaseTable, Tables};
 use fission_midend_structuring::fcs::host::{
@@ -734,6 +735,7 @@ fn fixture() -> Fixture {
                 end(),
             ],
             cases: vec![None; 6],
+            empty: vec![true, false, true, false, false, false],
         },
         own: EdgeReturns::new(),
         widths: Widths::new(),
@@ -772,6 +774,39 @@ fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
     });
 }
 
+/// Few enough blocks for the host, but more edges than it accepts. The size
+/// check that comes next would let it pass: most blocks are shared `return`s.
+#[test]
+fn a_function_with_more_edges_than_the_host_limit_is_declined() {
+    let table = |from: usize| B::Table(0, (from..60).collect(), Some(60));
+    let mut blocks = vec![table(1), table(2), table(3)];
+    blocks.resize(61, B::Ret);
+    match structure_by_fcs_detailed(&mut host_of(&blocks), &HostConfig::default()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
+        other => panic!("expected a size decline, got {other:?}"),
+    }
+}
+
+/// A `while` leaves out the body of its test's block if the table calls it
+/// empty, so the view's table says so of each node, and rightly.
+#[test]
+fn a_view_says_which_of_its_bodies_are_empty() {
+    let mut fixture = fixture();
+    // The arm of block 3 gets a node that is only its `return`.
+    let value = HostTerm::Ret(Some(var("x")), StmtOrigin::NONE);
+    fixture.own = EdgeReturns::from([((0, 3), value.clone()), ((2, 3), value)]);
+    let good = rewrite(fixture.original()).unwrap();
+    assert_eq!(good.blocks, [0, 4, 5]);
+    assert_eq!(good.tables.empty, [true, false, false, true]);
+    assert_eq!(check_view(fixture.original(), &good), Ok(()));
+    for node in 0..4 {
+        let mut view = good.clone();
+        view.tables.empty[node] ^= true;
+        let e = check_view(fixture.original(), &view).expect_err("a wrong entry");
+        assert_eq!(e.clause, Clause::Prov, "{node}: {e:?}");
+    }
+}
+
 /// The same `switch` over blocks that may not go: one that is read later, one
 /// with another way in, one that acts.
 #[test]
@@ -792,6 +827,7 @@ fn the_checker_rejects_a_folded_block_that_is_still_needed() {
         ty: NirType::Unknown,
     };
     acts.tables.bodies[2].push(assign("z", call));
+    acts.tables.empty[2] = false;
     let e = check_view(acts.original(), &good).expect_err("acts");
     assert_eq!(e.clause, Clause::Case, "{e:?}");
 }
@@ -830,6 +866,7 @@ fn copying_fixture() -> Fixture {
     fixture.tables.bodies[0] = vec![assign("w", cast(64, var("x"))), copy("t0")];
     fixture.tables.bodies[1] = vec![copy("t1")];
     fixture.tables.bodies[2] = vec![copy("t2")];
+    fixture.tables.empty = vec![false; 6];
     for (b, k) in [1, 2, 5].into_iter().enumerate() {
         fixture.tables.terms[b] = compared(&format!("t{b}"), k);
     }
@@ -871,4 +908,98 @@ fn a_comparison_of_more_bits_is_not_of_the_same_value() {
     let view = rewrite(fixture.original()).unwrap();
     assert!(view.blocks.contains(&2));
     assert_eq!(check_view(fixture.original(), &view), Ok(()));
+}
+
+/// Blocks that print their number, but for the tests, each of which compares
+/// `x` with its own.
+fn numbered(terms: Vec<Term>) -> Fixture {
+    let is_test = |b: usize| matches!(terms[b], Term::Cond(..));
+    let body = |b: usize| match is_test(b) {
+        true => vec![],
+        false => vec![assign_const(&format!("b{b}"), b as i64)],
+    };
+    let term = |b: usize| match terms[b] {
+        Term::Cond(..) => Some(HostTerm::Cond(test(Op::Eq, 0, b as i64), StmtOrigin::NONE)),
+        Term::Ret => Some(HostTerm::Ret(None, StmtOrigin::NONE)),
+        _ => None,
+    };
+    let n = terms.len();
+    Fixture {
+        tables: Tables {
+            bodies: (0..n).map(body).collect(),
+            terms: (0..n).map(term).collect(),
+            cases: vec![None; n],
+            empty: (0..n).map(is_test).collect(),
+        },
+        cfg: Cfg::whole(terms, vec![0]).unwrap(),
+        own: EdgeReturns::new(),
+        widths: Widths::new(),
+    }
+}
+
+/// `blocks` of `from` as they were, joined by `terms`.
+fn view_of(from: &Fixture, blocks: &[usize], terms: Vec<Term>) -> View {
+    let of = &from.tables;
+    View {
+        blocks: blocks.to_vec(),
+        cfg: Cfg::whole(terms, vec![0]).unwrap(),
+        tables: Tables {
+            bodies: blocks.iter().map(|&b| of.bodies[b].clone()).collect(),
+            terms: blocks.iter().map(|&b| of.terms[b].clone()).collect(),
+            cases: vec![None; blocks.len()],
+            empty: blocks.iter().map(|&b| of.empty[b]).collect(),
+        },
+    }
+}
+
+/// Both nodes are the block, and each edge enters one of them: nothing else is
+/// wrong with the view.
+#[test]
+fn a_block_at_two_nodes_is_rejected() {
+    let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(3), Term::Ret];
+    let fixture = numbered(terms.clone());
+    let once = view_of(&fixture, &[0, 1, 2, 3], terms);
+    assert_eq!(check_view(fixture.original(), &once), Ok(()));
+    let split = vec![
+        Term::Cond(1, 2),
+        Term::Br(3),
+        Term::Br(4),
+        Term::Ret,
+        Term::Ret,
+    ];
+    let twice = view_of(&fixture, &[0, 1, 2, 3, 3], split);
+    let e = check_view(fixture.original(), &twice).expect_err("two nodes");
+    assert_eq!(e.clause, Clause::Own, "{e:?}");
+}
+
+/// Tests that lead to each other and are missing from the view.
+#[test]
+fn a_cycle_of_missing_blocks_is_rejected() {
+    // Nothing that dispatches leads to them.
+    let fixture = numbered(vec![
+        Term::Br(3),
+        Term::Cond(2, 4),
+        Term::Cond(1, 4),
+        Term::Br(1),
+        Term::Ret,
+    ]);
+    let without = vec![Term::Br(1), Term::Br(2), Term::Ret];
+    let view = view_of(&fixture, &[0, 3, 4], without);
+    let e = check_view(fixture.original(), &view).expect_err("missing");
+    assert_eq!(e.clause, Clause::Own, "{e:?}");
+
+    // A `switch` does.
+    let fixture = numbered(vec![
+        Term::Cond(1, 3),
+        Term::Cond(2, 3),
+        Term::Cond(1, 4),
+        Term::Ret,
+        Term::Ret,
+    ]);
+    let folded = vec![Term::switch([1, 2]), Term::Ret, Term::Ret];
+    let mut view = view_of(&fixture, &[0, 3, 4], folded);
+    view.tables.terms[0] = Some(HostTerm::Switch(var("x"), StmtOrigin::NONE));
+    view.tables.cases[0] = Some(CaseTable::new(vec![(2, 2)], Some(1)));
+    let e = check_view(fixture.original(), &view).expect_err("folded");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
 }

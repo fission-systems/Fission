@@ -1,3 +1,4 @@
+use super::guard_implication::branch_implied_by_taken;
 use super::*;
 
 enum LowLaneUse<'a> {
@@ -24,6 +25,15 @@ struct ScalarSsaPiecePlan {
     byte_offset: u32,
     size: u32,
     source: ScalarSsaPieceSource,
+}
+
+/// What a block's own operations leave in a register.
+enum BlockValue {
+    Known(PreHirExpr),
+    /// No operation writes it: it holds what it held on entry to the block.
+    Unwritten,
+    /// A call left a value in it that has no name.
+    Clobbered,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -1023,47 +1033,128 @@ impl<'a> PreviewBuilder<'a> {
         let term_idx = self
             .block_terminator_index(pred_block)
             .unwrap_or(pred_block.ops.len());
+        match self.lower_block_value_before(pred_idx, term_idx, None, vn, visiting)? {
+            BlockValue::Known(value) => Ok(Some(value)),
+            BlockValue::Unwritten | BlockValue::Clobbered => Ok(None),
+        }
+    }
+
+    /// What the block's own operations before `end_idx` leave in `vn`, on
+    /// the paths that take the skip at `taken` when one is given.
+    fn lower_block_value_before(
+        &mut self,
+        block_idx: usize,
+        end_idx: usize,
+        taken: Option<usize>,
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<BlockValue, MlilPreviewError> {
+        let pcode = self.pcode;
+        let block = &pcode.blocks[block_idx];
         // CallInd/Call leave the ABI return value in the primary return register
         // without a p-code write. Prefer the materialize-time call-result binding
         // over a pre-call EAX/RAX write that only staged arguments
         // (apply_binop: `rax = (*(fp))(a,b)` then join must not re-read `a`).
         if self.register_namer().is_primary_return_register(vn)
             && let Some(name) =
-                self.live_call_result_binding_in_block_for_return_register(vn, pred_idx, term_idx)
+                self.live_call_result_binding_in_block_for_return_register(vn, block_idx, end_idx)
         {
-            return Ok(Some(PreHirExpr::Var(name)));
+            return Ok(BlockValue::Known(PreHirExpr::Var(name)));
         }
-        let Some(def_idx) = self.last_alias_def_in_block(pred_block, term_idx, vn) else {
-            return Ok(None);
-        };
+        let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
         // If a Call/CallInd occurs after the last register write, that call is the
-        // true producer of the return value (p-code does not model ABI out regs).
-        if (def_idx + 1..term_idx.min(pred_block.ops.len()))
-            .any(|idx| self.op_clobbers_return_register_definition(pred_block, idx, vn))
+        // true producer of the return value (p-code does not model ABI out regs),
+        // and the check above found no name for its result.
+        if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
+            .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
         {
-            return Ok(self
-                .live_call_result_binding_in_block_for_return_register(vn, pred_idx, term_idx)
-                .map(PreHirExpr::Var));
+            return Ok(BlockValue::Clobbered);
         }
-        if self.register_namer().is_primary_return_register(vn)
-            && pred_block.ops[def_idx + 1..term_idx.min(pred_block.ops.len())]
-                .iter()
-                .any(|op| op.output.is_none() && op.opcode == PcodeOpcode::CallOther)
-            && let Some(name) =
-                self.live_call_result_binding_in_block_for_return_register(vn, pred_idx, term_idx)
-        {
-            return Ok(Some(PreHirExpr::Var(name)));
+        let Some(def_idx) = def_idx else {
+            return Ok(BlockValue::Unwritten);
+        };
+        // A write behind a same-block forward branch (a cmov's, a predicated
+        // instruction's) does not happen on every path through the block: it
+        // is selected against what the register held at the branch. `skips`
+        // are the undecided branches over this write, outermost first.
+        let spans = self.same_block_forward_cmov_spans(block);
+        let mut skips = Vec::new();
+        for &(branch_idx, target) in spans.iter() {
+            if !(branch_idx < def_idx && def_idx < target && target <= end_idx) {
+                continue;
+            }
+            match taken.and_then(|taken| branch_implied_by_taken(block, &spans, taken, branch_idx))
+            {
+                Some(true) => return self.lower_value_at_skip(block_idx, branch_idx, vn, visiting),
+                Some(false) => {}
+                None => skips.push(branch_idx),
+            }
         }
-        let op = &pred_block.ops[def_idx];
-        let expr = self.lower_def_op_at(
+        let op = &block.ops[def_idx];
+        let written = self.lower_def_op_at(
             LoweringSite {
-                block_idx: pred_idx,
+                block_idx,
                 op_idx: def_idx,
             },
             op,
             visiting,
         )?;
-        Ok(Some(self.project_alias_def_expr(vn, op, expr)))
+        let mut value = self.project_alias_def_expr(vn, op, written);
+        for &branch_idx in skips.iter().rev() {
+            let BlockValue::Known(kept) =
+                self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)?
+            else {
+                return Ok(BlockValue::Clobbered);
+            };
+            let Some(cond_vn) = block.ops[branch_idx].inputs.last() else {
+                return Err(MlilPreviewError::LoweringFailed);
+            };
+            let cond = self.with_lowering_site(
+                LoweringSite {
+                    block_idx,
+                    op_idx: branch_idx,
+                },
+                |this| this.lower_varnode(cond_vn, visiting),
+            )?;
+            // The branch is taken when the write is skipped.
+            value = PreHirExpr::Select {
+                cond: Box::new(cond),
+                then_expr: Box::new(kept),
+                else_expr: Box::new(value),
+                ty: type_from_size(vn.size, false),
+            };
+        }
+        Ok(BlockValue::Known(value))
+    }
+
+    /// What `vn` holds where the skip at `branch_idx` is taken. A register
+    /// the block has not written by then still holds the value that reached
+    /// the block, read like any other operand of the branch.
+    fn lower_value_at_skip(
+        &mut self,
+        block_idx: usize,
+        branch_idx: usize,
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<BlockValue, MlilPreviewError> {
+        match self.lower_block_value_before(
+            block_idx,
+            branch_idx,
+            Some(branch_idx),
+            vn,
+            visiting,
+        )? {
+            BlockValue::Unwritten => self
+                .with_lowering_site(
+                    LoweringSite {
+                        block_idx,
+                        op_idx: branch_idx,
+                    },
+                    |this| this.lower_varnode(vn, visiting),
+                )
+                .map(BlockValue::Known),
+            value => Ok(value),
+        }
     }
 
     pub(super) fn try_lower_zero_extended_partial_register(

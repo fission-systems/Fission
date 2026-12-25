@@ -115,7 +115,7 @@ fn windows_native_backend_the_targets_exception_is_passed_back_at_both_chances()
         assert!(matches!(
             event,
             Some(DebugEvent::Exception { code: 0xC000_0005, address: 0x401234, first_chance: f })
-                if f == first_chance
+                if f == Some(first_chance)
         ));
         assert_eq!(
             status, DBG_EXCEPTION_NOT_HANDLED,
@@ -399,7 +399,7 @@ fn windows_native_backend_an_unhandled_fault_ends_the_process_after_its_second_c
                 code: 0xC000_0005,
                 first_chance,
                 ..
-            } => Some(*first_chance),
+            } => *first_chance,
             _ => None,
         })
         .collect();
@@ -542,7 +542,7 @@ fn windows_native_backend_a_breakpoint_on_a_store_that_faults_into_a_handler_sta
                 code: 0xC000_0005,
                 first_chance,
                 ..
-            } => Some(*first_chance),
+            } => *first_chance,
             _ => None,
         })
         .collect();
@@ -713,7 +713,7 @@ fn windows_native_backend_a_discarded_exception_is_resumed_as_handled() {
                         ..
                     } => {
                         assert_eq!(debugger.pending_signal(), Some(CODE));
-                        if *first_chance == discard_at_first_chance {
+                        if *first_chance == Some(discard_at_first_chance) {
                             discarded.push(debugger.discard_pending_signal()?);
                             assert_eq!(debugger.pending_signal(), None);
                             discarded.push(debugger.discard_pending_signal()?);
@@ -739,7 +739,7 @@ fn windows_native_backend_a_discarded_exception_is_resumed_as_handled() {
                     code: CODE,
                     first_chance,
                     ..
-                } => Some(*first_chance),
+                } => *first_chance,
                 _ => None,
             })
             .collect();

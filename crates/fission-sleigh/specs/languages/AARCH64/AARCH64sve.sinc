@@ -132,36 +132,40 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_zm_1620 & 
 # PATTERN x041a2000/mask=xff3fe000
 
 :andv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_andv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # andv_r_p_z.xml: ANDV variant SVE
 # PATTERN x041a2000/mask=xff3fe000
 
 :andv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_andv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # andv_r_p_z.xml: ANDV variant SVE
 # PATTERN x041a2000/mask=xff3fe000
 
 :andv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_andv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # andv_r_p_z.xml: ANDV variant SVE
 # PATTERN x041a2000/mask=xff3fe000
 
 :andv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b01 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_andv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # asr_z_p_zi.xml: ASR (immediate, predicated) variant SVE
@@ -372,45 +376,50 @@ is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b11000 & sve_b_16=0 
 # PATTERN x0530a000/mask=xff3fe000
 
 :clasta Rd_GPR32, Pg3, Rd_GPR32_2, Zn.T
-is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b11000 & sve_b_16=0 & sve_b_1315=0b101 & sve_pg_1012 & sve_zm_0509 & sve_rdn_0004 & Zn.T & Rd_GPR32 & Rd_GPR32_2 & Pg3
+is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b11000 & sve_b_16=0 & sve_b_1315=0b101 & sve_pg_1012 & sve_zm_0509 & sve_rdn_0004 & Zn.T & Rd_GPR32 & Rd_GPR32_2 & Pg3 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_clasta(Rd_GPR32, Pg3, Rd_GPR32_2, Zn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # clasta_v_p_z.xml: CLASTA (SIMD&FP scalar) variant SVE
 # PATTERN x052a8000/mask=xff3fe000
 
 :clasta Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_clasta(Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T);
+	zext_zb(Zd);
 }
 
 # clasta_v_p_z.xml: CLASTA (SIMD&FP scalar) variant SVE
 # PATTERN x052a8000/mask=xff3fe000
 
 :clasta Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_clasta(Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T);
+	zext_zs(Zd);
 }
 
 # clasta_v_p_z.xml: CLASTA (SIMD&FP scalar) variant SVE
 # PATTERN x052a8000/mask=xff3fe000
 
 :clasta Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_clasta(Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T);
+	zext_zh(Zd);
 }
 
 # clasta_v_p_z.xml: CLASTA (SIMD&FP scalar) variant SVE
 # PATTERN x052a8000/mask=xff3fe000
 
 :clasta Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10101 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_clasta(Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T);
+	zext_zd(Zd);
 }
 
 # clasta_z_p_zz.xml: CLASTA (vectors) variant SVE
@@ -435,45 +444,50 @@ is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b11000 & sve_b_16=1 
 # PATTERN x0531a000/mask=xff3fe000
 
 :clastb Rd_GPR32, Pg3, Rd_GPR32_2, Zn.T
-is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b11000 & sve_b_16=1 & sve_b_1315=0b101 & sve_pg_1012 & sve_zm_0509 & sve_rdn_0004 & Zn.T & Rd_GPR32 & Rd_GPR32_2 & Pg3
+is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b11000 & sve_b_16=1 & sve_b_1315=0b101 & sve_pg_1012 & sve_zm_0509 & sve_rdn_0004 & Zn.T & Rd_GPR32 & Rd_GPR32_2 & Pg3 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_clastb(Rd_GPR32, Pg3, Rd_GPR32_2, Zn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # clastb_v_p_z.xml: CLASTB (SIMD&FP scalar) variant SVE
 # PATTERN x052b8000/mask=xff3fe000
 
 :clastb Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_clastb(Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T);
+	zext_zb(Zd);
 }
 
 # clastb_v_p_z.xml: CLASTB (SIMD&FP scalar) variant SVE
 # PATTERN x052b8000/mask=xff3fe000
 
 :clastb Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_clastb(Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T);
+	zext_zs(Zd);
 }
 
 # clastb_v_p_z.xml: CLASTB (SIMD&FP scalar) variant SVE
 # PATTERN x052b8000/mask=xff3fe000
 
 :clastb Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_clastb(Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T);
+	zext_zh(Zd);
 }
 
 # clastb_v_p_z.xml: CLASTB (SIMD&FP scalar) variant SVE
 # PATTERN x052b8000/mask=xff3fe000
 
 :clastb Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10101 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_clastb(Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T);
+	zext_zd(Zd);
 }
 
 # clastb_z_p_zz.xml: CLASTB (vectors) variant SVE
@@ -1121,36 +1135,40 @@ is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_21=1 & sve_zm_1620 & 
 # PATTERN x04192000/mask=xff3fe000
 
 :eorv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_eorv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # eorv_r_p_z.xml: EORV variant SVE
 # PATTERN x04192000/mask=xff3fe000
 
 :eorv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_eorv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # eorv_r_p_z.xml: EORV variant SVE
 # PATTERN x04192000/mask=xff3fe000
 
 :eorv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_eorv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # eorv_r_p_z.xml: EORV variant SVE
 # PATTERN x04192000/mask=xff3fe000
 
 :eorv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_eorv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # ext_z_zi.xml: EXT variant SVE
@@ -1241,72 +1259,80 @@ is sve_b_2431=0b01100101 & sve_size_2223 & sve_b_21=0 & sve_zm_1620 & sve_b_1315
 # PATTERN x65182000/mask=xff3fe000
 
 :fadda Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR8 & Rd_FPR8_2 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_fadda(Rd_FPR8, Pg3, Rd_FPR8_2, Zn.T);
+	zext_zb(Zd);
 }
 
 # fadda_v_p_z.xml: FADDA variant SVE
 # PATTERN x65182000/mask=xff3fe000
 
 :fadda Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR32 & Rd_FPR32_2 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_fadda(Rd_FPR32, Pg3, Rd_FPR32_2, Zn.T);
+	zext_zs(Zd);
 }
 
 # fadda_v_p_z.xml: FADDA variant SVE
 # PATTERN x65182000/mask=xff3fe000
 
 :fadda Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR16 & Rd_FPR16_2 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_fadda(Rd_FPR16, Pg3, Rd_FPR16_2, Zn.T);
+	zext_zh(Zd);
 }
 
 # fadda_v_p_z.xml: FADDA variant SVE
 # PATTERN x65182000/mask=xff3fe000
 
 :fadda Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zm_0509 & sve_vdn_0004 & Zn.T & Rd_FPR64 & Rd_FPR64_2 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_fadda(Rd_FPR64, Pg3, Rd_FPR64_2, Zn.T);
+	zext_zd(Zd);
 }
 
 # faddv_v_p_z.xml: FADDV variant SVE
 # PATTERN x65002000/mask=xff3fe000
 
 :faddv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_faddv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # faddv_v_p_z.xml: FADDV variant SVE
 # PATTERN x65002000/mask=xff3fe000
 
 :faddv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_faddv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # faddv_v_p_z.xml: FADDV variant SVE
 # PATTERN x65002000/mask=xff3fe000
 
 :faddv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_faddv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # faddv_v_p_z.xml: FADDV variant SVE
 # PATTERN x65002000/mask=xff3fe000
 
 :faddv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_faddv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # fcadd_z_p_zz.xml: FCADD variant SVE
@@ -1730,72 +1756,80 @@ is sve_b_2431=0b01100101 & sve_size_2223 & sve_b_2021=0b00 & sve_b_1719=0b010 & 
 # PATTERN x65042000/mask=xff3fe000
 
 :fmaxnmv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_fmaxnmv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # fmaxnmv_v_p_z.xml: FMAXNMV variant SVE
 # PATTERN x65042000/mask=xff3fe000
 
 :fmaxnmv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_fmaxnmv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # fmaxnmv_v_p_z.xml: FMAXNMV variant SVE
 # PATTERN x65042000/mask=xff3fe000
 
 :fmaxnmv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_fmaxnmv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # fmaxnmv_v_p_z.xml: FMAXNMV variant SVE
 # PATTERN x65042000/mask=xff3fe000
 
 :fmaxnmv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_fmaxnmv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # fmaxv_v_p_z.xml: FMAXV variant SVE
 # PATTERN x65062000/mask=xff3fe000
 
 :fmaxv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_fmaxv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # fmaxv_v_p_z.xml: FMAXV variant SVE
 # PATTERN x65062000/mask=xff3fe000
 
 :fmaxv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_fmaxv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # fmaxv_v_p_z.xml: FMAXV variant SVE
 # PATTERN x65062000/mask=xff3fe000
 
 :fmaxv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_fmaxv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # fmaxv_v_p_z.xml: FMAXV variant SVE
 # PATTERN x65062000/mask=xff3fe000
 
 :fmaxv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_fmaxv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # fmin_z_p_zs.xml: FMIN (immediate) variant SVE
@@ -1838,72 +1872,80 @@ is sve_b_2431=0b01100101 & sve_size_2223 & sve_b_2021=0b00 & sve_b_1719=0b010 & 
 # PATTERN x65052000/mask=xff3fe000
 
 :fminnmv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_fminnmv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # fminnmv_v_p_z.xml: FMINNMV variant SVE
 # PATTERN x65052000/mask=xff3fe000
 
 :fminnmv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_fminnmv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # fminnmv_v_p_z.xml: FMINNMV variant SVE
 # PATTERN x65052000/mask=xff3fe000
 
 :fminnmv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_fminnmv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # fminnmv_v_p_z.xml: FMINNMV variant SVE
 # PATTERN x65052000/mask=xff3fe000
 
 :fminnmv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b10 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_fminnmv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # fminv_v_p_z.xml: FMINV variant SVE
 # PATTERN x65072000/mask=xff3fe000
 
 :fminv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b00 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_fminv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # fminv_v_p_z.xml: FMINV variant SVE
 # PATTERN x65072000/mask=xff3fe000
 
 :fminv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b10 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_fminv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # fminv_v_p_z.xml: FMINV variant SVE
 # PATTERN x65072000/mask=xff3fe000
 
 :fminv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b01 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_fminv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # fminv_v_p_z.xml: FMINV variant SVE
 # PATTERN x65072000/mask=xff3fe000
 
 :fminv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b01100101 & sve_size_2223=0b11 & sve_b_1921=0b000 & sve_b_1718=0b11 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_fminv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # fmla_z_p_zzz.xml: FMLA (vectors) variant SVE
@@ -2536,45 +2578,50 @@ is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10000 & sve_b_16=0 
 # PATTERN x0520a000/mask=xff3fe000
 
 :lasta Rd_GPR32, Pg3, Zn.T
-is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b10000 & sve_b_16=0 & sve_b_1315=0b101 & sve_pg_1012 & sve_zn_0509 & sve_rd_0004 & Zn.T & Rd_GPR32 & Pg3
+is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b10000 & sve_b_16=0 & sve_b_1315=0b101 & sve_pg_1012 & sve_zn_0509 & sve_rd_0004 & Zn.T & Rd_GPR32 & Pg3 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_lasta(Rd_GPR32, Pg3, Zn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # lasta_v_p_z.xml: LASTA (SIMD&FP scalar) variant SVE
 # PATTERN x05228000/mask=xff3fe000
 
 :lasta Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_lasta(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # lasta_v_p_z.xml: LASTA (SIMD&FP scalar) variant SVE
 # PATTERN x05228000/mask=xff3fe000
 
 :lasta Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_lasta(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # lasta_v_p_z.xml: LASTA (SIMD&FP scalar) variant SVE
 # PATTERN x05228000/mask=xff3fe000
 
 :lasta Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_lasta(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # lasta_v_p_z.xml: LASTA (SIMD&FP scalar) variant SVE
 # PATTERN x05228000/mask=xff3fe000
 
 :lasta Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10001 & sve_b_16=0 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_lasta(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # lastb_r_p_z.xml: LASTB (scalar) variant SVE
@@ -2590,45 +2637,50 @@ is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10000 & sve_b_16=1 
 # PATTERN x0521a000/mask=xff3fe000
 
 :lastb Rd_GPR32, Pg3, Zn.T
-is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b10000 & sve_b_16=1 & sve_b_1315=0b101 & sve_pg_1012 & sve_zn_0509 & sve_rd_0004 & Zn.T & Rd_GPR32 & Pg3
+is sve_b_2431=0b00000101 & (b_23=0 | b_22=0) & sve_b_1721=0b10000 & sve_b_16=1 & sve_b_1315=0b101 & sve_pg_1012 & sve_zn_0509 & sve_rd_0004 & Zn.T & Rd_GPR32 & Pg3 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_lastb(Rd_GPR32, Pg3, Zn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # lastb_v_p_z.xml: LASTB (SIMD&FP scalar) variant SVE
 # PATTERN x05238000/mask=xff3fe000
 
 :lastb Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b00 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_lastb(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # lastb_v_p_z.xml: LASTB (SIMD&FP scalar) variant SVE
 # PATTERN x05238000/mask=xff3fe000
 
 :lastb Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b10 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_lastb(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # lastb_v_p_z.xml: LASTB (SIMD&FP scalar) variant SVE
 # PATTERN x05238000/mask=xff3fe000
 
 :lastb Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b01 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_lastb(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # lastb_v_p_z.xml: LASTB (SIMD&FP scalar) variant SVE
 # PATTERN x05238000/mask=xff3fe000
 
 :lastb Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000101 & sve_size_2223=0b11 & sve_b_1721=0b10001 & sve_b_16=1 & sve_b_1315=0b100 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_lastb(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # ld1b_z_p_ai.xml: LD1B (vector plus immediate) variant 32-bit element
@@ -4929,36 +4981,40 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_21=1 & sve_zm_1620 & 
 # PATTERN x04182000/mask=xff3fe000
 
 :orv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_orv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # orv_r_p_z.xml: ORV variant SVE
 # PATTERN x04182000/mask=xff3fe000
 
 :orv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_orv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # orv_r_p_z.xml: ORV variant SVE
 # PATTERN x04182000/mask=xff3fe000
 
 :orv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_orv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # orv_r_p_z.xml: ORV variant SVE
 # PATTERN x04182000/mask=xff3fe000
 
 :orv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b011 & sve_b_1718=0b00 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_orv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # pfalse_p.xml: PFALSE variant SVE
@@ -5388,9 +5444,10 @@ is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b001 & sve_b_18=1 & sve_b
 # PATTERN x04002000/mask=xff3fe000
 
 :saddv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b000 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b000 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_saddv(Rd_FPR64, Zn.T, Pg3);
+	zext_zd(Zd);
 }
 
 # scvtf_z_p_z.xml: SCVTF variant 16-bit to half-precision
@@ -5548,36 +5605,40 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1921=0b101 & sve_b_1718=0b00 & 
 # PATTERN x04082000/mask=xff3fe000
 
 :smaxv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_smaxv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # smaxv_r_p_z.xml: SMAXV variant SVE
 # PATTERN x04082000/mask=xff3fe000
 
 :smaxv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_smaxv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # smaxv_r_p_z.xml: SMAXV variant SVE
 # PATTERN x04082000/mask=xff3fe000
 
 :smaxv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_smaxv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # smaxv_r_p_z.xml: SMAXV variant SVE
 # PATTERN x04082000/mask=xff3fe000
 
 :smaxv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_smaxv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # smin_z_p_zz.xml: SMIN (vectors) variant SVE
@@ -5602,36 +5663,40 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1921=0b101 & sve_b_1718=0b01 & 
 # PATTERN x040a2000/mask=xff3fe000
 
 :sminv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_sminv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # sminv_r_p_z.xml: SMINV variant SVE
 # PATTERN x040a2000/mask=xff3fe000
 
 :sminv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_sminv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # sminv_r_p_z.xml: SMINV variant SVE
 # PATTERN x040a2000/mask=xff3fe000
 
 :sminv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_sminv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # sminv_r_p_z.xml: SMINV variant SVE
 # PATTERN x040a2000/mask=xff3fe000
 
 :sminv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=0 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_sminv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # smulh_z_p_zz.xml: SMULH variant SVE
@@ -6700,9 +6765,10 @@ is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b001 & sve_b_18=1 & sve_b
 # PATTERN x04012000/mask=xff3fe000
 
 :uaddv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b000 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_1921=0b000 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_uaddv(Rd_FPR64, Zn.T, Pg3);
+	zext_zd(Zd);
 }
 
 # ucvtf_z_p_z.xml: UCVTF variant 16-bit to half-precision
@@ -6835,36 +6901,40 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1921=0b101 & sve_b_1718=0b00 & 
 # PATTERN x04092000/mask=xff3fe000
 
 :umaxv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_umaxv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # umaxv_r_p_z.xml: UMAXV variant SVE
 # PATTERN x04092000/mask=xff3fe000
 
 :umaxv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_umaxv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # umaxv_r_p_z.xml: UMAXV variant SVE
 # PATTERN x04092000/mask=xff3fe000
 
 :umaxv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_umaxv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # umaxv_r_p_z.xml: UMAXV variant SVE
 # PATTERN x04092000/mask=xff3fe000
 
 :umaxv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=0 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_umaxv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # umin_z_p_zz.xml: UMIN (vectors) variant SVE
@@ -6889,36 +6959,40 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1921=0b101 & sve_b_1718=0b01 & 
 # PATTERN x040b2000/mask=xff3fe000
 
 :uminv Rd_FPR8, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b00 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR8 & Pg3 & Zd
 {
 	Rd_FPR8 = SVE_uminv(Rd_FPR8, Pg3, Zn.T);
+	zext_zb(Zd);
 }
 
 # uminv_r_p_z.xml: UMINV variant SVE
 # PATTERN x040b2000/mask=xff3fe000
 
 :uminv Rd_FPR32, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b10 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR32 & Pg3 & Zd
 {
 	Rd_FPR32 = SVE_uminv(Rd_FPR32, Pg3, Zn.T);
+	zext_zs(Zd);
 }
 
 # uminv_r_p_z.xml: UMINV variant SVE
 # PATTERN x040b2000/mask=xff3fe000
 
 :uminv Rd_FPR16, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b01 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR16 & Pg3 & Zd
 {
 	Rd_FPR16 = SVE_uminv(Rd_FPR16, Pg3, Zn.T);
+	zext_zh(Zd);
 }
 
 # uminv_r_p_z.xml: UMINV variant SVE
 # PATTERN x040b2000/mask=xff3fe000
 
 :uminv Rd_FPR64, Pg3, Zn.T
-is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3
+is sve_b_2431=0b00000100 & sve_size_2223=0b11 & sve_b_1921=0b001 & sve_b_18=0 & sve_b_17=1 & sve_b_16=1 & sve_b_1315=0b001 & sve_pg_1012 & sve_zn_0509 & sve_vd_0004 & Zn.T & Rd_FPR64 & Pg3 & Zd
 {
 	Rd_FPR64 = SVE_uminv(Rd_FPR64, Pg3, Zn.T);
+	zext_zd(Zd);
 }
 
 # umulh_z_p_zz.xml: UMULH variant SVE
@@ -6952,9 +7026,10 @@ is sve_b_2431=0b00000100 & sve_size_2223 & sve_b_21=1 & sve_zm_1620 & sve_b_1315
 # PATTERN x0420fc00/mask=xfff0fc00
 
 :uqdecb Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqdecb(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqdecb_r_rs.xml: UQDECB variant 64-bit
@@ -6970,9 +7045,10 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=1 & s
 # PATTERN x04e0fc00/mask=xfff0fc00
 
 :uqdecd Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqdecd(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqdecd_r_rs.xml: UQDECD (scalar) variant 64-bit
@@ -6997,9 +7073,10 @@ is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 # PATTERN x0460fc00/mask=xfff0fc00
 
 :uqdech Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqdech(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqdech_r_rs.xml: UQDECH (scalar) variant 64-bit
@@ -7024,9 +7101,10 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 # PATTERN x252b8800/mask=xff3ffe00
 
 :uqdecp Rd_GPR32, Pn.T
-is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=1 & sve_b_16=1 & sve_b_1115=0b10001 & sve_b_10=0 & sve_b_09=0 & sve_pg_0508 & sve_rdn_0004 & Pn.T & Rd_GPR32
+is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=1 & sve_b_16=1 & sve_b_1115=0b10001 & sve_b_10=0 & sve_b_09=0 & sve_pg_0508 & sve_rdn_0004 & Pn.T & Rd_GPR32 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqdecp(Rd_GPR32, Pn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # uqdecp_r_p_r.xml: UQDECP (scalar) variant 64-bit
@@ -7051,9 +7129,10 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=1 & sve_
 # PATTERN x04a0fc00/mask=xfff0fc00
 
 :uqdecw Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=1 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqdecw(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqdecw_r_rs.xml: UQDECW (scalar) variant 64-bit
@@ -7078,9 +7157,10 @@ is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_2021=0b10 & sve_imm4_
 # PATTERN x0420f400/mask=xfff0fc00
 
 :uqincb Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqincb(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqincb_r_rs.xml: UQINCB variant 64-bit
@@ -7096,9 +7176,10 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=0 & sve_b_21=1 & sve_b_20=1 & s
 # PATTERN x04e0f400/mask=xfff0fc00
 
 :uqincd Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqincd(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqincd_r_rs.xml: UQINCD (scalar) variant 64-bit
@@ -7123,9 +7204,10 @@ is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 # PATTERN x0460f400/mask=xfff0fc00
 
 :uqinch Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqinch(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqinch_r_rs.xml: UQINCH (scalar) variant 64-bit
@@ -7150,9 +7232,10 @@ is sve_b_2431=0b00000100 & sve_b_23=0 & sve_b_22=1 & sve_b_2021=0b10 & sve_imm4_
 # PATTERN x25298800/mask=xff3ffe00
 
 :uqincp Rd_GPR32, Pn.T
-is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=0 & sve_b_16=1 & sve_b_1115=0b10001 & sve_b_10=0 & sve_b_09=0 & sve_pg_0508 & sve_rdn_0004 & Pn.T & Rd_GPR32
+is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=0 & sve_b_16=1 & sve_b_1115=0b10001 & sve_b_10=0 & sve_b_09=0 & sve_pg_0508 & sve_rdn_0004 & Pn.T & Rd_GPR32 & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqincp(Rd_GPR32, Pn.T);
+	zext_rs(Rd_GPR64);
 }
 
 # uqincp_r_p_r.xml: UQINCP (scalar) variant 64-bit
@@ -7177,9 +7260,10 @@ is sve_b_2431=0b00100101 & sve_size_2223 & sve_b_1821=0b1010 & sve_b_17=0 & sve_
 # PATTERN x04a0f400/mask=xfff0fc00
 
 :uqincw Rd_GPR32^sve_mul_pattern
-is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern
+is sve_b_2431=0b00000100 & sve_b_23=1 & sve_b_22=0 & sve_b_21=1 & sve_b_20=0 & sve_imm4_1619 & sve_b_1215=0b1111 & sve_b_11=0 & sve_b_10=1 & sve_pattern_0509 & sve_rdn_0004 & sve_pattern & Rd_GPR32 & sve_imm4_1_1to16 & sve_mul_pattern & Rd_GPR64
 {
 	Rd_GPR32 = SVE_uqincw(Rd_GPR32, sve_mul_pattern, sve_imm4_1_1to16:1);
+	zext_rs(Rd_GPR64);
 }
 
 # uqincw_r_rs.xml: UQINCW (scalar) variant 64-bit
