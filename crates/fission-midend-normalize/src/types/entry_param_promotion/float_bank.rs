@@ -17,8 +17,10 @@
 //! An argument arrives in one register of its slot, except that a Win64
 //! variadic callee finds a floating-point one in both. Only there does the
 //! integer side's formal hold the float argument too, and the float read is a
-//! view of its storage; elsewhere that formal is another argument (or none at
-//! all), and the float read stays unrecovered.
+//! view of its storage. Elsewhere an integer formal the body mentions is
+//! another argument, and the float read stays unrecovered; one the body never
+//! mentions only holds the slot open (a stack parameter needs a formal for
+//! every slot before it), and takes the float type.
 //!
 //! A floating-point read is the parameter itself and takes its name. A read
 //! of the bits, or at another width, sees the parameter's storage: C would
@@ -30,7 +32,7 @@ use super::{
     abi_pointer_size, abi_state_for_func, ensure_param_binding, next_formal_param_slot,
     remove_local_binding, stmt_assigns_var,
 };
-use crate::analysis::defuse::DefUseRefMap;
+use crate::analysis::defuse::{DefUseRefMap, names_read_by_initializers};
 use fission_midend_core::AbiState;
 use fission_midend_core::ir::{NirBindingOrigin, NirType};
 use fission_midend_prehir::util::rename_vars_in_function_refs;
@@ -163,8 +165,9 @@ fn independent_bank_formals(
 }
 
 /// Formals of shared slots: the position is the slot. A slot without a formal
-/// gets a float one, as wide as the widest read of it. A float formal it
-/// already has is the argument; an integer one is it only when `dual_passed`.
+/// gets a float one, as wide as the widest read of it, and so does a slot
+/// whose formal nothing mentions. A float formal it already has is the
+/// argument; an integer one the body uses is it only when `dual_passed`.
 fn shared_slot_formals(
     func: &mut PreHirFunction,
     reads: &[EntryRead],
@@ -180,24 +183,28 @@ fn shared_slot_formals(
         }
         let param = format!("param_{}", slot + 1);
         let held = func.params.iter().find(|binding| binding.name == param);
+        let named = func
+            .variadic_fixed_arity
+            .is_none_or(|fixed_arity| slot < fixed_arity);
         let (bits, is_float) = match held.map(|binding| &binding.ty) {
             Some(NirType::Float { bits }) => (*bits, true),
             Some(NirType::Int { bits, .. }) if dual_passed => (*bits, false),
             Some(NirType::Ptr(_) | NirType::Unknown) if dual_passed => (pointer_bits, false),
-            // Another register's argument, or a type whose storage is not
-            // known here.
-            Some(_) => continue,
-            None => {
-                if func
-                    .variadic_fixed_arity
-                    .is_some_and(|fixed_arity| slot >= fixed_arity)
-                {
-                    continue;
-                }
+            None if named => {
                 ensure_param_binding(func, slot, NirType::Float { bits: read.bits });
                 promotions += 1;
                 (read.bits, true)
             }
+            Some(_) if named && is_placeholder(func, &param) => {
+                for binding in func.params.iter_mut().filter(|b| b.name == param) {
+                    binding.ty = NirType::Float { bits: read.bits };
+                }
+                promotions += 1;
+                (read.bits, true)
+            }
+            // Another register's argument, a type whose storage is not known
+            // here, or part of the variadic tail.
+            _ => continue,
         };
         formals.push(BankFormal {
             slot,
@@ -207,6 +214,19 @@ fn shared_slot_formals(
         });
     }
     (formals, promotions)
+}
+
+/// Whether the formal `name` only holds its slot open: it has no declared
+/// type and nothing in the function reads or writes it.
+fn is_placeholder(func: &PreHirFunction, name: &str) -> bool {
+    let body = DefUseRefMap::build(&func.body);
+    !body.use_count.contains_key(name)
+        && !body.def_count.contains_key(name)
+        && !names_read_by_initializers(func).contains(name)
+        && func
+            .params
+            .iter()
+            .any(|param| param.name == name && param.surface_type_name.is_none())
 }
 
 /// The entry values the body still mentions.
@@ -753,13 +773,76 @@ mod tests {
         mips64.variadic_fixed_arity = Some(1);
         for mut func in [win64, mips64] {
             func.params.push(integer_param(0, ULONG));
+            func.body.insert(0, store_from("param_1"));
             let name = func.locals[0].name.clone();
 
             apply_entry_param_promotion_pass(&mut func);
 
             assert_eq!(signature(&func), [("param_1", ULONG)]);
-            assert_eq!(stored_name(&func.body[0]), name);
+            assert_eq!(stored_name(&func.body[1]), name);
         }
+    }
+
+    /// A stack parameter makes the integer side give each register slot
+    /// before it a formal the body never mentions. Such a formal holds no
+    /// argument, so the float register of its slot does.
+    #[test]
+    fn a_shared_slot_formal_the_body_never_mentions_is_the_float_argument() {
+        for mut func in [
+            win64_function(vec![
+                entry_float("in_xmm0_da", 0, 32),
+                entry_value("in_xmm1_da_bits", 1, 32, UINT),
+            ]),
+            mips64_function(vec![
+                entry_float("in_xmm0_da", 0, 32),
+                entry_value("in_xmm1_da_bits", 1, 32, UINT),
+            ]),
+        ] {
+            for slot in 0..2 {
+                func.params.push(integer_param(slot, ULONG));
+            }
+
+            assert!(apply_entry_param_promotion_pass(&mut func));
+
+            assert_eq!(signature(&func), [("param_1", FLOAT), ("param_2", FLOAT)]);
+            assert_eq!(
+                storage_view_of(&func.body[0]),
+                ("bits2", &UINT, "param_2", 0)
+            );
+            assert_eq!(stored_name(&func.body[1]), "param_1");
+            assert_eq!(stored_name(&func.body[2]), "bits2");
+        }
+    }
+
+    /// A read of R8 or R9 is not a declared variadic arity: any function with
+    /// a third integer parameter has one.
+    #[test]
+    fn a_read_of_r8_does_not_put_a_float_argument_in_an_integer_formal() {
+        let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
+        func.params.push(integer_param(0, ULONG));
+        func.body.insert(0, store_from("r8"));
+        func.body.insert(0, store_from("param_1"));
+        let name = func.locals[0].name.clone();
+
+        apply_entry_param_promotion_pass(&mut func);
+
+        assert_eq!(signature(&func), [("param_1", ULONG)]);
+        assert_eq!(stored_name(&func.body[2]), name);
+    }
+
+    /// A declared type is not a placeholder, mentioned or not.
+    #[test]
+    fn a_declared_formal_the_body_never_mentions_keeps_its_type() {
+        let mut func = win64_function(vec![entry_float("in_xmm0_qa", 0, 64)]);
+        let mut declared = integer_param(0, ULONG);
+        declared.surface_type_name = Some("handle_t".to_string());
+        func.params.push(declared);
+        let name = func.locals[0].name.clone();
+
+        apply_entry_param_promotion_pass(&mut func);
+
+        assert_eq!(signature(&func), [("param_1", ULONG)]);
+        assert_eq!(stored_name(&func.body[0]), name);
     }
 
     /// A formal narrower than the read does not hold the value.

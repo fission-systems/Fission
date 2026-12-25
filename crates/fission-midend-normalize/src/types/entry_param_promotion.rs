@@ -627,9 +627,10 @@ fn promote_direct_param_register_reads(func: &mut PreHirFunction) -> usize {
         rename_vars_in_function_refs(func, &renames);
     }
     // Only a Win64 variadic callee gets a float argument in both registers of
-    // its slot; asked before the renames above removed the register names.
-    let dual_passed = abi == CallingConvention::WindowsX64
-        && (variadic_evidence || func.variadic_fixed_arity.is_some());
+    // its slot, and only a declared arity says it is one: the shape
+    // `detect_variadic_register_save` looks for (a read of R8 or R9, a call
+    // with more than four arguments) is that of many fixed functions.
+    let dual_passed = abi == CallingConvention::WindowsX64 && func.variadic_fixed_arity.is_some();
     promotions += float_bank::promote_float_param_registers(func, dual_passed);
     promotions
 }

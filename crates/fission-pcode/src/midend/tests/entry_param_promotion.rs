@@ -326,6 +326,94 @@ fn a_win64_vector_copy_does_not_store_the_destination_pointer() {
     assert!(!parameters.contains(&stored), "{code}");
 }
 
+/// The integer side gives every register slot before a stack parameter a
+/// formal to reach it. A formal the body never mentions holds nothing: the
+/// float argument read from that slot's register is the parameter.
+#[test]
+fn a_win64_float_argument_before_a_stack_parameter_is_still_a_formal() {
+    let register = |offset, size| Varnode {
+        space_id: REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let temporary = |offset, size| Varnode {
+        space_id: fission_pcode_ir::space::UNIQUE_SPACE_ID,
+        ..register(offset, size)
+    };
+    let (rsp, xmm0, xmm1, xmm2, xmm3) = (0x20, 0x1200, 0x1240, 0x1280, 0x12c0);
+    let lane = |offset| register(offset, 4);
+    let address = temporary(0x9c00, 8);
+    let fifth = temporary(0xd400, 4);
+    // `mulss %xmm1,%xmm0; mulss %xmm3,%xmm2; addss %xmm2,%xmm0;
+    // addss 0x28(%rsp),%xmm0; ret` is `a * b + c * d + e`.
+    let ops = [
+        (
+            PcodeOpcode::FloatMult,
+            Some(lane(xmm0)),
+            vec![lane(xmm0), lane(xmm1)],
+        ),
+        (
+            PcodeOpcode::FloatMult,
+            Some(lane(xmm2)),
+            vec![lane(xmm2), lane(xmm3)],
+        ),
+        (
+            PcodeOpcode::FloatAdd,
+            Some(lane(xmm0)),
+            vec![lane(xmm0), lane(xmm2)],
+        ),
+        (
+            PcodeOpcode::IntAdd,
+            Some(address.clone()),
+            vec![register(rsp, 8), cst(0x28, 8)],
+        ),
+        (
+            PcodeOpcode::Load,
+            Some(fifth.clone()),
+            vec![cst(3, 4), address],
+        ),
+        (
+            PcodeOpcode::FloatAdd,
+            Some(lane(xmm0)),
+            vec![lane(xmm0), fifth],
+        ),
+        (PcodeOpcode::Return, None, vec![cst(0, 8)]),
+    ];
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1400_1000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+                    seq_num: seq_num as u32,
+                    opcode,
+                    address: 0x1400_1000 + 4 * seq_num as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                })
+                .collect(),
+        }],
+    };
+    let code = render_mlil_preview(&func, "sum5", 0x1400_1000, &preview_options_win64())
+        .expect("preview render");
+    let signature = code
+        .lines()
+        .find(|line| line.contains(" sum5("))
+        .unwrap_or_else(|| panic!("no signature:\n{code}"));
+    assert!(
+        signature.ends_with(
+            "sum5(float param_1, float param_2, float param_3, float param_4, float param_5)"
+        ),
+        "{code}"
+    );
+}
+
 /// SysV groups nothing, so a float register's bank index is not its integer
 /// slot position. A read the builder found to see the caller's value is an
 /// entry parameter; the independent float bank is appended after any existing
