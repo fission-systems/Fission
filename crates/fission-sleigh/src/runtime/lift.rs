@@ -1,5 +1,6 @@
 mod dispatch_match;
 mod dispatch_resolve;
+mod flow;
 mod jump_table;
 
 use super::*;
@@ -10,6 +11,7 @@ pub use dispatch_resolve::{
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
     unresolved_indirect_branches, ResolvedDispatch,
 };
+use flow::{call_never_returns, fixed_address_reads, instruction_successors};
 use jump_table::infer_branchind_jump_table_targets;
 #[cfg(test)]
 use jump_table::{
@@ -302,6 +304,8 @@ impl RuntimeSleighFrontend {
         let mut queue = VecDeque::from([entry_address]);
         queue.extend(memory_context.additional_decode_entries.iter().copied());
         let mut stop_reason = DecodeStopReason::InputExhausted;
+        // Judged once the flow is known: see `flow`.
+        let mut failures = Vec::<FunctionLiftError>::new();
 
         while let Some(current) = queue.pop_front() {
             let pending_at_current = context_overrides.get(&current).copied();
@@ -339,7 +343,7 @@ impl RuntimeSleighFrontend {
 
             decoded_contexts.insert(current, current_override_val);
             let reads = spine::compiled_table::LiftReads::default();
-            let raw = self
+            let raw = match self
                 .decode_instruction_and_lift_reading_in_window(
                     remaining,
                     current,
@@ -352,11 +356,19 @@ impl RuntimeSleighFrontend {
                 .and_then(|raw| {
                     self.require_semantics(current, &raw.3)?;
                     Ok(raw)
-                })
-                .map_err(|cause| FunctionLiftError {
-                    address: current,
-                    cause,
-                })?;
+                }) {
+                Ok(raw) => raw,
+                Err(cause) => {
+                    if !decoded.contains_key(&current) {
+                        decoded_contexts.remove(&current);
+                    }
+                    failures.push(FunctionLiftError {
+                        address: current,
+                        cause,
+                    });
+                    continue;
+                }
+            };
             if let Some(records) = records.as_deref_mut() {
                 if let Some(prefix) = reads.reproducible_prefix(raw.0.length, remaining.len()) {
                     records.push(
@@ -534,83 +546,80 @@ impl RuntimeSleighFrontend {
         let mut reachable = BTreeSet::new();
         let mut reach_queue = VecDeque::from([entry_address]);
         reach_queue.extend(memory_context.additional_decode_entries.iter().copied());
+        // Live addresses with no instruction, the targets of branches, and the
+        // calls nothing falls through; all for judging `failures`.
+        let mut unlifted = BTreeSet::new();
+        let mut branch_targets = BTreeSet::new();
+        let mut noreturn_sites = Vec::new();
         while let Some(addr) = reach_queue.pop_front() {
             if reachable.contains(&addr) {
                 continue;
             }
-            if let Some(ins_ops) = decoded.get(&addr) {
-                reachable.insert(addr);
-                let terminal = ins_ops
+            let Some(ins_ops) = decoded.get(&addr) else {
+                unlifted.insert(addr);
+                continue;
+            };
+            reachable.insert(addr);
+            let flow_len = *instruction_lengths
+                .get(&addr)
+                .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
+            let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
+            let (mut falls, branches) = instruction_successors(ins_ops, fallthrough);
+            // A lift that met no failure keeps every fall-through.
+            if !failures.is_empty() && call_never_returns(addr, ins_ops, memory_context) {
+                falls = None;
+                noreturn_sites.push(addr);
+            }
+            let inferred = (!contract.stop_at_indirect_branch
+                && ins_ops
                     .last()
-                    .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
-                let last_opcode = ins_ops.last().map(|op| op.opcode);
-                let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-                let flow_len = *instruction_lengths
-                    .get(&addr)
-                    .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
-                let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
-                let cbranch_exits_to_fallthrough =
-                    instruction_cbranch_exits_to_fallthrough(ins_ops, fallthrough);
-
-                match last_opcode {
-                    Some(PcodeOpcode::Branch) => {
-                        if let Some(target) = direct_target {
-                            if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
-                                reach_queue.push_back(target);
-                            }
-                        }
-                        if cbranch_exits_to_fallthrough
-                            && internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                        {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    Some(PcodeOpcode::CBranch) => {
-                        if let Some(target) = direct_target {
-                            if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
-                                reach_queue.push_back(target);
-                            }
-                        }
-                        if internal_byte_offset(entry_address, bytes.len(), fallthrough).is_some() {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    Some(PcodeOpcode::Return) => {
-                        if cbranch_exits_to_fallthrough {
-                            if internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                            {
-                                reach_queue.push_back(fallthrough);
-                            }
-                        }
-                    }
-                    Some(PcodeOpcode::BranchInd) => {
-                        if cbranch_exits_to_fallthrough
-                            && internal_byte_offset(entry_address, bytes.len(), fallthrough)
-                                .is_some()
-                        {
-                            reach_queue.push_back(fallthrough);
-                        }
-                        if !contract.stop_at_indirect_branch {
-                            if let Some(targets) = inferred_indirect_edges.get(&addr) {
-                                for &target in targets {
-                                    if internal_byte_offset(entry_address, bytes.len(), target)
-                                        .is_some()
-                                    {
-                                        reach_queue.push_back(target);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ if !terminal => {
-                        if internal_byte_offset(entry_address, bytes.len(), fallthrough).is_some() {
-                            reach_queue.push_back(fallthrough);
-                        }
-                    }
-                    _ => {}
+                    .is_some_and(|op| op.opcode == PcodeOpcode::BranchInd))
+            .then(|| inferred_indirect_edges.get(&addr))
+            .flatten();
+            for target in branches
+                .into_iter()
+                .chain(inferred.into_iter().flatten().copied())
+            {
+                if internal_byte_offset(entry_address, bytes.len(), target).is_some() {
+                    branch_targets.insert(target);
+                    reach_queue.push_back(target);
                 }
+            }
+            if let Some(next) = falls {
+                if internal_byte_offset(entry_address, bytes.len(), next).is_some() {
+                    reach_queue.push_back(next);
+                }
+            }
+        }
+
+        if !failures.is_empty() {
+            let literals: Vec<(u64, u64)> = reachable
+                .iter()
+                .filter_map(|addr| decoded.get(addr))
+                .flat_map(|ops| fixed_address_reads(ops))
+                .collect();
+            let missing = failures.iter().position(|failure| {
+                let at = failure.address;
+                if at == entry_address {
+                    return true;
+                }
+                // A word the code loads, reached only by falling into it, is
+                // data. An `unimpl` instruction decoded, so it is not judged
+                // by that.
+                let literal = failure.unimplemented_mnemonic().is_none()
+                    && !branch_targets.contains(&at)
+                    && literals
+                        .iter()
+                        .any(|&(start, len)| at.wrapping_sub(start) < len);
+                let mapped = memory_context
+                    .mapped_data
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&at));
+                let executed = reachable.contains(&at) || unlifted.contains(&at);
+                executed && !literal && !mapped
+            });
+            if let Some(index) = missing {
+                return Err(failures.swap_remove(index).into());
             }
         }
 
@@ -674,7 +683,8 @@ impl RuntimeSleighFrontend {
         indirect_targets.extend(memory_context.additional_decode_entries.iter().copied());
         let indirect_targets_for_snapshot = indirect_targets.clone();
 
-        let cfg_hints = InstructionCfgHints::from_memory_context(memory_context);
+        let mut cfg_hints = InstructionCfgHints::from_memory_context(memory_context);
+        cfg_hints.noreturn_callsites.extend(noreturn_sites);
 
         let mut function = PcodeFunction {
             blocks: build_cfg_blocks_with_hosts(

@@ -163,6 +163,13 @@ pub struct DecodeMemoryContext {
     pub flow_edges: Vec<(u64, u64)>,
     /// Call instruction addresses whose callee is known to never return.
     pub noreturn_callsites: Vec<u64>,
+    /// Entries of the functions known to never return, ascending. A decode
+    /// failure reached only by falling through a call to one is not a failure
+    /// of the lift.
+    pub noreturn_targets: std::sync::Arc<Vec<u64>>,
+    /// `[start, end)` ranges the object file marks as data. A decode failure
+    /// inside one is not a failure of the lift.
+    pub mapped_data: Vec<(u64, u64)>,
     /// Extra addresses to actively decode from, even when nothing in the
     /// naturally-decoded flow (`Branch`/`CBranch`/`Call` targets) ever
     /// reaches them -- e.g. a C++ exception-handling landing pad, which the

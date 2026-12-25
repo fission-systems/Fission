@@ -4,7 +4,9 @@
 use fission_decompiler::{
     IncompleteLiftCause, RustSleighDecompileConfig, decompile_with_rust_sleigh, lift_function_pcode,
 };
-use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
+use fission_loader::loader::{
+    DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
+};
 
 const WARNING: &str = "// WARNING: incomplete function: ";
 const BASE: u64 = 0x1000;
@@ -192,4 +194,130 @@ fn a_whole_function_has_no_warning() {
     let result = decompile(&x86(X86_WHOLE));
     assert!(!result.code.contains("WARNING"), "{}", result.code);
     assert_eq!(result.incomplete_lift, None);
+}
+
+/// An ARM function whose literal pool sits where a call that never returns
+/// would fall through to. `0x1018` is both read by the `ldr` at `0x1000` and
+/// no instruction.
+///
+/// `ldr r1,[pc,#16]; cmp r0,#0; bne 1f; mov r0,r1; bx lr; 1: bl 0x101c;
+/// .word 0xffffffff; 0x101c: <callee>`
+const ARM_LOADED_POOL: [u32; 7] = [
+    0xe59f_1010,
+    0xe350_0000,
+    0x1a00_0001,
+    0xe1a0_0001,
+    0xe12f_ff1e,
+    0xeb00_0000,
+    0xffff_ffff,
+];
+/// `0x1020: cmp r0,#0; beq 2f; bl 0x101c; .word 0xffffffff;
+/// 2: mov r0,#42; bx lr`: nothing reads the word, and the code after it is
+/// reached by the branch.
+const ARM_MIDDLE_POOL: [u32; 6] = [
+    0xe350_0000,
+    0x0a00_0001,
+    0xebff_fffb,
+    0xffff_ffff,
+    0xe3a0_002a,
+    0xe12f_ff1e,
+];
+const ARM_RETURNS: u32 = 0xe12f_ff1e; // bx lr
+const ARM_SPINS: u32 = 0xeaff_fffe; // b .
+
+/// Both functions, with the callee at `0x101c` between them.
+fn arm(callee: u32, callee_name: &str) -> LoadedBinary {
+    arm_with_data(callee, callee_name, &[])
+}
+
+/// The same image, with `data` marked as `$d` mapping symbols would.
+fn arm_with_data(callee: u32, callee_name: &str, data: &[(u64, u64)]) -> LoadedBinary {
+    let code: Vec<u8> = ARM_LOADED_POOL
+        .iter()
+        .chain([callee].iter())
+        .chain(ARM_MIDDLE_POOL.iter())
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        BASE,
+        "ARM:LE:32:v8",
+        "default",
+        "test",
+    );
+    let function = |name: &str, address: u64, size: u64| FunctionInfo {
+        name: name.to_string(),
+        address,
+        size,
+        ..Default::default()
+    };
+    LoadedBinaryBuilder::new("pool.elf".to_string(), DataBuffer::Heap(code.clone()))
+        .format("ELF")
+        .is_64bit(false)
+        .entry_point(BASE)
+        .load_spec(load_spec)
+        .add_function(function("loaded_pool", 0x1000, 0x1c))
+        .add_function(function(callee_name, 0x101c, 4))
+        .add_function(function("middle_pool", 0x1020, 0x18))
+        .mapped_data_ranges(data.iter().copied())
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: BASE,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture")
+}
+
+fn decompile_at(
+    binary: &LoadedBinary,
+    address: u64,
+) -> fission_decompiler::RustSleighDecompileResult {
+    let config = RustSleighDecompileConfig::cli_defaults();
+    decompile_with_rust_sleigh(binary, address, "f", &config, None, None).expect("decompile")
+}
+
+/// The word the lifted code loads is data: falling into it is not a lost
+/// instruction, whatever the callee before it does.
+#[test]
+fn a_literal_pool_the_code_loads_from_is_not_a_missing_instruction() {
+    let result = decompile_at(&arm(ARM_RETURNS, "helper"), 0x1000);
+    assert_eq!(result.incomplete_lift, None, "{}", result.code);
+}
+
+/// Nothing runs past a call that never returns, known by name or by its body.
+#[test]
+fn what_follows_a_call_that_never_returns_is_not_lifted_code() {
+    for (callee, name) in [(ARM_RETURNS, "abort"), (ARM_SPINS, "spin")] {
+        let result = decompile_at(&arm(callee, name), 0x1020);
+        assert_eq!(result.incomplete_lift, None, "{name}: {}", result.code);
+        // The code past the pool, reached by the branch, is kept.
+        assert!(
+            result.code.contains("42") || result.code.contains("0x2a"),
+            "{}",
+            result.code
+        );
+    }
+}
+
+/// A `$d` mapping symbol says the word is data even when nothing lifted
+/// loads it.
+#[test]
+fn a_word_a_mapping_symbol_marks_as_data_is_not_a_missing_instruction() {
+    let binary = arm_with_data(ARM_RETURNS, "helper", &[(0x102c, 0x1030)]);
+    let result = decompile_at(&binary, 0x1020);
+    assert_eq!(result.incomplete_lift, None, "{}", result.code);
+}
+
+/// The same bytes after a call that returns are reached, and are reported.
+#[test]
+fn an_undecodable_word_after_a_call_that_returns_is_reported() {
+    let result = decompile_at(&arm(ARM_RETURNS, "helper"), 0x1020);
+    let incomplete = result.incomplete_lift.expect("incomplete");
+    assert_eq!(incomplete.address, Some(0x102c), "{incomplete:?}");
 }
