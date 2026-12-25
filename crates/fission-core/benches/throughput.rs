@@ -122,7 +122,6 @@ fn main() {
     });
 
     let paths = PathConfig {
-        utils_root: Some(PathBuf::from("/synthetic/utils")),
         signatures_base: Some(PathBuf::from("/synthetic/signature-bundle")),
         functions_dir: Some(PathBuf::from("/synthetic/functions")),
         types_dir: Some(PathBuf::from("/synthetic/types")),
@@ -192,7 +191,6 @@ fn main() {
     for (len, iters) in [(16usize, 20_000usize), (64, 10_000), (256, 5_000)] {
         let component = "x".repeat(len);
         let scaled_paths = PathConfig {
-            utils_root: Some(PathBuf::from(format!("/{component}/utils"))),
             signatures_base: Some(PathBuf::from(format!("/{component}/signature-bundle"))),
             functions_dir: Some(PathBuf::from(format!("/{component}/functions"))),
             types_dir: Some(PathBuf::from(format!("/{component}/types"))),
