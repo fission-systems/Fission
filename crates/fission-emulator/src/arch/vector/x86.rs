@@ -23,7 +23,8 @@ pub(super) use packed_fp::shape as packed_fp_shape;
 
 use super::contract::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use super::{
-    read_bytes, read_const_u64, read_elem_u64, read_u64_le, sign_extend_esize, write_elem_u64,
+    read_bytes, read_const_u64, read_elem_u64, read_input_bytes, read_u64_le, sign_extend_esize,
+    write_elem_u64,
 };
 use crate::core::Emulator;
 
@@ -186,9 +187,14 @@ pub(super) fn refuse_unmodelled_flush_mode(
     Ok(())
 }
 
-pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
+pub(super) fn answer(
+    emu: &mut Emulator,
+    name: &str,
+    op: &PcodeOp,
+    out: &Varnode,
+) -> anyhow::Result<bool> {
     if crc_perm::is_known(name) {
-        return crc_perm::answer(emu, name, op, out);
+        return Ok(crc_perm::answer(emu, name, op, out));
     }
     if let Some((_, widths, _, pred)) = opmask::descriptor(name) {
         let immediate = matches!(pred, opmask::Predicate::Immediate { .. });
@@ -197,31 +203,32 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             || !widths.contains(&(op.inputs[1].size as usize))
             || op.inputs[1].size != op.inputs[2].size
         {
-            return false;
+            return Ok(false);
         }
-        let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-            return false;
+        let (Some(a), Some(b)) = (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+        else {
+            return Ok(false);
         };
         // The predicate is one byte. SLEIGH exports imm8 3/7 as a constant,
         // but the named forms (EQ/LT/LE/NE/NLT/NLE) export a `local tmp:1`
         // through `*[const]:1 tmp`, which reaches the userop as a unique.
         let imm = if immediate {
-            match read_bytes(emu, op, 3) {
-                Ok(bytes) if bytes.len() == 1 => Some(bytes[0]),
-                _ => return false,
+            match read_input_bytes(emu, op, 3)? {
+                Some(bytes) if bytes.len() == 1 => Some(bytes[0]),
+                _ => return Ok(false),
             }
         } else {
             None
         };
         // The temporary is a full 64-bit mask, not an XMM/YMM/ZMM value.
-        return opmask::evaluate(name, &a, &b, imm).is_some_and(|mask| {
+        return Ok(opmask::evaluate(name, &a, &b, imm).is_some_and(|mask| {
             write_sse_result(
                 emu,
                 out,
                 &mask.to_le_bytes(),
                 UpperBitsPolicy::PreserveUpper,
             )
-        });
+        }));
     }
     if let Some((_, widths)) = wide_integer::ternary_shape(name) {
         if !widths.contains(&(out.size as usize))
@@ -229,62 +236,63 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             || op.inputs[1..4].iter().any(|input| input.size != out.size)
             || op.inputs[4].size != 1
         {
-            return false;
+            return Ok(false);
         }
-        let (Ok(a), Ok(b), Ok(c), Some(imm)) = (
-            read_bytes(emu, op, 1),
-            read_bytes(emu, op, 2),
-            read_bytes(emu, op, 3),
+        let (Some(a), Some(b), Some(c), Some(imm)) = (
+            read_input_bytes(emu, op, 1)?,
+            read_input_bytes(emu, op, 2)?,
+            read_input_bytes(emu, op, 3)?,
             read_const_u64(op, 4).and_then(|v| u8::try_from(v).ok()),
         ) else {
-            return false;
+            return Ok(false);
         };
-        return wide_integer::ternary_logic(name, &a, &b, &c, imm)
-            .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+        return Ok(wide_integer::ternary_logic(name, &a, &b, &c, imm)
+            .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper)));
     }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
         use wide_integer::Operands;
         if !widths.contains(&(out.size as usize)) {
-            return false;
+            return Ok(false);
         }
         let expected_inputs = if operands == Operands::Unary { 2 } else { 3 };
         if op.inputs.len() != expected_inputs {
-            return false;
+            return Ok(false);
         }
-        let Ok(a) = read_bytes(emu, op, 1) else {
-            return false;
+        let Some(a) = read_input_bytes(emu, op, 1)? else {
+            return Ok(false);
         };
         let result = match operands {
             Operands::Unary => wide_integer::evaluate(name, &a, None, None),
             Operands::Binary => {
-                let Ok(b) = read_bytes(emu, op, 2) else {
-                    return false;
+                let Some(b) = read_input_bytes(emu, op, 2)? else {
+                    return Ok(false);
                 };
                 wide_integer::evaluate(name, &a, Some(&b), None)
             }
             Operands::Immediate => {
                 let Some(imm) = read_const_u64(op, 2).and_then(|v| u8::try_from(v).ok()) else {
-                    return false;
+                    return Ok(false);
                 };
                 wide_integer::evaluate(name, &a, None, Some(imm))
             }
         };
         // SLEIGH owns the subsequent zext/mask write. The userop only
         // supplies raw result bits to its declared output varnode.
-        return result
-            .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+        return Ok(
+            result.is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper))
+        );
     }
     if lane_ops::is_known(name) {
-        return lane_ops::answer(emu, name, op, out);
+        return Ok(lane_ops::answer(emu, name, op, out));
     }
-    match name {
+    Ok(match name {
         "roundss" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             let mode = resolve_round_mode(emu, imm);
             round_ss(&dst, &src, mode).is_some_and(|res| {
@@ -299,12 +307,12 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             })
         }
         "roundsd" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             let mode = resolve_round_mode(emu, imm);
             round_sd(&dst, &src, mode).is_some_and(|res| {
@@ -319,114 +327,134 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             })
         }
         "roundps" => {
-            let (Ok(src), Some(imm)) = (read_bytes(emu, op, 2), read_const_u64(op, 3)) else {
-                return false;
+            let (Some(src), Some(imm)) = (read_input_bytes(emu, op, 2)?, read_const_u64(op, 3))
+            else {
+                return Ok(false);
             };
             let mode = resolve_round_mode(emu, imm);
             round_ps(&src, mode)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "roundpd" => {
-            let (Ok(src), Some(imm)) = (read_bytes(emu, op, 2), read_const_u64(op, 3)) else {
-                return false;
+            let (Some(src), Some(imm)) = (read_input_bytes(emu, op, 2)?, read_const_u64(op, 3))
+            else {
+                return Ok(false);
             };
             let mode = resolve_round_mode(emu, imm);
             round_pd(&src, mode)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "pshufb" => {
-            let (Ok(dst), Ok(mask)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(mask)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pshufb(&dst, &mask).is_some_and(|res| {
                 write_sse_result(emu, out, &res, UpperBitsPolicy::ZeroMaskedLanes)
             })
         }
         "pshuflw" => {
-            let (Ok(src), Some(imm)) = (read_bytes(emu, op, 2), read_const_u64(op, 3)) else {
-                return false;
+            let (Some(src), Some(imm)) = (read_input_bytes(emu, op, 2)?, read_const_u64(op, 3))
+            else {
+                return Ok(false);
             };
             pshuf_words(&src, imm as u8, false)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "pshufhw" => {
-            let (Ok(src), Some(imm)) = (read_bytes(emu, op, 2), read_const_u64(op, 3)) else {
-                return false;
+            let (Some(src), Some(imm)) = (read_input_bytes(emu, op, 2)?, read_const_u64(op, 3))
+            else {
+                return Ok(false);
             };
             pshuf_words(&src, imm as u8, true)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "packsswb" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pack(&dst, &src, PackKind::SignedWordToByte)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "packssdw" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pack(&dst, &src, PackKind::SignedDwordToWord)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "packusdw" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pack(&dst, &src, PackKind::UnsignedDwordToWord)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "packuswb" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pack(&dst, &src, PackKind::UnsignedWordToByte)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "paddsb" | "paddsw" | "paddusb" | "paddusw" | "psubsb" | "psubsw" | "psubusb"
         | "psubusw" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             sat_add_sub(&dst, &src, name)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "pmulhw" => bin_vec(emu, op, out, |a, b| {
             pmul_words(a, b, MulWordKind::SignedHigh)
-        }),
+        })?,
         "pmulhuw" => bin_vec(emu, op, out, |a, b| {
             pmul_words(a, b, MulWordKind::UnsignedHigh)
-        }),
+        })?,
         "pmulhrsw" => bin_vec(emu, op, out, |a, b| {
             pmul_words(a, b, MulWordKind::SignedRoundScale)
-        }),
-        "pmulld" => bin_vec(emu, op, out, pmulld),
-        "pmuldq" => bin_vec(emu, op, out, pmuldq),
-        "pmaddwd" => bin_vec(emu, op, out, pmaddwd),
-        "pmaddubsw" => bin_vec(emu, op, out, pmaddubsw),
-        "psadbw" => bin_vec(emu, op, out, psadbw),
+        })?,
+        "pmulld" => bin_vec(emu, op, out, pmulld)?,
+        "pmuldq" => bin_vec(emu, op, out, pmuldq)?,
+        "pmaddwd" => bin_vec(emu, op, out, pmaddwd)?,
+        "pmaddubsw" => bin_vec(emu, op, out, pmaddubsw)?,
+        "psadbw" => bin_vec(emu, op, out, psadbw)?,
         "mpsadbw" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             mpsadbw(&dst, &src, imm as u8)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "phaddw" | "phaddd" | "phaddsw" | "phsubw" | "phsubd" | "phsubsw" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             horiz_add_sub(&dst, &src, name)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "psignb" | "psignw" | "psignd" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             let esize = match name {
                 "psignb" => 1,
@@ -437,8 +465,8 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "pabsb" | "pabsw" | "pabsd" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             let esize = match name {
                 "pabsb" => 1,
@@ -449,48 +477,51 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "psllw" | "psraw" => {
-            let (Ok(dst), Ok(count)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(count)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pshift_w(&dst, read_u64_le(&count), name == "psraw")
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "pmovsxbw" | "pmovsxbd" | "pmovsxbq" | "pmovsxwd" | "pmovsxwq" | "pmovsxdq"
         | "pmovzxbw" | "pmovzxbd" | "pmovzxbq" | "pmovzxwd" | "pmovzxwq" | "pmovzxdq" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             pmov_ext(&src, name, out.size as usize)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
-        "pblendw" => blend(emu, op, out, 2),
-        "blendps" => blend(emu, op, out, 4),
-        "blendpd" => blend(emu, op, out, 8),
+        "pblendw" => blend(emu, op, out, 2)?,
+        "blendps" => blend(emu, op, out, 4)?,
+        "blendpd" => blend(emu, op, out, 8)?,
         "dpps" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             dpps(&dst, &src, imm as u8)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "dppd" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             dppd(&dst, &src, imm as u8)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "extractps" => {
-            let (Ok(src), Some(imm)) = (read_bytes(emu, op, 1), read_const_u64(op, 2)) else {
-                return false;
+            let (Some(src), Some(imm)) = (read_input_bytes(emu, op, 1)?, read_const_u64(op, 2))
+            else {
+                return Ok(false);
             };
             extractps(&src, imm as u8, out.size as usize).is_some_and(|res| {
                 let policy = if out.size == 8 {
@@ -502,75 +533,77 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             })
         }
         "insertps" => {
-            let (Ok(dst), Ok(src), Some(imm)) = (
-                read_bytes(emu, op, 1),
-                read_bytes(emu, op, 2),
+            let (Some(dst), Some(src), Some(imm)) = (
+                read_input_bytes(emu, op, 1)?,
+                read_input_bytes(emu, op, 2)?,
                 read_const_u64(op, 3),
             ) else {
-                return false;
+                return Ok(false);
             };
             insertps(&dst, &src, imm as u8).is_some_and(|res| {
                 write_sse_result(emu, out, &res, UpperBitsPolicy::ZeroMaskedLanes)
             })
         }
         "phminposuw" => {
-            let Ok(src) = read_bytes(emu, op, 1) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 1)? else {
+                return Ok(false);
             };
             phminposuw(&src)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "movmskps" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             movmsk(&src, 4, out.size as usize)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "movmskpd" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             movmsk(&src, 8, out.size as usize)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
-        "divps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_div)),
-        "divpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_div)),
+        "divps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_div))?,
+        "divpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_div))?,
         "sqrtps" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             fp_unop_f32(&src, f32_sqrt)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "sqrtpd" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             fp_unop_f64(&src, f64_sqrt)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
-        "minps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_min)),
-        "maxps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_max)),
-        "minpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_min)),
-        "maxpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_max)),
+        "minps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_min))?,
+        "maxps" => bin_vec(emu, op, out, |a, b| fp_binop_f32(a, b, f32_max))?,
+        "minpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_min))?,
+        "maxpd" => bin_vec(emu, op, out, |a, b| fp_binop_f64(a, b, f64_max))?,
         "rcpps" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             fp_unop_f32(&src, f32_rcp)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "rsqrtps" => {
-            let Ok(src) = read_bytes(emu, op, 2) else {
-                return false;
+            let Some(src) = read_input_bytes(emu, op, 2)? else {
+                return Ok(false);
             };
             fp_unop_f32(&src, f32_rsqrt)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         "rcpss" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             scalar_f32_unop(&dst, &src, f32_rcp).is_some_and(|res| {
                 write_sse_result(
@@ -584,8 +617,10 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             })
         }
         "rsqrtss" => {
-            let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(dst), Some(src)) =
+                (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             scalar_f32_unop(&dst, &src, f32_rsqrt).is_some_and(|res| {
                 write_sse_result(
@@ -599,14 +634,15 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             })
         }
         "pavgb" | "pavgw" => {
-            let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-                return false;
+            let (Some(a), Some(b)) = (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+            else {
+                return Ok(false);
             };
             pavg(&a, &b)
                 .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
         }
         _ => false,
-    }
+    })
 }
 
 fn bin_vec(
@@ -614,24 +650,25 @@ fn bin_vec(
     op: &PcodeOp,
     out: &Varnode,
     f: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
-) -> bool {
-    let (Ok(dst), Ok(src)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
-        return false;
+) -> anyhow::Result<bool> {
+    let (Some(dst), Some(src)) = (read_input_bytes(emu, op, 1)?, read_input_bytes(emu, op, 2)?)
+    else {
+        return Ok(false);
     };
-    f(&dst, &src)
-        .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper))
+    Ok(f(&dst, &src)
+        .is_some_and(|res| write_sse_result(emu, out, &res, UpperBitsPolicy::PreserveUpper)))
 }
 
-fn blend(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, esize: usize) -> bool {
-    let (Ok(dst), Ok(src), Some(imm)) = (
-        read_bytes(emu, op, 1),
-        read_bytes(emu, op, 2),
+fn blend(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, esize: usize) -> anyhow::Result<bool> {
+    let (Some(dst), Some(src), Some(imm)) = (
+        read_input_bytes(emu, op, 1)?,
+        read_input_bytes(emu, op, 2)?,
         read_const_u64(op, 3),
     ) else {
-        return false;
+        return Ok(false);
     };
     if dst.len() != 16 || src.len() != 16 || 16 % esize != 0 {
-        return false;
+        return Ok(false);
     }
     let lanes = dst.len() / esize;
     let mut out_bytes = dst.clone();
@@ -640,7 +677,12 @@ fn blend(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, esize: usize) -> bool 
             out_bytes[i * esize..(i + 1) * esize].copy_from_slice(&src[i * esize..(i + 1) * esize]);
         }
     }
-    write_sse_result(emu, out, &out_bytes, UpperBitsPolicy::PreserveUpper)
+    Ok(write_sse_result(
+        emu,
+        out,
+        &out_bytes,
+        UpperBitsPolicy::PreserveUpper,
+    ))
 }
 
 fn resolve_round_mode(emu: &mut Emulator, imm: u64) -> u8 {
