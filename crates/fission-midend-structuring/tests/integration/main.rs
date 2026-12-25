@@ -16,6 +16,8 @@
 //!   than fit a bit set;
 //! - `fcs_loops`: FCS certificates of graphs with cycles and several entries,
 //!   judged by running them;
+//! - `fcs_planner`: the one-pass FCS planner: shapes, random graphs, the nesting
+//!   limit, long functions, and its `goto`s against the exhaustive search;
 //! - `fcs_run`: what those tests share: an interpreter of emitted statements, a
 //!   walk over the graph to compare it with, a one-line print, and random
 //!   programs with their graphs;
@@ -28,5 +30,6 @@ mod fcs_dispatch;
 mod fcs_host;
 mod fcs_large;
 mod fcs_loops;
+mod fcs_planner;
 mod fcs_run;
 mod virtual_goto_soundness;

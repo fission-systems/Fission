@@ -6,5 +6,7 @@
 //! - `concurrency`: the single-flight callee-summary cache under contention
 //!   (same-key storms, unrelated keys, unwinding owners, eviction,
 //!   cancellation, nested Rayon), issue #1289.
+//! - `incomplete_lift`: a decompile that dropped instructions says so.
 
 mod concurrency;
+mod incomplete_lift;

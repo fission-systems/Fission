@@ -1696,6 +1696,58 @@ mod tests {
         assert_eq!(func.return_type, u32_ty);
     }
 
+    /// `rax` first holds the 16-bit mask of a masked store, then the 64-bit
+    /// accumulator of the loop around it; the other return is a constant. The
+    /// candidates disagree, and the first write must not narrow the result.
+    #[test]
+    fn disagreeing_return_candidates_are_as_wide_as_the_writes_that_reach_them() {
+        let int = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        let load = PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var("param_1".to_owned())),
+            ty: int(64),
+        };
+        let add = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("rax".to_owned())),
+            rhs: Box::new(load),
+            ty: int(64),
+        };
+        let mut func = make_func(
+            // The register binding is typed at register width, as the builder
+            // types it.
+            vec![make_typed_binding("rax", int(64), NirBindingOrigin::Temp)],
+            vec![
+                make_assign("rax", PreHirExpr::Var("param_2".to_owned())),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("param_2".to_owned()),
+                    then_body: std::rc::Rc::new(vec![
+                        make_assign("rax", PreHirExpr::Const(0, int(64))),
+                        make_assign("rax", add),
+                        PreHirStmt::Return(
+                            Some(PreHirExpr::Var("rax".to_owned())),
+                            Default::default(),
+                        ),
+                    ]),
+                    else_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(0, int(32))),
+                        Default::default(),
+                    )]),
+                },
+            ],
+            NirType::Unknown,
+        );
+        func.params = vec![
+            make_param("param_1", NirType::Ptr(Box::new(int(64)))),
+            make_param("param_2", int(16)),
+        ];
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int(64));
+    }
+
     #[test]
     fn narrows_mixed_zero_extended_return_candidates_to_signed_width() {
         let i32_ty = NirType::Int {

@@ -18,10 +18,13 @@ mod implicit_state_operands;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;
+mod unimplemented_pcode;
 mod unlace_provenance;
 mod word_addressed_branch_targets;
 mod x86_decode_gaps;
+mod x86_evex_masked_stores;
 mod x86_kuna_parity;
+mod x86_vex_wide_crypto_ifma;
 
 #[test]
 fn every_file_is_a_module() {

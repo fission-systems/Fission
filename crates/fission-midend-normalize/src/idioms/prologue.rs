@@ -161,11 +161,11 @@ fn is_entry_walking_scaffold_store(
         && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, names))
 }
 
-fn looks_like_stack_slot_name(name: &str) -> bool {
+pub(super) fn looks_like_stack_slot_name(name: &str) -> bool {
     name.starts_with("home_") || name.starts_with("local_") || name.starts_with("ret_scaffold_")
 }
 
-fn var_name_through_cast(expr: &PreHirExpr) -> Option<&str> {
+pub(super) fn var_name_through_cast(expr: &PreHirExpr) -> Option<&str> {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)

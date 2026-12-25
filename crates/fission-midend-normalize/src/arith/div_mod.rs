@@ -619,7 +619,12 @@ fn normalize_unsigned_power_of_two_div(expr: &PreHirExpr) -> Option<PreHirExpr> 
     if (*shift_amount as u32) * 2 >= width && *shift_amount % 8 == 0 {
         return None;
     }
-    let divisor = 1_i64.checked_shl(*shift_amount as u32)?;
+    // The divisor is a constant of the operand's type, and `1 << 63` and up
+    // have no positive one.
+    if *shift_amount >= 63 {
+        return None;
+    }
+    let divisor = 1_i64 << *shift_amount;
     // Do not normalize `x >> 1` to `x / 2` to preserve bitwise operations.
     if *shift_amount == 1 {
         return None;
@@ -1675,6 +1680,25 @@ mod remainder_tests {
         );
         // Positive control: at `k == 1` the logical bias is the sign bit itself.
         assert!(normalize_signed_power_of_two_div(&div(1, 32, 1, &i32_ty, &u32_ty)).is_some());
+    }
+
+    /// `1 << 63` has no positive constant: it wraps to `i64::MIN`, which a
+    /// 128-bit division reads as `2^128 - 2^63`, so bit 63 of a wide value
+    /// printed as `x / -9223372036854775808`, always 0 or 1 of the wrong bit.
+    #[test]
+    fn a_wide_shift_by_sixty_three_stays_a_shift() {
+        let u128_ty = int(128, false);
+        let shift = |k: i64| {
+            bin(
+                PreHirBinaryOp::Shr,
+                var("x"),
+                konst(k, u128_ty.clone()),
+                u128_ty.clone(),
+            )
+        };
+        assert_eq!(normalize_unsigned_power_of_two_div(&shift(63)), None);
+        // Positive control: the largest divisor that has a constant.
+        assert!(normalize_unsigned_power_of_two_div(&shift(62)).is_some());
     }
 
     /// The machine computes `x & (2^k - 1)` and a logical `x >> k` on the

@@ -271,35 +271,38 @@ fn return_consensus(
     known_binding_types: &HashMap<String, NirType>,
 ) -> NirType {
     // Consensus: if all agree, use that type.
-    if candidates.iter().all(|t| t == &candidates[0]) {
-        return widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
-    }
-
-    // If there are pointer candidates, prefer Ptr over Int/Bool for disagreement
-    // resolution (e.g. pointer return vs NULL/0 return).
-    let ptr_candidates: Vec<_> = candidates
-        .iter()
-        .filter(|t| matches!(t, NirType::Ptr(_)))
-        .collect();
-    if !ptr_candidates.is_empty() {
-        let best_ptr = ptr_candidates
+    let chosen = if candidates.iter().all(|t| t == &candidates[0]) {
+        &candidates[0]
+    } else {
+        // If there are pointer candidates, prefer Ptr over Int/Bool for
+        // disagreement resolution (e.g. pointer return vs NULL/0 return).
+        let ptr_candidates: Vec<_> = candidates
             .iter()
-            .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
-            .unwrap_or(&ptr_candidates[0]);
-        return (*best_ptr).clone();
-    }
+            .filter(|t| matches!(t, NirType::Ptr(_)))
+            .collect();
+        if !ptr_candidates.is_empty() {
+            let best_ptr = ptr_candidates
+                .iter()
+                .find(|t| !matches!(t, NirType::Ptr(inner) if **inner == NirType::Unknown))
+                .unwrap_or(&ptr_candidates[0]);
+            return (*best_ptr).clone();
+        }
 
-    // Prefer integer types over Bool for disagreement resolution.
-    let int_candidates: Vec<_> = candidates
-        .iter()
-        .filter(|t| matches!(t, NirType::Int { .. }))
-        .collect();
-    if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
-        return int_candidates[0].clone();
-    }
-
-    // Fall back: use the first non-Unknown candidate.
-    candidates[0].clone()
+        // Prefer integer types over Bool for disagreement resolution, else
+        // fall back to the first non-Unknown candidate.
+        let int_candidates: Vec<_> = candidates
+            .iter()
+            .filter(|t| matches!(t, NirType::Int { .. }))
+            .collect();
+        if !int_candidates.is_empty() && int_candidates.iter().all(|t| *t == int_candidates[0]) {
+            int_candidates[0]
+        } else {
+            &candidates[0]
+        }
+    };
+    // Disagreeing candidates say nothing against the wider writes that reach a
+    // returned variable, so every integer choice is raised to them.
+    widen_to_reaching_assignments(chosen, body, defs, known_binding_types)
 }
 
 /// A returned integer literal: its value and the width of the register image it

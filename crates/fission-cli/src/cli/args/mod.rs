@@ -544,10 +544,11 @@ struct CliArgs {
     #[arg(long = "contract", global = true, value_name = "VERSION")]
     _contract: Option<String>,
 
-    /// With `--contract v1`: exit 4 when some items of a batch failed.
+    /// With `--contract v1`: exit 4 when some items of a batch failed, or a
+    /// function was only partly lifted.
     ///
     /// Without it a batch that produced at least one result exits 0 and lists
-    /// the failures in the envelope.
+    /// the failures and `lift_incomplete` warnings in the envelope.
     #[arg(long = "fail-on-partial", global = true)]
     _fail_on_partial: bool,
 

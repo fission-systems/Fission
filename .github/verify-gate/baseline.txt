@@ -29,6 +29,11 @@ crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_trut
 # record what the tier sees today so a fix removes the line it fixes, and they
 # belong with the families in #1549. Generated from this PR's Linux
 # verify-gate-results artifact, the authority per the header above.
+#
+# 0x1006920 (an SSE2 strlen) left this list without being fixed: its vector
+# values print as 128-bit integers, which the interpreter cannot hold, so the
+# tier now reports it inconclusive. It still loses the jump from its first
+# 16-byte check into the aligned loop, so a longer string returns 0.
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002610 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
@@ -47,7 +52,6 @@ crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1004b4b ground_t
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100556a ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100557a ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x100558b ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1006920 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/fixtures/x64_static_printf_malloc.elf 0x1006aa0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 
 # Multi-architecture parity fixtures (multi_arch_calls_*, and multi_arch_core_*

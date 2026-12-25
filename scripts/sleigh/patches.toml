@@ -331,3 +331,13 @@ args = ["Sparc/SparcVIS.sinc"]
 id = "mips_micro_exception_return"
 form = "in-place"
 args = ["MIPS/mipsmicro.sinc"]
+
+[[patch]]
+id = "x86_evex_masked_stores"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_vex_wide_crypto_ifma"
+form = "in-place"
+args = ["x86"]

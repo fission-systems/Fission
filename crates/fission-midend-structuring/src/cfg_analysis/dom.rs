@@ -1,7 +1,10 @@
 //! Dominator trees and dominance frontiers.
 
+use std::cmp::Reverse;
+
 use super::util::{
-    compute_dominator_sets, compute_rpo, cooper_intersect, nearest_common_from_sets, reachable_from,
+    compute_dominator_sets, compute_rpo, cooper_intersect, dfs_postorder, nearest_common_from_sets,
+    reachable_from,
 };
 use crate::HashSet;
 use fission_midend_core::fast_hash::FastMap as HashMap;
@@ -58,44 +61,7 @@ impl ImmDomTree {
             rpo_number[n] = pos;
         }
 
-        const UNDEF: usize = usize::MAX;
-        let mut idom = vec![UNDEF; total_nodes];
-        idom[start] = start;
-
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &n in &rpo_order {
-                if n == start {
-                    continue;
-                }
-                let mut new_idom = UNDEF;
-                for &p in &fwd_preds[n] {
-                    if idom[p] == UNDEF {
-                        continue;
-                    }
-                    if new_idom == UNDEF {
-                        new_idom = p;
-                    } else {
-                        new_idom = cooper_intersect(new_idom, p, &idom, &rpo_number);
-                    }
-                }
-                if new_idom == UNDEF {
-                    new_idom = n;
-                }
-                if idom[n] != new_idom {
-                    idom[n] = new_idom;
-                    changed = true;
-                }
-            }
-        }
-
-        for i in 0..total_nodes {
-            if idom[i] == UNDEF {
-                idom[i] = i;
-            }
-        }
-
+        let mut idom = immediate_dominators(start, &rpo_order, &rpo_number, &fwd_preds);
         idom.truncate(node_count);
         rpo_number.truncate(node_count);
         for i in 0..node_count {
@@ -107,10 +73,92 @@ impl ImmDomTree {
         Self { idom }
     }
 
+    /// The tree of what `entry` reaches, whatever else leads into it. `entry`
+    /// may have predecessors. A block it does not reach has no dominator here,
+    /// and its edges are ignored.
+    pub fn from_entry(
+        entry: usize,
+        successors: &[Vec<usize>],
+        predecessors: &[Vec<usize>],
+    ) -> Self {
+        let node_count = successors.len();
+        let mut rpo_order = Vec::with_capacity(node_count);
+        dfs_postorder(
+            entry,
+            successors,
+            &mut vec![false; node_count],
+            &mut rpo_order,
+        );
+        rpo_order.reverse();
+        let mut rpo_number = vec![usize::MAX; node_count];
+        for (pos, &n) in rpo_order.iter().enumerate() {
+            rpo_number[n] = pos;
+        }
+        // From the last in reverse postorder to the first: along a row of tests
+        // that is from the deepest up, and each climb goes on where the one
+        // before it ended. The other way round, a block that the whole row
+        // leaves for costs the way up to the first test once per test. The tree
+        // is the same in any order.
+        let mut last_first = predecessors.to_vec();
+        for preds in &mut last_first {
+            preds.sort_unstable_by_key(|&p| Reverse(rpo_number[p]));
+        }
+        let idom = immediate_dominators(entry, &rpo_order, &rpo_number, &last_first);
+        Self { idom }
+    }
+
     pub fn immediate_dominator(&self, n: usize) -> Option<usize> {
         let idom = self.idom.get(n).copied()?;
         if idom == n { None } else { Some(idom) }
     }
+}
+
+/// Cooper et al.'s iteration over `rpo_order`, which begins with `start`. A
+/// block without a dominator is its own.
+fn immediate_dominators(
+    start: usize,
+    rpo_order: &[usize],
+    rpo_number: &[usize],
+    predecessors: &[Vec<usize>],
+) -> Vec<usize> {
+    const UNDEF: usize = usize::MAX;
+    let mut idom = vec![UNDEF; predecessors.len()];
+    idom[start] = start;
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &n in rpo_order {
+            if n == start {
+                continue;
+            }
+            let mut new_idom = UNDEF;
+            for &p in &predecessors[n] {
+                if idom[p] == UNDEF {
+                    continue;
+                }
+                if new_idom == UNDEF {
+                    new_idom = p;
+                } else {
+                    new_idom = cooper_intersect(new_idom, p, &idom, rpo_number);
+                }
+            }
+            if new_idom == UNDEF {
+                new_idom = n;
+            }
+            if idom[n] != new_idom {
+                idom[n] = new_idom;
+                changed = true;
+            }
+        }
+    }
+
+    for (n, dom) in idom.iter_mut().enumerate() {
+        if *dom == UNDEF {
+            *dom = n;
+        }
+    }
+    idom
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
