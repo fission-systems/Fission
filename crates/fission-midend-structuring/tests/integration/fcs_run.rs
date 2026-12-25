@@ -304,7 +304,7 @@ fn rewritten(
             block: *block,
             arms: arms.iter().map(arm).collect(),
         },
-        Region::Sequence(a, b) => Region::Sequence(nested(a), nested(b)),
+        Region::Sequence(items) => Region::Sequence(items.iter().map(nested).collect()),
         Region::Loop { form, body, after } => loops(*form, &nested(body), *after),
     }
 }
@@ -321,6 +321,14 @@ pub fn with_exits(r: &Region, edit: &dyn Fn(Exit) -> Exit) -> Region {
 /// Every loop rewritten by `edit`, inner loops first.
 pub fn with_loops(r: &Region, edit: &dyn Fn(LoopForm, &Rc<Region>, After) -> Region) -> Region {
     rewritten(r, &|exit| exit, edit)
+}
+
+/// The regions of `items` in a row; one alone is itself.
+pub fn in_a_row(mut items: Vec<Rc<Region>>) -> Rc<Region> {
+    match items.len() {
+        1 => items.remove(0),
+        _ => Rc::new(Region::Sequence(items)),
+    }
 }
 
 // ---- random programs -------------------------------------------------------
@@ -561,17 +569,13 @@ impl Reader<'_> {
     fn list(&mut self, list: &[Piece], place: Place) -> Option<Rc<Region>> {
         let around = self.visible.len();
         self.visible.extend(list.iter().map(head));
-        let mut whole: Option<Rc<Region>> = None;
+        let mut items = Vec::with_capacity(list.len());
         for (i, piece) in list.iter().enumerate() {
             let end = list.get(i + 1).map(head).or(place.end);
-            let one = Rc::new(self.piece(piece, Place { end, ..place })?);
-            whole = Some(match whole {
-                None => one,
-                Some(before) => Rc::new(Region::Sequence(before, one)),
-            });
+            items.push(Rc::new(self.piece(piece, Place { end, ..place })?));
         }
         self.visible.truncate(around);
-        whole
+        Some(in_a_row(items))
     }
 
     fn piece(&mut self, piece: &Piece, place: Place) -> Option<Region> {
@@ -666,7 +670,7 @@ impl Reader<'_> {
             return None;
         }
         let mut arms = Vec::new();
-        for (slot, (_, branch)) in (0u8..).zip(slots) {
+        for (slot, (_, branch)) in (0u32..).zip(slots) {
             arms.push(self.arm(branch, Edge { src: b, slot }, place)?);
         }
         Some((Term::Switch(targets), Region::Switch { block: b, arms }))

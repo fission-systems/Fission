@@ -347,7 +347,7 @@ pub fn bits(set: u64) -> impl Iterator<Item = usize> {
 
 /// The edges leaving `b`, in slot order.
 fn edges_leaving(terms: &[Term], b: usize) -> impl Iterator<Item = Edge> + use<> {
-    let slots = terms[b].targets().len() as u8;
+    let slots = terms[b].targets().len() as u32;
     (0..slots).map(move |slot| Edge { src: b, slot })
 }
 

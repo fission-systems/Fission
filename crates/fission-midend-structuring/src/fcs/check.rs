@@ -155,9 +155,13 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut u64) -> Result<(), CheckError> 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => scan_arms(cfg, [t, f], set),
         Region::Switch { arms, .. } => scan_arms(cfg, arms, set),
-        Region::Sequence(a, b) => {
-            scan_targets(cfg, a, set)?;
-            scan_targets(cfg, b, set)
+        // Expansion relies on this: a sequence of none starts at no block.
+        Region::Sequence(items) if items.len() < 2 => {
+            err(Clause::Malformed, "a sequence of fewer than two regions")
+        }
+        Region::Sequence(items) => {
+            let mut items = items.iter();
+            items.try_for_each(|item| scan_targets(cfg, item, set))
         }
         Region::Loop { body, after, .. } => {
             if let After::Goto(to) = after {
@@ -226,7 +230,7 @@ struct Expander<'a> {
 
 impl Expander<'_> {
     /// One arm: `None` is the omitted (fallthrough) arm.
-    fn arm(&self, block: usize, a: &Arm, slot: u8) -> Result<Option<Vec<Item>>, CheckError> {
+    fn arm(&self, block: usize, a: &Arm, slot: u32) -> Result<Option<Vec<Item>>, CheckError> {
         let edge = Edge { src: block, slot };
         let want = self.cfg.edge_target(edge).unwrap();
         match a {
@@ -338,7 +342,7 @@ impl Expander<'_> {
             );
         }
         let mut lists = Vec::with_capacity(arms.len());
-        for ((slot, arm), target) in (0u8..).zip(arms).zip(super::cfg::bits(targets)) {
+        for ((slot, arm), target) in (0u32..).zip(arms).zip(super::cfg::bits(targets)) {
             lists.push((target, self.arm(block, arm, slot)?.unwrap_or_default()));
         }
         Ok(vec![Item {
@@ -355,10 +359,12 @@ impl Expander<'_> {
             Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
             Region::Conditional { block, t, f } => self.cond(*block, (t, f), label(*block)),
             Region::Switch { block, arms } => self.switch(*block, arms, label(*block)),
-            Region::Sequence(a, b) => {
-                let mut v = self.region(a)?;
-                v.extend(self.region(b)?);
-                Ok(v)
+            Region::Sequence(list) => {
+                let mut items = Vec::with_capacity(list.len());
+                for part in list {
+                    items.extend(self.region(part)?);
+                }
+                Ok(items)
             }
             Region::Loop { form, body, after } => self.repeated(*form, (body, *after)),
         }
@@ -711,7 +717,7 @@ impl Realized {
         }
     }
 
-    fn case(src: usize, slot: u8, to: Option<usize>) -> Realized {
+    fn case(src: usize, slot: u32, to: Option<usize>) -> Realized {
         Realized {
             edge: Edge { src, slot },
             to,
@@ -720,7 +726,7 @@ impl Realized {
         }
     }
 
-    fn in_if(src: usize, slot: u8, to: Option<usize>) -> Realized {
+    fn in_if(src: usize, slot: u32, to: Option<usize>) -> Realized {
         Realized {
             edge: Edge { src, slot },
             to,
@@ -756,7 +762,7 @@ fn flow(list: &[Item], around: Around, out: &mut Vec<Realized>) {
                     broken: None,
                     ..nested
                 };
-                for (slot, (_, arm)) in (0u8..).zip(arms) {
+                for (slot, (_, arm)) in (0u32..).zip(arms) {
                     out.push(Realized::case(item.b, slot, first(arm, nested)));
                     flow(arm, nested, out);
                 }

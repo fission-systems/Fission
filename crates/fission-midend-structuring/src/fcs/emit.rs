@@ -141,9 +141,9 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Basic { .. } | Region::Return(_) => Ok(()),
         Region::Conditional { t, f, .. } => arm_targets(cfg, [t, f], out),
         Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
-        Region::Sequence(a, b) => {
-            goto_targets(cfg, a, out)?;
-            goto_targets(cfg, b, out)
+        Region::Sequence(items) => {
+            let mut items = items.iter();
+            items.try_for_each(|item| goto_targets(cfg, item, out))
         }
         Region::Loop { body, after, .. } => {
             if let After::Goto(to) = after {
@@ -384,9 +384,9 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             Region::Return(b) => self.ret(*b, out),
             Region::Conditional { block, t, f } => self.conditional(*block, (t, f), out),
             Region::Switch { block, arms } => self.switch(*block, arms, out),
-            Region::Sequence(a, b) => {
-                self.region(a, out)?;
-                self.region(b, out)
+            Region::Sequence(items) => {
+                let mut items = items.iter();
+                items.try_for_each(|item| self.region(item, out))
             }
             Region::Loop { form, body, after } => self.repeated(*form, (body, *after), out),
         }

@@ -16,7 +16,7 @@ use fission_midend_structuring::fcs::seed::all_gotos;
 
 use crate::fcs::Rng;
 use crate::fcs_run::{
-    St, follows, random_program, shape, tables, tables_with_empty, with_exits, with_loops,
+    St, follows, in_a_row, random_program, shape, tables, tables_with_empty, with_exits, with_loops,
 };
 
 fn emitted(cfg: &Cfg, cert: &[Rc<Region>]) -> Vec<St> {
@@ -122,7 +122,7 @@ fn a_run_tells_wrong_statements_from_the_graphs() {
 fn two_entries() -> (Cfg, [Rc<Region>; 2]) {
     let terms = vec![Term::Br(2), Term::Br(2), Term::Ret];
     let cfg = Cfg::whole(terms, vec![0, 1]).expect("admitted");
-    let first = Region::Sequence(falls(0), Rc::new(Region::Return(2)));
+    let first = Region::Sequence(vec![falls(0), Rc::new(Region::Return(2))]);
     (cfg, [Rc::new(first), jumps(1)])
 }
 
@@ -149,9 +149,31 @@ fn a_later_entry_without_its_label_is_rejected() {
 fn a_certificate_has_the_region_of_each_entry_in_order() {
     let (cfg, [first, second]) = two_entries();
     // Every block and every edge is there, in one region too few.
-    let joined = Rc::new(Region::Sequence(first.clone(), second.clone()));
+    let joined = Rc::new(Region::Sequence(vec![first.clone(), second.clone()]));
     assert_eq!(rejected(&cfg, &[joined]), Clause::Malformed);
     assert_eq!(rejected(&cfg, &[second, first]), Clause::Edge);
+}
+
+/// A sequence of one region would be a second way to write it, and one of none
+/// starts nowhere.
+#[test]
+fn a_sequence_has_two_regions_or_more() {
+    let cfg = whole(&[Term::Ret]);
+    let stmts = emitted(&cfg, &[returns(0)]);
+    for items in [vec![returns(0)], vec![]] {
+        let cert = [Rc::new(Region::Sequence(items))];
+        let e = check(&cfg, &tables(&cfg), &cert, &stmts).expect_err("a short sequence");
+        assert_eq!(e.clause, Clause::Malformed, "{}", cert[0].canon());
+    }
+}
+
+#[test]
+fn as_jumps_a_region_is_one_flat_list() {
+    let cfg = whole(&[Term::Br(1), Term::Br(2), Term::Ret]);
+    let cert = all_gotos(&cfg);
+    assert_eq!(cert[0].canon(), "S(G0>0,G1>2,R2)");
+    // One block is no sequence.
+    assert_eq!(all_gotos(&whole(&[Term::Ret]))[0].canon(), "R0");
 }
 
 #[test]
@@ -203,20 +225,20 @@ fn the_chart_declines_what_only_whole_admits() {
 
 // ---- loops ------------------------------------------------------------------
 
-fn edge(src: usize, slot: u8) -> Edge {
+fn edge(src: usize, slot: u32) -> Edge {
     Edge { src, slot }
 }
 
 /// The arm that is left out, a `goto`, and a `break`.
-fn past(src: usize, slot: u8) -> Arm {
+fn past(src: usize, slot: u32) -> Arm {
     Arm::Transfer(Exit::Fallthrough(edge(src, slot)))
 }
 
-fn goto(src: usize, slot: u8) -> Arm {
+fn goto(src: usize, slot: u32) -> Arm {
     Arm::Transfer(Exit::Goto(edge(src, slot)))
 }
 
-fn leaves(src: usize, slot: u8) -> Arm {
+fn leaves(src: usize, slot: u32) -> Arm {
     Arm::Transfer(Exit::Break(edge(src, slot)))
 }
 
@@ -229,8 +251,7 @@ fn returns(block: usize) -> Rc<Region> {
 }
 
 fn all_of(list: impl IntoIterator<Item = Rc<Region>>) -> Rc<Region> {
-    let joined = |a, b| Rc::new(Region::Sequence(a, b));
-    list.into_iter().reduce(joined).expect("not empty")
+    in_a_row(list.into_iter().collect())
 }
 
 /// `while (1) { .. }`, left to `after`.

@@ -476,7 +476,7 @@ pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
 
 /// The certificate of SEQ.
 pub(super) fn seq_region(h1: &Cand, h2: &Cand) -> Region {
-    Region::Sequence(Rc::clone(&h1.expr), Rc::clone(&h2.expr))
+    Region::Sequence(vec![Rc::clone(&h1.expr), Rc::clone(&h2.expr)])
 }
 
 /// SEQ without its certificate. `entering` is every edge into the owned set of

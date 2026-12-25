@@ -328,8 +328,9 @@ fn random_region(rng: &mut Rng, depth: usize) -> Region {
             after: random_after(rng),
         },
         _ => Region::Sequence(
-            Rc::new(random_region(rng, depth - 1)),
-            Rc::new(random_region(rng, depth - 1)),
+            (0..2 + rng.below(3))
+                .map(|_| Rc::new(random_region(rng, depth - 1)))
+                .collect(),
         ),
     }
 }
@@ -364,10 +365,16 @@ fn vary(rng: &mut Rng, region: &Region) -> Region {
         },
     };
     match region {
-        Region::Sequence(x, y) if rng.below(2) == 0 => {
-            Region::Sequence(Rc::new(vary(rng, x)), Rc::clone(y))
+        Region::Sequence(items) => {
+            let mut items = items.clone();
+            if items.len() > 2 && rng.below(3) == 0 {
+                items.pop();
+            } else {
+                let at = rng.below(items.len());
+                items[at] = Rc::new(vary(rng, &items[at]));
+            }
+            Region::Sequence(items)
         }
-        Region::Sequence(x, y) => Region::Sequence(Rc::clone(x), Rc::new(vary(rng, y))),
         Region::Conditional { block, t, f } => Region::Conditional {
             block: *block,
             t: t.clone(),

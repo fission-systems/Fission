@@ -10,7 +10,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edge {
     pub src: usize,
-    pub slot: u8,
+    pub slot: u32,
 }
 
 impl Edge {
@@ -28,7 +28,7 @@ impl Edge {
             _ => (e.src, b'.'),
         };
         let slots = || match (self.slot, other.slot) {
-            (2.., 2..) => cmp_numbers((self.slot.into(), next), (other.slot.into(), next)),
+            (2.., 2..) => cmp_numbers((self.slot as usize, next), (other.slot as usize, next)),
             _ => Ordering::Equal,
         };
         cmp_numbers(number(self), number(other)).then_with(slots)
@@ -60,6 +60,14 @@ fn cmp_numbers((x, after_x): (usize, u8), (y, after_y): (usize, u8)) -> Ordering
     };
     let ((x, from_x), (y, from_y)) = (digits(x, after_x), digits(y, after_y));
     x[from_x..].cmp(&y[from_y..])
+}
+
+/// The order of two lists: of the first items that differ, else the shorter one
+/// first.
+fn cmp_lists<X>(x: &[X], y: &[X], cmp: impl Fn(&X, &X) -> Ordering) -> Ordering {
+    let mut each = x.iter().zip(y).map(|(p, q)| cmp(p, q));
+    let differs = each.find(|o| o.is_ne());
+    differs.unwrap_or_else(|| x.len().cmp(&y.len()))
 }
 
 /// How an edge leaves a region (RFC §3).
@@ -232,7 +240,9 @@ pub enum Region {
         block: usize,
         arms: Vec<Arm>,
     },
-    Sequence(Rc<Region>, Rc<Region>),
+    /// One after another, at least two. The chart joins two at a time and never
+    /// flattens: its tie-break is the canonical string.
+    Sequence(Vec<Rc<Region>>),
     /// `body` again and again. It starts at the block every round starts at,
     /// and its end leads there. No rule of the chart forms one.
     Loop {
@@ -249,7 +259,7 @@ impl Region {
             Region::Basic { block, .. } => *block,
             Region::Return(b) => *b,
             Region::Conditional { block, .. } | Region::Switch { block, .. } => *block,
-            Region::Sequence(a, _) => a.entry(),
+            Region::Sequence(items) => items[0].entry(),
             Region::Loop { body, .. } => body.entry(),
         }
     }
@@ -331,16 +341,16 @@ impl Region {
                 .then_with(|| tx.cmp_canon(ty, b','))
                 .then_with(|| fx.cmp_canon(fy, b')')),
             (Region::Switch { block: x, arms: ax }, Region::Switch { block: y, arms: ay }) => {
-                let arms = || {
-                    let mut each = ax.iter().zip(ay).map(|(p, q)| p.cmp_canon(q, b','));
-                    each.find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
-                };
                 // `)` is less than the first byte of any arm.
-                (blocks(x, y, b'(').then_with(arms)).then_with(|| ax.len().cmp(&ay.len()))
+                let arms = || cmp_lists(ax, ay, |p, q| p.cmp_canon(q, b','));
+                blocks(x, y, b'(').then_with(arms)
             }
-            (Region::Sequence(x1, x2), Region::Sequence(y1, y2)) => x1
-                .cmp_canon_before(y1, b',')
-                .then_with(|| x2.cmp_canon_before(y2, b')')),
+            // The byte after an item is `,`, and after the last one `)`. That is
+            // less than `,`, and both are less than any byte an item goes on
+            // with, so `,` serves for every item.
+            (Region::Sequence(x), Region::Sequence(y)) => {
+                cmp_lists(x, y, |p, q| p.cmp_canon_before(q, b','))
+            }
             (
                 Region::Loop {
                     form: fx,
@@ -386,11 +396,12 @@ impl Region {
                 }
                 s.push(')');
             }
-            Region::Sequence(a, b) => {
-                s.push_str("S(");
-                a.write_canon(s);
-                s.push(',');
-                b.write_canon(s);
+            Region::Sequence(items) => {
+                s.push('S');
+                for (i, item) in items.iter().enumerate() {
+                    s.push(if i == 0 { '(' } else { ',' });
+                    item.write_canon(s);
+                }
                 s.push(')');
             }
             Region::Loop { form, body, after } => {
@@ -426,7 +437,7 @@ impl Region {
             Region::Switch { block, arms } => {
                 arms.iter().fold(1 << block, |own, arm| own | arm.own())
             }
-            Region::Sequence(a, b) => a.own() | b.own(),
+            Region::Sequence(items) => items.iter().fold(0, |own, item| own | item.own()),
             Region::Loop { body, .. } => body.own(),
         }
     }
@@ -479,4 +490,19 @@ pub fn pareto(costs: impl IntoIterator<Item = Cost>) -> Vec<Cost> {
     let snapshot = all.clone();
     all.retain(|c| !snapshot.iter().any(|o| o.dominates(c)));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_is_written_as_before_and_a_list_flat() {
+        let r = |b| Rc::new(Region::Return(b));
+        assert_eq!(Region::Sequence(vec![r(1), r(12)]).canon(), "S(R1,R12)");
+        assert_eq!(
+            Region::Sequence(vec![r(1), r(2), r(3)]).canon(),
+            "S(R1,R2,R3)"
+        );
+    }
 }

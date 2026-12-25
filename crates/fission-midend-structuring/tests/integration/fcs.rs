@@ -367,7 +367,10 @@ fn t05_owned_set_strictly_shrinks_along_every_rule() {
             Region::Switch { block, arms } => {
                 arms.iter().for_each(|arm| check_nested(*block, r, arm));
             }
-            Region::Sequence(a, b) => {
+            Region::Sequence(items) => {
+                let [a, b] = items.as_slice() else {
+                    panic!("SEQ joins two regions: {}", r.canon());
+                };
                 assert!(a.own().count_ones() >= 1 && b.own().count_ones() >= 1);
                 assert_eq!(a.own() & b.own(), 0);
                 check_region(a);
@@ -417,7 +420,9 @@ fn swap_arms(r: &Region) -> Region {
             t: swap_arm(f),
             f: swap_arm(t),
         },
-        Region::Sequence(a, b) => Region::Sequence(Rc::new(swap_arms(a)), Rc::new(swap_arms(b))),
+        Region::Sequence(items) => {
+            Region::Sequence(items.iter().map(|r| Rc::new(swap_arms(r))).collect())
+        }
         other => other.clone(),
     }
 }
@@ -507,7 +512,7 @@ fn t13_jump_into_a_sibling_list_is_not_derivable_and_is_rejected_by_c_scope() {
     });
     let cert = Rc::new(Region::Conditional {
         block: 0,
-        t: Arm::Nested(Rc::new(Region::Sequence(a, x))),
+        t: Arm::Nested(Rc::new(Region::Sequence(vec![a, x]))),
         f: Arm::Nested(b),
     });
     let t = tables(4);
@@ -812,7 +817,7 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
             }
         }
         Region::Switch { block, arms } => {
-            let mutated = (0u8..).zip(arms);
+            let mutated = (0u32..).zip(arms);
             let mut arms: Vec<Arm> = mutated
                 .map(|(i, a)| mutate_arm(a, *block, i, rng))
                 .collect();
@@ -824,20 +829,20 @@ fn mutate(r: &Region, rng: &mut Rng) -> Region {
                 arms,
             }
         }
-        Region::Sequence(a, b) => {
-            let (a2, b2) = (Rc::new(mutate(a, rng)), Rc::new(mutate(b, rng)));
+        Region::Sequence(items) => {
+            let mutated = items.iter().map(|r| Rc::new(mutate(r, rng)));
+            let mut items: Vec<Rc<Region>> = mutated.collect();
             if pick < 1 {
-                Region::Sequence(b2, a2)
-            } else {
-                Region::Sequence(a2, b2)
+                items.rotate_left(1);
             }
+            Region::Sequence(items)
         }
         Region::Loop { .. } => panic!("no rule forms a loop"),
     }
 }
 
 /// Fallthrough becomes goto and the other way round, on the same edge.
-fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
+fn toggle_exit(exit: &Exit, block: usize, slot: u32) -> Exit {
     let e = Edge { src: block, slot };
     match exit {
         Exit::Fallthrough(_) => Exit::Goto(e),
@@ -847,7 +852,7 @@ fn toggle_exit(exit: &Exit, block: usize, slot: u8) -> Exit {
 }
 
 /// Mutate one arm: recurse into a nested one, or occasionally toggle a transfer.
-fn mutate_arm(a: &Arm, block: usize, slot: u8, rng: &mut Rng) -> Arm {
+fn mutate_arm(a: &Arm, block: usize, slot: u32, rng: &mut Rng) -> Arm {
     match a {
         Arm::Nested(n) => Arm::Nested(Rc::new(mutate(n, rng))),
         Arm::Transfer(exit) if rng.below(8) < 2 => Arm::Transfer(toggle_exit(exit, block, slot)),
@@ -1083,10 +1088,11 @@ fn checker_rejects_a_program_that_starts_in_the_wrong_block() {
             },
         })
     };
-    let cert = Rc::new(Region::Sequence(
-        Rc::new(Region::Sequence(leaf(2, false), leaf(0, true))),
+    let cert = Rc::new(Region::Sequence(vec![
+        leaf(2, false),
+        leaf(0, true),
         leaf(1, true),
-    ));
+    ]));
     let stmts = materialize(&cfg, from_ref(&cert), &t).unwrap();
     let e = check(&cfg, &t, from_ref(&cert), &stmts).expect_err("wrong entry");
     assert_eq!(e.clause, Clause::Edge, "{e:?}");
