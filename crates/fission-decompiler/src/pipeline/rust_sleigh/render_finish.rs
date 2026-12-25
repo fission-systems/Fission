@@ -115,6 +115,14 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
     }
 }
 
+/// The names `binary`'s compiler spec lists under its `x86_return_thunk`
+/// callfixup, without leading underscores. A jump to one is a `ret`.
+pub fn return_thunk_targets(binary: &LoadedBinary) -> Vec<String> {
+    let mut options = crate::seed_nir_render_options(binary);
+    apply_spec_overrides(binary, &mut options);
+    options.cspec_return_thunk_targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::{apply_spec_overrides, finish_rust_sleigh_render};
