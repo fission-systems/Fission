@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo check --locked -p fission-dynamic --features windows_native_debugger
+          cargo check --locked -p fission-debug-native --features windows_native_debugger
           cargo check --locked -p fission-cli
       - name: Run native debugger tests
         # bash, not PowerShell: PowerShell takes the last command's status.
@@ -101,7 +101,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
-          cargo nextest run --locked -p fission-dynamic --features windows_native_debugger
+          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime
+          cargo nextest run --locked --no-tests=fail -p fission-debug-native --features windows_native_debugger
           cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
 
   build-macos-heavy:
@@ -126,6 +127,8 @@ jobs:
       exclude_crates: "fission-static"
       run_interactive_runtime_tests: true
       run_script_emulator_tests: true
+      # Fast Gate runs these only when their inputs change; nightly always.
+      run_sentry_tests: true
       evidence_name: linux-full
 
   compile-surface:

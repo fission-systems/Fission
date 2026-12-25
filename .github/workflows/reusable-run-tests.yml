@@ -56,6 +56,11 @@ on:
         required: false
         default: false
         description: "Compile alternate CLI feature configurations when the CLI is affected"
+      run_sentry_tests:
+        type: boolean
+        required: false
+        default: false
+        description: "Run the Sentry telemetry tests when their inputs change"
       partitions:
         type: number
         required: false
@@ -78,10 +83,12 @@ on:
         required: false
         default: false
         description: >-
-          Split the job into two concurrent lanes: "core" (nextest) and "extras"
-          (doctests and the optional-feature suites). Each lane pays its own
-          checkout/toolchain/cache setup, so enable it only where the extras are
-          long enough to outweigh that. Off: one job runs everything in order.
+          Split the job into two concurrent lanes: "core" (nextest, then the
+          selected packages' doctests) and "extras" (the optional-feature
+          suites, and the doctests of the full workspace). Each lane pays its
+          own checkout/toolchain/cache setup, so enable it only where the extras
+          are long enough to outweigh that; an extras lane with no step is not
+          started. Off: one job runs everything in order.
 
 env:
   FISSION_IN_EXCLUDE_CRATES: ${{ inputs.exclude_crates }}
@@ -117,8 +124,16 @@ jobs:
       # and run half of them each, which is why sets without fission-cli stay
       # in one job. Three parts, for large sets only, each compile and run
       # their own packages (scripts/ci/select_affected_crates.py).
+      # The extras lane is listed only when one of its steps below would run.
       matrix:
-        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || inputs.partitions == 3 && '[{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"},{"lane":"core","part":3,"by":"packages:"},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
+        include: >-
+          ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || format('[{0}{1}]',
+          inputs.partitions == 2 && '{"lane":"core","part":1},{"lane":"core","part":2}' ||
+          inputs.partitions == 3 && '{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"},{"lane":"core","part":3,"by":"packages:"}' ||
+          '{"lane":"core"}',
+          (inputs.crates == '' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests ||
+          inputs.run_emulator_softfloat_check || inputs.run_cli_alt_feature_checks || inputs.run_sentry_tests)
+          && ',{"lane":"extras"}' || '')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -142,8 +157,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Share cache across Fast Gate / Heavy jobs on the same OS+profile.
-          # The extras lane builds different targets (doctests, feature
-          # variants); a separate key stops the two lanes racing to save one
+          # The extras lane builds different targets (feature variants,
+          # workspace doctests); a separate key stops the two lanes racing to save one
           # cache entry and discarding the loser's artifacts.
           shared-key: fission-test-${{ runner.os }}-${{ inputs.profile }}${{ matrix.lane == 'extras' && '-extras' || '' }}
           cache-on-failure: true
@@ -162,9 +177,9 @@ jobs:
 
       - name: Install cargo-nextest
         # The extras lane runs nextest only through feature_suite.sh: the
-        # interactive_runtime and script_emulator suites, and cli_alt's Sentry
-        # telemetry tests. Install it whenever one of those runs.
-        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_cli_alt_feature_checks }}
+        # interactive_runtime, script_emulator and Sentry telemetry suites.
+        # Install it whenever one of those runs.
+        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_sentry_tests }}
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -196,14 +211,17 @@ jobs:
           PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}
         run: bash scripts/ci/test_crates.sh nextest
 
-      # Doctests: nextest does not run doctests — run once with multi -p
+      # nextest does not run doctests. They run after it in the same job, on
+      # the libraries it built, also when a test failed. PARTITION shares them
+      # out as it does the tests (part 1 of a count split runs them all).
       - name: Run Doctests (Specific Crates)
-        if: ${{ inputs.crates != '' && matrix.lane != 'core' }}
+        if: ${{ !cancelled() && inputs.crates != '' && matrix.lane != 'extras' }}
         shell: bash
         env:
           CRATES: ${{ inputs.crates }}
           FEATURES: ${{ inputs.features }}
           PROFILE: ${{ inputs.profile }}
+          PARTITION: ${{ matrix.part && format('{0}{1}/{2}', matrix.by, matrix.part, inputs.partitions) || '' }}
         run: bash scripts/ci/test_crates.sh doc
 
       # --- Full workspace mode ---
@@ -259,7 +277,10 @@ jobs:
             ${{ inputs.profile == 'release' && '--release' || '' }}
 
       # These suites exercise non-default features. Fast Gate enables each only
-      # when the feature owner or one of its dependencies is affected.
+      # when the feature owner or one of its dependencies is affected, and not
+      # the interactive_runtime and script emulator suites when the core jobs
+      # already build their features (with fission-cli). The Sentry tests run
+      # when their inputs change (scripts/ci/change_plan.py).
       - name: Test optional features (interactive_runtime)
         if: ${{ inputs.run_interactive_runtime_tests && matrix.lane != 'core' }}
         shell: bash
@@ -279,6 +300,11 @@ jobs:
         if: ${{ inputs.run_cli_alt_feature_checks && matrix.lane != 'core' }}
         shell: bash
         run: bash scripts/ci/feature_suite.sh cli_alt
+
+      - name: Test optional features (Sentry telemetry)
+        if: ${{ inputs.run_sentry_tests && matrix.lane != 'core' }}
+        shell: bash
+        run: bash scripts/ci/feature_suite.sh sentry
 
       - name: Keep the JUnit report for the defect reporter
         if: ${{ always() && inputs.evidence_name != '' && matrix.lane != 'extras' && github.event_name != 'pull_request' }}
