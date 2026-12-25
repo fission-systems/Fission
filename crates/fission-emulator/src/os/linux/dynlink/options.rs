@@ -233,8 +233,10 @@ pub fn is_bound_got_slot(state: &MachineState, binary: &LoadedBinary, val: u64) 
     {
         return false;
     }
+    let load_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
     let in_main_image = binary.inner().sections.iter().any(|section| {
-        val >= section.virtual_address && val - section.virtual_address < section.virtual_size
+        let va = section.virtual_address.wrapping_add(load_bias);
+        val >= va && val - va < section.virtual_size
     });
     !in_main_image && state.page_map.is_mapped(val)
 }

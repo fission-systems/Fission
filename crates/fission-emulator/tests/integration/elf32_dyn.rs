@@ -68,10 +68,11 @@ fn run_call(path: &Path, name: &str, args: &[u64]) -> Result<(Emulator, &'static
         .context("no Sleigh frontend")?;
     let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))?;
     let return_reg = arch.cc.return_reg();
+    let load_bias = info.load_addr.wrapping_sub(binary.inner().image_base);
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))?
         .with_max_inst(Some(STEP_BUDGET));
     emu.apply_linux_image(info)?;
-    let entry = emu.normalize_low_bit_code_entry(address);
+    let entry = emu.normalize_low_bit_code_entry(address.wrapping_add(load_bias));
     emu.set_call_frame(args, STOP)?;
     emu.pc = entry;
     let outcome = emu.run_until_pc(STOP).expect("ELF32 dynamic call");

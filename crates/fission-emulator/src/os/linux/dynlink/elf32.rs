@@ -791,7 +791,11 @@ pub(super) fn apply_main_fixups_elf32(
     let main_data = binary.inner().data.as_slice();
     let e_type = le_u16(main_data, 16).context("truncated ELF header")?;
     let main_bias = if e_type == ET_DYN {
-        binary.inner().image_base & 0xffff_ffff
+        binary
+            .inner()
+            .image_base
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()))
+            & 0xffff_ffff
     } else {
         0
     };

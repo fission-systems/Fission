@@ -417,6 +417,7 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
+        let load_bias = image_info::elf_load_bias(binary.inner());
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -431,7 +432,7 @@ impl OsEnvironment for LinuxEnv {
                 is_64bit,
             };
             for (i, (addr, name)) in plt_entries.iter().enumerate() {
-                let addr = **addr;
+                let addr = (**addr).wrapping_add(load_bias);
                 let bare = name
                     .split('@')
                     .next()
@@ -457,6 +458,7 @@ impl OsEnvironment for LinuxEnv {
         }
 
         for (i, (&addr, name)) in plt_entries.into_iter().enumerate() {
+            let addr = addr.wrapping_add(load_bias);
             // Preserve mini-dynlink BIND_NOW / SharedLibs resolutions: if the GOT
             // already holds a non-magic guest VA, leave it alone.
             if let Ok(cur) = state.read_space(state.ram_space(), addr, ptr_size) {

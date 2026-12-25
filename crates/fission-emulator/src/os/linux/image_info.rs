@@ -81,6 +81,38 @@ impl Default for ProcessArgs {
     }
 }
 
+/// Default runtime load bias for position-independent (`ET_DYN`) main
+/// images linked at address 0, keeping the ELF header and first segment off
+/// page 0 so NULL dereferences fault.
+pub const DEFAULT_PIE_BASE_64: u64 = 0x0000_5555_0000_0000;
+pub const DEFAULT_PIE_BASE_32: u64 = 0x0040_0000;
+
+/// Load bias added to ELF virtual addresses when mapping `inner` into guest
+/// RAM. Only `ET_DYN` images whose link-time `image_base` is 0 receive a
+/// non-zero bias; `ET_EXEC` and already-based images keep 0.
+pub fn elf_load_bias(inner: &fission_loader::loader::LoadedBinaryInner) -> u64 {
+    if inner.image_base != 0 {
+        return 0;
+    }
+    let file = inner.data.as_slice();
+    if file.len() < 20 || &file[..4] != b"\x7fELF" {
+        return 0;
+    }
+    let e_type = if file[5] == 2 {
+        u16::from_be_bytes([file[16], file[17]])
+    } else {
+        u16::from_le_bytes([file[16], file[17]])
+    };
+    if e_type != dynlink::ET_DYN {
+        return 0;
+    }
+    if inner.is_64bit {
+        DEFAULT_PIE_BASE_64
+    } else {
+        DEFAULT_PIE_BASE_32
+    }
+}
+
 /// Map ELF image sections, compute brk, and build initial stack with argc/argv/envp/auxv.
 ///
 /// Load order (mini-dynlink correctness):
@@ -99,7 +131,8 @@ pub fn load_elf_image(
 ) -> Result<ImageInfo> {
     let inner = binary.inner();
     let is_64bit = inner.is_64bit;
-    let image_base = inner.image_base;
+    let load_bias = elf_load_bias(inner);
+    let image_base = inner.image_base.wrapping_add(load_bias);
 
     let mut start_code = u64::MAX;
     let mut end_code = 0u64;
@@ -120,7 +153,7 @@ pub fn load_elf_image(
     // A kernel maps `PT_LOAD` segments with `p_flags`, copies `p_filesz` bytes
     // and zeroes up to `p_memsz`. Doing the same here costs forty lines of
     // header parsing and removes a whole class of "it nearly works".
-    let segments = map_program_headers(state, inner)?;
+    let segments = map_program_headers(state, inner, load_bias)?;
     let mapped_segments = segments.is_some();
 
     // 2) Sections still describe the image -- and where the program headers
@@ -130,7 +163,7 @@ pub fn load_elf_image(
         if sec.virtual_address == 0 || sec.virtual_size == 0 {
             continue;
         }
-        let va = sec.virtual_address;
+        let va = sec.virtual_address.wrapping_add(load_bias);
         let vsz = sec.virtual_size;
         let end = va.saturating_add(vsz);
 
@@ -153,7 +186,7 @@ pub fn load_elf_image(
                 );
             }
             let size = usize::try_from(vsz).unwrap_or(usize::MAX);
-            let sec_data = binary.view_bytes(va, size).unwrap_or(&[]);
+            let sec_data = binary.view_bytes(sec.virtual_address, size).unwrap_or(&[]);
             state
                 .load_image_range(va, vsz, sec_data)
                 .with_context(|| format!("map section {} at 0x{:X}", sec.name, va))?;
@@ -197,7 +230,7 @@ pub fn load_elf_image(
     let dynlink = dynlink::prepare_dynlink(state, binary)?;
     let entry = match dynlink.mode {
         DynlinkMode::Interpreter if dynlink.interp_entry != 0 => dynlink.interp_entry,
-        _ => inner.entry_point,
+        _ => inner.entry_point.wrapping_add(load_bias),
     };
 
     tracing::info!(
@@ -506,7 +539,7 @@ mod tests {
         let binary = LoadedBinary::from_bytes(bytes, "crafted".into()).expect("loader accepts it");
         let mut state = MachineState::new();
         assert!(
-            map_program_headers(&mut state, binary.inner())
+            map_program_headers(&mut state, binary.inner(), 0)
                 .unwrap()
                 .is_none()
         );
@@ -516,7 +549,7 @@ mod tests {
         let binary = LoadedBinary::from_bytes(fixture(), "fixture".into()).unwrap();
         let mut state = MachineState::new();
         assert!(
-            map_program_headers(&mut state, binary.inner())
+            map_program_headers(&mut state, binary.inner(), 0)
                 .unwrap()
                 .is_some()
         );
@@ -537,7 +570,7 @@ mod tests {
         let binary = LoadedBinary::from_bytes(bytes, "crafted".into()).expect("loader accepts it");
         let mut state = MachineState::new();
         assert!(
-            map_program_headers(&mut state, binary.inner())
+            map_program_headers(&mut state, binary.inner(), 0)
                 .unwrap()
                 .is_some()
         );
@@ -619,6 +652,28 @@ mod tests {
             assert_eq!(ram_pages(&state), 0, "nothing was stored");
         }
     }
+
+    #[test]
+    fn pie_elf_loads_at_nonzero_base_leaving_page_zero_unmapped() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/linux_hle_guard.elf");
+        let bytes = std::fs::read(path).expect("read PIE ELF fixture");
+        let binary = LoadedBinary::from_bytes(bytes, "pie".into()).expect("load PIE fixture");
+        assert_eq!(binary.inner().image_base, 0);
+        let bias = elf_load_bias(binary.inner());
+        assert_eq!(bias, DEFAULT_PIE_BASE_64);
+
+        let mut state = MachineState::new();
+        let info = load_elf_image(&mut state, &binary, &ProcessArgs::default()).unwrap();
+        assert_eq!(info.load_addr, bias);
+        assert_eq!(info.entry, binary.inner().entry_point + bias);
+        assert!(!state.page_map.is_mapped(0), "page 0 must stay unmapped");
+        assert!(
+            state.page_map.is_mapped(info.entry),
+            "biased entry must be mapped"
+        );
+        assert_eq!(info.phdr_addr, bias + 0x40);
+    }
 }
 
 /// One past the highest address a user-mode image may occupy.
@@ -648,6 +703,7 @@ struct LoadedSegments {
 fn map_program_headers(
     state: &mut MachineState,
     inner: &fission_loader::loader::LoadedBinaryInner,
+    load_bias: u64,
 ) -> Result<Option<LoadedSegments>> {
     let file = inner.data.as_slice();
     if file.len() < 64 || &file[..4] != b"\x7fELF" {
@@ -745,6 +801,14 @@ fn map_program_headers(
                 u64::from(u32_at(base + 20)),
             )
         };
+        let p_vaddr = p_vaddr
+            .checked_add(load_bias)
+            .filter(|va| *va <= user_space_end(is_64))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "PT_LOAD at 0x{p_vaddr:X} with bias 0x{load_bias:X} does not fit the address space"
+                )
+            })?;
         if p_type == PT_PHDR {
             phdr_addr = Some(p_vaddr);
         }

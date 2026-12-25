@@ -98,9 +98,11 @@ impl LinuxStdio {
         if crate::os::linux::dynlink::should_skip_got_hle(&binary) {
             return Ok(());
         }
+        let load_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
         let ptr = usize::from(emu.arch.pointer_size);
         let ram = emu.state.ram_space();
         for (&slot, name) in &binary.inner().iat_symbols {
+            let slot = slot.wrapping_add(load_bias);
             let bare = name
                 .split('@')
                 .next()
