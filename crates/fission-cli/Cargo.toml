@@ -34,15 +34,15 @@ path = "src/lib.rs"
 #
 # The live Win32 debugger is on by default too: it is part of the 1.0 promise
 # for PE x64 and x86 (WOW64) targets. Cargo has no per-target features, but
-# nothing it turns on is compiled outside Windows -- `fission-dynamic` gates
-# its Win32 backend on `target_os = "windows"` and the `windows` crate is a
-# Windows-only dependency -- so on Linux and macOS it changes no code.
+# nothing it turns on is compiled outside Windows -- `fission-debug-native`
+# gates its Win32 backend on `target_os = "windows"` and the `windows` crate is
+# a Windows-only dependency -- so on Linux and macOS it changes no code.
 default = ["allocator-mimalloc", "debugger", "script", "windows_native_debugger", "fuzz"]
-debugger = ["script", "dep:fission-dynamic", "dep:windows-sys", "fission-script/emulator"]
+debugger = ["script", "dep:fission-dynamic", "dep:fission-debug-native", "dep:windows-sys", "fission-script/emulator"]
 # The `script` command's Rhai host. Off in builds that embed the library
 # without a command line (the wasm module).
 script = ["dep:fission-script"]
-windows_native_debugger = ["debugger", "fission-dynamic/windows_native_debugger"]
+windows_native_debugger = ["debugger", "fission-debug-native/windows_native_debugger"]
 allocator-mimalloc = ["dep:mimalloc"]
 allocator-jemallocator = ["dep:jemallocator"]
 # Opt-in error reporting to Sentry. Nothing is sent unless FISSION_SENTRY=1
@@ -80,12 +80,13 @@ fission-dir = { path = "../fission-dir" }
 fission-crypto = { path = "../fission-crypto" }
 fission-mcp = { path = "../fission-mcp" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
+fission-debug-native = { path = "../fission-debug-native", optional = true }
 tracing = "0.1"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-miette = { version = "7.4", features = ["fancy"] }
+miette = { version = "7.4", default-features = false, features = ["fancy-no-backtrace"] }
 libc = "0.2"
 mimalloc = { version = "0.1", optional = true }
 jemallocator = { version = "0.5", optional = true }

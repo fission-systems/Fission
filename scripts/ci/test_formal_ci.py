@@ -140,7 +140,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("github.event.merge_group.base_sha", WORKFLOW)
         self.assertIn("if: always()", WORKFLOW)
         self.assertIn("sha256sum -c -", WORKFLOW)
-        self.assertIn("hashFiles(", WORKFLOW)
+        # The key names the pinned archive alone, so a source change does not
+        # save the same bytes again under a new entry.
+        self.assertIn("key: formal-strict-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_ARCHIVE_SHA }}\n",
+                      WORKFLOW)
         release = (ROOT / ".github/workflows/release-tag.yml").read_text()
         observation, publish = release.split("  formal-observation:", 1)[1].split("  publish:", 1)
         self.assertIn("uses: ./.github/workflows/formal.yml", observation)

@@ -17,9 +17,21 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 
 use crate::cli::args::{DebugCommand, DebugSessionArgs, MemoryBpKindArg};
+use fission_debug_native::PlatformDebugger;
 use fission_dynamic::debug::traits::ExecutionBackend;
 use fission_dynamic::debug::types as debug_types_alias;
 use fission_dynamic::debug::types::{DebugStatus, MemoryBpKind};
+use fission_dynamic::debug::{DebugSession, DebugSessionBuilder};
+
+/// A session over the emulator or this host's live debugger: the one place the
+/// CLI names the live debugger.
+pub(super) fn session_builder(emulator: bool) -> DebugSessionBuilder {
+    if emulator {
+        DebugSession::emulator()
+    } else {
+        DebugSession::with_backend(Box::new(PlatformDebugger::default()))
+    }
+}
 
 /// Split a command line on whitespace, honouring double quotes.
 ///
@@ -363,9 +375,8 @@ fn start_session(
     }
 
     let guest_stdin = read_guest_stdin(args.stdin.as_deref(), use_emulator)?;
-    let mut builder = fission_dynamic::debug::DebugSession::new();
+    let mut builder = session_builder(use_emulator);
     if use_emulator {
-        builder = builder.with_emulator();
         if let Some(bytes) = guest_stdin {
             builder = builder.with_emulator_stdin(bytes);
         }

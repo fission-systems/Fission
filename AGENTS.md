@@ -54,6 +54,7 @@ Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-cra
 cargo build -p fission-cli --release            # CI/release profile: thin LTO, slow
 cargo build --profile quick-release -p fission-cli   # fast dev loop, still -O3 runtime
 cargo nextest run -p fission-pcode <filter>     # default runner; nextest has fail-fast=true
+cargo nextest run -P quick -p fission-sleigh    # edit loop: skips the SLEIGH corpus walks and the slacomp digest test; not a pre-merge check
 cargo test --doc -p <crate>                     # doctests are NOT run by nextest
 cargo check -p fission-pcode && cargo check -p fission-decompiler
 cargo fmt --all --check                         # CI-enforced; run `cargo fmt --all` with your change
@@ -69,6 +70,7 @@ cargo xtask sleigh-patches replay             # the SLEIGH patch series rebuilds
 
 - Never run `cargo fmt --all` as a separate sweep on unrelated work, and never `rustfmt` a single file (it follows `mod` into submodules).
 - Binaries are `fission_cli`, `fission_preview_worker`, `fission_nir_worker`. Build once, then measure; do not rebuild a binary while a run uses it.
+- For another target directory pass `--target-dir`, not `CARGO_TARGET_DIR`: sccache 0.12.0 hashes the variable, so every new value starts an empty cache ([`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md)). A nested cargo does not inherit the flag.
 - Optional-feature suites CI runs: `fission-dynamic --features interactive_runtime`, `fission-script --features emulator`, `fission-emulator --features softfloat` (check), `fission-cli --no-default-features` (check).
 - For resource-path changes: `cargo nextest run -p fission-core` and smoke `fission_cli resources status`. For CLI: `cargo test -p fission-cli` plus manual `info`/`list`/`disasm`/`decomp --addr`/`inventory`/`resources status`.
 - Typical order for NIR/structuring work: targeted nextest filter -> `cargo nextest run -p fission-pcode` (plus the touched `fission-midend-*` crate) -> `cargo check`.
@@ -81,7 +83,7 @@ cargo xtask sleigh-patches replay             # the SLEIGH patch series rebuilds
 - **Phase spec anchors** (`scripts/check/phase_spec_anchors.py`): every file, symbol and `IrStage`/`IrInvariant` list that `docs/architecture/PHASES.md` names must still match the code; a rename or move updates the spec in the same PR.
 - **SLEIGH patch series** (`python3 scripts/sleigh/patch_series.py replay`, runs when `crates/fission-sleigh/specs/` or `scripts/sleigh/` changes): the ordered scripts in `scripts/sleigh/patches.toml`, applied to the pristine upstream snapshot in git history, must reproduce the checked-in `languages/` byte for byte, each a no-op on a second run; every `apply_*.py` must be listed.
 - **Documentation drift** (`scripts/check/doc_drift.py`, runs on every change): every workspace member has a row in `docs/PROJECT_MAP.md` (and every row names a real directory), every `docs/adr/NNNN-*.md` is linked in order from `docs/adr/README.md`, and the `README.{ko,ja,zh-CN}.md` editions keep `README.md`'s headings, code blocks and relative links. A new crate or ADR updates its index in the same PR.
-- **CI hygiene** (`scripts/check/ci_hygiene.py`, runs on every change): every workflow that is not `workflow_call`-only declares `concurrency` (top level or every job), and every tracked `Cargo.lock`, `package.json`, `Dockerfile*`, `requirements*.txt`/`pyproject.toml`, the workflows and each `.github/actions/*` composite action has a `.github/dependabot.yml` entry. A new one adds its entry in the same PR. No tracked directory may be named `scratch`.
+- **CI hygiene** (`scripts/check/ci_hygiene.py`, runs on every change): every workflow that is not `workflow_call`-only declares `concurrency` (top level or every job), and every tracked `Cargo.lock`, `package.json`, `Dockerfile*`, `requirements*.txt`/`pyproject.toml`, the workflows and each `.github/actions/*` composite action has a `.github/dependabot.yml` entry. A new one adds its entry in the same PR. No tracked directory may be named `scratch`. Library code outside tests does not bake its checkout path in with `env!("CARGO_MANIFEST_DIR")`: the compile cache is shared between worktrees.
 - **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring,ssa}` or `fission-presentation` must add a test (a `#[test]` hunk or a tests-path file).
 - **Verify gate**: a new `diverged` result not in `.github/verify-gate/baseline.txt` fails, and so does a baseline line that no longer reproduces; a fix removes its line in the same PR.
 - Local audits: `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py`, `scripts/audit/{benchmark_smell_scan,ai_prompt_leak_scan,nir_boundary_scan,metric_gaming_scan}.py`.
