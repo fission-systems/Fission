@@ -737,3 +737,20 @@ fn the_lanes_of_a_user_operation_result_are_read_from_it() {
         },
     );
 }
+
+/// `test rdx, rdx; je 1f; movups xmm0, [rsi]; movups [rdi], xmm0;
+/// movups xmm0, [rsi+16]; movups [rdi+16], xmm0; 1: ret`. SLEIGH loads a
+/// vector into a temporary and copies it lane by lane; each store is the value
+/// loaded, not an assembly of its four lanes.
+#[test]
+fn a_vector_loaded_through_a_temporary_is_copied_whole() {
+    let function = [
+        0x48, 0x85, 0xd2, 0x74, 0x0e, 0x0f, 0x10, 0x06, 0x0f, 0x11, 0x07, 0x0f, 0x10, 0x46, 0x10,
+        0x0f, 0x11, 0x47, 0x10, 0xc3,
+    ];
+    check_x86_64(&function, &[&[DESTINATION, SOURCE, 1]], 32, |_, source| {
+        source[..32].to_vec()
+    });
+    let code = print_x86_64(&function).code;
+    assert!(!code.contains(">>") && !code.contains('|'), "{code}");
+}

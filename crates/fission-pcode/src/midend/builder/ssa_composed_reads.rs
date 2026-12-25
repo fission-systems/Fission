@@ -1227,6 +1227,11 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(output) = self.operation_at(site).and_then(|op| op.output.as_ref()) else {
                     return Source::Constant(0);
                 };
+                let mut shift = self.bytes_above_low_end(&storage, output.offset, output.size);
+                let (mut site, mut output) = (site, output);
+                while let Some((written_at, written, position)) = self.copied_temporary(site) {
+                    (site, output, shift) = (written_at, written, shift + position);
+                }
                 let name = match self.composed_reads.snapshots.get(&site) {
                     Some(name) => name.clone(),
                     None => {
@@ -1238,7 +1243,7 @@ impl<'a> PreviewBuilder<'a> {
                 Source::Variable {
                     name,
                     size: output.size,
-                    shift: self.bytes_above_low_end(&storage, output.offset, output.size),
+                    shift,
                 }
             }
             SsaValueDefinition::Phi { block } => {
@@ -1278,6 +1283,74 @@ impl<'a> PreviewBuilder<'a> {
                 variable(joined)
             }
         }
+    }
+
+    /// The write of the temporary the op at `site` copies, and where the
+    /// copied bytes lie in it, when the copy can be skipped: the write is of
+    /// the same instruction, with no branch between, so it runs exactly when
+    /// the copy does and holds the same bytes. SLEIGH moves a vector through
+    /// temporaries lane by lane, and reading each lane from the value the
+    /// lanes came from makes them one value again.
+    fn copied_temporary(&self, site: SsaOpSite) -> Option<(SsaOpSite, &'a Varnode, u32)> {
+        let op = self.operation_at(site)?;
+        let input = op.inputs.first()?;
+        if op.opcode != PcodeOpcode::Copy
+            || !is_unique_space_id(input.space_id)
+            || op.output.as_ref()?.size != input.size
+        {
+            return None;
+        }
+        let [piece] = self
+            .scalar_ssa
+            .operation_inputs
+            .get(&SsaUseSite {
+                block: site.block,
+                op: site.op,
+                input: 0,
+            })?
+            .as_slice()
+        else {
+            return None;
+        };
+        let value = self.scalar_ssa.value(piece.value)?;
+        let SsaValueDefinition::Operation(written_at) = value.definition else {
+            return None;
+        };
+        if piece.byte_offset != 0
+            || value.storage.size != input.size
+            || written_at.block != site.block
+            || written_at.op >= site.op
+        {
+            return None;
+        }
+        let writer = self.operation_at(written_at)?;
+        let written = writer.output.as_ref()?;
+        let between = self
+            .pcode
+            .blocks
+            .get(site.block as usize)?
+            .ops
+            .get(written_at.op as usize..site.op as usize)?;
+        if writer.address != op.address
+            || between.iter().any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::CBranch | PcodeOpcode::Branch | PcodeOpcode::BranchInd
+                )
+            })
+            || written.size > 16
+            || matches!(
+                pcode_output_type_from_size(writer.opcode, written.size),
+                NirType::Float { .. }
+            )
+            || input.offset < written.offset
+            || input.offset + u64::from(input.size) > written.offset + u64::from(written.size)
+        {
+            return None;
+        }
+        let storage = value.storage;
+        let position = self.bytes_above_low_end(&storage, written.offset, written.size);
+        Some((written_at, written, position))
     }
 
     /// The operand at the current lowering site that `vn` names.
