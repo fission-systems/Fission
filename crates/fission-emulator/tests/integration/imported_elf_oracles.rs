@@ -672,6 +672,14 @@ fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
         0x6b, 0x0b, // i32.sub, end
     ];
     let mut emu = build_wasm_emulator(wasm_bytes, "Wasm:LE:32:default", 64);
+    emu.pc = emu
+        .binary
+        .inner()
+        .functions
+        .iter()
+        .find(|f| f.name == "f")
+        .expect("exported function f")
+        .address;
     // f(25, 11) = (25 + 11) - (25 ^ 11) = 36 - 18 = 18
     // Wasm argument/result slots (`a0=0x100000`, `a1=0x100010`, `ri0=0x1000`) are 16-byte slots whose i32 value sits in the low 4 bytes.
     let reg_sp = emu.state.register_space();
