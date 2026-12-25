@@ -239,6 +239,7 @@ fn x64_cbranch_condition_recovers_cmp_jnz_from_fresh_zero_flag() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     });
@@ -364,6 +365,7 @@ fn x64_test_branch_preserves_register_copy_snapshot() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     });
@@ -500,6 +502,7 @@ fn destructive_cmp_branch_tests_result_against_zero() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     });
@@ -605,6 +608,7 @@ fn return_recovery_keeps_return_register_before_side_effect_store() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::AArch64,
         ..Default::default()
     });
@@ -683,6 +687,7 @@ fn x64_return_recovery_uses_eax_source_for_zero_extended_rax() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     });
@@ -819,6 +824,7 @@ fn x86_32_return_recovery_uses_stack_local_loaded_into_eax() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::X86_32,
         ..Default::default()
     });
@@ -970,6 +976,7 @@ fn x86_32_diamond_return_join_recovers_eax_despite_epilogue() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::X86_32,
         ..Default::default()
     });
@@ -1118,6 +1125,7 @@ fn x86_32_epilogue_join_live_eax_when_pred_values_differ() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::X86_32,
         ..Default::default()
     });
@@ -1383,6 +1391,7 @@ fn arm32_return_target_register_uses_r0_value_not_lr_target() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::Arm32,
         ..Default::default()
     });
@@ -1578,6 +1587,7 @@ fn arm32_pair_return_options(is_big_endian: bool) -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::Arm32,
         ..Default::default()
     })
@@ -1869,6 +1879,7 @@ fn x64_stack_target_ret_recovers_live_primary_return_from_pred_def() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     });
@@ -2035,6 +2046,7 @@ fn x64_loop_direct_epilogue_return_exit_keeps_predecessor_value() {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::SystemVAmd64,
         ..Default::default()
     });
@@ -2069,6 +2081,7 @@ fn bound_probe_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     })
@@ -2640,6 +2653,7 @@ fn render_destructive_sub_flag_branch(pcode: &PcodeFunction) -> String {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::SystemVAmd64,
         ..Default::default()
     });

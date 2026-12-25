@@ -32,6 +32,7 @@ mod tests {
             global_names: Default::default(),
             global_sizes: Default::default(),
             relocation_names: Default::default(),
+            relocation_operands: Default::default(),
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
             calling_convention: crate::midend::support::CallingConvention::WindowsX64,

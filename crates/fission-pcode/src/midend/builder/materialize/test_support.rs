@@ -81,6 +81,7 @@ pub(super) fn test_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: crate::midend::support::CallingConvention::WindowsX64,
         ..Default::default()
     };

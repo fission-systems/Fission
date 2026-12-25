@@ -218,6 +218,7 @@ fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
         global_names: global_names.into(),
         global_sizes: HashMap::new().into(),
         relocation_names: HashMap::new().into(),
+        relocation_operands: HashMap::new().into(),
         calling_convention: CallingConvention::AArch64,
         ..Default::default()
     }

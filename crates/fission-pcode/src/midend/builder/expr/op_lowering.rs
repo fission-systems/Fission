@@ -126,6 +126,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirExpr, MlilPreviewError> {
         match op.opcode {
             PcodeOpcode::Copy => {
+                if let Some(address) = self.unapplied_address(op, visiting)? {
+                    return Ok(address);
+                }
                 let input = &op.inputs[0];
                 let expr = self.lower_varnode(input, visiting)?;
                 Ok(self.coerce_varnode_storage_view(expr, input, false))
@@ -236,7 +239,9 @@ impl<'a> PreviewBuilder<'a> {
                     Ok(peb_expr)
                 } else if let Some(teb_expr) = self.try_teb_field_var(&op.inputs[1]) {
                     Ok(teb_expr)
-                } else if let Some(global) = self.resolve_relocated_load_pointer(op, 16) {
+                } else if let Some(global) =
+                    self.resolve_relocated_load_pointer(op, 16, self.current_lowering_site)
+                {
                     Ok(if global.byte_offset == 0 {
                         PreHirExpr::AddressOfGlobal(global.name)
                     } else {
@@ -245,6 +250,8 @@ impl<'a> PreviewBuilder<'a> {
                             offset: global.byte_offset,
                         }
                     })
+                } else if let Some(value) = self.relocated_symbol_read(op, load_ty.clone()) {
+                    Ok(value)
                 } else if let Some(addr) = self.resolve_global_address(&op.inputs[1], 16)
                     && let Some(value) = self.read_readonly_scalar_from_binary(addr, out.size)
                 {
@@ -286,7 +293,17 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::FloatEqual
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
-            | PcodeOpcode::FloatLessEqual => self.lower_binary_op(op, visiting),
+            | PcodeOpcode::FloatLessEqual => {
+                if op.opcode == PcodeOpcode::IntAdd {
+                    if let Some(address) = self.relocated_base_address(op, visiting)? {
+                        return Ok(address);
+                    }
+                    if let Some(address) = self.unapplied_address(op, visiting)? {
+                        return Ok(address);
+                    }
+                }
+                self.lower_binary_op(op, visiting)
+            }
             PcodeOpcode::FloatInt2Float => {
                 let output = op
                     .output

@@ -48,6 +48,7 @@ mod normalize_slots;
 mod out_param_reload;
 mod register_read_width;
 mod relative_branch_targets;
+mod relocation_attribution;
 mod return_value_paths;
 mod rotated_loop_in_else_arm;
 mod signum_struct;
@@ -109,6 +110,7 @@ fn preview_options() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     };
@@ -272,6 +274,7 @@ fn preview_options_x86() -> MlilPreviewOptions {
         global_names: Default::default(),
         global_sizes: Default::default(),
         relocation_names: Default::default(),
+        relocation_operands: Default::default(),
         calling_convention: CallingConvention::WindowsX64,
         ..Default::default()
     };

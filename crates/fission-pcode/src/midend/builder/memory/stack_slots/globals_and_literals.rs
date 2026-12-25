@@ -1,21 +1,35 @@
 use super::*;
 
-impl<'a> PreviewBuilder<'a> {
-    pub(in crate::midend::builder) fn try_global_lvalue(
-        &self,
-        op: &PcodeOp,
-        ptr: &Varnode,
-    ) -> Option<String> {
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
-            return Some(name);
-        }
-        if let Some(name) = self.resolve_relocated_pointer_symbol(ptr, 16) {
-            return Some(name);
-        }
-        let addr = self.resolve_global_address(ptr, 16)?;
-        self.options.global_names.get(&addr).cloned()
-    }
+/// The longest instruction a relocation site is looked for in. It bounds an
+/// extent the p-code cannot, when an instruction lifts to no p-code or the
+/// function has a gap.
+const MAX_RELOCATED_INSTRUCTION_BYTES: u64 = 16;
 
+/// An address the linker fixed: a constant, or a constant offset from a
+/// thread or segment base.
+#[derive(Debug, Clone, Copy)]
+struct LinkTimeAddress {
+    thread_relative: bool,
+    value: u64,
+}
+
+/// What the relocation inside a memory instruction says about its access.
+struct RelocatedAccess {
+    name: String,
+    /// Where in the symbol the access reads or writes, when it accesses the
+    /// symbol itself; `None` when it goes through a slot holding the symbol's
+    /// address (a GOT or literal-pool entry).
+    place: Option<SymbolPlace>,
+}
+
+/// A byte offset into a symbol, and the symbol's size when it has one.
+#[derive(Debug, Clone, Copy)]
+struct SymbolPlace {
+    offset: i64,
+    size: Option<u64>,
+}
+
+impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend) fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
         match ty {
             NirType::Bool => Some(1),
@@ -54,30 +68,42 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The symbol `name` accessed at `place`: the object itself when the
+    /// access covers it, else a typed dereference of its address.
+    fn symbol_lvalue(&self, name: String, place: SymbolPlace, ty: NirType) -> PreHirLValue {
+        if place.offset == 0 {
+            return self.global_lvalue_at_zero_offset(name, place.size, ty);
+        }
+        PreHirLValue::Deref {
+            ptr: Box::new(PreHirExpr::PtrOffset {
+                base: Box::new(PreHirExpr::AddressOfGlobal(name)),
+                offset: place.offset,
+            }),
+            ty,
+        }
+    }
+
     pub(in crate::midend::builder) fn try_global_memory_lvalue(
         &self,
         op: &PcodeOp,
         ptr: &Varnode,
         ty: NirType,
     ) -> Option<PreHirLValue> {
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
+        if let Some(access) = self.relocation_for_access(op, ptr, self.current_lowering_site) {
+            if let Some(place) = access.place {
+                return Some(self.symbol_lvalue(access.name, place, ty));
+            }
             let global_size = self
                 .resolve_global_address(ptr, 16)
                 .and_then(|addr| self.options.global_sizes.get(&addr).copied());
-            return Some(self.global_lvalue_at_zero_offset(name, global_size, ty));
+            return Some(self.global_lvalue_at_zero_offset(access.name, global_size, ty));
         }
         if let Some(global) = self.resolve_relocated_pointer(ptr, 16) {
-            return Some(if global.byte_offset == 0 {
-                self.global_lvalue_at_zero_offset(global.name, global.global_size, ty)
-            } else {
-                PreHirLValue::Deref {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
-                        offset: global.byte_offset,
-                    }),
-                    ty,
-                }
-            });
+            let place = SymbolPlace {
+                offset: global.byte_offset,
+                size: global.global_size,
+            };
+            return Some(self.symbol_lvalue(global.name, place, ty));
         }
         let addr = self.resolve_global_address(ptr, 16)?;
         let global_size = self.options.global_sizes.get(&addr).copied();
@@ -88,43 +114,317 @@ impl<'a> PreviewBuilder<'a> {
             .map(|name| self.global_lvalue_at_zero_offset(name, global_size, ty))
     }
 
-    fn resolve_relocated_pointer_symbol(&self, ptr: &Varnode, budget: usize) -> Option<String> {
-        self.resolve_relocated_pointer(ptr, budget)
-            .filter(|global| global.byte_offset == 0)
-            .map(|global| global.name)
+    /// What a `Load` that reads a relocated symbol itself yields: the value at
+    /// that place in it (`return ext_g;`), not the symbol's address. It stays
+    /// a memory read, so a later store to the symbol does not move past it.
+    pub(in crate::midend::builder) fn relocated_symbol_read(
+        &self,
+        op: &PcodeOp,
+        ty: NirType,
+    ) -> Option<PreHirExpr> {
+        let access =
+            self.relocation_for_access(op, op.inputs.get(1)?, self.current_lowering_site)?;
+        let offset = access.place?.offset;
+        let mut ptr = PreHirExpr::AddressOfGlobal(access.name);
+        if offset != 0 {
+            ptr = PreHirExpr::PtrOffset {
+                base: Box::new(ptr),
+                offset,
+            };
+        }
+        Some(PreHirExpr::Load {
+            ptr: Box::new(ptr),
+            ty,
+        })
     }
 
-    pub(in crate::midend::builder) fn relocation_name_for_pcode_op(
+    /// The symbol a relocation names as the location the `Load` or `Store`
+    /// `op` accesses through `ptr`, read at `use_site`.
+    ///
+    /// A relocation patches bytes of one instruction and describes one
+    /// link-time operand, so it names the access only when its site lies
+    /// inside `op`'s instruction and the accessed address is fixed at link
+    /// time. Object files and `--emit-relocs` images keep a relocation for
+    /// every such operand: the next instruction's (`str x0, [x1]; bl sink`)
+    /// or another operand of this one (`tbl(,%rax,8)`) would otherwise
+    /// replace the pointer with the symbol.
+    fn relocation_for_access(
+        &self,
+        op: &PcodeOp,
+        ptr: &Varnode,
+        use_site: Option<LoweringSite>,
+    ) -> Option<RelocatedAccess> {
+        // The address of an unapplied field is built where it is added.
+        if self.has_unapplied_operand(op.address) {
+            return None;
+        }
+        if let Some((name, offset)) = self.thread_access(op.address) {
+            let size = None;
+            return Some(RelocatedAccess {
+                name,
+                place: Some(SymbolPlace { offset, size }),
+            });
+        }
+        if let Some(symbol) = self.got_slot_symbol(op, ptr, use_site) {
+            return Some(RelocatedAccess {
+                name: sanitize_c_identifier(symbol),
+                place: None,
+            });
+        }
+        let address = self.link_time_address(ptr, 16, use_site)?;
+        // The relocation that holds this address says which symbol it is, also
+        // where the address lies outside it (`arr[i - 1]`, a slot spacing).
+        if !address.thread_relative
+            && let Some((name, offset)) =
+                self.symbol_for_constant(op.address, address.value, ptr.size)
+            && !self.is_slot_or_code(address.value)
+        {
+            if !self.has_declared_address(&name) {
+                return None;
+            }
+            let size = self.symbol_size(address.value.wrapping_sub(offset as u64));
+            return Some(RelocatedAccess {
+                name,
+                place: Some(SymbolPlace { offset, size }),
+            });
+        }
+        let name = sanitize_c_identifier(self.relocation_in_instruction(op.address)?);
+        // Without a declared address (a TLS symbol, an undefined
+        // `STT_OBJECT`) the name is not storage presentation declares, so a
+        // store to it would be dropped as a write to an unread local. Keep the
+        // address instead.
+        if !self.has_declared_address(&name) {
+            return None;
+        }
+        let mut place = self.place_in_symbol(&name, address.value);
+        if address.thread_relative {
+            // A slot is never addressed from a thread or segment base. The
+            // offset of an unapplied relocation is not in the bytes.
+            place = place.or(Some(SymbolPlace {
+                offset: 0,
+                size: None,
+            }));
+        }
+        Some(RelocatedAccess { name, place })
+    }
+
+    /// Whether the output declares storage for `name`.
+    pub(super) fn has_declared_address(&self, name: &str) -> bool {
+        !self.global_name_addresses(name).is_empty()
+    }
+
+    /// The addresses of the global symbols spelled `name`.
+    fn global_name_addresses(&self, name: &str) -> &[u64] {
+        self.global_name_index
+            .get_or_init(|| {
+                fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+            })
+            .addresses(name)
+    }
+
+    /// Whether `address` is an import slot or lies in code.
+    fn is_slot_or_code(&self, address: u64) -> bool {
+        self.binary.is_some_and(|binary| {
+            let binary = binary.inner();
+            binary.iat_symbols.contains_key(&address)
+                || binary.sections.iter().any(|section| {
+                    section.is_executable
+                        && address
+                            .checked_sub(section.virtual_address)
+                            .is_some_and(|offset| offset < section.virtual_size)
+                })
+        })
+    }
+
+    /// The size of the symbol at `start`, when it has one.
+    fn symbol_size(&self, start: u64) -> Option<u64> {
+        self.options
+            .global_sizes
+            .get(&start)
+            .copied()
+            .filter(|&size| size > 0)
+    }
+
+    /// Where `address` lies in the symbol `name`, when that location is part
+    /// of the symbol. An import slot is named after the symbol but holds its
+    /// address. Code is never read or written as data, so an address in an
+    /// executable section is a slot or an unrelocated `adrp` page, not the
+    /// symbol.
+    fn place_in_symbol(&self, name: &str, address: u64) -> Option<SymbolPlace> {
+        if self.is_slot_or_code(address) {
+            return None;
+        }
+        let starts = self.global_name_addresses(name);
+        let &start = starts[..starts.partition_point(|&start| start <= address)].last()?;
+        let offset = address - start;
+        let size = self.symbol_size(start);
+        // A defined symbol must contain the address. An undefined one lives
+        // outside every mapped section and has no size, so any offset from it
+        // that stays outside them is its own.
+        let inside = offset == 0
+            || match size {
+                Some(size) => offset < size,
+                None => {
+                    !self.options.is_mapped_global(start) && !self.options.is_mapped_global(address)
+                }
+            };
+        if !inside {
+            return None;
+        }
+        Some(SymbolPlace {
+            offset: i64::try_from(offset).ok()?,
+            size,
+        })
+    }
+
+    /// The first named relocation inside the instruction at `address`.
+    ///
+    /// A use-site kept with an empty name (a PE base relocation, a MinGW
+    /// pseudo-relocation) marks presence only: it is not a C identifier and
+    /// must never become `AddressOfGlobal("")`.
+    pub(in crate::midend::builder) fn relocation_in_instruction(
         &self,
         address: u64,
-    ) -> Option<String> {
-        // PE base-relocation and MinGW pseudo-relocation use-sites may be
-        // retained with an empty value when no symbol identity is available.
-        // They remain useful through `contains_key` for relocation presence,
-        // but an empty marker is not a valid C identifier or global pointer
-        // name and must never become `AddressOfGlobal("")`.
-        if let Some(name) = self.options.relocation_names.get(&address) {
-            return (!name.is_empty()).then(|| sanitize_c_identifier(name));
+    ) -> Option<&str> {
+        if self.options.relocation_names.is_empty() {
+            return None;
         }
-        let max_inline_reloc_delta = u64::from(self.options.pointer_size.min(4));
-        self.options
-            .relocation_names
-            .iter()
-            .filter_map(|(&reloc_addr, name)| {
-                if name.is_empty() {
-                    return None;
-                }
-                let delta = reloc_addr.checked_sub(address)?;
-                (delta > 0 && delta <= max_inline_reloc_delta).then_some((delta, reloc_addr, name))
+        (address..self.instruction_extent_end(address))
+            .find_map(|site| self.relocation_symbol(site))
+    }
+
+    /// One past the last byte of the instruction at `address`. P-code ops
+    /// carry no length, so the next instruction address the function's p-code
+    /// names bounds it. The function's last instruction has no such bound and
+    /// gets a short field past its opcode.
+    pub(super) fn instruction_extent_end(&self, address: u64) -> u64 {
+        let starts = self.instruction_starts.get_or_init(|| {
+            let mut starts: Vec<u64> = self
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .map(|op| op.address)
+                .collect();
+            starts.sort_unstable();
+            starts.dedup();
+            starts
+        });
+        match starts.get(starts.partition_point(|&start| start <= address)) {
+            Some(&next) => next.min(address.saturating_add(MAX_RELOCATED_INSTRUCTION_BYTES)),
+            None => address.saturating_add(u64::from(self.options.pointer_size.min(4)) + 1),
+        }
+    }
+
+    /// `ptr` as an address the linker fixed, when it is one: built from
+    /// constants alone, or a constant offset from a thread or segment base
+    /// (`%gs:` per-CPU, TLS). A relocation says nothing about an address that
+    /// depends on a general register at run time.
+    ///
+    /// Unlike [`Self::resolve_global_address`] this takes either operand of an
+    /// addition as a computed constant: a RISC-V `%lo` field is added as a
+    /// temporary that holds the constant.
+    fn link_time_address(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
+    ) -> Option<LinkTimeAddress> {
+        let absolute = |value| LinkTimeAddress {
+            thread_relative: false,
+            value,
+        };
+        if ptr.is_constant {
+            return Some(absolute(ptr.offset));
+        }
+        if self.register_namer().is_thread_or_segment_base(ptr) {
+            return Some(LinkTimeAddress {
+                thread_relative: true,
+                value: 0,
+            });
+        }
+        if budget == 0 {
+            return None;
+        }
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input =
+            |index: usize| self.link_time_address(op.inputs.get(index)?, budget - 1, Some(site));
+        // Arithmetic other than adding to it does not keep a base.
+        let constant = |index: usize| input(index).filter(|address| !address.thread_relative);
+        let combine = |lhs: LinkTimeAddress, rhs: LinkTimeAddress, value: u64| {
+            (!(lhs.thread_relative && rhs.thread_relative)).then(|| LinkTimeAddress {
+                thread_relative: lhs.thread_relative || rhs.thread_relative,
+                value,
             })
-            .min_by_key(|(delta, reloc_addr, _)| (*delta, *reloc_addr))
-            .map(|(_, _, name)| sanitize_c_identifier(name))
+        };
+        let resolved = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => input(0)?,
+            PcodeOpcode::IntSExt => {
+                let source = input(0)?;
+                let bits = op.inputs.first()?.size.checked_mul(8)?;
+                let value = if (1..64).contains(&bits) {
+                    let shift = 64 - bits;
+                    (((source.value << shift) as i64) >> shift) as u64
+                } else {
+                    source.value
+                };
+                LinkTimeAddress { value, ..source }
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
+                let (lhs, rhs) = (input(0)?, input(1)?);
+                combine(lhs, rhs, lhs.value.wrapping_add(rhs.value))?
+            }
+            PcodeOpcode::IntSub => {
+                let (lhs, rhs) = (input(0)?, constant(1)?);
+                combine(lhs, rhs, lhs.value.wrapping_sub(rhs.value))?
+            }
+            PcodeOpcode::PtrAdd => {
+                let base = input(0)?;
+                let delta = constant(1)?.value.wrapping_mul(constant(2)?.value);
+                LinkTimeAddress {
+                    value: base.value.wrapping_add(delta),
+                    ..base
+                }
+            }
+            PcodeOpcode::IntMult => absolute(constant(0)?.value.wrapping_mul(constant(1)?.value)),
+            PcodeOpcode::IntOr => absolute(constant(0)?.value | constant(1)?.value),
+            PcodeOpcode::IntAnd => absolute(constant(0)?.value & constant(1)?.value),
+            PcodeOpcode::IntXor => absolute(constant(0)?.value ^ constant(1)?.value),
+            PcodeOpcode::IntLeft => {
+                let shift = u32::try_from(constant(1)?.value).ok()?;
+                absolute(constant(0)?.value.checked_shl(shift).unwrap_or(0))
+            }
+            PcodeOpcode::IntRight => {
+                let shift = u32::try_from(constant(1)?.value).ok()?;
+                absolute(constant(0)?.value.checked_shr(shift).unwrap_or(0))
+            }
+            _ => return None,
+        };
+        let bits = op.output.as_ref()?.size.checked_mul(8)?;
+        let value = if (1..64).contains(&bits) {
+            resolved.value & ((1_u64 << bits) - 1)
+        } else {
+            resolved.value
+        };
+        Some(LinkTimeAddress { value, ..resolved })
     }
 
     pub(super) fn resolve_relocated_pointer(
         &self,
         ptr: &Varnode,
         budget: usize,
+    ) -> Option<ResolvedGlobalPointer> {
+        self.resolve_relocated_pointer_at(ptr, budget, self.current_lowering_site)
+    }
+
+    /// Definitions are read at their use sites: a temporary that each GOT slot
+    /// load reuses (i386 PIC) holds the slot of the load before the use, not
+    /// of the last one.
+    fn resolve_relocated_pointer_at(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
     ) -> Option<ResolvedGlobalPointer> {
         if budget == 0 {
             return None;
@@ -142,26 +442,29 @@ impl<'a> PreviewBuilder<'a> {
                 global_size: self.options.global_sizes.get(&ptr.offset).copied(),
             });
         }
-        let (_, op) = self.lookup_def_site(ptr)?;
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input = |index: usize| {
+            self.resolve_relocated_pointer_at(op.inputs.get(index)?, budget - 1, Some(site))
+        };
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)
+                input(0)
             }
-            PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1),
+            PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1, Some(site)),
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
                 Some(base)
             }
             PcodeOpcode::IntSub => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_sub(delta)?;
                 Some(base)
             }
             PcodeOpcode::PtrAdd => {
-                let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
+                let mut base = input(0)?;
                 let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
@@ -169,7 +472,7 @@ impl<'a> PreviewBuilder<'a> {
                 Some(base)
             }
             _ => {
-                let addr = self.resolve_global_address(ptr, budget)?;
+                let addr = self.resolve_global_address_at(ptr, budget, use_site)?;
                 let (&base_addr, name) = self
                     .options
                     .global_names
@@ -200,18 +503,24 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         op: &PcodeOp,
         budget: usize,
+        use_site: Option<LoweringSite>,
     ) -> Option<ResolvedGlobalPointer> {
         if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
             return None;
         }
-        if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
+        if let Some(access) = self.relocation_for_access(op, &op.inputs[1], use_site) {
+            // Reading the symbol itself yields its value, not its address
+            // (`relocated_symbol_read`).
+            if access.place.is_some() {
+                return None;
+            }
             return Some(ResolvedGlobalPointer {
-                name,
+                name: access.name,
                 byte_offset: 0,
                 global_size: None,
             });
         }
-        let literal_addr = self.resolve_global_address(op.inputs.get(1)?, budget)?;
+        let literal_addr = self.resolve_global_address_at(op.inputs.get(1)?, budget, use_site)?;
         if let Some(name) = self
             .options
             .relocation_names

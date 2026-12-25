@@ -549,6 +549,43 @@ pub struct RelocationEntry {
     pub symbol_address: Option<u64>,
 }
 
+/// How the field of a relocation inside an instruction refers to its symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RelocationOperandKind {
+    /// The field holds the symbol's address plus the addend.
+    Absolute,
+    /// The field holds the distance from the next instruction to the symbol.
+    PcRelative,
+    /// The field holds the symbol's address plus the addend, relative to the
+    /// GOT base, which the instruction adds from a register.
+    GotRelative,
+    /// The field selects the GOT slot that holds the symbol's address.
+    GotSlot,
+    /// The field holds the symbol's offset from the thread pointer.
+    ThreadOffset,
+    /// The instruction computes the GOT base into a register
+    /// (`_GLOBAL_OFFSET_TABLE_`); it names no symbol.
+    GotBase,
+    /// The loader left the field unapplied, and it is added to a register that
+    /// holds the unapplied high part: what the instruction computes lacks the
+    /// symbol's address and the addend.
+    UnappliedLow,
+    /// A load or store of the thread-local symbol at the addend: its base
+    /// register already holds the thread pointer and the high part.
+    ThreadAccess,
+}
+
+/// A relocation inside an instruction, as the operand it patches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RelocationOperand {
+    pub kind: RelocationOperandKind,
+    /// The relocation's addend: which byte of the symbol the field refers to
+    /// (a PC-relative one also counts the bytes after the field).
+    pub addend: i64,
+    /// The field as the loaded bytes hold it, sign-extended.
+    pub value: i64,
+}
+
 #[derive(Debug, Clone, Archive, Deserialize, Serialize)]
 pub struct RichHeaderRecord {
     pub comp_id: u32,
@@ -803,6 +840,12 @@ impl LoadedBinary {
 
     pub fn load_spec(&self) -> Option<&BinaryLoadSpec> {
         self.load_spec.as_ref()
+    }
+
+    /// The relocations in code that this loader can describe as instruction
+    /// operands, as `(use site, operand)`: ELF x86 and x86-64.
+    pub fn relocation_operands(&self) -> impl Iterator<Item = (u64, RelocationOperand)> + '_ {
+        crate::loader::elf::relocation_operands(self)
     }
 
     /// A token for the inner data exactly as it is now, for memoizing

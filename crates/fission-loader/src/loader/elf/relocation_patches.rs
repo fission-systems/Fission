@@ -225,6 +225,10 @@ pub(super) fn riscv_relocation_patches_64(
 /// allocated section. The block is not mapped, so nothing decodes there; a
 /// relocation now has a distinct target that carries the symbol's name, and
 /// the instruction decodes as what it is once linked.
+///
+/// A COMMON symbol has no address before the link either (`st_value` is its
+/// alignment), so it gets a slot too, `st_size` bytes long, after the
+/// undefined ones.
 #[derive(Debug, Default)]
 pub(super) struct ExternalSlots {
     /// `(symbol table section index, symbol index)` -> slot address.
@@ -235,23 +239,161 @@ pub(super) struct ExternalSlots {
 const EXTERNAL_SLOT_SIZE: u64 = 8;
 const EXTERNAL_BLOCK_ALIGN: u64 = 0x1000;
 
+/// Whether a symbol is only reserved, not placed: a COMMON one (`-fcommon`),
+/// whose section index says so and whose `st_value` is its alignment.
+pub(super) fn is_common_symbol(st_shndx: u16, st_type: u8, machine: u16) -> bool {
+    st_type != STT_TLS
+        && (st_shndx == SHN_COMMON
+            || (machine == EM_X86_64 && st_shndx == SHN_X86_64_LCOMMON)
+            || (machine == EM_MIPS && st_shndx == SHN_MIPS_SCOMMON))
+}
+
+struct CommonSymbol {
+    key: (usize, usize),
+    name: String,
+    alignment: u64,
+    size: u64,
+}
+
+/// The first slot of the external block: the page after the last allocated
+/// section.
+fn first_external_slot(allocated: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let image_end = allocated
+        .map(|(address, size)| address.saturating_add(size))
+        .max()
+        .unwrap_or(RELOCATABLE_IMAGE_BASE);
+    image_end
+        .checked_add(EXTERNAL_BLOCK_ALIGN - 1)
+        .map_or(image_end, |end| end & !(EXTERNAL_BLOCK_ALIGN - 1))
+}
+
 impl ExternalSlots {
+    /// Give the undefined symbol `name` at `(symtab_index, symbol_index)` its
+    /// slot: one per name, in the order the names are first seen.
+    fn assign(&mut self, next: &mut u64, key: (usize, usize), name: String) {
+        let address = *self.by_name.entry(name).or_insert_with(|| {
+            let slot = *next;
+            *next = next.saturating_add(EXTERNAL_SLOT_SIZE);
+            slot
+        });
+        self.by_symbol.insert(key, address);
+    }
+
+    /// Give each COMMON symbol its own `size` bytes below `limit`. One that
+    /// does not fit gets no address.
+    fn assign_commons(&mut self, next: &mut u64, commons: Vec<CommonSymbol>, limit: u64) {
+        for common in commons {
+            let alignment = common
+                .alignment
+                .clamp(EXTERNAL_SLOT_SIZE, EXTERNAL_BLOCK_ALIGN)
+                .next_power_of_two();
+            let Some(start) = next.checked_next_multiple_of(alignment) else {
+                continue;
+            };
+            let Some(end) = common
+                .size
+                .max(1)
+                .checked_next_multiple_of(EXTERNAL_SLOT_SIZE)
+                .and_then(|length| start.checked_add(length))
+                .filter(|&end| end <= limit)
+            else {
+                continue;
+            };
+            *next = end;
+            self.by_name.insert(common.name, start);
+            self.by_symbol.insert(common.key, start);
+        }
+    }
+
+    /// The slots of a 32-bit object. Only i386 relocations are applied against
+    /// undefined symbols; COMMON symbols need an address on every machine.
+    pub(super) fn for_relocatable_32(
+        full_data: &[u8],
+        shdrs: &[Elf32Shdr],
+        section_addresses: &[u64],
+        endian: Endian,
+        machine: u16,
+    ) -> Self {
+        let mut commons = Vec::new();
+        let mut next = first_external_slot(
+            shdrs
+                .iter()
+                .zip(section_addresses)
+                .filter(|(shdr, _)| {
+                    (u64::from(shdr.sh_flags) & SHF_ALLOC) != 0 && shdr.sh_size != 0
+                })
+                .map(|(shdr, &address)| (address, u64::from(shdr.sh_size))),
+        );
+        let mut slots = Self::default();
+        let reader = ByteReader::new(full_data, endian);
+        for (symtab_index, symtab) in shdrs.iter().enumerate() {
+            if symtab.sh_type != SHT_SYMTAB {
+                continue;
+            }
+            let Some(strtab) = symbol_string_table_32(full_data, shdrs, symtab) else {
+                continue;
+            };
+            let entry_size = if symtab.sh_entsize > 0 {
+                symtab.sh_entsize as usize
+            } else {
+                Elf32Sym::SIZE
+            };
+            let count = (symtab.sh_size as usize)
+                .checked_div(entry_size)
+                .unwrap_or(0);
+            // Index 0 is the null symbol.
+            for symbol_index in 1..count {
+                let Some(offset) = relocation_entry_offset(
+                    symtab.sh_offset as usize,
+                    symbol_index,
+                    entry_size,
+                    full_data.len(),
+                ) else {
+                    break;
+                };
+                let Ok(symbol) = Elf32Sym::parse(&reader, offset) else {
+                    break;
+                };
+                let common = is_common_symbol(symbol.st_shndx, symbol.st_info & 0xf, machine);
+                if !common && (symbol.st_shndx != SHN_UNDEF || machine != EM_386) {
+                    continue;
+                }
+                let Some(name) = symbol_name_32(full_data, symtab, strtab, symbol_index, endian)
+                else {
+                    continue;
+                };
+                let key = (symtab_index, symbol_index);
+                if common {
+                    commons.push(CommonSymbol {
+                        key,
+                        name,
+                        alignment: u64::from(symbol.st_value),
+                        size: u64::from(symbol.st_size),
+                    });
+                } else {
+                    slots.assign(&mut next, key, name);
+                }
+            }
+        }
+        slots.assign_commons(&mut next, commons, 1 << 32);
+        slots
+    }
+
     pub(super) fn for_relocatable_64(
         full_data: &[u8],
         shdrs: &[Elf64Shdr],
         section_addresses: &[u64],
         endian: Endian,
+        machine: u16,
     ) -> Self {
-        let image_end = shdrs
-            .iter()
-            .zip(section_addresses)
-            .filter(|(shdr, _)| (shdr.sh_flags & SHF_ALLOC) != 0 && shdr.sh_size != 0)
-            .map(|(shdr, &address)| address.saturating_add(shdr.sh_size))
-            .max()
-            .unwrap_or(RELOCATABLE_IMAGE_BASE);
-        let mut next = image_end
-            .checked_add(EXTERNAL_BLOCK_ALIGN - 1)
-            .map_or(image_end, |end| end & !(EXTERNAL_BLOCK_ALIGN - 1));
+        let mut commons = Vec::new();
+        let mut next = first_external_slot(
+            shdrs
+                .iter()
+                .zip(section_addresses)
+                .filter(|(shdr, _)| (shdr.sh_flags & SHF_ALLOC) != 0 && shdr.sh_size != 0)
+                .map(|(shdr, &address)| (address, shdr.sh_size)),
+        );
         let mut slots = Self::default();
         let reader = ByteReader::new(full_data, endian);
         for (symtab_index, symtab) in shdrs.iter().enumerate() {
@@ -282,26 +424,27 @@ impl ExternalSlots {
                 let Ok(symbol) = Elf64Sym::parse(&reader, offset) else {
                     break;
                 };
-                if symbol.st_shndx != SHN_UNDEF {
+                let common = is_common_symbol(symbol.st_shndx, symbol.st_info & 0xf, machine);
+                if !common && symbol.st_shndx != SHN_UNDEF {
                     continue;
                 }
                 let Some(name) = symbol_name_64(full_data, symtab, strtab, symbol_index, endian)
                 else {
                     continue;
                 };
-                if name.is_empty() {
+                if common {
+                    commons.push(CommonSymbol {
+                        key: (symtab_index, symbol_index),
+                        name,
+                        alignment: symbol.st_value,
+                        size: symbol.st_size,
+                    });
                     continue;
                 }
-                let address = *slots.by_name.entry(name).or_insert_with(|| {
-                    let slot = next;
-                    next = next.saturating_add(EXTERNAL_SLOT_SIZE);
-                    slot
-                });
-                slots
-                    .by_symbol
-                    .insert((symtab_index, symbol_index), address);
+                slots.assign(&mut next, (symtab_index, symbol_index), name);
             }
         }
+        slots.assign_commons(&mut next, commons, u64::MAX);
         slots
     }
 
@@ -502,6 +645,7 @@ pub(super) fn loongarch_relocation_patches_32(
     shdrs: &[Elf32Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -540,6 +684,7 @@ pub(super) fn loongarch_relocation_patches_32(
             let symbol_index = (r_info >> 8) as usize;
             let Some(symbol_value) =
                 symbol_value_32(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };
@@ -608,6 +753,7 @@ pub(super) fn arm_relocation_patches_32(
     shdrs: &[Elf32Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -648,6 +794,7 @@ pub(super) fn arm_relocation_patches_32(
             let symbol_index = (r_info >> 8) as usize;
             let Some(symbol_value) =
                 symbol_value_32(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };
@@ -984,6 +1131,193 @@ pub(super) fn aarch64_relocation_patches_64(
         }
     }
     Ok((patches_64, patches_32))
+}
+
+/// Byte patches for an i386 relocatable object, and the implicit addend of
+/// every `SHT_REL` entry by use site.
+pub(super) struct I386Patches {
+    pub(super) words: Vec<(usize, u32)>,
+    pub(super) implicit_addends: HashMap<u64, i64>,
+}
+
+/// The addends of the `R_386_TLS_LE` fields of a linked i386 image
+/// (`--emit-relocs`), by use site. The field holds the symbol's offset from the
+/// thread pointer plus the addend, and the thread pointer is at the end of the
+/// `PT_TLS` block, rounded up to its alignment.
+pub(super) fn i386_linked_tls_addends(
+    full_data: &[u8],
+    shdrs: &[Elf32Shdr],
+    phdrs: &[Elf32Phdr],
+    endian: Endian,
+) -> HashMap<u64, i64> {
+    let mut addends = HashMap::new();
+    let Some(tls) = phdrs.iter().find(|phdr| phdr.p_type == PT_TLS) else {
+        return addends;
+    };
+    let align = u64::from(tls.p_align.max(1));
+    let block = u64::from(tls.p_memsz).div_ceil(align).saturating_mul(align);
+    let reader = ByteReader::new(full_data, endian);
+    for shdr in shdrs.iter().filter(|shdr| shdr.sh_type == SHT_REL) {
+        let Some(target) = shdrs.get(shdr.sh_info as usize) else {
+            continue;
+        };
+        let Some(symtab) = shdrs.get(shdr.sh_link as usize) else {
+            continue;
+        };
+        let entry_size = if shdr.sh_entsize > 0 {
+            shdr.sh_entsize as usize
+        } else {
+            8
+        };
+        let symbol_size = if symtab.sh_entsize > 0 {
+            symtab.sh_entsize as usize
+        } else {
+            Elf32Sym::SIZE
+        };
+        let count = (shdr.sh_size as usize).checked_div(entry_size).unwrap_or(0);
+        for index in 0..count {
+            let Some(offset) = relocation_entry_offset(
+                shdr.sh_offset as usize,
+                index,
+                entry_size,
+                full_data.len(),
+            ) else {
+                break;
+            };
+            let (Ok(site), Ok(info)) = (reader.u32(offset), reader.u32(offset + 4)) else {
+                break;
+            };
+            if info & 0xFF != R_386_TLS_LE {
+                continue;
+            }
+            let Some(field) = site
+                .checked_sub(target.sh_addr)
+                .filter(|&field| field < target.sh_size)
+                .and_then(|field| target.sh_offset.checked_add(field))
+                .and_then(|at| reader.i32(at as usize).ok())
+            else {
+                continue;
+            };
+            let Some(symbol) = relocation_entry_offset(
+                symtab.sh_offset as usize,
+                (info >> 8) as usize,
+                symbol_size,
+                full_data.len(),
+            )
+            .and_then(|at| Elf32Sym::parse(&reader, at).ok()) else {
+                continue;
+            };
+            let thread_offset = i64::from(symbol.st_value).wrapping_sub(block as i64);
+            addends.insert(
+                u64::from(site),
+                i64::from(field).wrapping_sub(thread_offset),
+            );
+        }
+    }
+    addends
+}
+
+/// What the link would write for `R_386_32`, `R_386_PC32`, `R_386_PLT32` and
+/// `R_386_GOTOFF`. The GOT base is taken as zero, so a `GOTOFF` field holds
+/// the symbol's address: the register that adds the base is the one the
+/// reader drops.
+pub(super) fn i386_relocation_patches_32(
+    full_data: &[u8],
+    shdrs: &[Elf32Shdr],
+    section_addresses: &[u64],
+    endian: Endian,
+    externals: &ExternalSlots,
+) -> I386Patches {
+    let reader = ByteReader::new(full_data, endian);
+    let mut patches = I386Patches {
+        words: Vec::new(),
+        implicit_addends: HashMap::new(),
+    };
+    for shdr in shdrs
+        .iter()
+        .filter(|shdr| matches!(shdr.sh_type, SHT_REL | SHT_RELA))
+    {
+        let Some(target_section) = shdrs.get(shdr.sh_info as usize) else {
+            continue;
+        };
+        if (u64::from(target_section.sh_flags) & SHF_ALLOC) == 0 || target_section.sh_size == 0 {
+            continue;
+        }
+        let Some(target_base) = section_addresses.get(shdr.sh_info as usize).copied() else {
+            continue;
+        };
+        let Some(symtab) = shdrs.get(shdr.sh_link as usize) else {
+            continue;
+        };
+        let entry_size = if shdr.sh_entsize > 0 {
+            shdr.sh_entsize as usize
+        } else if shdr.sh_type == SHT_RELA {
+            12
+        } else {
+            8
+        };
+        let count = (shdr.sh_size as usize).checked_div(entry_size).unwrap_or(0);
+        let start = shdr.sh_offset as usize;
+        for index in 0..count {
+            let Some(offset) = relocation_entry_offset(start, index, entry_size, full_data.len())
+            else {
+                break;
+            };
+            let (Ok(r_offset), Ok(r_info)) = (reader.u32(offset), reader.u32(offset + 4)) else {
+                break;
+            };
+            let reloc_type = r_info & 0xff;
+            if !matches!(
+                reloc_type,
+                R_386_32
+                    | R_386_PC32
+                    | R_386_PLT32
+                    | R_386_GOTOFF
+                    | R_386_GOT32
+                    | R_386_GOT32X
+                    | R_386_TLS_LE
+            ) {
+                continue;
+            }
+            let Some(patch_offset) = u64::from(target_section.sh_offset)
+                .checked_add(u64::from(r_offset))
+                .and_then(|value| usize::try_from(value).ok())
+            else {
+                continue;
+            };
+            let place = target_base.saturating_add(u64::from(r_offset));
+            let addend = if shdr.sh_type == SHT_RELA {
+                let Ok(addend) = reader.i32(offset + 8) else {
+                    break;
+                };
+                i64::from(addend)
+            } else {
+                let Ok(addend) = reader.i32(patch_offset) else {
+                    continue;
+                };
+                patches.implicit_addends.insert(place, i64::from(addend));
+                i64::from(addend)
+            };
+            // GOT slots and thread offsets are not laid out: the addend is
+            // recorded and the field keeps it.
+            if matches!(reloc_type, R_386_GOT32 | R_386_GOT32X | R_386_TLS_LE) {
+                continue;
+            }
+            let symbol_index = (r_info >> 8) as usize;
+            let Some(symbol_value) =
+                symbol_value_32(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
+            else {
+                continue;
+            };
+            let mut value = (symbol_value as i128).wrapping_add(i128::from(addend));
+            if matches!(reloc_type, R_386_PC32 | R_386_PLT32) {
+                value = value.wrapping_sub(place as i128);
+            }
+            patches.words.push((patch_offset, value as u32));
+        }
+    }
+    patches
 }
 
 pub(super) fn x86_64_relocation_patches_64(

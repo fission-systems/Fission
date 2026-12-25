@@ -115,6 +115,18 @@ impl ElfLoader {
                 continue;
             }
 
+            // A COMMON symbol is named at the slot its relocations point at,
+            // never at its `st_value`, which is an alignment.
+            if is_relocatable && is_common_symbol(sym.st_shndx, sym_type, machine) {
+                if let Some(address) = external_slots.named(&name) {
+                    if sym.st_size != 0 {
+                        out_global_sizes.entry(address).or_insert(sym.st_size);
+                    }
+                    out_globals.entry(address).or_insert(name);
+                }
+                continue;
+            }
+
             let section_index = sym.st_shndx as usize;
             let section_is_exec = shdrs
                 .get(section_index)
@@ -234,9 +246,11 @@ impl ElfLoader {
         out_global_sizes: &mut HashMap<u64, u64>,
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         out_low_bit_mode_starts: &mut Vec<u64>,
+        external_slots: &ExternalSlots,
         endian: Endian,
-        is_arm: bool,
+        machine: u16,
     ) {
+        let is_arm = machine == EM_ARM;
         let strtab = if strtab_shndx < shdrs.len() {
             let sh = &shdrs[strtab_shndx];
             let start = sh.sh_offset as usize;
@@ -315,8 +329,10 @@ impl ElfLoader {
                         existing_addresses,
                         existing_imports,
                         FunctionInfo {
+                            address: external_slots.named(&name).unwrap_or(
+                                ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
+                            ),
                             name,
-                            address: ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
                             size: 0,
                             is_export: false,
                             is_import: true,
@@ -335,6 +351,18 @@ impl ElfLoader {
                             thunk_target: None,
                         },
                     );
+                }
+                continue;
+            }
+
+            if is_relocatable && is_common_symbol(sym.st_shndx, sym_type, machine) {
+                if let Some(address) = external_slots.named(&name) {
+                    if sym.st_size != 0 {
+                        out_global_sizes
+                            .entry(address)
+                            .or_insert(u64::from(sym.st_size));
+                    }
+                    out_globals.entry(address).or_insert(name);
                 }
                 continue;
             }

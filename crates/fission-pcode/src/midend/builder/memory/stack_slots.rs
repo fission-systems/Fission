@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 mod fixed_frame;
 mod globals_and_literals;
 mod params;
+mod relocated_operand;
 mod slot_bindings;
 mod stack_address;
 mod thread_context;

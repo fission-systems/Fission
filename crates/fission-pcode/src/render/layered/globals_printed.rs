@@ -1,6 +1,9 @@
 //! File-scope storage names and the globals, strings and callees a printed function declares.
 
 use super::*;
+use fission_loader::loader::types::RelocationOperandKind;
+use fission_midend_core::ir::{DerivedTables, sanitize_c_identifier};
+use std::sync::Arc;
 
 /// The names in a function that denote file-scope storage, as presentation
 /// decides them: a symbol name the function does not also bind as a param
@@ -38,6 +41,29 @@ pub(crate) fn is_address_named_global(name: &str, options: &MlilPreviewOptions) 
         .or_else(|| name.strip_prefix("DAT_"))
         .and_then(|rest| u64::from_str_radix(rest, 16).ok())
         .is_some_and(|address| options.is_mapped_global(address))
+}
+
+/// The names of the thread-local symbols the code's relocations refer to.
+pub(super) fn thread_local_names(options: &MlilPreviewOptions) -> Arc<HashSet<String>> {
+    // One table per binary: every function of it asks.
+    static NAMES: DerivedTables<HashSet<String>> = DerivedTables::new();
+    NAMES.get_or_build(
+        &[&options.relocation_operands, &options.relocation_names],
+        || {
+            options
+                .relocation_operands
+                .iter()
+                .filter(|(_, operand)| {
+                    matches!(
+                        operand.kind,
+                        RelocationOperandKind::ThreadOffset | RelocationOperandKind::ThreadAccess
+                    )
+                })
+                .filter_map(|(site, _)| options.relocation_names.get(site))
+                .map(|name| sanitize_c_identifier(name))
+                .collect()
+        },
+    )
 }
 
 /// Names spelled as an address (`tmp_1a004`, `DAT_1a004`) that the loader

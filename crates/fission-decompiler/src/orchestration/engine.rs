@@ -148,6 +148,7 @@ mod tests {
                 global_names: Default::default(),
                 global_sizes: Default::default(),
                 relocation_names: Default::default(),
+                relocation_operands: Default::default(),
                 calling_convention: Default::default(),
                 userops: Default::default(),
                 ..Default::default()

@@ -574,7 +574,7 @@ impl<'a> PreviewBuilder<'a> {
                             while idx < prior_count {
                                 let def_idx = def_indices[idx];
                                 let candidate_op = &self.pcode.blocks[site.block_idx].ops[def_idx];
-                                if Self::is_identity_copy_def(candidate_op) {
+                                if self.is_identity_copy_def(candidate_op) {
                                     if idx == 0 {
                                         break;
                                     }
@@ -612,7 +612,7 @@ impl<'a> PreviewBuilder<'a> {
                         };
                         let candidate_op =
                             &self.pcode.blocks[candidate.block_idx].ops[candidate.op_idx];
-                        if Self::is_identity_copy_def(candidate_op) {
+                        if self.is_identity_copy_def(candidate_op) {
                             return None;
                         }
                         if candidate.block_idx == scope_site.block_idx {
@@ -645,7 +645,7 @@ impl<'a> PreviewBuilder<'a> {
                             op_idx: def.op_idx,
                         };
                         let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
-                        (!Self::is_identity_copy_def(op)).then_some(site)
+                        (!self.is_identity_copy_def(op)).then_some(site)
                     })
                     .max_by_key(|site| (site.block_idx, site.op_idx));
             }
@@ -735,21 +735,25 @@ impl<'a> PreviewBuilder<'a> {
             defs_in_block.get(candidate_key).is_some_and(|def_indices| {
                 def_indices.iter().any(|def_idx| {
                     *def_idx < site.op_idx
-                        && !Self::is_identity_copy_def(
-                            &self.pcode.blocks[site.block_idx].ops[*def_idx],
-                        )
+                        && !self
+                            .is_identity_copy_def(&self.pcode.blocks[site.block_idx].ops[*def_idx])
                 })
             })
         })
     }
 
-    pub(in crate::midend::builder) fn is_identity_copy_def(op: &PcodeOp) -> bool {
+    /// Whether `op` moves a value to where it already is, so that a read of it
+    /// is a read of what came before.
+    pub(in crate::midend::builder) fn is_identity_copy_def(&self, op: &PcodeOp) -> bool {
         op.opcode == PcodeOpcode::Copy
             && op.output.as_ref().is_some_and(|output| {
                 op.inputs
                     .first()
                     .is_some_and(|input| VarnodeKey::from(output) == VarnodeKey::from(input))
             })
+            // An `addi` whose field the loader left unapplied decodes as such
+            // a move, and it forms an address.
+            && !self.has_unapplied_operand(op.address)
     }
 
     pub(in crate::midend) fn lower_varnode(
@@ -1243,6 +1247,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirExpr, MlilPreviewError> {
         if vn.is_constant {
             let address = vn.constant_val as u64;
+            if let Some(symbol) = self.relocated_constant(vn) {
+                return Ok(symbol);
+            }
             if let Some(name) = self.options.global_names.get(&address) {
                 // The loader names a scanned string by its text. Printed, the
                 // literal no longer says where it is, so the address it was
@@ -1760,6 +1767,7 @@ impl<'a> PreviewBuilder<'a> {
             None
         };
         let result = match def_site {
+            None if let Some(read) = self.relocated_memory_read(vn) => Ok(read),
             None if global_view.is_some() => Ok(PreHirExpr::Load {
                 ptr: Box::new(global_view.expect("checked by the guard")),
                 ty: type_from_size(vn.size, false),

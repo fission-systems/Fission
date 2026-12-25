@@ -87,7 +87,7 @@ impl<'a> PreviewBuilder<'a> {
             .take(call_idx.min(call_block.ops.len()))
             .rev()
         {
-            if Self::is_identity_copy_def(op) {
+            if self.is_identity_copy_def(op) {
                 continue;
             }
             if op
@@ -128,7 +128,7 @@ impl<'a> PreviewBuilder<'a> {
             let pred_block = self.pcode.blocks.get(pred_pcode_idx)?;
             let mut defined = false;
             for (op_idx, op) in pred_block.ops.iter().enumerate().rev() {
-                if Self::is_identity_copy_def(op) {
+                if self.is_identity_copy_def(op) {
                     continue;
                 }
                 if self.call_clobbers_register_varnode(vn, op) {
