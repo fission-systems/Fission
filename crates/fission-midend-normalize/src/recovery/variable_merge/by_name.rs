@@ -175,6 +175,9 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
             .filter(|name| storage_names.contains(name))
             .cloned(),
     );
+    // A write through a local's address, by a store or by a callee, assigns it
+    // without naming it, so no scan of the assignments sees two values.
+    copy_merge_barriers.extend(crate::analysis::exposure::exposed_locals(func));
     // Pairs that appear together in one expression (e.g. `eax = ecx + edx`) must
     // never be unified — applies to both copy-alias and disjoint live-range merge.
     let mut copy_merge_blocked_pairs = collect_cooccurring_var_pairs(&func.body);
@@ -182,11 +185,18 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
     // then changed and the other side is read, the names carry distinct live
     // values and must not be globally renamed into one storage identity.
     copy_merge_blocked_pairs.extend(collect_copy_merge_conflicts(&func.body, &direct_copies));
+    copy_merge_blocked_pairs.extend(super::interference::collect_interfering_pairs(
+        &func.body,
+        &direct_copies,
+        &func.locals,
+        func.is_64bit,
+    ));
     let copy_aliases = transitive_copy_aliases(
         &direct_copies,
-        &local_names,
+        &func.locals,
         &copy_merge_barriers,
         &copy_merge_blocked_pairs,
+        func.is_64bit,
     );
 
     if !copy_aliases.is_empty() {

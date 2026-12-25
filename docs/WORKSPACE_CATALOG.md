@@ -6,7 +6,7 @@ Workspace path dependencies from Cargo metadata. Counts include all declared
 dependency kinds and targets, irrespective of active features. Direct counts
 deduplicate the destination package. Transitive dependents exclude self.
 
-Packages: 41.
+Packages: 42.
 
 | Package | Path | Direct dependencies | Transitive dependents |
 | --- | --- | ---: | ---: |
@@ -27,7 +27,7 @@ Packages: 41.
 | fission-fuzz | crates/fission-fuzz | 3 | 2 |
 | fission-knowledge | crates/fission-knowledge | 2 | 15 |
 | fission-loader | crates/fission-loader | 3 | 24 |
-| fission-mcp | crates/fission-mcp | 1 | 2 |
+| fission-mcp | crates/fission-mcp | 2 | 2 |
 | fission-midend-core | crates/fission-midend-core | 2 | 21 |
 | fission-midend-normalize | crates/fission-midend-normalize | 5 | 6 |
 | fission-midend-prehir | crates/fission-midend-prehir | 2 | 9 |
@@ -37,6 +37,7 @@ Packages: 41.
 | fission-pcode-ir | crates/fission-pcode-ir | 0 | 17 |
 | fission-presentation | crates/fission-presentation | 1 | 6 |
 | fission-project | crates/fission-project | 2 | 2 |
+| fission-provider | crates/fission-provider | 3 | 0 |
 | fission-resources | crates/fission-resources | 0 | 28 |
 | fission-script | crates/fission-script | 4 | 2 |
 | fission-signatures | crates/fission-signatures | 2 | 25 |
@@ -47,7 +48,7 @@ Packages: 41.
 | fission-static | crates/fission-static | 10 | 14 |
 | fission-sym | crates/fission-sym | 4 | 2 |
 | fission-ttd | crates/fission-ttd | 1 | 11 |
-| fission-util | crates/fission-util | 0 | 32 |
+| fission-util | crates/fission-util | 0 | 34 |
 | fission-wasm | crates/fission-wasm | 5 | 1 |
-| fission-workspace-hack | crates/fission-workspace-hack | 0 | 31 |
+| fission-workspace-hack | crates/fission-workspace-hack | 0 | 32 |
 | xtask | xtask | 0 | 0 |

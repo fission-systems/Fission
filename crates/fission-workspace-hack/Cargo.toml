@@ -12,7 +12,7 @@ build = "build.rs"
 # Features only, no code (ADR 0042). Each entry is a feature that some member
 # turns on and another package selection would leave off, so that Cargo would
 # build the dependency, and everything above it, a second time.
-# `python3 scripts/check/feature_unification.py` says what is missing or stale.
+# `python3 scripts/check/feature_unification.py` says what is missing.
 #
 # wasm32 is left alone: fission-wasm reaches this crate through fission-core.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -22,10 +22,7 @@ crc32fast = { version = "1", default-features = false, features = ["default"] }
 fission-kb = { workspace = true, features = ["writer"] }
 indexmap = { version = "2", default-features = false, features = ["default", "std"] }
 libc = { version = "0.2", default-features = false, features = ["default", "extra_traits", "std"] }
-object = { version = "0.37", default-features = false, features = ["elf", "macho", "pe", "std", "xcoff"] }
 once_cell = { version = "1", default-features = false, features = ["portable-atomic"] }
-proc-macro2 = { version = "1", default-features = false, features = ["default"] }
-quote = { version = "1", default-features = false, features = ["default"] }
 regex-automata = { version = "0.4", default-features = false, features = [
     "dfa-build", "dfa-onepass", "dfa-search", "hybrid", "meta", "nfa-backtrack", "nfa-pikevm", "perf-inline",
     "perf-literal", "perf-literal-multisubstring", "perf-literal-substring", "std", "unicode",
@@ -34,10 +31,7 @@ regex-automata = { version = "0.4", default-features = false, features = [
 ] }
 regex-syntax = { version = "0.8", default-features = false, features = ["default"] }
 serde = { version = "1", default-features = false, features = ["rc"] }
-serde_core = { version = "1", default-features = false, features = ["rc", "result"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new", "union"] }
-syn = { version = "2", default-features = false, features = ["default", "derive", "extra-traits", "full", "visit-mut"] }
-syn3 = { package = "syn", version = "3", default-features = false, features = ["default", "full"] }
 tracing-core = { version = "0.1", default-features = false, features = ["default"] }
 
 # Procedural macros and build scripts resolve their features apart from

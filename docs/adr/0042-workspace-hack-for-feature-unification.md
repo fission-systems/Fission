@@ -23,23 +23,31 @@ disk. `resolver.feature-unification` would fix it but needs nightly.
 ## Decision
 
 `crates/fission-workspace-hack` has no code and names the differing features.
-`fission-core`, `fission-knowledge`, `fission-solver` and `fission-mcp` depend
-on it; the rest reach it through them. Crates with a leaf or zero-dependency
-contract do not (listed with reasons in
+`fission-core`, `fission-knowledge`, `fission-solver`, `fission-mcp` and
+`fission-provider` depend on it; the rest reach it through them. Crates with a
+leaf or zero-dependency contract do not (listed with reasons in
 `scripts/check/feature_unification.py`), and nothing applies to wasm32.
 
 It is maintained by hand. `scripts/check/feature_unification.py` (CI: lint
-job; `cargo xtask preflight`) fails when a selection resolves fewer features
-than the workspace. `cargo-hakari` is not used.
+job; `cargo xtask preflight`) fails when a `-p` selection has a third-party
+build unit the workspace does not. It reads Cargo's unit graph, which keeps
+host and target apart: a first version compared `cargo tree` features, which
+merges them, and made the hack compile `syn`, `quote` and `proc-macro2` for the
+target for nothing. The unit graph is unstable output, read through
+`RUSTC_BOOTSTRAP`. `cargo-hakari` is not used.
 
 The crate is exempt from ADR 0029's `tests/` and `benches/`: there is nothing
 to run or time.
 
 ## Consequences
 
-- The shipped `fission_cli` gains two dependency features (`fission-kb`
-  `writer`, `object` `std`). `Cargo.lock` gains no third-party package.
+- The workspace test build has the same third-party units with and without the
+  hack (209 and 209).
+- The shipped `fission_cli` gains `fission-kb`'s `writer` feature and the
+  `object` features that brings. `Cargo.lock` gains no third-party package.
 - A small crate selected alone builds the hack's dependencies too.
-- A new dependency or feature can make the check fail; add the entry it names.
-- The check computes Linux x86-64 features. A difference that appears only on
+- A new crate, dependency or feature can make the check fail; add the entry it
+  names.
+- A Cargo release that changes the unit graph format can break the check.
+- The check reads the Linux x86-64 graph. A difference that appears only on
   macOS or Windows is not detected.

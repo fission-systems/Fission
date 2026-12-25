@@ -15,10 +15,6 @@ const GDT_SEARCH_PREFIXES: &[&str] = &[
     "../signatures/typeinfo/win32/",
     "./signatures/typeinfo/win32/",
     "signatures/typeinfo/win32/",
-    "../../utils/signatures/typeinfo/win32/",
-    "../utils/signatures/typeinfo/win32/",
-    "./utils/signatures/typeinfo/win32/",
-    "utils/signatures/typeinfo/win32/",
 ];
 
 /// Where the search lists above start from: the working directory and its
@@ -42,9 +38,6 @@ fn collect_function_fpks(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Path configuration for Fission resources
 #[derive(Debug, Clone)]
 pub struct PathConfig {
-    /// The `utils/` directory itself, from which every resource kind resolves
-    /// through `resource_layout`. Present for both the split and legacy trees.
-    pub utils_root: Option<PathBuf>,
     /// Base directory for signatures
     pub signatures_base: Option<PathBuf>,
     /// Native FunctionDB directory (`databases/functions/.../*.fpk`)
@@ -65,43 +58,9 @@ impl Default for PathConfig {
     }
 }
 
-pub(super) fn legacy_workspace_signatures_dir(workspace_root: &Path) -> PathBuf {
-    workspace_root.join("utils").join("signatures")
-}
-
 fn workspace_signatures_base(workspace_root: &PathBuf) -> Option<PathBuf> {
     let direct = workspace_root.join("signatures");
-    if direct.exists() {
-        return Some(direct);
-    }
-
-    let legacy = legacy_workspace_signatures_dir(workspace_root);
-    if legacy.exists() {
-        return Some(legacy);
-    }
-
-    None
-}
-
-fn workspace_gdt_dir(workspace_root: &PathBuf) -> Option<PathBuf> {
-    let direct = workspace_root
-        .join("signatures")
-        .join("typeinfo")
-        .join("win32");
-    if direct.exists() {
-        return Some(direct);
-    }
-
-    let legacy = workspace_root
-        .join("utils")
-        .join("signatures")
-        .join("typeinfo")
-        .join("win32");
-    if legacy.exists() {
-        return Some(legacy);
-    }
-
-    None
+    direct.exists().then_some(direct)
 }
 
 /// A relative search directory, only when no bundle resolved.
@@ -130,7 +89,6 @@ impl PathConfig {
         // Every field is named: one added later does not compile until it is
         // listed here or shown to name no directory.
         let Self {
-            utils_root,
             signatures_base,
             functions_dir,
             types_dir,
@@ -139,7 +97,6 @@ impl PathConfig {
             workspace_root,
         } = self;
         let mut dirs: Vec<PathBuf> = [
-            utils_root,
             signatures_base,
             functions_dir,
             types_dir,
@@ -151,13 +108,12 @@ impl PathConfig {
         .cloned()
         .collect();
         if let Some(workspace) = workspace_root {
-            for kind in ["utils", "signatures", "databases"] {
+            for kind in ["signatures", "databases"] {
                 dirs.push(workspace.join(kind));
             }
         }
         for from in LEGACY_SEARCH_ROOTS {
             dirs.push(Path::new(from).join("signatures"));
-            dirs.push(legacy_workspace_signatures_dir(Path::new(from)));
         }
         dirs
     }
@@ -178,15 +134,9 @@ impl PathConfig {
             )
         });
 
-        // `utils/` itself, for resolving the packer sources under `source/`.
-        let utils_root = signatures_base
-            .as_ref()
-            .and_then(|base| base.parent().map(Path::to_path_buf))
-            .or_else(|| workspace_root.as_ref().map(|root| root.join("utils")));
-
         // The relative search lists are for a tree with no bundle at all. Once a
         // bundle resolved, a kind it lacks is absent: falling back to
-        // `./utils/signatures/` and friends made the answer depend on the
+        // `./signatures/` and friends made the answer depend on the
         // working directory, mixed two bundles under one `--resource-root`, and
         // let files beside an analysed sample stand in for the bundle's.
         let legacy = signatures_base.is_none();
@@ -229,11 +179,6 @@ impl PathConfig {
             .as_ref()
             .map(|base| base.join("typeinfo").join("win32"))
             .filter(|p| p.exists())
-            .or_else(|| {
-                legacy
-                    .then(|| workspace_root.as_ref().and_then(workspace_gdt_dir))
-                    .flatten()
-            })
             .or_else(|| legacy_dir(legacy, GDT_SEARCH_PREFIXES));
 
         // Patterns are compiled into the binary (ADR 0022): a bundle's copy
@@ -245,7 +190,6 @@ impl PathConfig {
             .filter(|p| p.exists());
 
         Self {
-            utils_root,
             signatures_base,
             functions_dir,
             types_dir,
@@ -258,196 +202,73 @@ impl PathConfig {
     /// A path under `subdir` naming `filename` whose `.fpk` sibling exists.
     fn signature_table_path(&self, filename: &str, subdir: &str) -> Option<PathBuf> {
         let packed = Path::new(filename).with_extension("fpk");
-        let mut roots: Vec<PathBuf> = Vec::new();
-        if let Some(ref base) = self.signatures_base {
-            roots.push(base.clone());
+        let mut dir = self.signatures_base.clone()?;
+        for part in subdir.split('/') {
+            dir = dir.join(part);
         }
-        if let Some(ref root) = self.workspace_root {
-            roots.push(root.join("utils").join("signatures"));
-        }
-        for base in roots {
-            let mut dir = base;
-            for part in subdir.split('/') {
-                dir = dir.join(part);
-            }
-            if dir.join(&packed).exists() {
-                return Some(dir.join(filename));
-            }
-        }
-        None
+        dir.join(&packed).exists().then(|| dir.join(filename))
     }
-    /// Where `win_api_signatures.txt` would be.
-    ///
-    /// The text itself moved to `utils/source/typeinfo` and is not shipped; the
-    /// caller opens `path.with_extension("fpk")` first, so what matters is that
-    /// this names the directory the packed table lives in. It returns a path
-    /// whose `.fpk` sibling exists before falling back to a real `.txt`.
-    pub fn get_win_api_signatures_path(&self) -> Option<PathBuf> {
-        let filename = "win_api_signatures.txt";
-        if let Some(path) = self.signature_table_path(filename, "typeinfo/win32") {
-            return Some(path);
-        }
-        if let Some(ref gdt_dir) = self.gdt_dir {
-            let path = gdt_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("win32").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("win32")
-                .join(filename);
+
+    /// The pipe-text signature table `filename` of `typeinfo/<subdir>`: the
+    /// name whose `.fpk` sibling exists, else a real `.txt`.
+    fn text_table_path(&self, filename: &str, subdir: &str) -> Option<PathBuf> {
+        let dir = format!("typeinfo/{subdir}");
+        self.signature_table_path(filename, &dir).or_else(|| {
+            let path = self.signatures_base.as_ref()?.join(dir).join(filename);
             path.exists().then_some(path)
         })
     }
 
+    /// Where `win_api_signatures.txt` would be.
+    ///
+    /// The text itself is not shipped; the caller opens
+    /// `path.with_extension("fpk")` first, so what matters is that this names
+    /// the directory the packed table lives in.
+    pub fn get_win_api_signatures_path(&self) -> Option<PathBuf> {
+        self.text_table_path("win_api_signatures.txt", "win32")
+            .or_else(|| {
+                let path = self.gdt_dir.as_ref()?.join("win_api_signatures.txt");
+                path.exists().then_some(path)
+            })
+    }
+
     /// `ntoskrnl_signatures.txt` (Windows kernel ntoskrnl/HAL API signatures), if present.
     pub fn get_ntoskrnl_signatures_path(&self) -> Option<PathBuf> {
-        if let Some(path) = self.signature_table_path("ntoskrnl_signatures.txt", "typeinfo/win32") {
-            return Some(path);
-        }
-        let filename = "ntoskrnl_signatures.txt";
-        if let Some(ref gdt_dir) = self.gdt_dir {
-            let path = gdt_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("win32").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("win32")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        self.text_table_path("ntoskrnl_signatures.txt", "win32")
+            .or_else(|| {
+                let path = self.gdt_dir.as_ref()?.join("ntoskrnl_signatures.txt");
+                path.exists().then_some(path)
+            })
     }
 
     /// `wdk_signatures.txt` (pipe-separated Windows Driver Kit kernel-mode API
     /// signatures, extracted from angr's vendored WDK prototype JSON via
     /// `repack_signatures wdk-extract`), if present.
     pub fn get_wdk_signatures_path(&self) -> Option<PathBuf> {
-        if let Some(path) = self.signature_table_path("wdk_signatures.txt", "typeinfo/win32") {
-            return Some(path);
-        }
-        let filename = "wdk_signatures.txt";
-        if let Some(ref gdt_dir) = self.gdt_dir {
-            let path = gdt_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("win32").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("win32")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        self.text_table_path("wdk_signatures.txt", "win32")
+            .or_else(|| {
+                let path = self.gdt_dir.as_ref()?.join("wdk_signatures.txt");
+                path.exists().then_some(path)
+            })
     }
 
     /// `generic_clib_signatures.txt` (pipe-separated generic C library signatures), if present.
     pub fn get_generic_clib_signatures_path(&self) -> Option<PathBuf> {
-        if let Some(path) =
-            self.signature_table_path("generic_clib_signatures.txt", "typeinfo/generic")
-        {
-            return Some(path);
-        }
-        let filename = "generic_clib_signatures.txt";
-        if let Some(ref gdt_dir) = self.gdt_dir {
-            let path = gdt_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("generic").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("generic")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        self.text_table_path("generic_clib_signatures.txt", "generic")
+            .or_else(|| {
+                let path = self.gdt_dir.as_ref()?.join("generic_clib_signatures.txt");
+                path.exists().then_some(path)
+            })
     }
 
     /// `generic_clib_64_signatures.txt` (x86-64 generic C library signatures), if present.
     pub fn get_generic_clib_64_signatures_path(&self) -> Option<PathBuf> {
-        if let Some(path) =
-            self.signature_table_path("generic_clib_64_signatures.txt", "typeinfo/generic")
-        {
-            return Some(path);
-        }
-        let filename = "generic_clib_64_signatures.txt";
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("generic").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("generic")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        self.text_table_path("generic_clib_64_signatures.txt", "generic")
     }
 
     /// `mac_osx_signatures.txt` (macOS API signatures), if present.
     pub fn get_mac_osx_signatures_path(&self) -> Option<PathBuf> {
-        if let Some(path) = self.signature_table_path("mac_osx_signatures.txt", "typeinfo/mac_10.9")
-        {
-            return Some(path);
-        }
-        let filename = "mac_osx_signatures.txt";
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo").join("mac_10.9").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("mac_10.9")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        self.text_table_path("mac_osx_signatures.txt", "mac_10.9")
     }
 
     /// Parent directory for Go API snapshot JSON files (`typeinfo/golang/`).
@@ -455,55 +276,26 @@ impl PathConfig {
     /// Pass the result into `fission_signatures::golang_typeinfo::GoTypeinfoDatabase::load_for_binary`
     /// as `typeinfo_dir` (it will append `golang/` itself).
     pub fn get_golang_typeinfo_dir(&self) -> Option<PathBuf> {
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("typeinfo");
-            if path.join("golang").exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root.join("utils").join("signatures").join("typeinfo");
-            path.join("golang").exists().then_some(path)
-        })
+        let path = self.signatures_base.as_ref()?.join("typeinfo");
+        path.join("golang").exists().then_some(path)
     }
 
     /// JSON file under the Windows typeinfo corpus (e.g. `base_types.json`).
     pub fn get_win32_typeinfo_json_path(&self, filename: &str) -> Option<PathBuf> {
-        if let Some(ref gdt_dir) = self.gdt_dir {
-            let path = gdt_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("typeinfo")
-                .join("win32")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        let path = self.gdt_dir.as_ref()?.join(filename);
+        path.exists().then_some(path)
     }
 
     /// JSON file under the DLL-ordinal-export-name corpus (e.g.
     /// `x86_ordinals.json`, extracted from RetDec's vendored ordinal tables
     /// via `repack_signatures ordinals-extract`).
     pub fn get_ordinals_json_path(&self, filename: &str) -> Option<PathBuf> {
-        if let Some(ref base) = self.signatures_base {
-            let path = base.join("ordinals").join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            let path = root
-                .join("utils")
-                .join("signatures")
-                .join("ordinals")
-                .join(filename);
-            path.exists().then_some(path)
-        })
+        let path = self
+            .signatures_base
+            .as_ref()?
+            .join("ordinals")
+            .join(filename);
+        path.exists().then_some(path)
     }
 
     /// JSON file under the Rust typeinfo corpus (e.g. `rust_structures.json`,
@@ -525,23 +317,9 @@ impl PathConfig {
     }
 
     fn get_typeinfo_json_path_in(&self, subdir: &str, filename: &str) -> Option<PathBuf> {
-        self.signatures_base
-            .as_ref()
-            .and_then(|base| {
-                let path = base.join("typeinfo").join(subdir).join(filename);
-                path.exists().then_some(path)
-            })
-            .or_else(|| {
-                self.workspace_root.as_ref().and_then(|root| {
-                    let path = root
-                        .join("utils")
-                        .join("signatures")
-                        .join("typeinfo")
-                        .join(subdir)
-                        .join(filename);
-                    path.exists().then_some(path)
-                })
-            })
+        let base = self.signatures_base.as_ref()?;
+        let path = base.join("typeinfo").join(subdir).join(filename);
+        path.exists().then_some(path)
     }
 
     /// The IDA FLIRT signature files (`*.sig`) in the user's own signature
@@ -705,38 +483,24 @@ impl PathConfig {
     /// Versions are compared numerically on the minor component: sorting the
     /// names as text would rank `golang_1.9` above `golang_1.23`.
     fn latest_golang_gdt(&self) -> Option<PathBuf> {
-        let mut best: Option<(u32, PathBuf)> = None;
-        for dir in self
+        let dir = self
             .signatures_base
-            .as_ref()
-            .map(|base| base.join("typeinfo").join("golang"))
-            .into_iter()
-            .chain(self.workspace_root.as_ref().map(|root| {
-                root.join("utils")
-                    .join("signatures")
-                    .join("typeinfo")
-                    .join("golang")
-            }))
-        {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            .as_ref()?
+            .join("typeinfo")
+            .join("golang");
+        let mut best: Option<(u32, PathBuf)> = None;
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let name = entry.file_name();
+            let Some(minor) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("golang_1."))
+                .and_then(|rest| rest.strip_suffix("_anybit_any.gdt"))
+                .and_then(|minor| minor.parse::<u32>().ok())
+            else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else { continue };
-                let Some(minor) = name
-                    .strip_prefix("golang_1.")
-                    .and_then(|rest| rest.strip_suffix("_anybit_any.gdt"))
-                    .and_then(|minor| minor.parse::<u32>().ok())
-                else {
-                    continue;
-                };
-                if best.as_ref().is_none_or(|(seen, _)| minor > *seen) {
-                    best = Some((minor, entry.path()));
-                }
-            }
-            if best.is_some() {
-                return best.map(|(_, path)| path);
+            if best.as_ref().is_none_or(|(seen, _)| minor > *seen) {
+                best = Some((minor, entry.path()));
             }
         }
         best.map(|(_, path)| path)
@@ -744,29 +508,11 @@ impl PathConfig {
 
     /// Search all `typeinfo/` subdirectories for a specific GDT or JSON file.
     fn find_typeinfo_file(&self, filename: &str) -> Option<PathBuf> {
-        let subdirs = ["win32", "generic", "golang", "mac_10.9", "rust"];
-        if let Some(ref base) = self.signatures_base {
-            for subdir in &subdirs {
-                let path = base.join("typeinfo").join(subdir).join(filename);
-                if path.exists() {
-                    return Some(path);
-                }
-            }
-        }
-        self.workspace_root.as_ref().and_then(|root| {
-            for subdir in &subdirs {
-                let path = root
-                    .join("utils")
-                    .join("signatures")
-                    .join("typeinfo")
-                    .join(subdir)
-                    .join(filename);
-                if path.exists() {
-                    return Some(path);
-                }
-            }
-            None
-        })
+        let typeinfo = self.signatures_base.as_ref()?.join("typeinfo");
+        ["win32", "generic", "golang", "mac_10.9", "rust"]
+            .iter()
+            .map(|subdir| typeinfo.join(subdir).join(filename))
+            .find(|path| path.exists())
     }
 
     // ========================================================================
@@ -862,7 +608,6 @@ mod tests {
         std::fs::write(dataset.join("functions.fpk"), b"not-opened").unwrap();
         std::fs::write(functions.join("notes.txt"), b"ignored").unwrap();
         let config = PathConfig {
-            utils_root: None,
             signatures_base: None,
             functions_dir: Some(functions.clone()),
             types_dir: None,
@@ -885,7 +630,6 @@ mod tests {
         std::fs::write(dataset.join("types.fpk"), b"not-opened").unwrap();
         std::fs::write(types.join("notes.txt"), b"ignored").unwrap();
         let config = PathConfig {
-            utils_root: None,
             signatures_base: None,
             functions_dir: None,
             types_dir: Some(types.clone()),
@@ -914,7 +658,6 @@ mod tests {
     fn the_probed_directories_cover_every_resolved_and_searched_one() {
         let resolved = |name: &str| Some(PathBuf::from("/bundle").join(name));
         let config = PathConfig {
-            utils_root: resolved("utils"),
             signatures_base: resolved("signatures"),
             functions_dir: resolved("functions"),
             types_dir: resolved("types"),
@@ -924,13 +667,11 @@ mod tests {
         };
         let probed = config.probed_resource_dirs();
         for expected in [
-            "/bundle/utils",
             "/bundle/signatures",
             "/bundle/functions",
             "/bundle/types",
             "/bundle/gdt",
             "/bundle/patterns",
-            "/work/utils",
             "/work/signatures",
             "/work/databases",
         ] {
@@ -947,7 +688,6 @@ mod tests {
                 .collect()
         };
         let nothing = PathConfig {
-            utils_root: None,
             signatures_base: None,
             functions_dir: None,
             types_dir: None,
@@ -960,7 +700,7 @@ mod tests {
             .iter()
             .map(|dir| plain(dir))
             .collect();
-        assert_eq!(searched_from.len(), 2 * LEGACY_SEARCH_ROOTS.len());
+        assert_eq!(searched_from.len(), LEGACY_SEARCH_ROOTS.len());
         let lists = [GDT_SEARCH_PREFIXES];
         for searched in lists.into_iter().flatten() {
             let searched = plain(Path::new(searched));

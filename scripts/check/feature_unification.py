@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Check that `-p <crate>` resolves third-party features as `--workspace` does (ADR 0042).
+"""Check that `-p <crate>` builds no third-party unit `--workspace` does not (ADR 0042).
 
-    feature_unification.py               report and exit 1 on any difference
+    feature_unification.py    report and exit 1 on any difference
 
-Each run first checks the comparison itself on synthetic trees.
+A unit is a package, a target kind, host or target, and a feature set, as
+Cargo's unit graph lists them. One that only a `-p` build has is compiled a
+second time, with everything above it. The fix is an entry in
+crates/fission-workspace-hack/Cargo.toml: under `[dependencies]` for a
+`target` unit, under `[build-dependencies]` for a `host` one.
 
-Where the two differ, Cargo builds the dependency and everything above it a
-second time. The fix is an entry in crates/fission-workspace-hack/Cargo.toml.
+The unit graph is unstable Cargo output, read here through RUSTC_BOOTSTRAP;
+nothing is compiled. Each run first checks the comparison on synthetic graphs.
 """
 
 from __future__ import annotations
 
-import collections
 import json
+import os
 import subprocess
 import sys
 
@@ -33,42 +37,49 @@ EXEMPT = {
 }
 
 
-def parse(tree: str) -> dict[str, set[str]]:
-    """`cargo tree --prefix none -f '{p}|{f}'` as package -> features."""
-    found: dict[str, set[str]] = collections.defaultdict(set)
-    for line in tree.splitlines():
-        package, bar, features = line.partition("|")
-        if not bar:
+def third_party(graph: dict) -> set[tuple[str, str, str, str]]:
+    """(package, kind, side, features) of every unit that is not a path package."""
+    units = set()
+    for unit in graph["units"]:
+        package = unit["pkg_id"]
+        if package.startswith("path+"):
             continue
-        # "name vX (proc-macro) (path) (*)": name and version identify it.
-        name = " ".join(package.split()[:2])
-        found[name] |= {f for f in features.removesuffix(" (*)").split(",") if f}
-    return found
+        units.add((
+            package,
+            unit["target"]["kind"][0],
+            "host" if unit["platform"] is None else "target",
+            ",".join(unit["features"]),
+        ))
+    return units
 
 
-def missing(workspace: dict[str, set[str]], alone: dict[str, set[str]], members: set[str]):
-    """Third-party features the workspace turns on and this selection does not."""
-    for package, features in sorted(alone.items()):
-        if package.split()[0] in members:
-            continue
-        lacking = workspace.get(package, set()) - features
-        if lacking:
-            yield package, sorted(lacking)
-
-
-def tree(*selection: str) -> dict[str, set[str]]:
+def graph(*selection: str) -> set[tuple[str, str, str, str]]:
     command = [
-        "cargo", "tree", "--locked", "-e", "normal,build,dev", "--prefix", "none",
-        "-f", "{p}|{f}", "--target", TARGET, *selection,
+        "cargo", "test", "--no-run", "--locked", "--unit-graph",
+        "-Z", "unstable-options", "--target", TARGET, *selection,
     ]
-    return parse(subprocess.check_output(command, text=True))
+    environment = {**os.environ, "RUSTC_BOOTSTRAP": "1"}
+    return third_party(json.loads(subprocess.check_output(command, text=True, env=environment)))
 
 
 def self_test() -> None:
-    workspace = parse("serde v1.0.0|rc,std\nfission-a v1.0.0 (/x)|extra\n")
-    alone = parse("serde v1.0.0 (*)|std\nfission-a v1.0.0 (/x)|\n")
-    assert list(missing(workspace, alone, {"fission-a"})) == [("serde v1.0.0", ["rc"])]
-    assert list(missing(workspace, workspace, {"fission-a"})) == []
+    def unit(package, platform, *features):
+        return {"pkg_id": package, "target": {"kind": ["lib"]}, "platform": platform,
+                "features": list(features)}
+
+    workspace = third_party({"units": [
+        unit("registry+x#serde@1.0.0", TARGET, "rc", "std"),
+        unit("path+file:///x/fission-a#1.0.0", TARGET, "extra"),
+    ]})
+    alone = third_party({"units": [
+        unit("registry+x#serde@1.0.0", TARGET, "std"),
+        unit("path+file:///x/fission-a#1.0.0", TARGET),
+    ]})
+    assert alone - workspace == {("registry+x#serde@1.0.0", "lib", "target", "std")}
+    # The same features on the other side are a different unit.
+    host = third_party({"units": [unit("registry+x#serde@1.0.0", None, "rc", "std")]})
+    assert len(host - workspace) == 1
+    assert not workspace - workspace
 
 
 def main() -> int:
@@ -80,15 +91,15 @@ def main() -> int:
         )
     )
     members = {package["name"] for package in metadata["packages"]}
-    workspace = tree("--workspace")
+    workspace = graph("--workspace")
     failures = []
     for name in sorted(members - set(EXEMPT) - {HACK}):
-        for package, features in missing(workspace, tree("-p", name), members):
-            failures.append(f"  -p {name}: {package} lacks {','.join(features)}")
+        for package, kind, side, features in sorted(graph("-p", name) - workspace):
+            failures.append(f"  -p {name}: {side} {kind} {package.rsplit('/', 1)[-1]} [{features}]")
     for failure in failures:
         print(failure)
     if failures:
-        print(f"feature-unification: {len(failures)} differences; add them to {HACK}")
+        print(f"feature-unification: {len(failures)} units only a -p build has; see {HACK}")
         return 1
     print("feature-unification: ok")
     return 0

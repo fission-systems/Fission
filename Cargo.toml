@@ -40,6 +40,7 @@ members = [
     "crates/fission-crypto",
     "crates/fission-wasm",
     "crates/fission-debug-native",
+    "crates/fission-provider",
     "crates/fission-workspace-hack",
     "xtask",
 ]
@@ -51,6 +52,8 @@ members = [
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
 
 [workspace.dependencies]
+# The extension protocol (RFC 0001), until it is published. Listed in deny.toml.
+fission-plugin-protocol = { git = "https://github.com/fission-systems/fission-plugin-api", rev = "02e4c86785431ec6474162b7e86670b9bc69bcf2" }
 # One pin for the consumer crate and for the tests that build FPK3 images.
 fission-kb = { git = "https://github.com/fission-systems/fission-data", rev = "930e74fbca0a8b83d5085e60e235704e001a9203" }
 
@@ -122,8 +125,40 @@ codegen-units = 16
 [profile.dev.package."*"]
 opt-level = 3
 
+# Packages that only run on the build host (proc macros, build scripts and what
+# they use). Optimizing them costs more compile time than it saves, and the `"*"`
+# entry above beats Cargo's `build-override`, so they are named here: the ones
+# the default-feature Linux build compiles. Never
+# list a package that is also a runtime dependency on any target (`getrandom`,
+# `unicode-ident` on wasm32). Measurement: docs/BUILD_PERFORMANCE.md.
+[profile.dev.package]
+autocfg.opt-level = 0
+bytecheck_derive.opt-level = 0
+cc.opt-level = 0
+cfg_aliases.opt-level = 0
+clap_derive.opt-level = 0
+const-random-macro.opt-level = 0
+crunchy.opt-level = 0
+find-msvc-tools.opt-level = 0
+heck.opt-level = 0
+jobserver.opt-level = 0
+munge_macro.opt-level = 0
+pkg-config.opt-level = 0
+proc-macro2.opt-level = 0
+ptr_meta_derive.opt-level = 0
+quote.opt-level = 0
+rhai_codegen.opt-level = 0
+rkyv_derive.opt-level = 0
+serde_derive.opt-level = 0
+shlex.opt-level = 0
+syn.opt-level = 0
+thiserror-impl.opt-level = 0
+tiny-keccak.opt-level = 0
+tracing-attributes.opt-level = 0
+version_check.opt-level = 0
+
 # The script engine is the dependency that costs most to optimize, and no test
-# spends its time in it (docs/BUILD_PERFORMANCE.md section 7).
+# spends its time in it (docs/BUILD_PERFORMANCE.md, "Test start-up and feature sets").
 [profile.dev.package.rhai]
 opt-level = 0
 

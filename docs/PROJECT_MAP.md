@@ -32,6 +32,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
 | [`crates/fission-dynamic`](https://github.com/fission-systems/Fission/tree/main/crates/fission-dynamic) | Portable debugging layer: traits, session, timeline, emulator and GDB remote backends |
 | [`crates/fission-debug-native`](https://github.com/fission-systems/Fission/tree/main/crates/fission-debug-native) | Live `ptrace`, Mach and Win32 debuggers and rr replay (ADR 0041) |
+| [`crates/fission-provider`](https://github.com/fission-systems/Fission/tree/main/crates/fission-provider) | Host side of the extension protocol: provider manifest, start, `hello`, caps, deadlines and provenance (ADR 0041) |
 | [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine, OS high-level emulation and full guest-state checkpoints (`ConcolicPathState`); backs the execution differential |
 | [`crates/fission-sym`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sym) | Concolic path exploration (`SimulationManager` / `SymbolicExecutor`, `SimState`, DFS / DirectedSearch) over the emulator; backs `sandbox --sym-explore` |
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
