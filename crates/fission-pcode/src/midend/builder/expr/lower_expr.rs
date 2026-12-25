@@ -995,7 +995,7 @@ impl<'a> PreviewBuilder<'a> {
             || self.suppress_entry_register_params
         {
             self.sla_hw_name(vn.offset, vn.size)
-                .unwrap_or_else(|| "reg".to_string())
+                .unwrap_or_else(|| format!("reg_{:x}", vn.offset))
         } else {
             namer
                 .register_name_with_param_owned(vn.offset, vn.size)
@@ -1008,7 +1008,7 @@ impl<'a> PreviewBuilder<'a> {
                 })
                 .unwrap_or_else(|| {
                     self.sla_hw_name(vn.offset, vn.size)
-                        .unwrap_or_else(|| "reg".to_string())
+                        .unwrap_or_else(|| format!("reg_{:x}", vn.offset))
                 })
         };
         self.ensure_live_register_binding(&name, vn.size)
