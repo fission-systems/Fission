@@ -957,7 +957,9 @@ resolved bundle). Its output fields are `functiondb_considered`,
 `functiondb_matched`, `functiondb_matches`, `functiondb_databases` and
 `functiondb_functions`; `--function` reports `functiondb_matched` and
 `functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
-fingerprints against each record's `relocations` mask.
+fingerprints against each record's `relocations` mask. A record with fewer than
+32 bytes outside that mask matches nothing: such code is the same in unrelated
+functions.
 
 `decomp` uses the same FunctionDB tables automatically: matching names become
 `StrongFunctionDb` facts (above loader symbols), so
