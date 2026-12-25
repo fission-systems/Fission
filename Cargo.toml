@@ -40,6 +40,7 @@ members = [
     "crates/fission-crypto",
     "crates/fission-wasm",
     "crates/fission-debug-native",
+    "crates/fission-workspace-hack",
     "xtask",
 ]
 
@@ -120,6 +121,11 @@ codegen-units = 16
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# The script engine is the dependency that costs most to optimize, and no test
+# spends its time in it (docs/BUILD_PERFORMANCE.md section 7).
+[profile.dev.package.rhai]
+opt-level = 0
 
 [profile.wasm-dev]
 inherits = "dev"

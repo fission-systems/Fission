@@ -14,6 +14,8 @@ categories = ["development-tools"]
 # tested here without building the decompiler. Which tools exist and which
 # command line each call becomes is the caller's (`fission-cli`'s mcp module).
 [dependencies]
+# Feature unification only (ADR 0042).
+fission-workspace-hack = { path = "../fission-workspace-hack" }
 anyhow = "1.0"
 serde_json = "1.0"
 

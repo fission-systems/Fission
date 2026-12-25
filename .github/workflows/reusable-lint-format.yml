@@ -89,6 +89,10 @@ jobs:
       - name: Unused dependencies
         run: cargo machete
 
+      # Reads the resolved graph, builds nothing, and takes seconds.
+      - name: Features agree between -p and --workspace
+        run: python3 scripts/check/feature_unification.py
+
       # Only when the build used sccache: otherwise this would start a server.
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'

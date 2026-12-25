@@ -4,6 +4,9 @@
 //! parse knowledge-base files directly. `FISSION_FKB_GENERATION` names an FPK3
 //! image file, or a generation directory containing `generation.json`.
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

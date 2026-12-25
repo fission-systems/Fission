@@ -633,6 +633,7 @@ dependencies = [
  "fission-resources",
  "fission-sleigh-specs",
  "fission-util",
+ "fission-workspace-hack",
  "rkyv",
  "serde",
  "serde_json",
@@ -802,6 +803,7 @@ version = "1.2.0"
 dependencies = [
  "fission-kb",
  "fission-util",
+ "fission-workspace-hack",
  "serde",
  "tracing",
 ]
@@ -832,6 +834,7 @@ name = "fission-mcp"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "fission-workspace-hack",
  "libc",
  "serde_json",
  "windows-sys 0.101.0",
@@ -1025,6 +1028,7 @@ name = "fission-solver"
 version = "1.2.0"
 dependencies = [
  "anyhow",
+ "fission-workspace-hack",
  "tracing",
 ]
 
@@ -1091,6 +1095,30 @@ dependencies = [
  "fission-loader",
  "fission-sleigh-specs",
  "serde_json",
+]
+
+[[package]]
+name = "fission-workspace-hack"
+version = "1.2.0"
+dependencies = [
+ "aho-corasick",
+ "bitflags 2.13.0",
+ "crc32fast",
+ "fission-kb",
+ "indexmap",
+ "libc",
+ "object",
+ "once_cell",
+ "proc-macro2",
+ "quote",
+ "regex-automata",
+ "regex-syntax",
+ "serde",
+ "serde_core",
+ "smallvec",
+ "syn 2.0.118",
+ "syn 3.0.10",
+ "tracing-core",
 ]
 
 [[package]]

@@ -232,6 +232,54 @@ time change, and editing one test file in a large suite costs about 10 s more
 with `CARGO_INCREMENTAL=0` (the measurement's setting; the default local
 build is incremental, which was not measured).
 
+## 7. Test-process start-up and one dependency (2026-12-25)
+
+Measured on a 4-vCPU (2-core) Google Compute Engine VM, rustc/cargo 1.100.1,
+on main `8e3aa980c`. This machine is much slower than the hosted runners above,
+so compare only within this section.
+
+Baseline: clean `cargo nextest run --workspace --locked --no-run` 27 min 16 s
+(6,305 CPU-s); the run itself 1,805 s (11,114 tests, 7,209 test-seconds).
+
+**`.sla` loading.** nextest runs every test in its own process, so every test
+that lifts an instruction loads a `.sla` again. Decoding one allocated a
+`BTreeMap` per element and walked the whole tree about twenty times. Attributes
+are now a `Vec`, and the tree is indexed by id once.
+
+| | before | after |
+|---|---|---|
+| one emulator test (`ttd_travel`, warm, 3 runs each) | 0.99 s, 333 MB | 0.71 s, 225 MB |
+| decode all 381 cached `.sla` (quick-release, 1 run each) | 251 s, 1.44 GB | 184 s, 1.15 GB |
+| full test run, 1 run each | 1,805 s | 1,511 s |
+| `fission-emulator` `integration`, test-seconds | 1,266 | 698 |
+
+The decoded templates, register maps and userops of all 381 images were
+identical before and after. Suites that do not load a `.sla` moved by under 1%
+in the same two runs (`fission-pcode` 148 to 148 test-seconds).
+
+**`rhai` at opt-level 0 in dev and test.** Rebuilding `rhai` and
+`fission-script`: 181 CPU-s at 3, 118 at 1, 37 at 0. `fission-script`'s
+slowest test binary took 0.09 s at 3 and 0.43 s at 0.
+
+**Tried, not kept.** `fission-sleigh`, `fission-slacomp` and `fission-util` at
+test opt-level 3: the five heaviest tests of the first two ran 4-16% faster,
+and building those packages' tests took 680 s instead of 582 s.
+
+**One feature set for `-p` and `--workspace`** ([ADR 0042](adr/0042-workspace-hack-for-feature-unification.md)).
+`-p` selections resolved fewer features than the workspace for shared
+dependencies, and built them a second time. Selecting a package for the first
+time after `cargo nextest run --workspace --no-run`:
+
+| | before | after |
+|---|---|---|
+| `-p fission-decompiler` | 346 s, 18 units | 1 s, 0 units |
+
+With the change, `-p` for `fission-emulator`, `fission-pcode`, `fission-cli`,
+`fission-core` and `fission-solver` also compiled nothing (under 1 s each).
+Each variant stays cached once built, so this saves the first build of a
+selection, the second compile after an edit, and disk; it does not shorten a
+clean workspace build.
+
 ## What was not done
 
 - **Splitting `fission-pcode`**: CI is CPU-bound (concurrency 3.98/4), so a
