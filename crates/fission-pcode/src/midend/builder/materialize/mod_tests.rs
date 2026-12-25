@@ -10583,3 +10583,54 @@ fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
         "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
     );
 }
+
+/// `masked_store` writes memory and leaves every register alone, so a value set
+/// before it is still the function's result and still readable after it.
+#[test]
+fn a_memory_writing_userop_keeps_register_values() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(eax), vec![constant(7)]),
+        op(1, PcodeOpcode::Copy, Some(ecx.clone()), vec![constant(5)]),
+        op(
+            2,
+            PcodeOpcode::CallOther,
+            None,
+            vec![
+                Varnode::constant(5, 4),
+                rdi,
+                xmm0,
+                rsi.clone(),
+                Varnode::constant(4, 1),
+            ],
+        ),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rsi, ecx],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "masked_store".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_result", 0x1000, &options)
+        .expect("render masked store");
+
+    assert!(rendered.contains("masked_store("), "{rendered}");
+    assert!(
+        rendered.contains("return 7;"),
+        "the value set before the store is returned:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("= 5;"),
+        "a register set before the store keeps its value after it:\n{rendered}"
+    );
+}

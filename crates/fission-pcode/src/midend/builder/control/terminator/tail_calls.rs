@@ -488,12 +488,19 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .enumerate()
             .take(term_idx)
-            .rposition(|(idx, op)| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) && !self.call_is_return_target_artifact(block, idx)
-            })
+            .rposition(|(idx, op)| self.is_real_call(block, idx, op))
+    }
+
+    fn is_real_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) && !self.call_is_return_target_artifact(block, op_idx)
     }
 
     pub(super) fn last_primary_return_def_after_barrier(
@@ -501,8 +508,16 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Option<(usize, Varnode)> {
-        let start = self
-            .last_call_barrier(block, term_idx)
+        // A masked store is a call barrier to effects, not to register values.
+        let start = block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .rposition(|(idx, op)| {
+                self.is_real_call(block, idx, op)
+                    && !crate::midend::builder::init::op_is_memory_only_userop(self.options, op)
+            })
             .map_or(0, |idx| idx + 1);
         block
             .ops
