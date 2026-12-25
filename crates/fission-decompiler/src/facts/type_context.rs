@@ -181,6 +181,7 @@ fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
     h = mix_u64(h ^ (binary.pdb_functions.len() as u64));
     h = mix_u64(h ^ (binary.dwarf_function_types.len() as u64));
     h = mix_u64(h ^ (binary.dwarf_pointer_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_typedef_aliases.len() as u64));
     let mut sig_mix = 0u64;
     for (&addr, sig) in &binary.user_signatures {
         let mut s = mix_u64(addr ^ (sig.param_types.len() as u64));
@@ -501,7 +502,11 @@ pub(super) fn build_base_nir_type_context_uncached(
                 )
             })
             .collect(),
-        typedef_aliases: HashMap::new(),
+        typedef_aliases: binary
+            .dwarf_typedef_aliases
+            .iter()
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect(),
         database_typedefs: Default::default(),
     }
 }
