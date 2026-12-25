@@ -517,6 +517,8 @@ mod tests {
             a.ty = double.clone();
             let mut register = make_binding("xmm0_qa");
             register.ty = int_ty(64, false);
+            let mut bits = make_binding("bits");
+            bits.ty = int_ty(32, false);
             let mut body = vec![PreHirStmt::If {
                 origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_owned()),
@@ -524,13 +526,15 @@ mod tests {
                 else_body: else_body.into(),
             }];
             body.extend(value("xmm0_qa"));
-            let mut func = make_func(vec![a, register], body, NirType::Unknown);
+            let mut func = make_func(vec![a, register, bits], body, NirType::Unknown);
             super::apply_type_inference_pass(&mut func);
             func.return_type
         };
 
         assert_eq!(returned(value("a")), double);
         assert_eq!(returned(Vec::new()), int_ty(64, false));
+        // Reachable returns that disagree leave every written return its say.
+        assert_eq!(returned(value("bits")), double);
     }
 
     /// If return_type is already known, do not overwrite it.
