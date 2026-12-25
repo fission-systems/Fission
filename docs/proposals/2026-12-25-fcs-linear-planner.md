@@ -266,7 +266,7 @@ There is room [inferred]: in the forced runs FCS took 2.3% of all instructions, 
 | `switch` | 56 | 207 | reference |
 | `for` | 56 | 38 | reported; see section 11 |
 
-These are **not** the gate (design call). They were measured with all of #2689's repairs and before #2842's last `switch` commit, on the functions that differed there; whether they are reachable without the repairs is unknown. The gate is measured again at step 6c: #2842 merged onto the same `main` in a throwaway tree, the same twelve binaries, and the functions for which both give an FCS body. On those, at most #2842's gotos and at least its `switch`es.
+These are **not** the gate (design call). They were measured with all of #2689's repairs and before #2842's last `switch` commit, on the functions that differed there; whether they are reachable without the repairs is unknown. The gate is measured again at step 6c: #2842 merged onto the same `main` in a throwaway tree, the same twelve binaries, and the functions for which both give an FCS body. On those, at most 5% more gotos than #2842 (the bound of step 5, changed 2026-12-26 with rule 2.3) and at least its `switch`es.
 
 **The larger test is elsewhere.** Default output has 12,797 gotos in the 3,252 sample functions, and forcing today's FCS moved that by only +22. Nearly all gotos are therefore in functions FCS does not take yet [inferred], so no result above predicts the outcome there. Step 10 is the first real answer, reported by function size.
 
