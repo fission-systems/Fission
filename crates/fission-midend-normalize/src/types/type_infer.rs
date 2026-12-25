@@ -341,6 +341,10 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
 mod tests {
     use crate::prelude::*;
 
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
     fn make_assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
             origin: Default::default(),
