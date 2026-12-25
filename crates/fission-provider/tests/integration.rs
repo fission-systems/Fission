@@ -177,6 +177,22 @@ fn a_notification_is_delivered_after_the_response() {
 }
 
 #[test]
+fn only_what_preceded_the_response_is_queued() {
+    let stub = stub("ok");
+    let mut session = Session::start(&stub.manifest, &stub.options).expect("start");
+    session.call("around", json!({})).expect("call");
+    let before = session.queued_notification().expect("queued");
+    assert_eq!(before.params["message"], "before");
+    // The one after the response has not been read yet.
+    assert!(session.queued_notification().is_none());
+    let after = session
+        .next_notification(Duration::from_secs(30))
+        .expect("read")
+        .expect("a notification");
+    assert_eq!(after.params["message"], "after");
+}
+
+#[test]
 fn the_environment_holds_only_the_allowlist_and_the_provider_directories() {
     let stub = stub_with("ok", |manifest| {
         manifest["permissions"] = json!({"env": ["PATH", "FISSION_PROVIDER_UNSET"]});

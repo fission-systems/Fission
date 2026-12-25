@@ -194,6 +194,8 @@ pub struct Session {
     /// Start and size of the current one-second notification window.
     window: (Instant, u32),
     dead: bool,
+    /// Why the process was stopped, repeated to every later call.
+    first_failure: Option<ProviderError>,
     shut_down: bool,
     provenance: Provenance,
     _scratch: TempDir,
@@ -237,6 +239,7 @@ impl Session {
             notifications: VecDeque::new(),
             window: (Instant::now(), 0),
             dead: false,
+            first_failure: None,
             shut_down: false,
             provenance: Provenance {
                 provider: id,
@@ -416,6 +419,11 @@ impl Session {
                 self.kill(codes::TIMEOUT, format!("{message}; it was killed")),
             )),
         }
+    }
+
+    /// A notification read before the last response, without reading more.
+    pub fn queued_notification(&mut self) -> Option<Notification> {
+        self.notifications.pop_front()
     }
 
     /// The next notification, waiting up to `timeout` for one.
@@ -610,8 +618,16 @@ impl Session {
         }
     }
 
+    /// Later calls fail with `transport` (RFC 0001 section 6.4), and still
+    /// say why the provider was stopped: the call that saw it may have been a
+    /// poll whose error nobody kept.
     fn gone(&self) -> ProviderError {
-        self.failure(codes::TRANSPORT, "the provider is no longer running")
+        let mut error = self.failure(codes::TRANSPORT, "the provider is no longer running");
+        if let Some(first) = &self.first_failure {
+            error.message = format!("{}: {}", error.message, first.message);
+            error.stderr_tail.clone_from(&first.stderr_tail);
+        }
+        error
     }
 
     /// A handshake that cannot be accepted: stop the process.
@@ -633,7 +649,9 @@ impl Session {
             std::thread::sleep(Duration::from_millis(5));
         }
         let error = self.failure(code, message);
-        self.with_stderr(error)
+        let error = self.with_stderr(error);
+        self.first_failure.get_or_insert_with(|| error.clone());
+        error
     }
 
     /// `error` with the last of what the provider wrote to stderr.

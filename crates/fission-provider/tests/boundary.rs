@@ -179,6 +179,21 @@ fn a_digest_mismatch_starts_nothing() {
 }
 
 #[test]
+fn the_first_failure_is_the_one_reported_later() {
+    let stub = stub("ok");
+    let mut session = start(&stub);
+    session.call("noise-after", json!({})).expect("call");
+    // Whoever waits for a notification sees it first, and may drop it.
+    let first = session
+        .next_notification(Duration::from_secs(30))
+        .expect_err("not a protocol line");
+    assert!(first.message.contains("lost the target"), "{first}");
+    let later = broken(&mut session, "echo");
+    assert!(later.message.contains("lost the target"), "{later}");
+    assert_eq!(later.code, "transport");
+}
+
+#[test]
 fn a_provider_that_ignores_shutdown_is_killed() {
     let mut stub = stub("ignore-shutdown");
     stub.options.timeouts.shutdown_grace = Duration::from_millis(300);

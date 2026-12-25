@@ -117,6 +117,16 @@ fn main() {
                 answer(&id, json!({}));
                 notify("debug.stopped", json!({"reason": "step"}));
             }
+            // One notification before the response and one after it.
+            "around" => {
+                notify("$/log", json!({"message": "before"}));
+                answer(&id, json!({}));
+                notify("$/log", json!({"message": "after"}));
+            }
+            "noise-after" => {
+                answer(&id, json!({}));
+                println!("lost the target");
+            }
             "ask" => {
                 send(&json!({"version": 1, "id": 77, "method": "analysis.info", "params": {}}));
                 let reply = lines.next().and_then(Result::ok).unwrap_or_default();
