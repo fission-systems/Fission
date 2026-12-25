@@ -403,6 +403,160 @@ fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
 }
 
 #[test]
+fn caller_allocated_save_area_stores_with_epilogue_restore_are_skipped() {
+    let r2 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let r11 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x58, 8);
+    let r14 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x70, 8);
+    let r15 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x78, 8);
+    let tmp_base = register(UNIQUE_SPACE_ID, 0x4a00, 8);
+    let tmp_reg = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x208, 8);
+    let tmp_mul = register(UNIQUE_SPACE_ID, 0x428200, 8);
+    let tmp_addr_11 = register(UNIQUE_SPACE_ID, 0x428300, 8);
+    let tmp_addr_14 = register(UNIQUE_SPACE_ID, 0x429500, 8);
+    let tmp_addr_2 = register(UNIQUE_SPACE_ID, 0x429600, 8);
+
+    let op = |seq_num: u32, address: u64, opcode: PcodeOpcode, output, inputs| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                // tmp_reg = r15 + 0x58
+                op(
+                    0,
+                    0x1000,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp_base.clone()),
+                    vec![r15.clone(), Varnode::constant(0x58, 8)],
+                ),
+                op(
+                    1,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(tmp_reg.clone()),
+                    vec![tmp_base],
+                ),
+                // Store r11 (unaffected) to tmp_reg + 0
+                op(
+                    2,
+                    0x1000,
+                    PcodeOpcode::IntMult,
+                    Some(tmp_mul.clone()),
+                    vec![Varnode::constant(0, 8), Varnode::constant(8, 8)],
+                ),
+                op(
+                    3,
+                    0x1000,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp_addr_11.clone()),
+                    vec![tmp_reg.clone(), tmp_mul],
+                ),
+                op(
+                    4,
+                    0x1000,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(3, 8), tmp_addr_11.clone(), r11.clone()],
+                ),
+                // Store r14 (returned link reg) to tmp_reg + 24
+                op(
+                    5,
+                    0x1000,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp_addr_14.clone()),
+                    vec![tmp_reg.clone(), Varnode::constant(24, 8)],
+                ),
+                op(
+                    6,
+                    0x1000,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(3, 8), tmp_addr_14.clone(), r14.clone()],
+                ),
+                // Negative control: store r2 (arg/return reg, not preserved) to tmp_reg + 32
+                op(
+                    7,
+                    0x1000,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp_addr_2.clone()),
+                    vec![tmp_reg, Varnode::constant(32, 8)],
+                ),
+                op(
+                    8,
+                    0x1000,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(3, 8), tmp_addr_2.clone(), r2],
+                ),
+                // Epilogue restores r11 and r14 before returning via r14.
+                op(
+                    9,
+                    0x1010,
+                    PcodeOpcode::Load,
+                    Some(r11),
+                    vec![Varnode::constant(3, 8), tmp_addr_11],
+                ),
+                op(
+                    10,
+                    0x1010,
+                    PcodeOpcode::Load,
+                    Some(r14.clone()),
+                    vec![Varnode::constant(3, 8), tmp_addr_14],
+                ),
+                op(11, 0x1016, PcodeOpcode::Return, None, vec![r14]),
+            ],
+        }],
+    };
+
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::Generic;
+    options.format = "ELF64".to_string();
+    options.language_id = Some("s390x:BE:64:default".to_string());
+    options.compiler_spec_id = Some("default".to_string());
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.cspec_stack_pointer_offset = Some(0x78);
+    options.cspec_return_offset = Some(0x10);
+    options.cspec_unaffected_offsets = vec![0x58, 0x78];
+    fission_cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    for op_idx in [4usize, 6usize] {
+        let store_op = &pcode.blocks[0].ops[op_idx];
+        assert!(
+            builder.with_lowering_site(
+                LoweringSite {
+                    block_idx: 0,
+                    op_idx
+                },
+                |b| b.is_callee_saved_push_store(store_op)
+            ),
+            "op {op_idx} must be recognized as a caller-allocated prologue save"
+        );
+    }
+    let non_preserved_store = &pcode.blocks[0].ops[8];
+    assert!(
+        !builder.with_lowering_site(
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 8
+            },
+            |b| b.is_callee_saved_push_store(non_preserved_store)
+        ),
+        "non-preserved argument store must not be dropped as a prologue save"
+    );
+}
+
+#[test]
 fn defined_variadic_function_names_only_its_fixed_register_parameters() {
     let rcx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
     let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
