@@ -1,0 +1,2944 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-25-fcs-linear-planner-plan-2/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>FCS One-Pass Planner, Plan 2: Loops, and FCS Uses the Planner - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fcs-one-pass-planner-plan-2-loops-and-fcs-uses-the-planner" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              FCS One-Pass Planner, Plan 2: Loops, and FCS Uses the Planner
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#owner-decisions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Owner decisions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Global Constraints">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File Structure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prs-and-what-runs-in-parallel" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PRs, and what runs in parallel
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PRs, and what runs in parallel">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-change-proposal-and-this-plan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: Change proposal and this plan
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-what-can-start-today-the-reference-tree-and-the-known-repair" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: What can start today: the reference tree, and the known repair
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-loops-and-irreducible-graphs-in-the-planner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: Loops and irreducible graphs in the planner
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-the-planner-against-2842-and-its-cost-with-loops" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: The planner against #2842, and its cost with loops
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-the-view-and-its-checker-on-any-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: The View and its checker on any graph
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-fcs-uses-the-planner-for-loop-free-functions-6a" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: FCS uses the planner for loop-free functions (6a)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-loops-in-the-host-not-yet-merged" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: Loops in the host, not yet merged
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-8-the-loop-experiment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: The loop experiment
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-the-repairs-the-experiment-names-6b-one-pr-each" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: The repairs the experiment names (6b), one PR each
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-10-the-exhaustive-search-moves-to-test-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 10: The exhaustive search moves to test code
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-11-loops-go-live-6c" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 11: Loops go live (6c)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Coverage
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fcs-one-pass-planner-plan-2-loops-and-fcs-uses-the-planner">FCS One-Pass Planner, Plan 2: Loops, and FCS Uses the Planner<a class="headerlink" href="#fcs-one-pass-planner-plan-2-loops-and-fcs-uses-the-planner" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> A forced FCS run plans every single-entry function the host gives it with the one-pass planner, loops included, with no size or budget decline and no function made wrong.</p>
+<p><strong>Architecture:</strong> The planner learns loops in tests only, while the View and its checker learn cyclic graphs separately. FCS then switches to the planner for loop-free functions (6a). A throwaway tree with loops switched on shows which host repairs loops need; those land one PR each (6b), and loops go live last (6c).</p>
+<p><strong>Tech Stack:</strong> Rust 2024, crates <code>fission-midend-structuring</code>, <code>fission-pcode</code>, <code>fission-midend-normalize</code>; no new dependency.</p>
+<p><strong>Spec:</strong> <a href="../2026-12-25-fcs-linear-planner/"><code>2026-12-25-fcs-linear-planner.md</code></a>, steps 5 and 6 of section 8. It follows <a href="../2026-12-25-fcs-linear-planner-plan-1/">plan 1</a>. Whole graphs for irreducible functions (step 7), <code>Leave</code> (8), the short-circuit fold (9) and section 2.7 (10) are later plans.</p>
+<p>Code was read on <code>perf/fcs-no-size-limit</code> (not on <code>origin</code> yet) while plan 1 Task 6 was in progress; <code>planner::plan</code>, <code>BitCfg</code> and <code>check_view.rs</code> are taken from plan 1's Interfaces. #2842 is <code>fdda35d75</code>, #2689 is <code>ac2f0b750</code>. #2842 holds every commit of #2689 but that last one, so it does <strong>not</strong> contain <code>ac2f0b750</code>; what comes from that commit is read from #2689. Short paths: <code>S/</code> is <code>crates/fission-midend-structuring/src/</code>, <code>T/</code> is <code>crates/fission-midend-structuring/tests/integration/</code>, <code>B/</code> is <code>crates/fission-pcode/src/midend/builder/</code>.</p>
+<p>Two reports named below live outside the repository: the <strong>takeover report</strong> of 2026-12-24, with its harness scripts and reproducers (<code>f93</code>, <code>f181</code> and the others), and the <strong>real-world report</strong> of 2026-12-25, with its list of binaries (URL and SHA-256) and its scripts.</p>
+<p><strong>[model]</strong> marks a result of a throwaway Python script of the rules in Task 3, written for this plan and not kept. It is a prediction, not a Rust result.</p>
+<h2 id="owner-decisions">Owner decisions<a class="headerlink" href="#owner-decisions" title="Permanent link">&para;</a></h2>
+<p>No task before the one named in the last column waits for an answer. All four were decided as recommended on 2026-12-25, under the owner's standing approval of that day.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Recommendation</th>
+<th>Needed by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>The design's exit check for step 5 is "no more gotos than <code>partition.rs</code> in total". #2842 runs the exhaustive search inside each region, and plan 1 already allows the one-pass planner 5% more on dense random loop-free graphs. So this check can fail on random graphs for a reason that has nothing to do with loops.</td>
+<td>Keep "no more in total" for <strong>real</strong> cyclic graphs. For <strong>random</strong> ones use plan 1's 5% bound, and report both totals.</td>
+<td>Task 4</td>
+</tr>
+<tr>
+<td>2</td>
+<td>A required repair may be expensive in <strong>default</strong> output. #2842's coverage proposal records what its repair of stale reads cost: user CPU from 249 s to 344 s on three binaries (two runs each), and 1,494 s to 2,118 s (+42%) on the twelve (one run).</td>
+<td>If a required repair raises default CPU, land it active only in FCS runs, as the global-storage condition fold already is. Settle its cost before step 11 makes FCS the default.</td>
+<td>Task 9</td>
+</tr>
+<tr>
+<td>3</td>
+<td>The real-world run found seven functions <code>diverged</code> only under forced FCS. Four show a widened return type (such as <code>uchar</code> to <code>int</code>), one has other types and was not traced (<code>rs-ripgrep-amd64</code> <code>0x316450</code>), one uses a wrong variable (<code>pe-7zr-x86</code> <code>0x45dec0</code>), one lost its stack-protector call to an intended cleanup (<code>amd64-bash</code> <code>0x40b70</code>). They were found after the design was approved.</td>
+<td>Re-verify them in 6a. What is left is fixed in parallel and must be closed before <strong>6c</strong>, not 6a. The stack-protector case is explained, not fixed.</td>
+<td>Task 6</td>
+</tr>
+<tr>
+<td>4</td>
+<td>The sweeps are the longest waits, and they split by binary.</td>
+<td>Allow two Azure VMs at once while Tasks 8 to 10 run, always deleted afterwards. With one VM the plan is the same, but the arms run one after another.</td>
+<td>Task 8</td>
+</tr>
+</tbody>
+</table>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<p>Plan 1's constraints apply: no code from <code>vendor/</code>, no name, address or path branches, English only, zero new dependencies, every new test seen to fail with its fix broken, no heavy cargo work on the Mac, merge and never rebase, "FreshBench: not measured, no M2 corpus frozen yet". In addition:</p>
+<ul>
+<li><strong>Default output is byte-identical</strong> in every PR of this plan except the repairs (PRs J and K).</li>
+<li>FCS stays behind <code>FISSION_FCS</code>. Functions FCS declines keep the established structuring.</li>
+<li>The checker shares no code with the planner, the View or the emitter. It must not import <code>planner</code>, <code>seed</code> or <code>cfg_analysis</code>.</li>
+<li>FCS still declines irreducible functions (<code>has_virtual_or_irreducible</code>), landing pads and unresolved terminators after this plan.</li>
+<li>Correctness is <code>verify</code> with checked runs. Counts of gotos and <code>switch</code>es are gates only where a task says so, and never a readability claim.</li>
+<li>Commit messages end with the attribution line of the session that writes them (plan 1, ruling R8); PR bodies end with <code>🤖 Generated with [Claude Code](https://claude.com/claude-code)</code>.</li>
+<li>A PR is queued once CI passes, at the reviewed SHA only (owner, 2026-12-25).</li>
+</ul>
+<h3 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h3>
+<p><code>TEST &lt;filter&gt;</code>, <code>FULL</code> and <code>BYTES</code> are those of plan 1. Three more run off the Mac, on the twelve x86-64 binaries of BYTES:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># SWEEP &lt;cli&gt; &lt;label&gt; &lt;arm&gt;: arm is default | forced | seed</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">FISSION_BENCHMARK_NO_CACHE</span><span class="o">=</span><span class="m">1</span><span class="w">            </span><span class="c1"># every arm</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="c1"># forced: FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># seed:   forced, and FISSION_FCS_SEED=1      (from Task 6)</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span><span class="s2">"</span><span class="nv">$FISSION_DATA</span><span class="s2">"</span><span class="w"> </span>decomp<span class="w"> </span><span class="s2">"</span><span class="nv">$BIN</span><span class="s2">"</span><span class="w"> </span>--all<span class="w"> </span>--no-db<span class="w"> </span>--json<span class="w"> </span>--no-stats<span class="w"> </span>--jobs<span class="w"> </span><span class="m">4</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="c1"># a second pass with FISSION_PREVIEW_DIAG=1 --jobs 1 says which functions FCS took and why it declined the rest.</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="c1"># A function's FCS line comes before its "build_hir done: fn=0x.." line; "pipeline start" lines also name callees.</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="c1"># VERIFY &lt;cli&gt; &lt;arm&gt; &lt;address list&gt;: the same environment as the arm</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span><span class="s2">"</span><span class="nv">$FISSION_DATA</span><span class="s2">"</span><span class="w"> </span>verify<span class="w"> </span><span class="s2">"</span><span class="nv">$BIN</span><span class="s2">"</span><span class="w"> </span>--addresses-file<span class="w"> </span><span class="s2">"</span><span class="nv">$LIST</span><span class="s2">"</span><span class="w"> </span>--tier<span class="w"> </span>ground-truth<span class="w"> </span>--runs<span class="w"> </span><span class="m">32</span><span class="w"> </span>--jobs<span class="w"> </span><span class="m">4</span><span class="w"> </span>--no-db<span class="w"> </span>--json
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="c1"># STOP &lt;before&gt; &lt;after&gt;: the design's stop rule, below</span>
+</span></code></pre></div>
+<p><strong>STOP.</strong> For every function FCS takes in the <em>after</em> forced run:</p>
+<ol>
+<li><em>Before</em> is the <em>before</em> build's forced output if FCS took the function there, else its default output.</li>
+<li>If the text differs, VERIFY both sides, each with its own build and arm.</li>
+<li>Report the table of verdict moves with checked runs beside every verdict.</li>
+<li><strong>Any <code>equivalent</code> -&gt; <code>diverged</code> stops the PR.</strong> A function that becomes <code>diverged</code> from another verdict does not stop it, but the PR explains each one.</li>
+<li>For each function of point 4, VERIFY the <code>seed</code> arm. If that diverges too, the host's lowering is wrong: fix it at its owner in its own PR, which lands first. If not, the planner, the View or the emitter is wrong: fix it in this PR. No function is excluded.</li>
+</ol>
+<p>Record the SHA-256 and commit of both binaries; equal hashes make a comparison void. A verdict of <code>unsupported</code>, <code>harness</code> or 0 checked runs says nothing and is counted separately.</p>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>A loop that reaches the first block of the function</strong>, so block 0 has a way in: it must neither fold into its own <code>switch</code> nor recurse without end. Test in Task 5.</li>
+<li><strong>A function with thousands of comparisons in a row</strong>: the View's walks recurse per block today and must not overflow a 2 MB stack once the size limit is gone. Test in Task 5.</li>
+<li><strong><code>if (bad) return -1;</code> inside a loop</strong>, in the middle and at its end: it must stay where it happens and not become a jump. Tests in Task 3.</li>
+<li><strong>A <code>continue</code> in a loop tested at the bottom</strong>: a <code>do</code> would run the test where the graph does not. The planner must write <code>while (1)</code>. Test in Task 3.</li>
+<li><strong>Two variables exchanged by every round</strong>: the copies must stand on the right side of the backward edge, which the checker cannot see. Test in Task 7.</li>
+</ol>
+<h2 id="file-structure">File Structure<a class="headerlink" href="#file-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility after this plan</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>S/fcs/planner.rs</code></td>
+<td>the one-pass planner, loops and irreducible graphs included</td>
+</tr>
+<tr>
+<td><code>S/fcs/planner/loops.rs</code> (new)</td>
+<td>which blocks a loop holds and what follows it</td>
+</tr>
+<tr>
+<td><code>S/fcs/view.rs</code>, <code>S/fcs/dispatch.rs</code></td>
+<td>the View of any single-entry graph; own <code>return</code>s as leaf nodes</td>
+</tr>
+<tr>
+<td><code>S/fcs/check_view.rs</code>, <code>S/fcs/check_dispatch.rs</code></td>
+<td>the same for the View's checker</td>
+</tr>
+<tr>
+<td><code>S/fcs/seed.rs</code></td>
+<td><code>all_gotos</code>, also for nodes without a label</td>
+</tr>
+<tr>
+<td><code>S/fcs/host.rs</code></td>
+<td>admission, planning by <code>planner</code> or <code>seed</code>, commit</td>
+</tr>
+<tr>
+<td><code>T/fcs_chart/</code> (new)</td>
+<td>the exhaustive search: <code>bitset</code>, <code>chart</code>, <code>rules</code>, <code>survivors</code>, <code>oracle</code> and their tests</td>
+</tr>
+<tr>
+<td><code>crates/fission-midend-structuring/fixtures/fcs_loop_graphs.txt</code> (new)</td>
+<td>cyclic graphs with #2842's goto count for each</td>
+</tr>
+<tr>
+<td><code>B/materialize/fcs_loop_tests.rs</code> (new)</td>
+<td>loops on the production builder against their p-code</td>
+</tr>
+</tbody>
+</table>
+<h2 id="prs-and-what-runs-in-parallel">PRs, and what runs in parallel<a class="headerlink" href="#prs-and-what-runs-in-parallel" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>PR</th>
+<th>Branch</th>
+<th>Task</th>
+<th>Design</th>
+<th>Opens when</th>
+<th>Checks besides CI and FULL</th>
+<th>Stops when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E</td>
+<td><code>docs/fcs-plan-2</code></td>
+<td>1</td>
+<td>-</td>
+<td>now</td>
+<td><code>doc_drift.py</code></td>
+<td>-</td>
+</tr>
+<tr>
+<td>F</td>
+<td><code>feat/fcs-planner-loops</code></td>
+<td>3, 4</td>
+<td>5</td>
+<td>plan 1's PR D has merged</td>
+<td>goto totals, benches; BYTES (12 forced hashes) if H has merged</td>
+<td>a program is refused or runs unlike its graph; decision 1's bound; STOP on a forced difference</td>
+</tr>
+<tr>
+<td>G</td>
+<td><code>feat/fcs-view-cycles</code></td>
+<td>5</td>
+<td>6c, prepared</td>
+<td>plan 1's PR C has merged</td>
+<td>BYTES (24 hashes)</td>
+<td>any hash differs</td>
+</tr>
+<tr>
+<td>H</td>
+<td><code>feat/fcs-uses-planner</code></td>
+<td>6</td>
+<td>6a</td>
+<td>D, G and the four loop-free repairs of design row 1 have merged</td>
+<td>BYTES (12 default hashes), STOP, ROBUST, planning time</td>
+<td>STOP; a default hash differs; a budget or size decline is left</td>
+</tr>
+<tr>
+<td>I</td>
+<td><code>refactor/fcs-chart-to-tests</code></td>
+<td>10</td>
+<td>6a</td>
+<td>H has merged</td>
+<td>BYTES (24 hashes)</td>
+<td>any hash differs</td>
+</tr>
+<tr>
+<td>J</td>
+<td><code>fix/unread-entry-saves</code></td>
+<td>2</td>
+<td>6b</td>
+<td>now</td>
+<td>REPAIR (Task 9)</td>
+<td>REPAIR</td>
+</tr>
+<tr>
+<td>K1..</td>
+<td>one per repair</td>
+<td>9</td>
+<td>6b</td>
+<td>the experiment names it</td>
+<td>REPAIR</td>
+<td>REPAIR</td>
+</tr>
+<tr>
+<td>L</td>
+<td><code>feat/fcs-loops</code></td>
+<td>7, 11</td>
+<td>6c</td>
+<td>F, H, J and every K have merged</td>
+<td>BYTES (12 default hashes), STOP, ROBUST, the #2842 gate, planning time</td>
+<td>any of them</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Deviation from design section 8 (ruling, 2026-12-25).</strong> The design puts step 6a after step 5. Here H does not wait for F: 6a needs only the loop-free planner, and the owner asked for speed. Safeguard: if H has merged when F opens or is updated, F also passes BYTES on forced-FCS output, because the plans of loop-free graphs must not change. Any difference goes through STOP.</p>
+<p><strong>ROBUST</strong> is one forced run over the 29 binaries of the real-world report (fetched by URL and SHA-256, never executed), against the same build's default run. It stops on a panic, a crash, or a function that times out or fails only when forced. It reports declines by reason and by block count.</p>
+<p>Work starts before the PR it depends on has merged: branch from that PR's branch, and merge <code>origin/main</code> once it lands. Only <em>opening</em> a PR waits.</p>
+<table>
+<thead>
+<tr>
+<th>Lane</th>
+<th>Tasks, in order</th>
+<th>Needs to start</th>
+<th>Files it owns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Planner</td>
+<td>3, 4</td>
+<td>plan 1 Task 8's code</td>
+<td><code>S/fcs/planner*</code>, <code>S/cfg_analysis/</code>, <code>T/fcs_planner.rs</code></td>
+</tr>
+<tr>
+<td>View and host</td>
+<td>5, 6, 7, then 10</td>
+<td>plan 1 Task 7's code</td>
+<td>the rest of <code>S/fcs/</code>, the other <code>T/fcs*</code>, <code>B/materialize/fcs_*</code></td>
+</tr>
+<tr>
+<td>Reference and experiment</td>
+<td>2a, 8</td>
+<td>nothing for 2a; Task 7's code for 8</td>
+<td>throwaway trees only</td>
+</tr>
+<tr>
+<td>Repairs</td>
+<td>2b, 9</td>
+<td>nothing for 2b; a result of Task 8 for 9</td>
+<td><code>B/</code> outside <code>fcs_*</code>, <code>fission-midend-normalize</code></td>
+</tr>
+<tr>
+<td>Text</td>
+<td>1</td>
+<td>nothing</td>
+<td><code>docs/</code></td>
+</tr>
+</tbody>
+</table>
+<p>This is safe for these reasons:</p>
+<ul>
+<li><strong>The lanes own disjoint files.</strong> The exceptions are <code>benches/throughput.rs</code>, where each lane adds functions of its own, and one call of <code>planner::plan</code> in <code>host.rs</code>, whose new argument the later of F and H supplies.</li>
+<li><strong>No lane can change what another one measures.</strong> F is called by tests only until H has merged; from then on the host calls its planner for loop-free functions, so F also passes BYTES on forced-FCS output. G is byte-identical by its gate. The host reads graphs with <code>Cfg::new</code>, which refuses cycles, until PR L.</li>
+<li><strong>Every gate builds from the merge base and the PR's head</strong>, so what lands in between is in both binaries. If a PR on this list lands between a gate and the queue and touches a crate the gate depends on, merge <code>origin/main</code> and run the gate again.</li>
+</ul>
+<p>The longest chain is: plan 1 Task 7, then 5, 6, 7, 8, 9, 11, with Task 3 beside it and done before Task 8's main arms. To shorten it, Task 8's first arm needs neither PR F nor any merge, and Task 11's reference tree is ready from Task 2.</p>
+<hr />
+<h3 id="task-1-change-proposal-and-this-plan">Task 1: Change proposal and this plan<a class="headerlink" href="#task-1-change-proposal-and-this-plan" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>docs/proposals/2026-12-26-fcs-one-pass-output.md</code> from <code>docs/templates/DECOMPILER_CHANGE_PROPOSAL.md</code>. This plan is the PR's other file.</p>
+<p><strong>Interfaces:</strong> none. ADR 0006 asks for the proposal before 6a changes any FCS body.</p>
+<ul>
+<li>[ ] <strong>Step 1: Fill the template</strong> for 6a and 6c together.</li>
+<li><em>Baseline anchors</em>, by address: OmaQ <code>0x40ff3b</code> (a loop that breaks without the entry-save repair), and one loop-free function of 13 or more blocks and one loop from the decline lists of the real-world report. Record their default output and verdict with checked runs.</li>
+<li><em>Owner proof</em>: structuring. FCS declines these for size, budget or a cycle.</li>
+<li><em>Invariant</em>: the dominator placement of design section 2. <em>Validation matrix</em>: the PR table above.</li>
+<li>[ ] <strong>Step 2: Check.</strong> Run: <code>python3 scripts/check/doc_drift.py</code>. Expected: exit 0.</li>
+<li>[ ] <strong>Step 3: Commit</strong>, open PR E. <code>git commit -m "docs(fcs): plan loops and the switch to the one-pass planner"</code></li>
+</ul>
+<hr />
+<h3 id="task-2-what-can-start-today-the-reference-tree-and-the-known-repair">Task 2: What can start today: the reference tree, and the known repair<a class="headerlink" href="#task-2-what-can-start-today-the-reference-tree-and-the-known-repair" title="Permanent link">&para;</a></h3>
+<p>Two independent halves; give them to two people.</p>
+<p><strong>Files:</strong>
+- 2a: nothing in the repository. Harness and results go to a private report directory outside it. The sweep, repair-switch, ablation and conflict-resolution scripts of the takeover report of 2026-12-24 are the starting point.
+- 2b: Create <code>crates/fission-midend-normalize/src/idioms/entry_saves.rs</code>; modify <code>idioms/mod.rs</code>, <code>idioms/prologue.rs</code>, <code>pipeline/groups.rs</code>.</p>
+<p><strong>Interfaces (2a):</strong> Produces, for Tasks 4, 8 and 11:</p>
+<ul>
+<li><code>REF</code>: a throwaway tree, <code>origin/main</code> with #2842 (<code>fdda35d75</code>) and #2689's last commit <code>ac2f0b750</code> merged; #2842 lacks that commit, and the two merge without conflict. Where a repair has since landed in another form, take <code>main</code>'s form.</li>
+<li><code>fcs_gate.py</code> with the commands <code>sweep CLI LABEL ARM</code>, <code>verify CLI LABEL ARM LIST</code>, <code>stop BEFORE AFTER</code> and <code>count LABEL_A LABEL_B</code>. <code>stop</code> implements STOP. <code>count</code> prints <code>goto</code> and <code>switch</code> totals over the functions FCS took in both.</li>
+<li>
+<p><code>loop_graphs.txt</code>: one line per graph, <code>&lt;gotos&gt; &lt;terms&gt;</code>, terms as in plan 1's fixture (<code>S1,2,3 B2 R C1,2</code>).</p>
+</li>
+<li>
+<p>[ ] <strong>2a, step 1: Build <code>REF</code></strong> and its binary. Run its own <code>fcs</code> tests. Expected: pass.</p>
+</li>
+<li>[ ] <strong>2a, step 2: Give every remaining repair a switch</strong>, read from one variable <code>FISSION_ABL</code> in <code>REF</code> only. The takeover's switch script has most; it lacks <code>widen</code>, <code>carriers</code>, <code>saves</code> and <code>labels</code>, and has no use for repairs that landed.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>Repair</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>widen</code></td>
+<td>zero extensions stay unsigned across a widening</td>
+<td><code>ac2f0b750</code> (<code>widening.rs</code>, <code>cast_wide.rs</code>; #2689 only), <code>7b0f7a548</code> (#2842)</td>
+</tr>
+<tr>
+<td><code>branchcond</code></td>
+<td>test the value before the branch overwrites it</td>
+<td><code>b612419b1</code> (<code>branch_condition.rs</code>)</td>
+</tr>
+<tr>
+<td><code>guarded</code></td>
+<td>a guarded tail keeps the binding's name</td>
+<td><code>guarded_tail/bodies.rs</code></td>
+</tr>
+<tr>
+<td><code>selects</code></td>
+<td>a merged value is not chosen by what an arm overwrote</td>
+<td><code>1f8995e19</code>, <code>9198db012</code>, <code>53e1f5949</code></td>
+</tr>
+<tr>
+<td><code>carriers</code></td>
+<td>a merge no value reaches gets its own variable; builds on <code>selects</code></td>
+<td><code>368fd09d5</code>, <code>89d376e2e</code></td>
+</tr>
+<tr>
+<td><code>stale</code></td>
+<td>a stale read gets the register's value; builds on <code>selects</code> and <code>carriers</code></td>
+<td><code>b612419b1</code>, <code>20acff6ac</code>, <code>e9d689e67</code>, <code>c40c3ab30</code>, <code>5f4039150</code></td>
+</tr>
+<tr>
+<td><code>condexe</code></td>
+<td>the global-storage condition fold on the default path</td>
+<td><code>8d573129c</code></td>
+</tr>
+<tr>
+<td><code>saves</code></td>
+<td>unread entry saves go (2b)</td>
+<td><code>c95886ef4</code></td>
+</tr>
+<tr>
+<td><code>labels</code></td>
+<td><code>case</code> labels come from the table</td>
+<td><code>fdda35d75</code></td>
+</tr>
+</tbody>
+</table>
+<p>Check each switch once: with it off, the output of at least one function of the twelve binaries changes. A switch that changes nothing is broken or the repair has no effect there; find out which.
+- [ ] <strong>2a, step 3: Write <code>fcs_gate.py</code></strong> and test it on data with a known answer: <code>stop</code> on two sweeps of the same binary reports no difference; with one verdict edited by hand to <code>diverged</code> it reports a stop.
+- [ ] <strong>2a, step 4: Write <code>loop_graphs.txt</code></strong> from two sources, keeping cyclic graphs only, distinct and sorted. <em>Random:</em> 3,000 graphs from the <code>random_graph</code> of #2842's <code>T/fcs_loops.rs</code>, 2 to 12 blocks, those <code>structure</code> closes. <em>Real:</em> in a forced run of <code>REF</code>, every <code>view.cfg</code> that <code>attempt</code> emits a body for. The goto count is the number of <code>Stmt::Goto</code> in the emitted statements, on both sides of the later comparison. Put <code># random</code> and <code># real</code> before the two parts.
+- [ ] <strong>2b, step 1: Port the tests</strong> of <code>entry_saves.rs</code>, run <code>cargo xtask remote nextest run -p fission-midend-normalize entry_saves</code>. Expected: does not compile.
+- [ ] <strong>2b, step 2: Port <code>pub fn remove_unread_entry_saves(func: &amp;mut PreHirFunction) -&gt; bool</code></strong> and register it after <code>remove_entry_register_spills</code>. Expected: pass. Break rule 3 (the register still holds the caller's value) and see a test fail.
+- [ ] <strong>2b, step 3: Run REPAIR</strong> (Task 9), open PR J. <code>git commit -m "fix(normalize): drop saves of callee-saved registers that nothing reads"</code></p>
+<hr />
+<h3 id="task-3-loops-and-irreducible-graphs-in-the-planner">Task 3: Loops and irreducible graphs in the planner<a class="headerlink" href="#task-3-loops-and-irreducible-graphs-in-the-planner" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>S/fcs/planner/loops.rs</code>
+- Modify: <code>S/fcs/planner.rs</code>, <code>T/fcs_planner.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: plan 1's <code>planner::plan</code>, <code>MAX_DEPTH</code>, <code>ImmDomTree::from_entry</code>, <code>T/fcs_run.rs</code> (<code>tables_with_empty</code>, <code>follows</code>, <code>shape</code>, <code>random_graph</code> from <code>T/fcs_loops.rs</code>).
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1">// planner.rs</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="cp">#[derive(Clone, Copy)]</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Nodes</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="sd">/// Nodes `0..named` are host blocks and can have a label.</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">named</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="sd">/// `Tables::empty`: which bodies print nothing.</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">empty</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="p">[</span><span class="kt">bool</span><span class="p">],</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="p">}</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="sd">/// Any graph whose one entry is block 0. `Err(Decline::BadEntry)` for several entries; nothing else fails.</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">plan</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">nodes</span><span class="p">:</span><span class="w"> </span><span class="nc">Nodes</span><span class="o">&lt;'</span><span class="nb">_</span><span class="o">&gt;</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">Decline</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<p><strong>The rules.</strong> Plan 1's rules stay, and give the same plan for a loop-free graph. <code>rank</code> is the position in <code>cfg.rpo()</code>. "Backward" means <code>rank(source) &gt;= rank(target)</code>; a "loop edge" is one whose target dominates its source.</p>
+<p><em>1. Loops.</em> <code>h</code> heads a loop when a loop edge leads to it. The loop is <code>h</code> and what reaches a loop edge to <code>h</code> without passing <code>h</code>. Find all loops with one walk that skips over inner loops already found.</p>
+<p><em>2. Follow.</em> Take heads by ascending <code>rank</code>, so an outer loop decides first. <code>text(h)</code> is <code>h</code>'s dominator subtree without what an outer loop has moved behind itself. A <em>tail</em> is a block of <code>text(h)</code> outside the loop whose dominator parent is in the loop. Candidates for the follow <code>f</code>:
+  - none;
+  - the target outside <code>text(h)</code> that most edges out of <code>text(h)</code> lead to (tie: smaller <code>rank</code>);
+  - the 8 tails with the most ways in (tie: smaller <code>rank</code>).</p>
+<p>For a tail <code>f</code>, the blocks of <code>text(h)</code> reachable from <code>f</code> without passing <code>h</code> <em>move behind the loop</em>; the rest is held. Choose the smallest of, in order: edges out of the held blocks that do not lead to <code>f</code>, plus those that lead to <code>f</code> from inside a <code>switch</code> of <code>text(h)</code>; the number of held blocks; no follow before any follow, then the <code>rank</code> of <code>f</code>. What moves is a union of whole tails, so price candidates on a graph with one node per tail.</p>
+<p><em>3. Placement.</em> What moved and has its dominator parent among the held blocks becomes a <strong>join of the loop</strong>, whatever its ways in. These are ordered by plan 1's join rule, where <code>falling</code> starts as the edges to <code>f</code> that can be a <code>break</code>. A loop is one item in its list, entered at <code>h</code>, followed by its joins.
+  - "One way in", which makes a child an arm, <strong>does not count loop edges to that child</strong>. So <code>if (c) { while (..) .. }</code> nests.
+  - A backward edge never counts in <code>tail</code> nor in the waiting order of joins. That makes irreducible graphs work without a rule of their own: their entries are joins, and the edge back is a <code>goto</code>.
+  - A direct edge to <code>next</code> does fall, backward or not. So <code>if (bad) return -1;</code> at the end of a round stays a guard.
+  - When neither arm of a <code>Cond</code> falls and both are the same size, lift the one whose text ends in an edge to <code>next</code>; else the true arm, as before.</p>
+<p><em>4. Edges</em>, the first that applies: nested or <code>next</code>: nothing; the innermost loop's head: <code>Continue</code>; its follow, with no <code>switch</code> in between: <code>Break</code>; else <code>Goto</code>. Inside a loop, <code>next</code> of the last item is <code>h</code>.</p>
+<p><em>5. After the loop.</em> <code>After::Flow</code> if no <code>break</code> leaves it or <code>f</code> is what comes next in the text. Otherwise rule 4 for the surrounding loop gives <code>Break</code>, <code>Continue</code> or <code>Goto(f)</code>. Never put an <code>After::Break</code> or <code>After::Continue</code> where that jump is illegal: the checker refuses it even when it cannot be reached (plan 1, ruling R10).</p>
+<p><em>6. Form.</em> <code>While</code> if the body's first region is <code>h</code>'s <code>Conditional</code> with one arm <code>Break</code> and the other <code>Fallthrough</code>, and <code>h</code> is empty. Else <code>DoWhile</code> if the body's last region is such a <code>Conditional</code> and no <code>Continue</code> of this loop stands in the body. Else <code>Forever</code>.</p>
+<p><em>7. Depth.</em> A loop's body is one list deeper. At <code>MAX_DEPTH</code> no loop is made: <code>h</code> is placed like any block, its inner joins first, then the loop's joins, and edges back to it are <code>goto</code>s.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing shape tests</strong> in <code>T/fcs_planner.rs</code>, each also checked and followed (64 runs). All shapes are [model].</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Terms (<code>e</code>: empty blocks)</th>
+<th>Shape</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a_test_at_the_top</code></td>
+<td><code>Br1, Cond(2,3), Br1, Ret</code></td>
+<td><code>0 loop(1 if!(break) 2) 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_test_at_the_top_alone</code></td>
+<td>the same, e = 1</td>
+<td><code>0 while 1(2) 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_test_at_the_bottom</code></td>
+<td><code>Br1, Br2, Cond(1,3), Ret</code></td>
+<td><code>0 do(1 2) while 2 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_without_a_way_out</code></td>
+<td><code>Br1, Br2, Br1</code></td>
+<td><code>0 loop(1 2)</code></td>
+</tr>
+<tr>
+<td><code>two_breaks</code></td>
+<td><code>Br1, Cond(2,4), Cond(4,3), Br1, Ret</code></td>
+<td><code>0 loop(1 if!(break) 2 if(break) 3) 4 return</code></td>
+</tr>
+<tr>
+<td><code>an_error_exit_stays_inside</code></td>
+<td><code>Br1, Cond(2,5), Cond(3,4), Ret, Br1, Br6, Ret</code></td>
+<td><code>0 loop(1 if!(break) 2 if(3 return) 4) 5 6 return</code></td>
+</tr>
+<tr>
+<td><code>an_error_exit_at_the_end</code></td>
+<td><code>Br1, Cond(2,4), Cond(1,3), Ret, Ret</code></td>
+<td><code>0 loop(1 if!(break) 2 if!(3 return)) 4 return</code></td>
+</tr>
+<tr>
+<td><code>work_before_a_break</code></td>
+<td><code>Br1, Cond(2,5), Cond(3,4), Br5, Br1, Ret</code></td>
+<td><code>0 loop(1 if!(break) 2 if(3 break) 4) 5 return</code></td>
+</tr>
+<tr>
+<td><code>a_continue_keeps_the_last_test_inside</code></td>
+<td><code>Br1, Cond(2,3), Cond(1,3), Cond(1,4), Ret</code></td>
+<td><code>0 loop(1 if(2 if(continue)) 3 if!(break)) 4 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_in_a_loop</code></td>
+<td><code>Br1, Cond(2,5), Cond(3,4), Br2, Br1, Ret</code></td>
+<td><code>0 loop(1 if!(break) loop(2 if!(break) 3) 4) 5 return</code></td>
+</tr>
+<tr>
+<td><code>an_inner_loop_left_two_ways</code></td>
+<td><code>Br1, Cond(2,5), Cond(3,1), Cond(2,4), Br5, Ret</code></td>
+<td><code>0 L1: loop(1 if!(break) do(2 if!(goto 1) 3) while 3 4 break) 5 return</code></td>
+</tr>
+<tr>
+<td><code>an_arm_may_hold_a_loop</code></td>
+<td><code>Cond(1,3), Cond(2,3), Br1, Ret</code></td>
+<td><code>0 if(loop(1 if!(break) 2)) 3 return</code></td>
+</tr>
+<tr>
+<td><code>a_loop_in_an_arm_that_leads_elsewhere</code></td>
+<td><code>Switch{1,2}, Cond(3,2), Br4, Cond(3,4), Ret</code></td>
+<td><code>0 switch(1 if(do(3) while 3 goto 4) \| ) 2 L4: 4 return</code></td>
+</tr>
+<tr>
+<td><code>a_case_that_leaves_the_loop</code></td>
+<td><code>Br1, Switch{2,3,4}, Br1, Br5, Br1, Ret</code></td>
+<td><code>0 loop(1 switch(2 \| 3 5 return \| 4))</code></td>
+</tr>
+<tr>
+<td><code>a_cycle_entered_twice</code></td>
+<td><code>Cond(1,2), Br2, Cond(1,3), Ret</code></td>
+<td><code>0 if!(goto 2) L1: 1 L2: 2 if(goto 1) 3 return</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>a_case_that_leaves_the_loop</code> differs from #2842 on purpose. #2842 does not count the jump out of the <code>switch</code> and prints <code>goto 3</code>; design section 2.3 counts it, which leaves no goto.
+- [ ] <strong>Step 2: Write the failing property tests</strong>:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="cp">#[test]</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="k">fn</span><span class="w"> </span><span class="nf">every_random_plan_with_cycles_is_accepted_and_runs_like_the_graph</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="c1">// 2,000 graphs from random_graph, 2 to 14 blocks, each block empty one time in three:</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">    </span><span class="c1">// check == Ok(()), follows(.., 24). At the end:</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">cyclic</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">1_000</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">irreducible</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">300</span><span class="p">);</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">forever</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">whiles</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">do_whiles</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">100</span><span class="p">);</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="p">}</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="cp">#[test]</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="k">fn</span><span class="w"> </span><span class="nf">large_random_graphs_with_cycles_are_accepted</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* 200 graphs up to 200 blocks: check, follows(.., 8) */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="cp">#[test]</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="k">fn</span><span class="w"> </span><span class="nf">loops_nested_too_deep_become_jumps</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="w">    </span><span class="c1">// block i of 0..100 is Cond(i + 1, i - 1), but block 0 is Cond(1, 101); 100 is Br(99); 101 returns</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="w">    </span><span class="fm">assert_eq!</span><span class="p">((</span><span class="n">loops</span><span class="p">,</span><span class="w"> </span><span class="n">gotos</span><span class="p">),</span><span class="w"> </span><span class="p">(</span><span class="n">MAX_DEPTH</span><span class="p">,</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">MAX_DEPTH</span><span class="p">));</span><span class="w"> </span><span class="c1">// accepted by the checker</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">deepest_list</span><span class="p">(</span><span class="o">&amp;</span><span class="n">region</span><span class="p">)</span><span class="w"> </span><span class="o">&lt;=</span><span class="w"> </span><span class="n">MAX_DEPTH</span><span class="p">);</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="p">}</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="cp">#[test]</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a><span class="k">fn</span><span class="w"> </span><span class="nf">a_long_function_of_loops_does_not_exhaust_the_stack</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* 2 MB thread, 10,000 loops of 3 blocks in a row */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a><span class="cp">#[test]</span>
+</span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a><span class="k">fn</span><span class="w"> </span><span class="nf">several_entries_are_declined</span><span class="p">()</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* Err(Decline::BadEntry) */</span><span class="w"> </span><span class="p">}</span>
+</span></code></pre></div>
+<p>In the model, 2,000 such graphs gave 1,309 cyclic, 600 with an irreducible cycle, and 1,315 / 244 / 492 loops of the three forms. If a counter misses, change the drawing weights, not the bound. Large graphs: draw 200 blocks with edges at most 20 back, keep the reachable part, and renumber. Plan 1's <code>a_loop_is_declined</code> goes.
+- [ ] <strong>Step 3: Run <code>TEST fcs_planner</code>.</strong> Expected: does not compile (<code>Nodes</code>).
+- [ ] <strong>Step 4: Implement.</strong> Plan 1's tests must still pass with only the call changed, the totals <code>(473, 135, 136)</code> included. If a shape differs, compare the rules and the goto count before touching the text.
+- [ ] <strong>Step 5: Break each rule once</strong> and see a test fail: do not move what <code>f</code> reaches (label scope); count a loop edge as a way in; let <code>DoWhile</code> ignore a <code>Continue</code>; take joins in plain <code>rank</code> order. Restore.
+- [ ] <strong>Step 6: Commit.</strong> <code>git commit -m "feat(fcs): plan loops and irreducible graphs, in tests only"</code></p>
+<hr />
+<h3 id="task-4-the-planner-against-2842-and-its-cost-with-loops">Task 4: The planner against #2842, and its cost with loops<a class="headerlink" href="#task-4-the-planner-against-2842-and-its-cost-with-loops" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>crates/fission-midend-structuring/fixtures/fcs_loop_graphs.txt</code> (from Task 2a); modify <code>T/fcs_planner.rs</code>, <code>benches/throughput.rs</code>, <code>README.md</code> of the crate.</p>
+<ul>
+<li>[ ] <strong>Step 1: Add the fixture.</strong> Its first line is a comment: "Cyclic control-flow graphs, random and from real functions, terminators only, with the gotos PR #2842 needed; no names, addresses or bytes."</li>
+<li>[ ] <strong>Step 2: Write the test</strong> <code>loops_need_no_more_gotos_than_in_2842</code>. It asserts the number of graphs in each part, that the checker accepts each plan, and with decision 1: <code>real_planned &lt;= real_reference</code> and <code>random_planned * 100 &lt;= random_reference * 105</code>. Without decision 1, both parts use <code>&lt;=</code>.</li>
+<li>[ ] <strong>Step 3: Run it.</strong> On a miss, print the graphs where the planner needs more and sort them by shape. A shape that repeats asks for a better rule in Task 3, never for a search. <strong>If the bound still fails, stop and take the list to the owner; do not change a number.</strong></li>
+<li>[ ] <strong>Step 4: Add benches</strong> <code>fcs_linear_plan_{loops,exits,nest}_n{512,1024,2048,4096}</code>: loops of 3 blocks in a row; one loop where every second block has its own exit; loops nested 16 deep, repeated. Expected: p50 grows at most 2.3 times per doubling.</li>
+<li>[ ] <strong>Step 5: Commit</strong>, run FULL, check that <code>git grep -n "planner::" -- 'crates/*/src'</code> finds no production caller besides PR H's, open PR F. If H has merged by then, or merges before F does, also run BYTES on forced-FCS output; a difference goes through STOP. <code>git commit -m "test(fcs): compare planned loops with PR 2842"</code></li>
+</ul>
+<hr />
+<h3 id="task-5-the-view-and-its-checker-on-any-graph">Task 5: The View and its checker on any graph<a class="headerlink" href="#task-5-the-view-and-its-checker-on-any-graph" title="Permanent link">&para;</a></h3>
+<p>This task owns the points plan 1's reviews deferred on <code>check_view</code> and cycles.</p>
+<p><strong>Files:</strong> Modify <code>S/fcs/view.rs</code>, <code>S/fcs/dispatch.rs</code>, <code>S/fcs/check_view.rs</code>, <code>S/fcs/check_dispatch.rs</code>, <code>S/fcs/emit.rs</code>, <code>T/fcs_dispatch.rs</code>, <code>T/fcs_large.rs</code>, <code>T/fcs_loops.rs</code>, <code>benches/throughput.rs</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes: plan 1 Task 7 (<code>check_view</code> in its own module, <code>dispatches</code> as a worklist).
+- Produces: <code>view::rewrite</code> and <code>check_view::check_view</code> accept an <code>Original</code> whose graph is any <code>Cfg::whole(terms, vec![0])</code>. Signatures stay. <code>rewrite</code> builds its graph with <code>Cfg::whole</code>; the host still admits with <code>Cfg::new</code>, so production sees no cycle.</p>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>capture_order</code></td>
+<td>an edge to a block that is still open in a depth-first walk from block 0, in slot order, does not count as a way in. The walk is iterative. The order for a loop-free graph is unchanged</td>
+</tr>
+<tr>
+<td><code>Tree::may_fold</code></td>
+<td>never folds block 0: the function itself enters it</td>
+</tr>
+<tr>
+<td><code>Original::is_read_along</code>, <code>Tree::grow</code></td>
+<td>worklists instead of recursion; <code>asked</code> holds only the blocks walked, not one list per block of the function</td>
+</tr>
+<tr>
+<td><code>find</code></td>
+<td>a flag per block instead of searching every <code>folded</code> list</td>
+</tr>
+<tr>
+<td><code>check_view</code></td>
+<td>refuses a graph or view whose entries are not <code>[0]</code> (<code>Clause::Edge</code>), instead of ignoring later entries</td>
+</tr>
+<tr>
+<td><code>materialize</code></td>
+<td>a sequence of fewer than two regions, and <code>After::Goto</code> to a missing block, are an <code>EmitError</code>, not a panic</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong></li>
+<li><code>T/fcs_dispatch.rs</code>: <code>comparisons_that_jump_back_are_one_switch</code> (<code>Br1; x == 1 ? 3 : 2; x == 2 ? 4 : 1; Ret; Ret</code>: block 2 folds into block 1, whose default leads to node 1 itself; <code>check_view</code> is <code>Ok</code>); <code>the_first_block_never_folds_into_a_later_one</code> (<code>x == 1 ? 2 : 1; x == 2 ? 3 : 0; Ret; Ret</code>: terminates, block 0 stays, <code>check_view</code> is <code>Ok</code>); <code>a_cycle_of_missing_comparisons_is_rejected</code> (a view that leaves out two decision blocks which lead to each other and are entered from a <code>Br</code>: <code>Clause::Own</code>, and it returns); <code>a_view_with_a_second_entry_is_rejected</code> (<code>Clause::Edge</code>).</li>
+<li>Beside <code>capture_order</code> in <code>S/fcs/view.rs</code>: <code>a_loop_is_captured_after_what_enters_it</code> (<code>Br2, Ret, Cond(3,1), Br2</code> gives <code>[0, 2, 1, 3]</code>), and <code>the_order_of_a_loop_free_graph_is_plain_kahn</code> (500 random loop-free graphs against the old rule, written out in the test).</li>
+<li><code>T/fcs_large.rs</code>: <code>four_thousand_comparisons_in_a_row</code> in a 2 MB thread: <code>rewrite</code> and <code>check_view</code> on 4,096 comparisons of one value whose bodies assign a variable nothing reads.</li>
+<li><code>T/fcs_loops.rs</code>: <code>a_short_sequence_is_not_printed</code> and <code>a_loop_that_goes_on_nowhere_is_not_printed</code> (<code>EmitError</code>).</li>
+<li>[ ] <strong>Step 2: Run <code>TEST fcs</code>.</strong> Expected: the new tests fail; the first-block test may do so by exhausting the stack.</li>
+<li>[ ] <strong>Step 3: Implement</strong>, then <code>TEST fcs</code>. Expected: pass, with every earlier test unedited.</li>
+<li>[ ] <strong>Step 4: Add benches</strong> <code>fcs_view_{diamonds,comparisons}_n{512,1024,2048,4096}</code> (<code>rewrite</code> and <code>check_view</code>). Expected: p50 grows at most 2.3 times per doubling.</li>
+<li>[ ] <strong>Step 5: Commit</strong>, run FULL and BYTES, open PR G. <code>git commit -m "feat(fcs): the view and its checker take graphs with cycles"</code></li>
+</ul>
+<p>Deferred points that stay open, with their owner: loops with several entries (no test) belong to the landing-pad PR of design step 10. <code>check_loop_heads</code>, which no certificate can fail, stays as a guard. The <code>empty</code> update in <code>drop_jump_targets</code> is compared by <code>check_view</code> in the View it ends in.</p>
+<hr />
+<h3 id="task-6-fcs-uses-the-planner-for-loop-free-functions-6a">Task 6: FCS uses the planner for loop-free functions (6a)<a class="headerlink" href="#task-6-fcs-uses-the-planner-for-loop-free-functions-6a" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>S/fcs/view.rs</code>, <code>S/fcs/check_view.rs</code>, <code>S/fcs/seed.rs</code>, <code>S/fcs/host.rs</code>, <code>S/fcs/census.rs</code>, <code>crates/fission-pcode/src/midend/pass/structuring.rs</code>, <code>T/fcs_host.rs</code>, <code>T/fcs_dispatch.rs</code>, <code>B/materialize/{fcs_host_tests,fcs_switch_tests}.rs</code>, and the call sites of <code>all_gotos</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>planner::plan</code> (plan 1's form, or Task 3's if PR F landed first), Task 5.
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1">// seed.rs: a node `named..` has no label, so the arm that leads to it holds it</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">all_gotos</span><span class="p">(</span><span class="n">cfg</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Cfg</span><span class="p">,</span><span class="w"> </span><span class="n">named</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1">// host.rs</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">HostPlan</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">OnePass</span><span class="p">,</span><span class="w"> </span><span class="n">AllGotos</span><span class="w"> </span><span class="p">}</span><span class="w">                     </span><span class="c1">// Copy, Default = OnePass</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">HostConfig</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">plan</span><span class="p">:</span><span class="w"> </span><span class="nc">HostPlan</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">order</span><span class="p">:</span><span class="w"> </span><span class="nc">CaptureOrder</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="sd">/// `HostConfig::default()`, or `AllGotos` with `FISSION_FCS_SEED=1`: the control of the stop rule.</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">host_config</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">HostConfig</span><span class="p">;</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">HostOutcome</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">    </span><span class="n">Declined</span><span class="p">(</span><span class="n">HostDecline</span><span class="p">),</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">    </span><span class="n">Rejected</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">cert</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">error</span><span class="p">:</span><span class="w"> </span><span class="nc">CheckError</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">    </span><span class="n">Emitted</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">cert</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Rc</span><span class="o">&lt;</span><span class="n">Region</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">body</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PreHirStmt</span><span class="o">&gt;</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="p">}</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">preview_by_fcs</span><span class="o">&lt;</span><span class="n">H</span><span class="p">:</span><span class="w"> </span><span class="nc">StructuringHost</span><span class="o">&gt;</span><span class="p">(</span><span class="n">host</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">H</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">HostConfig</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PreHirStmt</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">MlilPreviewError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">commit_by_fcs</span><span class="o">&lt;</span><span class="n">H</span><span class="p">:</span><span class="w"> </span><span class="nc">StructuringHost</span><span class="o">&gt;</span><span class="p">(</span><span class="n">host</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">H</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">HostConfig</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">PreHirStmt</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">MlilPreviewError</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<ul>
+<li>Gone from the host: <code>HOST_MAX_BLOCKS</code>, <code>HOST_MAX_EDGES</code>, <code>HOST_EXACT_BUDGET</code>, <code>too_large</code>, <code>LastPlan</code>, <code>HostOutcome::Inconclusive</code>, and the words <code>budget</code> and <code>too-many-blocks</code>. <code>Cfg::new</code> stays in <code>read_cfg</code>: <strong>loops are still declined.</strong></li>
+<li><code>FISSION_FCS_SEED</code> does nothing without <code>FISSION_FCS=1</code>, as <code>FISSION_FCS_TIES</code>.</li>
+</ul>
+<p><strong>Own <code>return</code>s.</strong> An arm of a <code>Cond</code> with a <code>return</code> of its own becomes a node with an empty body and that <code>return</code>, as an arm of a <code>switch</code> does today; the block's body stays as it was. <code>guard</code> in <code>view.rs</code> and <code>read_guard</code> and <code>is_guarded</code> in <code>check_view.rs</code> go. The checker's rule for every node from <code>blocks.len()</code> on: a <code>Ret</code> with an empty body and exactly one way in, and it states the <code>return</code> of the original edge it stands for. A plain jump with a <code>return</code> of its own still ends its block in it.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>T/fcs_host.rs</code>.</li>
+<li><code>an_arms_own_return_is_a_node</code>: for <code>Cond(1,2)</code> where edge <code>0 -&gt; 2</code> has its own value, the view has one node more than blocks kept, no <code>if</code> in any body, and <code>check_view</code> is <code>Ok</code>.</li>
+<li>Rejections (<code>check_view</code> is <code>Err</code>): that node states another edge's value; a second edge leads to it; it has a body.</li>
+<li><code>a_function_of_any_size_is_planned</code>: 65 blocks in a row, and 40 diamonds in a row, are <code>Emitted</code>. It replaces <code>a_function_over_the_host_limit_is_still_declined</code>, <code>an_exhausted_exact_budget_is_inconclusive</code> and <code>a_host_run_bounds_exact_mode_on_a_twelve_block_function</code>.</li>
+<li><code>the_seed_jumps_along_every_edge_it_can</code>: with <code>AllGotos</code>, the diamond and <code>an_arms_own_return</code> graph follow the CFG on every valuation; no <code>goto</code> names a node without a block.</li>
+<li><code>a_cyclic_cfg_is_declined_by_admission</code> stays as it is.</li>
+<li>[ ] <strong>Step 2: Run <code>TEST fcs</code>.</strong> Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong> In <code>B/</code>, <code>seed_config</code> becomes <code>HostPlan::AllGotos</code>, and <code>plan.cost.g == 0</code> becomes <code>!has_goto(&amp;body)</code>. The "exhausted" part of <code>t12_an_fcs_attempt_does_not_change_the_baseline_output</code> goes; the emitted and the declined part stay.</li>
+<li>[ ] <strong>Step 4: Run <code>TEST fcs</code> and <code>cargo xtask remote nextest run -p fission-pcode fcs_</code>.</strong> Expected: pass. Then give two leaf nodes each other's value and see <code>check_view</code> refuse it; restore.</li>
+<li>[ ] <strong>Step 5: Commit.</strong> <code>git commit -m "feat(fcs): plan loop-free functions in one pass"</code></li>
+<li>[ ] <strong>Step 6: Take the baseline</strong> on <code>main</code> once the four loop-free repairs of design row 1 have landed: forced sweep and verdicts. The ten functions of the takeover report must not be <code>diverged</code>. <strong>If one is, 6a waits for its repair</strong>, as design row 1 says. Verify the seven functions of decision 3 on both builds and list the results.</li>
+<li>[ ] <strong>Step 7: Run the gate</strong>, parts in parallel: BYTES (default half), STOP, ROBUST, planning time.</li>
+<li>Declines: no <code>budget</code>, no <code>too-many-blocks</code>; <code>cyclic</code> remains. Report the counts by reason, before and after.</li>
+<li>Planning time: 4 and 6 diamonds against 14.9 and 320 us. The share of worker CPU in <code>fcs::planner</code> and <code>fcs::check*</code> comes from <code>perf record</code> on Linux over the 27 timing binaries, with line tables and 1 worker; the design proposes at most 1%. Over it, find out why before opening the PR.</li>
+<li>[ ] <strong>Step 8: Open PR H</strong> with the verdict table, the declines and the goto and <code>switch</code> counts.</li>
+</ul>
+<hr />
+<h3 id="task-7-loops-in-the-host-not-yet-merged">Task 7: Loops in the host, not yet merged<a class="headerlink" href="#task-7-loops-in-the-host-not-yet-merged" title="Permanent link">&para;</a></h3>
+<p>This is PR L's code. It is written now because Task 8 runs it.</p>
+<p><strong>Files:</strong> Modify <code>S/fcs/host.rs</code>, <code>S/fcs/census.rs</code>, <code>T/fcs_host.rs</code>; create <code>B/materialize/fcs_loop_tests.rs</code>; modify <code>B/materialize/mod.rs</code>.</p>
+<p><strong>Interfaces:</strong>
+- Consumes: Tasks 5 and 6; Task 3 for the <code>OnePass</code> plan (the <code>AllGotos</code> plan needs only 5 and 6).
+- Produces: <code>read_cfg</code> admits with <code>Cfg::whole(terms, vec![0])</code>. The word <code>cyclic</code> leaves <code>HostOutcome::reason</code> and the census. <code>loop_stmt</code> takes <code>LoopTest&lt;HostTerm&gt;</code> instead of a form and an optional test, so a mismatched pair cannot be written.</p>
+<ul>
+<li>[ ] <strong>Step 1: Port the failing host tests</strong> from <code>fdda35d75:T/fcs_host.rs</code>: the interpreter that answers a test the other way round on every visit, <code>loops_follow_the_cfg_on_every_valuation</code> (all three forms more than 15 times each), <code>a_loop_is_written_after_where_its_test_stands</code>. Add <code>a_loop_as_jumps_follows_the_cfg</code> with <code>AllGotos</code>. <code>a_cyclic_cfg_is_declined_by_admission</code> goes; <code>the_census_reports_every_reason_not_only_the_first</code> expects <code>["switch", "unreachable"]</code>.</li>
+<li>[ ] <strong>Step 2: Port the failing builder tests</strong> from <code>fdda35d75</code>: <code>a_loop_that_exchanges_two_values_returns_what_the_pcode_does</code> (both capture orders) and <code>the_values_a_round_ends_with_matter</code>. The two tests on whole graphs wait for design step 7; instead, <code>a_cycle_entered_twice_is_still_declined</code> expects <code>VirtualOrIrreducible</code> from the usual host.</li>
+<li>[ ] <strong>Step 3: Run <code>TEST fcs</code> and the <code>fission-pcode fcs_</code> tests.</strong> Expected: the new tests fail with <code>cyclic</code>.</li>
+<li>[ ] <strong>Step 4: Implement</strong>, run both again. Expected: pass. If an exchange test fails only for want of a repair in Task 2's table, that is a result for Task 8, not a reason to change the test.</li>
+<li>[ ] <strong>Step 5: Commit</strong> on <code>feat/fcs-loops</code>. Do not open the PR. <code>git commit -m "feat(fcs): take functions with loops"</code></li>
+</ul>
+<hr />
+<h3 id="task-8-the-loop-experiment">Task 8: The loop experiment<a class="headerlink" href="#task-8-the-loop-experiment" title="Permanent link">&para;</a></h3>
+<p>Throwaway trees only; the result is a report outside the repository and a list of required repairs.</p>
+<p><strong>Two binaries</strong>, built from the same <code>origin/main</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>E-main</code></td>
+<td><code>main</code> + G + H + F + Task 7</td>
+</tr>
+<tr>
+<td><code>E-all</code></td>
+<td><code>E-main</code> + every remaining repair with its switch: Task 2's <code>REF</code> with <code>S/fcs/</code>, <code>T/</code> and the two callers in <code>fission-pcode</code> replaced by <code>E-main</code>'s</td>
+</tr>
+</tbody>
+</table>
+<p><code>E-all</code> needs no whole-graph code; leave <code>pass/whole_graph.rs</code> out.</p>
+<ul>
+<li>[ ] <strong>Step 1: Early arm, before PR F exists.</strong> Build <code>E-main</code> without F and run the <code>seed</code> arm. Verify the functions with a loop. An <code>equivalent</code> -&gt; <code>diverged</code> here is a host fault by construction. It starts the matching repair early, but <strong>does not make it required</strong>: only step 3 does. A clean seed arm clears nothing, because <code>verify</code> cannot follow every <code>goto</code> body.</li>
+<li>[ ] <strong>Step 2: Run the arms</strong> on the twelve binaries. <em>Before</em> for each function is STOP's: the forced output of <code>main</code> with 6a if FCS took it there, else default output, of the same tree.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Arm</th>
+<th>Build</th>
+<th><code>FISSION_ABL</code></th>
+<th>Verify</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M</td>
+<td><code>E-main</code> forced</td>
+<td>-</td>
+<td>every function with a loop that FCS takes</td>
+</tr>
+<tr>
+<td>A</td>
+<td><code>E-all</code> forced</td>
+<td>none off</td>
+<td>the same functions</td>
+</tr>
+<tr>
+<td>A-x, one per tag</td>
+<td><code>E-all</code> forced</td>
+<td><code>x</code></td>
+<td>functions whose text differs from arm A</td>
+</tr>
+</tbody>
+</table>
+<p>One build serves arm A and every A-x, and binaries are independent, so split the work by (arm, binary) over the machines. Start with M and A; the A-x arms do not wait for their verdicts.
+- [ ] <strong>Step 3: Decide</strong>, per function, comparing with <em>before</em>:</p>
+<table>
+<thead>
+<tr>
+<th>Seen</th>
+<th>Conclusion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M is not <code>equivalent</code> -&gt; <code>diverged</code>, and no A-x is</td>
+<td>no repair is needed for it</td>
+</tr>
+<tr>
+<td>M is; A is not; one or more A-x are</td>
+<td>those repairs are required</td>
+</tr>
+<tr>
+<td>M is; A is not; no A-x is</td>
+<td>two repairs each suffice: switch off pairs. If still none, add single repairs to <code>E-main</code>. Take the smallest set that fixes it</td>
+</tr>
+<tr>
+<td>M is not; some A-x is</td>
+<td>required too (design section 8), and also check that the pair it hides behind is</td>
+</tr>
+<tr>
+<td>M is, and A is as well</td>
+<td>no known repair helps. VERIFY the seed arm: <code>diverged</code> there is a new host defect, fixed as a K PR; otherwise it is a fault in FCS, fixed on its lane's branch, and M and A run again</td>
+</tr>
+</tbody>
+</table>
+<p>A repair that <code>carriers</code> or <code>stale</code> builds on is required with it (table in Task 2). <code>saves</code> is required already (OmaQ <code>0x40ff3b</code>): check that switching it off shows that, which is the experiment's own positive control. <strong>If it does not, the experiment is broken; fix it before using any result.</strong>
+- [ ] <strong>Step 4: Report</strong> the required list, each with its functions, verdicts and checked runs; the newly <code>diverged</code> functions with their cause; the number of functions that <code>verify</code> could not judge. A repair not on the list is not carried over (owner decision 5 of the design).</p>
+<hr />
+<h3 id="task-9-the-repairs-the-experiment-names-6b-one-pr-each">Task 9: The repairs the experiment names (6b), one PR each<a class="headerlink" href="#task-9-the-repairs-the-experiment-names-6b-one-pr-each" title="Permanent link">&para;</a></h3>
+<p>The list is not known yet, so this is a procedure. Repeat it for each required repair.</p>
+<p><strong>Order.</strong> <code>widen</code>, <code>branchcond</code>, <code>guarded</code>, <code>condexe</code> and <code>labels</code> are independent of each other: one worktree each, in parallel. <code>selects</code>, <code>carriers</code>, <code>stale</code> share one rebuild mechanism: one worktree, stacked in that order. New host defects are independent unless they touch that mechanism. Whoever merges second merges <code>origin/main</code> and runs REPAIR's last three points again.</p>
+<ul>
+<li>[ ] <strong>Step 1: Port from <code>main</code></strong>, not from the experiment tree: only the source commits of Task 2's table, in their final form at <code>fdda35d75</code>, fitted to what has landed since. <code>widen</code> is the exception: <code>fdda35d75</code> does not contain <code>ac2f0b750</code>, so it is ported from <code>ac2f0b750</code> and <code>7b0f7a548</code> together (both change <code>widening.rs</code>).</li>
+<li>[ ] <strong>Step 2: Write the failing test</strong> at the owner (<code>B/</code> or normalize) from the invariant, not from a binary. For the known blockers, use the reproducers of the takeover report (<code>f93</code> and <code>f63</code> are row 1's; <code>f181</code> for <code>selects</code>; <code>s1</code> for <code>carriers</code>; <code>f11</code> for <code>stale</code>).</li>
+<li>[ ] <strong>Step 3: Implement</strong>, see it pass, break it, see it fail, restore.</li>
+<li>[ ] <strong>Step 4: Run REPAIR:</strong></li>
+<li><em>Effect:</em> on <code>E-main</code> plus this PR (and those it builds on), the functions that named it are no longer <code>diverged</code>.</li>
+<li><em>Default output:</em> SWEEP <code>default</code> on the twelve binaries, before and after; VERIFY every function that differs. Any <code>equivalent</code> -&gt; <code>diverged</code> stops the PR; each newly <code>diverged</code> one is explained.</li>
+<li><em>Verify gate:</em> <code>scripts/ci/verify_gate.py run</code> and <code>check</code>; a fixed row leaves <code>.github/verify-gate/baseline.txt</code> in the same PR (expected for <code>stale</code>: <code>x64_static_printf_malloc.elf</code> <code>0x1002be0</code>).</li>
+<li><em>Cost:</em> user CPU over the twelve binaries, before and after, runs alternating on an idle machine. If it rises beyond the spread between runs of one build, decision 2 applies. A repair that is active only in FCS runs must leave the 12 default hashes unchanged and is verified on the <code>forced</code> arm instead.</li>
+<li>[ ] <strong>Step 5: Open the PR</strong> with the experiment's evidence, REPAIR's results and the checks not run.</li>
+</ul>
+<hr />
+<h3 id="task-10-the-exhaustive-search-moves-to-test-code">Task 10: The exhaustive search moves to test code<a class="headerlink" href="#task-10-the-exhaustive-search-moves-to-test-code" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Move <code>S/fcs/{bitset,chart,rules,survivors,oracle}.rs</code> and <code>S/fcs/chart_reference_tests.rs</code> to <code>T/fcs_chart/</code>; delete <code>S/fcs/bound.rs</code>; modify <code>S/fcs/{mod,cert}.rs</code>, <code>T/{main,fcs,fcs_loops,fcs_planner}.rs</code>, <code>benches/throughput.rs</code>, <code>README.md</code> of the crate.</p>
+<p><strong>Interfaces:</strong> Produces <code>crate::fcs_chart::{plan, oracle, Config, Outcome, Plan, ..}</code> for tests. <code>fcs::run</code>, <code>cert::{Cost, pareto}</code> and <code>cmp_canon</code> move with it, since nothing else uses them; <code>Region::canon</code> stays.</p>
+<ul>
+<li>[ ] <strong>Step 1: Move.</strong> <code>bound.rs</code>, <code>LastPlan</code> and their tests only served the host's budget and go. The <code>fcs_plan_*</code> benches go; <code>fcs_linear_plan_*</code> stay.</li>
+<li>[ ] <strong>Step 2: Run FULL.</strong> Expected: pass; the test list differs from before only by the tests of <code>bound</code> and <code>LastPlan</code>. Compare <code>nextest list</code> before and after and put the difference in the PR.</li>
+<li>[ ] <strong>Step 3: Show that production has no search left.</strong> <code>git grep -nE "BitCfg|exact_budget|mod chart|mod oracle" -- 'crates/*/src'</code> finds nothing.</li>
+<li>[ ] <strong>Step 4: Commit</strong>, run BYTES, open PR I. <code>git commit -m "refactor(fcs): the exhaustive search is test code"</code></li>
+</ul>
+<p>Nothing waits for this PR.</p>
+<hr />
+<h3 id="task-11-loops-go-live-6c">Task 11: Loops go live (6c)<a class="headerlink" href="#task-11-loops-go-live-6c" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> none beyond Task 7's; fixes found by the gate go to their owner.</p>
+<ul>
+<li>[ ] <strong>Step 1: Merge <code>origin/main</code></strong> into <code>feat/fcs-loops</code>. F, H, J and every K must be in it, and decision 3's functions must be closed. Run FULL.</li>
+<li>[ ] <strong>Step 2: Refresh <code>REF</code></strong> by merging the same <code>origin/main</code> into it, and rebuild. Its FCS loops and partition must be #2842's, unchanged.</li>
+<li>[ ] <strong>Step 3: Run the gate</strong>, parts in parallel:</li>
+<li>BYTES, default half: 12 equal hashes.</li>
+<li>STOP against the merge base.</li>
+<li><em>#2842:</em> forced sweeps of <code>REF</code> and of the branch, then <code>fcs_gate.py count</code>. <strong>On the functions both give an FCS body, at most <code>REF</code>'s <code>goto</code>s and at least its <code>switch</code>es, in total.</strong> Irreducible functions drop out here, because this branch declines them.</li>
+<li>ROBUST.</li>
+<li>Declines: no <code>cyclic</code>, <code>budget</code> or <code>too-many-blocks</code>. What is left is <code>unsupported-terminator</code>, <code>virtual-or-irreducible</code>, <code>out-of-band-entry</code> and the View's own reasons, by count and block size.</li>
+<li>Planning time as in Task 6, with Task 4's loop benches.</li>
+<li>[ ] <strong>Step 4: If the #2842 gate misses</strong>, list the functions by the shape that costs the goto or loses the <code>switch</code>. A shape in 3 or more functions of 2 programs gets a rule in the planner, with a test, and STOP runs again. <code>REF</code> also has repairs this branch lacks; where one of them, not the plan, causes the difference, show it with <code>FISSION_ABL</code>. <strong>The PR does not open while the total misses; the list then goes to the owner.</strong></li>
+<li>[ ] <strong>Step 5: Open PR L</strong> with the four tables (verdict moves with checked runs, #2842 counts, declines by size, times) and <code>for</code>, <code>while</code> and <code>do</code> counts for information. No readability claim.</li>
+<li>[ ] <strong>Step 6: After it merges</strong>, close #2689 with the list of repairs that were not needed. Close #2842 when design step 7 has taken over <code>pass/whole_graph.rs</code>; until then, note there what is left in it.</li>
+</ul>
+<hr />
+<h2 id="coverage">Coverage<a class="headerlink" href="#coverage" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Design</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Row 5: loops, irreducible graphs</td>
+<td>Tasks 3, 4</td>
+</tr>
+<tr>
+<td>Row 5: the loop experiment</td>
+<td>Tasks 2a, 7, 8</td>
+</tr>
+<tr>
+<td>Row 6a: planner in the host, own <code>return</code>s as leaves, chart to tests</td>
+<td>Tasks 6, 10</td>
+</tr>
+<tr>
+<td>Row 6b</td>
+<td>Tasks 2b, 9</td>
+</tr>
+<tr>
+<td>Row 6c, and section 9's #2842 gate</td>
+<td>Tasks 5, 7, 11</td>
+</tr>
+<tr>
+<td>2.3, 2.4, 2.5 (follow, guard, depth)</td>
+<td>Task 3</td>
+</tr>
+<tr>
+<td>Stop rule and seed control</td>
+<td>Commands, Tasks 2a and 6</td>
+</tr>
+<tr>
+<td>Section 9: planning time, robustness</td>
+<td>Tasks 4, 6, 11</td>
+</tr>
+<tr>
+<td>Plan 1's deferred points on cycles, <code>check_view</code>, the emitter and <code>loop_stmt</code></td>
+<td>Tasks 5, 7</td>
+</tr>
+<tr>
+<td>Rows 7 to 12, landing pads, section 2.7</td>
+<td>later plans</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
