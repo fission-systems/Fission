@@ -1,6 +1,105 @@
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
+    /// A load of some bytes from inside a wider stack store (`u.b[1]` of a
+    /// stored dword): those bytes of the slot's variable. Binding a slot of
+    /// its own at the load's offset would name a variable nothing assigns.
+    ///
+    /// Only when every store to those bytes writes the whole slot, so that
+    /// the slot's variable always holds what is in memory there.
+    pub(in crate::midend::builder) fn try_read_within_stack_store(
+        &mut self,
+        op: &PcodeOp,
+        ty: &NirType,
+    ) -> Option<PreHirExpr> {
+        if self.options.is_big_endian
+            || self.stack_frame_backing.is_some()
+            || !matches!(ty, NirType::Int { .. })
+        {
+            return None;
+        }
+        let width = op.output.as_ref()?.size;
+        let (base, offset) = self.stack_address_of_access(op)?;
+        let end = offset.checked_add(i64::from(width))?;
+        let mut whole: Option<(i64, u32)> = None;
+        for &(store_base, start, size) in self.stack_store_ranges() {
+            let store_end = start.saturating_add(i64::from(size));
+            if store_base == base && start < offset && end <= store_end && size <= 8 {
+                whole = Some((start, size));
+                break;
+            }
+        }
+        let (start, size) = whole?;
+        let start_end = start + i64::from(size);
+        if self
+            .stack_store_ranges()
+            .iter()
+            .any(|&(store_base, at, len)| {
+                store_base == base
+                    && at < start_end
+                    && start < at.saturating_add(i64::from(len))
+                    && (at, len) != (start, size)
+            })
+        {
+            return None;
+        }
+        let wide_ty = type_from_size(size, false);
+        let (name, _) = self.ensure_stack_slot_binding(base, start, wide_ty.clone())?;
+        let shifted = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: wide_ty.clone(),
+                expr: Box::new(PreHirExpr::Var(name)),
+            }),
+            rhs: Box::new(PreHirExpr::Const((offset - start) * 8, wide_ty.clone())),
+            ty: wide_ty,
+        };
+        Some(PreHirExpr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(shifted),
+        })
+    }
+
+    /// Where a `Load`/`Store` goes on the stack, as the instruction text or
+    /// its pointer operand says.
+    fn stack_address_of_access(&self, op: &PcodeOp) -> Option<(StackBase, i64)> {
+        self.resolve_stack_address_from_memory_op(op)
+            .or_else(|| self.resolve_stack_address(op.inputs.get(1)?))
+    }
+
+    fn stack_store_ranges(&mut self) -> &[(StackBase, i64, u32)] {
+        if self.stack_store_ranges.is_none() {
+            let pcode = self.pcode;
+            let ranges = pcode
+                .blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block_idx, block)| {
+                    let ops = block.ops.iter().enumerate();
+                    ops.map(move |(op_idx, op)| (LoweringSite { block_idx, op_idx }, op))
+                })
+                .filter_map(|(site, op)| self.stack_range_of_store(site, op))
+                .collect();
+            self.stack_store_ranges = Some(ranges);
+        }
+        self.stack_store_ranges.as_deref().unwrap_or_default()
+    }
+
+    fn stack_range_of_store(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+    ) -> Option<(StackBase, i64, u32)> {
+        if op.opcode != PcodeOpcode::Store {
+            return None;
+        }
+        let width = op.inputs.get(2)?.size;
+        let previous = self.current_lowering_site.replace(site);
+        let address = self.stack_address_of_access(op);
+        self.current_lowering_site = previous;
+        address.map(|(base, offset)| (base, offset, width))
+    }
+
     pub(in crate::midend::builder) fn try_stack_slot_lvalue_for_memory_op(
         &mut self,
         op: &PcodeOp,
