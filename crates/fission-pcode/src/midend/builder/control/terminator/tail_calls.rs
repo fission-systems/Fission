@@ -560,7 +560,7 @@ impl<'a> PreviewBuilder<'a> {
             .rposition(|(idx, op)| self.is_register_barrier(block, idx, op))
     }
 
-    pub(super) fn last_primary_return_def_after_barrier(
+    pub(in crate::midend::builder) fn last_primary_return_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,

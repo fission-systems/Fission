@@ -711,6 +711,27 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(Some(expr));
         }
         if self.uses_primary_return_registers()
+            && let Some(call_idx) = self.last_call_barrier(block, term_idx)
+            && self
+                .guarded_call_prior_primary_return_def(block, call_idx)
+                .is_some()
+            && let Some(name) = self
+                .call_result_bindings
+                .get(&LoweringSite {
+                    block_idx: idx,
+                    op_idx: call_idx,
+                })
+                .cloned()
+        {
+            if preview_builder_diag_enabled() {
+                eprintln!(
+                    "[DIAG] return recovery: block={} path=guarded_call_carrier call_idx={} name={}",
+                    idx, call_idx, name
+                );
+            }
+            return Ok(Some(PreHirExpr::Var(name)));
+        }
+        if self.uses_primary_return_registers()
             && self
                 .telemetry
                 .indirect_control

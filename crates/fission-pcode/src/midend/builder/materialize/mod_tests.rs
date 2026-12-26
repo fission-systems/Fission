@@ -4784,6 +4784,117 @@ fn same_block_cmov_entry_register_keeps_selected_value_for_later_read() {
     );
 }
 
+#[test]
+fn guarded_call_reuses_prior_primary_return_binding() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
+
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax = reg(0x0, 8);
+    let cond = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![Varnode::constant(50, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![Varnode::constant(0x100c, 8), cond],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x1008,
+                    output: None,
+                    inputs: vec![Varnode::constant(0x2000, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x100c,
+                    output: None,
+                    inputs: vec![Varnode::constant(0, 8), Varnode::constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prime_call_result_bindings();
+    assert!(
+        builder.call_result_is_observed(&pcode.blocks[0], 2),
+        "guarded call with prior primary-return write must be observed"
+    );
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower guarded call block");
+    let default_lhs = stmts.iter().find_map(|stmt| match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs: PreHirExpr::Const(50, _),
+            ..
+        } => Some(name.clone()),
+        _ => None,
+    });
+    let call_lhs = stmts.iter().find_map(|stmt| match stmt {
+        PreHirStmt::If { then_body, .. } => then_body.iter().find_map(|inner| match inner {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs: PreHirExpr::Call { .. },
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert!(
+        default_lhs.is_some(),
+        "expected default 50 assignment: {stmts:?}"
+    );
+    assert_eq!(
+        call_lhs, default_lhs,
+        "guarded call must reuse the prior primary-return binding: {stmts:?}"
+    );
+    assert_eq!(
+        builder.call_result_bindings.get(&LoweringSite {
+            block_idx: 0,
+            op_idx: 2
+        }),
+        default_lhs.as_ref(),
+        "call_result_bindings must point to the kept-path binding"
+    );
+}
+
 /// A successor can be lowered before the block containing a same-block cmov.
 /// The successor's register read must still refer to the cmov's entry-owned
 /// carrier; re-expanding the cmov RHS would select the source register's ABI
