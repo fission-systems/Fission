@@ -207,6 +207,25 @@ pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64, include_facts: bo
     out
 }
 
+fn is_constant_stub_signature(
+    signature: &fission_signatures::ApiSignature,
+    consts: &fission_signatures::win_constants::WinConstantsDb,
+) -> bool {
+    if !(signature.params.is_empty() && !signature.is_variadic && signature.return_type == "int") {
+        return false;
+    }
+    if !consts.find_by_name(&signature.name).is_empty() {
+        return true;
+    }
+    // Scraped header macro constants without an entry in `WIN_CONSTANTS_DB`
+    // (such as `INVALID_HANDLE_VALUE`) also appear as `ALL_CAPS_NAME|int|`.
+    signature.name.contains('_')
+        && signature
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// `fission_cli api NAME`: the prototype, constant/enum, or struct layout
 /// the bundled type library holds.
 pub(crate) fn run_api(args: &ApiArgs) -> Result<()> {
@@ -217,7 +236,19 @@ pub(crate) fn run_api(args: &ApiArgs) -> Result<()> {
         return run_api_const(args);
     }
     let resources = &fission_signatures::SIGNATURE_RESOURCES;
-    let Some(signature) = resources.api_signature_for_bitness(&args.name, !args.bits32) else {
+    let consts = &*fission_signatures::win_constants::WIN_CONSTANTS_DB;
+    let raw_signature = resources.api_signature_for_bitness(&args.name, !args.bits32);
+    let stubbed_constant = raw_signature.is_some_and(|sig| is_constant_stub_signature(sig, consts));
+    let Some(signature) = raw_signature.filter(|_| !stubbed_constant) else {
+        if !consts.find_by_name(&args.name).is_empty() || consts.get_group(&args.name).is_some() {
+            return run_api_const(args);
+        }
+        if stubbed_constant {
+            anyhow::bail!(
+                "`{}` does not have a known function prototype (it looks like a constant; try `--const`)",
+                args.name
+            );
+        }
         anyhow::bail!(
             "`{}` is not in the bundled {}-bit API type library",
             args.name,
@@ -530,5 +561,30 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn constant_names_are_not_answered_as_zero_arg_int_prototypes() {
+        let sigs = &*fission_signatures::SIGNATURE_RESOURCES;
+        let consts = &*fission_signatures::win_constants::WIN_CONSTANTS_DB;
+        for name in ["MB_ICONERROR", "FILE_SHARE_READ", "INVALID_HANDLE_VALUE"] {
+            let sig = sigs
+                .api_signature_for_bitness(name, true)
+                .filter(|sig| !is_constant_stub_signature(sig, consts));
+            assert!(
+                sig.is_none(),
+                "`{name}` must not be answered with a function prototype: {sig:?}"
+            );
+        }
+        for name in ["MB_ICONERROR", "FILE_SHARE_READ"] {
+            assert!(
+                !consts.find_by_name(name).is_empty(),
+                "`{name}` should resolve as a constant"
+            );
+        }
+        let get_tick = sigs
+            .api_signature_for_bitness("GetTickCount", true)
+            .filter(|sig| !is_constant_stub_signature(sig, consts));
+        assert!(get_tick.is_some(), "GetTickCount must remain a function");
     }
 }
