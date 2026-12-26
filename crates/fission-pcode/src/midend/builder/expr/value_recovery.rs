@@ -1150,30 +1150,8 @@ impl<'a> PreviewBuilder<'a> {
             );
         }
         let op = &block.ops[def_idx];
-        // When a predicated instruction was already emitted as an in-place
-        // update to the same variable that holds `vn` on every skipped path
-        // (e.g. `if (!v3) { a3 += 5; }`), reading that variable gives the
-        // post-branch value without re-applying the operation a second time.
-        if !skips.is_empty()
-            && let Some(output) = op.output.as_ref()
-            && let Some(name) = self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(output, op))
-                .cloned()
-        {
-            let mut all_in_place = true;
-            for &branch_idx in &skips {
-                match self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)? {
-                    BlockValue::Known(PreHirExpr::Var(kept_name)) if kept_name == name => {}
-                    _ => {
-                        all_in_place = false;
-                        break;
-                    }
-                }
-            }
-            if all_in_place {
-                return Ok(BlockValue::Known(PreHirExpr::Var(name)));
-            }
+        if let Some(value) = self.in_place_skip_value(block_idx, op, &skips, vn, visiting)? {
+            return Ok(BlockValue::Known(value));
         }
         let written = self.lower_def_op_at(
             LoweringSite {
@@ -1185,6 +1163,41 @@ impl<'a> PreviewBuilder<'a> {
         )?;
         let value = self.project_alias_def_expr(vn, op, written);
         self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+    }
+
+    /// When a predicated instruction was already emitted as an in-place
+    /// update to the same variable that holds `vn` on every skipped path
+    /// (e.g. `if (!v3) { a3 += 5; }`), reading that variable gives the
+    /// post-branch value without re-applying the operation a second time.
+    fn in_place_skip_value(
+        &mut self,
+        block_idx: usize,
+        op: &PcodeOp,
+        skips: &[usize],
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if skips.is_empty() {
+            return Ok(None);
+        }
+        let Some(name) = op
+            .output
+            .as_ref()
+            .and_then(|output| {
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        for &idx in skips {
+            match self.lower_value_at_skip(block_idx, idx, vn, visiting)? {
+                BlockValue::Known(PreHirExpr::Var(kept)) if kept == name => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(PreHirExpr::Var(name)))
     }
 
     fn wrap_value_with_cmov_skips(
