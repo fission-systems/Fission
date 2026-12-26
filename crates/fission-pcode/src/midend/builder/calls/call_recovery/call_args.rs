@@ -803,17 +803,16 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Recover the ABI argument registers for a `syscall` supervisor call
     /// (`sysno` followed by the contiguous prefix of written argument
-    /// registers). Currently models the Linux System V AMD64 `syscall`
-    /// register order: `rax, rdi, rsi, rdx, r10, r8, r9`.
+    /// registers), querying `RegisterNamer::syscall_argument_register_names`.
     pub(in crate::midend::builder) fn recover_supervisor_call_args_from_block(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Result<Option<Vec<PreHirExpr>>, MlilPreviewError> {
-        let reg_names: &[&str] = match self.options.calling_convention {
-            CallingConvention::SystemVAmd64 => &["rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"],
-            _ => return Ok(None),
-        };
+        let reg_names = self.register_namer().syscall_argument_register_names();
+        if reg_names.is_empty() {
+            return Ok(None);
+        }
         let Some(reg_map) = self.options.sla_register_map.as_ref() else {
             return Ok(None);
         };

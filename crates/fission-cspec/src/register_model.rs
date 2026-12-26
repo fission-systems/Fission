@@ -1393,6 +1393,16 @@ impl RegisterNamer {
     /// dump), so it goes first there instead. `REGISTER_SPACE_ID` is kept
     /// as a second candidate everywhere rather than removed, in case some
     /// other consumer still needs it for real Ghidra-space-numbered input.
+    /// ABI register sequence for supervisor `syscall` instructions (`sysno`
+    /// followed by syscall arguments). Empty for calling conventions without
+    /// a modeled Linux syscall register table.
+    pub fn syscall_argument_register_names(&self) -> &'static [&'static str] {
+        match self.abi {
+            CallingConvention::SystemVAmd64 => &["rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"],
+            _ => &[],
+        }
+    }
+
     pub fn primary_return_registers(&self) -> Vec<Varnode> {
         if self.abi == CallingConvention::Generic && self.return_offset.is_none() {
             return Vec::new();
