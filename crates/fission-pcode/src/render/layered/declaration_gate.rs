@@ -111,7 +111,7 @@ impl Declarations {
             type_names,
             members,
             include_stdio,
-            ..
+            ordinary,
         } = unit_declarations(
             &printable,
             decls,
@@ -120,6 +120,7 @@ impl Declarations {
             type_context,
             PrintProfile::Hir,
         );
+        strip_clashing_surface_types(&mut printable, &ordinary);
         let mut function_aliases = HashMap::new();
         let mut typedefs = HashMap::new();
         for (name, definition) in type_names {

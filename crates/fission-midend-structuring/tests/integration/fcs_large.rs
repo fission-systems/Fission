@@ -4,14 +4,20 @@
 use std::rc::Rc;
 use std::slice::from_ref;
 
+use fission_midend_core::ir::{NirType, StmtOrigin};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr};
 use fission_midend_structuring::fcs::cert::{Arm, Edge, Exit, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::check::{Clause, check};
-use fission_midend_structuring::fcs::emit::{Stmt, materialize};
+use fission_midend_structuring::fcs::check_view::check_view;
+use fission_midend_structuring::fcs::dispatch::{Original, Widths};
+use fission_midend_structuring::fcs::emit::{CaseTable, Stmt, materialize};
 use fission_midend_structuring::fcs::seed::all_gotos;
+use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 
 use crate::fcs::Rng;
 use crate::fcs_run::{follows, tables};
+use crate::virtual_goto_soundness::assign_const;
 
 /// Run `f` where a recursion per block would not fit.
 pub fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
@@ -184,4 +190,139 @@ fn a_switch_lists_its_targets_once_and_ascending() {
         let terms = vec![Term::Switch(listed.into()), Term::Ret, Term::Ret];
         assert_eq!(Cfg::new(terms).unwrap_err(), Decline::BadTarget);
     }
+}
+
+fn compares(op: PreHirBinaryOp, value: usize) -> HostTerm {
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let test = PreHirExpr::Binary {
+        op,
+        lhs: Box::new(PreHirExpr::Var("x".into())),
+        rhs: Box::new(PreHirExpr::Const(value as i64, u32_ty)),
+        ty: NirType::Bool,
+    };
+    HostTerm::Cond(test, StmtOrigin::NONE)
+}
+
+/// `tests` and then `returns` blocks that return; each test also assigns a
+/// variable that nothing reads.
+fn deciding(tests: Vec<(HostTerm, Term)>, returns: usize) -> (Cfg, HostTables) {
+    let (count, n) = (tests.len(), tests.len() + returns);
+    let (mut terms, mut ways): (Vec<_>, Vec<_>) = tests
+        .into_iter()
+        .map(|(test, way)| (Some(test), way))
+        .unzip();
+    terms.resize(n, Some(HostTerm::Ret(None, StmtOrigin::NONE)));
+    ways.resize(n, Term::Ret);
+    let body = |b: usize| match b < count {
+        true => vec![assign_const(&format!("t{b}"), 1)],
+        false => vec![],
+    };
+    let tables = HostTables {
+        bodies: (0..n).map(body).collect(),
+        terms,
+        cases: vec![None; n],
+        empty: (0..n).map(|b| b >= count).collect(),
+    };
+    (Cfg::new(ways).expect("admitted"), tables)
+}
+
+/// `x == 0`, `x == 1` and so on, `count` of them, each asked when the one before
+/// it said no. The answers lead to two `return`s in turn, no answer to a third.
+fn in_a_row(count: usize) -> (Cfg, HostTables) {
+    let next = |b: usize| if b + 1 < count { b + 1 } else { count + 2 };
+    let asked = |b: usize| {
+        let way = Term::Cond(count + b % 2, next(b));
+        (compares(PreHirBinaryOp::Eq, b), way)
+    };
+    deciding((0..count).map(asked).collect(), 3)
+}
+
+/// A balanced tree of `x < k` that tells `1 << depth` values apart. They lead to
+/// two `return`s in turn.
+fn balanced(depth: u32) -> (Cfg, HostTables) {
+    let count = (1 << depth) - 1;
+    let to = |b: usize| {
+        if b < count {
+            b
+        } else {
+            count + (b - count) % 2
+        }
+    };
+    let asked = |b: usize| {
+        let level = (b + 1).ilog2();
+        let place = b + 1 - (1 << level);
+        let middle = (2 * place + 1) << (depth - level - 1);
+        let way = Term::Cond(to(2 * b + 1), to(2 * b + 2));
+        (compares(PreHirBinaryOp::Lt, middle), way)
+    };
+    deciding((0..count).map(asked).collect(), 2)
+}
+
+/// The blocks of the view, which is right, and how many values its first block
+/// lists if that is a `switch`.
+fn viewed((cfg, tables): &(Cfg, HostTables)) -> (Vec<usize>, Option<usize>) {
+    let from = Original {
+        cfg,
+        tables,
+        own: &EdgeReturns::new(),
+        computes_only: &vec![true; cfg.n()],
+        widths: &Widths::from([("x".to_string(), 32)]),
+    };
+    let view = rewrite(from).expect("a view");
+    assert_eq!(check_view(from, &view), Ok(()));
+    let listed = view.tables.cases[0].as_ref().map(|t| t.values.len());
+    (view.blocks, listed)
+}
+
+/// Far too many for a `switch`, and for a stack frame each.
+#[test]
+fn four_thousand_comparisons_in_a_row() {
+    on_a_small_stack(|| {
+        for count in [4_096, 50_000] {
+            let (blocks, listed) = viewed(&in_a_row(count));
+            assert!(blocks.into_iter().eq(0..count + 3));
+            assert_eq!(listed, None);
+        }
+    });
+}
+
+/// 361 in a row are 65,341 deep in all and 362 are 65,703. None of the shorter
+/// rows inside a row that is too long becomes a `switch` either.
+#[test]
+fn a_row_of_comparisons_is_a_switch_up_to_a_bound() {
+    let (blocks, listed) = viewed(&in_a_row(361));
+    assert_eq!((blocks, listed), (vec![0, 361, 362, 363], Some(361)));
+    let (blocks, listed) = viewed(&in_a_row(362));
+    assert!(blocks.into_iter().eq(0..365));
+    assert_eq!(listed, None);
+}
+
+#[test]
+fn a_balanced_tree_of_many_comparisons_is_a_switch() {
+    for depth in [9, 12] {
+        let count = (1 << depth) - 1;
+        let (blocks, listed) = viewed(&balanced(depth));
+        assert_eq!(blocks, [0, count, count + 1]);
+        assert_eq!(listed, Some(1 << (depth - 1)));
+    }
+    let (blocks, _) = viewed(&balanced(13));
+    assert_eq!(blocks.len(), (1 << 13) + 1);
+}
+
+/// The table at the end of a row that is too long is still a `switch`: it is
+/// one by itself.
+#[test]
+fn a_table_behind_a_long_row_is_still_a_switch() {
+    let (cfg, mut tables) = in_a_row(500);
+    let mut ways: Vec<Term> = (0..cfg.n()).map(|b| cfg.term(b)).collect();
+    ways[499] = Term::switch([501, 502]);
+    let selector = PreHirExpr::Var("x".into());
+    tables.terms[499] = Some(HostTerm::Switch(selector, StmtOrigin::NONE));
+    tables.cases[499] = Some(CaseTable::new(vec![(499, 501)], Some(502)));
+    let cfg = Cfg::new(ways).expect("admitted");
+    let (blocks, listed) = viewed(&(cfg, tables));
+    assert_eq!((blocks.len(), listed), (503, None));
 }

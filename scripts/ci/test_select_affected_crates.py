@@ -36,7 +36,8 @@ def matrix(**inputs):
     expression = " ".join(expression.split())
     for old, new in (("&&", " and "), ("||", " or "), ("format(", "text_format("), ("inputs.", "")):
         expression = expression.replace(old, new)
-    values = {"parallel_lanes": True, "partitions": 1, "crates": "fission-pcode",
+    values = {"parallel_lanes": True, "partitions": 1, "partition_by_package": False,
+              "crates": "fission-pcode",
               "run_interactive_runtime_tests": False, "run_script_emulator_tests": False,
               "run_emulator_softfloat_check": False, "run_cli_alt_feature_checks": False,
               "run_sentry_tests": False, **inputs,
@@ -329,6 +330,9 @@ class AffectedPackagesTests(unittest.TestCase):
             self.assertEqual([job.get("part") for job in core], parts)
             # Only large sets are split by package (split_packages.py).
             self.assertEqual({job.get("by") for job in core}, {by})
+        core_pkg = [job for job in matrix(partitions=2, partition_by_package=True) if job["lane"] == "core"]
+        self.assertEqual([job.get("part") for job in core_pkg], [1, 2])
+        self.assertEqual({job.get("by") for job in core_pkg}, {"packages:"})
         self.assertEqual(matrix(parallel_lanes=False), [{"lane": "all"}])
         text = workflow("reusable-run-tests.yml")
         # nextest and the doctests that follow it in the same job run the same part.
