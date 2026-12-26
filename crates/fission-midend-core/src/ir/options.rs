@@ -259,6 +259,11 @@ pub struct NirRenderOptions {
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
     pub userops: SharedMap<u32, String>,
+    /// The user operations of [`Self::userops`] that are not calls, by index
+    /// (`fission_sleigh::runtime::userop_classes`). Every other one may do
+    /// what a call does.
+    #[serde(default)]
+    pub userop_classes: SharedMap<u32, fission_pcode_ir::UseropClass>,
     /// Ghidra-style .cspec-resolved integer parameter register offsets (REGISTER-space).
     ///
     /// Set by `fission-decompiler` (or tests via `cspec::apply`) after resolving `.cspec`
@@ -1045,6 +1050,7 @@ impl NirRenderOptions {
             language_id,
             compiler_spec_id,
             userops: HashMap::new().into(),
+            userop_classes: HashMap::new().into(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
             cspec_float_param_regs: None,

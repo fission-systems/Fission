@@ -23,10 +23,8 @@ impl<'a> PreviewBuilder<'a> {
                 .take(term_idx)
                 .rev()
                 .find(|(idx, op)| {
-                    matches!(
-                        op.opcode,
-                        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                    ) && !self.call_is_return_target_artifact(block, *idx)
+                    self.clobbers_call_registers(op)
+                        && !self.call_is_return_target_artifact(block, *idx)
                 })
         else {
             return false;
@@ -527,10 +525,7 @@ impl<'a> PreviewBuilder<'a> {
         op_idx: usize,
         op: &PcodeOp,
     ) -> bool {
-        matches!(
-            op.opcode,
-            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-        ) && !self.call_is_return_target_artifact(block, op_idx)
+        self.clobbers_call_registers(op) && !self.call_is_return_target_artifact(block, op_idx)
     }
 
     /// A real call that also takes the registers' values away. A user operation

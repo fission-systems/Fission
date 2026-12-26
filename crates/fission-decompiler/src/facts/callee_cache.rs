@@ -368,10 +368,12 @@ pub(super) fn cached_preview_render_options_and_namer(
     }
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
-    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
-        .as_ref()
-        .clone()
-        .into();
+    crate::pipeline::rust_sleigh::set_userops(
+        &mut options,
+        crate::pipeline::rust_sleigh::language_userops(binary)
+            .as_ref()
+            .clone(),
+    );
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);

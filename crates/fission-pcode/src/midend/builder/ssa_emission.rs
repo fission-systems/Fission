@@ -1109,8 +1109,15 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    /// Whether the operation replaces the registers a call clobbers. The
-    /// scalar SSA has no definition for that.
+    /// Whether emission takes the operation for one that replaces the
+    /// registers a call clobbers, which the scalar SSA has no definition for.
+    ///
+    /// Every `CALLOTHER` counts, an ordered user operation too although it
+    /// keeps the registers: with storages live across one admitted, a loop
+    /// around it prints through the plan, with copies of its parameters and
+    /// split or zero-extended values
+    /// (docs/proposals/2026-12-25-userop-effect-classes.md). Admission across
+    /// them is `values_crossing_barriers`, which counts every one as well.
     fn ssa_op_is_call_barrier(&self, block: &crate::PcodeBasicBlock, op_idx: usize) -> bool {
         match block.ops[op_idx].opcode {
             PcodeOpcode::Call | PcodeOpcode::CallInd => true,

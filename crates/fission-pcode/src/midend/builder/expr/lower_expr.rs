@@ -936,7 +936,8 @@ impl<'a> PreviewBuilder<'a> {
                 .iter()
                 .any(|between| {
                     between.output.is_none()
-                        && (between.opcode == PcodeOpcode::CallOther
+                        && ((between.opcode == PcodeOpcode::CallOther
+                            && self.clobbers_call_registers(between))
                             || self.call_clobbers_register_varnode(carried, between))
                 })
             {

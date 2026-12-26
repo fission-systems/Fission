@@ -278,7 +278,7 @@ pub(crate) fn finish_rust_sleigh_render(
     options.resource_limits = config.resource_limits;
     options.output_language = config.output_language;
     options.shared_translation_unit = config.shared_translation_unit;
-    options.userops = userops.into();
+    super::set_userops(&mut options, userops);
     apply_spec_overrides(binary, &mut options);
 
     let (selection, learned_facts) =

@@ -699,6 +699,7 @@ impl<'a> PreviewBuilder<'a> {
         let writes = |candidate: &PcodeOp| {
             (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 && candidate.address != op.address)
+                || self.is_ordered_userop(candidate)
                 || candidate.output.as_ref().is_some_and(|written| {
                     !written.is_constant
                         && self.output_is_mapped_global_memory(written)

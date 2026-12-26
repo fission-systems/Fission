@@ -36,6 +36,7 @@ mod tests;
 mod thumb_semantics_tests;
 #[cfg(test)]
 mod unlace_processor_smoke_tests;
+mod userop_classes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -105,6 +106,7 @@ pub use sla_maps::{
     SlaRuntimeMaps,
 };
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
+pub use userop_classes::{classed_userop_names, userop_class_of, userop_classes};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSleighFrontend {

@@ -140,13 +140,17 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         // The caller may replace the entire incoming edge with a return.
-        // Recovering its value does not account for effects in the destination.
+        // Recovering its value does not account for effects in the destination:
+        // a store, a call, or a classed user operation (a barrier, an
+        // `UNLOCK`, or a value the returned register takes), which keeps the
+        // registers but must still be performed.
         if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
             || self
                 .last_call_barrier(return_block, return_term_idx)
                 .is_some()
             || return_block.ops[..return_term_idx].iter().any(|op| {
                 op.opcode == PcodeOpcode::Store
+                    || self.is_classed_userop(op)
                     || op
                         .output
                         .as_ref()
@@ -439,15 +443,7 @@ impl<'a> PreviewBuilder<'a> {
             .ops
             .iter()
             .take(return_term_idx)
-            .rposition(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call
-                        | PcodeOpcode::CallInd
-                        | PcodeOpcode::CallOther
-                        | PcodeOpcode::Store
-                )
-            })
+            .rposition(|op| self.clobbers_call_registers(op) || op.opcode == PcodeOpcode::Store)
             .map_or(0, |idx| idx + 1);
 
         return_block

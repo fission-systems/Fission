@@ -764,7 +764,7 @@ impl<'a> PreviewBuilder<'a> {
                 .block_terminator_index(block)
                 .unwrap_or(block.ops.len());
             let touched = block.ops[..term_idx].iter().any(|op| {
-                op.opcode == PcodeOpcode::CallOther
+                (op.opcode == PcodeOpcode::CallOther && self.clobbers_call_registers(op))
                     || self.call_clobbers_register_varnode(vn, op)
                     || op.output.as_ref().is_some_and(|out| {
                         let cand = VarnodeKey::from(out);
