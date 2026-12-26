@@ -1798,6 +1798,48 @@ fn a_shifted_wide_constant_keeps_its_width() {
     assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
 }
 
+#[test]
+fn wide_left_shift_casts_literal_and_guards_width_minus_count() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let shift64 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Const(1, u64_ty.clone())),
+        rhs: Box::new(HirExpr::Const(32, u8_ty)),
+        ty: u64_ty,
+    };
+    assert_eq!(print_expr(&shift64), "(unsigned long long)1 << 32");
+
+    let shrd_left = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Var("a2".to_string())),
+        rhs: Box::new(HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs: Box::new(HirExpr::Const(32, u32_ty.clone())),
+            rhs: Box::new(HirExpr::Var("v1".to_string())),
+            ty: u32_ty.clone(),
+        }),
+        ty: u32_ty,
+    };
+    assert_eq!(print_expr(&shrd_left), "v1 == 0 ? 0 : a2 << 32 - v1");
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    assert_eq!(
+        print_expr_prec_ctx(&shrd_left, 0, 0, &ctx),
+        "v1 == 0 ? 0 : a2 << 32 - v1"
+    );
+}
+
 /// A load, a store and a return move bits. Where the pointee and the object
 /// are of different scalar classes, C would convert, so the access names a
 /// pointer type that matches the value.

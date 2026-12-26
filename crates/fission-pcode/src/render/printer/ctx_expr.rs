@@ -294,7 +294,7 @@ pub(super) fn print_expr_prec_ctx(
                 }
             }
 
-            if *op == HirBinaryOp::Shr {
+            if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
                 if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
