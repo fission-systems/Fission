@@ -80,6 +80,14 @@ fn get_exception_directory(binary: &LoadedBinary) -> Option<(u64, usize)> {
 
 pub fn analyze_seh_lsda(binary: &LoadedBinary) -> HashMap<u64, LsdaInfo> {
     let mut out = HashMap::new();
+    // ARM64 PE `.pdata` uses 8-byte `(BeginAddress, UnwindData)` records, not
+    // 12-byte x64 `RUNTIME_FUNCTION` entries.
+    if binary
+        .sleigh_language_id()
+        .is_some_and(|id| id.starts_with("AARCH64"))
+    {
+        return out;
+    }
 
     let (pdata_vma, pdata_len) = get_exception_directory(binary)
         .or_else(|| {
