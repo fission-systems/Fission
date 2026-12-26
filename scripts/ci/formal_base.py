@@ -1,4 +1,4 @@
-"""Recheck the reviewed FVI-12 baseline after the December Cargo.lock updates."""
+"""Recheck the reviewed FVI-12 baseline after the CLI dev profile change."""
 
 import hashlib
 import json
@@ -36,8 +36,8 @@ def verify_checkout(base, anchor, revision):
             "unexpected base revision or local changes")
     git("merge-base", "--is-ancestor", anchor, revision)
     paths = ["formal", "Cargo.toml", "Cargo.lock", "crates/fission-solver", "xtask/formal.py"]
-    require(git("diff", "--name-only", anchor, revision, "--", *paths) == "Cargo.lock",
-            "expected only Cargo.lock to change in the formal inputs")
+    require(git("diff", "--name-only", anchor, revision, "--", *paths) == "Cargo.toml",
+            "expected only Cargo.toml to change in the formal inputs")
 
 
 def rerun(base, out, revision):
