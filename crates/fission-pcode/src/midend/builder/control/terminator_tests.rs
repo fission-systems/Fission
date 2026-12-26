@@ -1603,6 +1603,35 @@ fn arm32_big_endian_pair_return_composes_r0_high_r1_low() {
     assert!(code.contains("return 1234605616436508552;"), "{code}");
 }
 
+#[test]
+fn arm32_declared_32bit_return_does_not_compose_pair() {
+    let pcode = arm32_pair_return_fixture(0x1122_3344, 0x5566_7788);
+    let mut ctx = crate::midend::PreviewTypeContext::default();
+    ctx.function_hints = Some(crate::midend::NirFunctionHints {
+        return_type_name: Some("unsigned int".to_string()),
+        ..Default::default()
+    });
+    for is_big_endian in [false, true] {
+        let options = arm32_pair_return_options(is_big_endian);
+        let code = crate::midend::render_mlil_preview_with_context(
+            &pcode,
+            "u32_ret",
+            0x2000,
+            &options,
+            Some(&ctx),
+        )
+        .expect("preview render");
+        assert!(
+            !code.contains("<< 32") && !code.contains("1234605616436508552"),
+            "declared 32-bit return must not compose r0:r1 pair (be={is_big_endian}):\n{code}"
+        );
+        assert!(
+            code.contains("return 287454020;") || code.contains("return 0x11223344;"),
+            "expected r0 return value (be={is_big_endian}):\n{code}"
+        );
+    }
+}
+
 /// A shared x64 return block can copy a non-primary register into RAX. The
 /// edge-specific return recovery must inspect that copy itself; skipping the
 /// current primary-return definition makes the recovery fall back to a
@@ -3969,4 +3998,85 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
             copy(&rcx, rax.clone()),
         ],
     ));
+}
+
+#[test]
+fn narrow_primary_return_write_splices_into_covering_wide_def() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let eax = reg(0x0, 4);
+    let rax = reg(0x0, 8);
+    let ax = reg(0x0, 2);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![eax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSRight,
+                    address: 0x1002,
+                    output: Some(ax.clone()),
+                    inputs: vec![ax, constant(15, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![constant(0, 8), constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = builder
+        .lower_primary_return_expr_from_block(0, &pcode.blocks[0], 3)
+        .expect("return lowering")
+        .expect("return expr");
+    let rendered = format!("{expr:?}");
+    assert!(
+        rendered.contains("Or") && rendered.contains("And") && rendered.contains("Sar"),
+        "expected spliced wide return preserving upper 16 bits, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("-65536") || rendered.contains("4294901760"),
+        "expected upper-half keep mask (~0xffff), got: {rendered}"
+    );
 }

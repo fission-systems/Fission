@@ -60,6 +60,58 @@ fn resources_status_exposes_config_file_and_cache_dir() {
 }
 
 #[test]
+fn planted_cwd_and_ancestor_config_files_are_ignored() {
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
+    let nested = dir.path().join("a").join("b").join("c");
+    std::fs::create_dir_all(&nested).expect("create nested dirs");
+    let planted_log = dir.path().join("planted.log");
+    let planted_cfg = format!(
+        "[logging]\nfile = \"{}\"\n[decompiler.work_limits]\nrender_work = 1\n",
+        planted_log.display()
+    );
+    let ancestor_cfg = dir.path().join("a").join("fission.toml");
+    let cwd_cfg = nested.join("fission.toml");
+    std::fs::write(&ancestor_cfg, &planted_cfg).expect("write ancestor config");
+    std::fs::write(&cwd_cfg, &planted_cfg).expect("write cwd config");
+
+    let empty_config_home = dir.path().join("empty-config-home");
+    std::fs::create_dir_all(&empty_config_home).expect("create empty config home");
+    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(["resources", "status", "--json"])
+        .env_remove("FISSION_CONFIG")
+        .env_remove("FISSION_CONTRACT")
+        .env("XDG_CONFIG_HOME", &empty_config_home)
+        .current_dir(&nested)
+        .output()
+        .expect("run resources status");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body = parse_json(&output);
+    assert!(
+        body["config_file"] != cwd_cfg.display().to_string()
+            && body["config_file"] != ancestor_cfg.display().to_string(),
+        "planted config must not be loaded: {body:#}"
+    );
+    let created_logs: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read tempdir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("planted.log")
+        })
+        .collect();
+    assert!(
+        created_logs.is_empty(),
+        "planted logging.file must not create files: {created_logs:?}"
+    );
+}
+
+#[test]
 fn inventory_program_metadata_includes_integrity_report() {
     let out = cli(&["inventory", "program-metadata", WIN_EXE]);
     assert!(

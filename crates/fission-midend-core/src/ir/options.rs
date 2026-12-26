@@ -342,6 +342,11 @@ pub struct NirRenderOptions {
     #[serde(default)]
     pub cspec_alloca_probe_targets: Vec<String>,
 
+    /// Names covered by the compiler's `x86_return_thunk` callfixup, whose
+    /// body is a plain `return`: a jump to one of them returns.
+    #[serde(default)]
+    pub cspec_return_thunk_targets: Vec<String>,
+
     // ── .pspec-derived fields ─────────────────────────────────────────────────
     /// Authoritative program counter register name from `.pspec` `<programcounter register="..."/>`.
     ///
@@ -1059,6 +1064,7 @@ impl NirRenderOptions {
             cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
+            cspec_return_thunk_targets: Vec::new(),
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),

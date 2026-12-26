@@ -594,20 +594,9 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 return Ok(Some(expr));
             }
-            let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
-            let expr = self.with_lowering_site(
-                LoweringSite {
-                    block_idx: idx,
-                    op_idx: term_idx,
-                },
-                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-            )?;
-            let expr = if scratch_wide {
-                self.truncate_wide_primary_return_expr(expr, &ret_vn)
-            } else {
-                expr
-            };
-            let expr = Some(expr);
+            let expr = Some(
+                self.lower_local_primary_return_value(idx, block, term_idx, ret_op_idx, &ret_vn)?,
+            );
             if preview_builder_diag_enabled() {
                 eprintln!(
                     "[DIAG] return recovery: block={} path=local_primary_def op_idx={} source={:?} expr={:?}",
@@ -818,6 +807,107 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Prefer a stable register/temp binding for a cmov-updated return register
     /// without inlining the last guarded Copy RHS.
+    pub(super) fn lower_local_primary_return_value(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        ret_op_idx: usize,
+        ret_vn: &Varnode,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(ret_vn);
+        // An extension (`movzx eax, al`) writes the full destination register;
+        // do not splice its narrowed source into an earlier wide definition.
+        let is_extension = block
+            .ops
+            .get(ret_op_idx)
+            .is_some_and(|op| matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt));
+        if !scratch_wide
+            && !is_extension
+            && !self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx)
+            && let Some((covering_idx, covering_vn)) =
+                self.wider_covering_primary_return_def_after_barrier(block, ret_op_idx, ret_vn)
+        {
+            let spliced = self.with_lowering_site(
+                LoweringSite {
+                    block_idx,
+                    op_idx: term_idx,
+                },
+                |this| {
+                    this.try_lower_spliced_partial_register(&covering_vn, &mut HashSet::default())
+                },
+            )?;
+            if let Some(expr) = spliced {
+                if let Some(narrow) = self.narrow_zero_extended_primary_return_source(
+                    block,
+                    covering_idx,
+                    &covering_vn,
+                ) && narrow.size < covering_vn.size
+                    && Self::varnode_covers(&narrow, ret_vn)
+                {
+                    return Ok(PreHirExpr::Cast {
+                        ty: type_from_size(narrow.size, false),
+                        expr: Box::new(expr),
+                    });
+                }
+                return Ok(expr);
+            }
+        }
+        let expr = self.with_lowering_site(
+            LoweringSite {
+                block_idx,
+                op_idx: term_idx,
+            },
+            |this| this.lower_wrapped_varnode(ret_vn, &mut HashSet::default()),
+        )?;
+        Ok(if scratch_wide {
+            self.truncate_wide_primary_return_expr(expr, ret_vn)
+        } else {
+            expr
+        })
+    }
+
+    /// When the last primary return write after the barrier is a narrow
+    /// sub-register write (e.g. `sar ax, 0xf`) and an earlier write in the
+    /// same block after the barrier covers a strictly wider slice of that
+    /// register (e.g. `mov eax, edi`), return that covering write so the
+    /// return expression splices the narrow lane into the preserved upper bits.
+    fn wider_covering_primary_return_def_after_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+        ret_vn: &Varnode,
+    ) -> Option<(usize, Varnode)> {
+        if ret_vn.is_constant || !is_register_space_id(ret_vn.space_id) {
+            return None;
+        }
+        let start = self
+            .last_register_barrier(block, ret_op_idx)
+            .map_or(0, |idx| idx + 1);
+        let ret_end = ret_vn.offset.saturating_add(u64::from(ret_vn.size));
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(ret_op_idx)
+            .skip(start)
+            .rev()
+            .find_map(|(op_idx, op)| {
+                let output = op.output.as_ref()?;
+                if output.is_constant
+                    || output.space_id != ret_vn.space_id
+                    || !self.register_namer().is_primary_return_register(output)
+                    || self.is_return_target_copy(op, output)
+                    || self.is_unproduced_incidental_copy_register(output)
+                {
+                    return None;
+                }
+                let out_end = output.offset.saturating_add(u64::from(output.size));
+                (output.offset <= ret_vn.offset && out_end >= ret_end && output.size > ret_vn.size)
+                    .then(|| (op_idx, output.clone()))
+            })
+    }
+
     fn cmov_live_primary_return_register_var(
         &self,
         block: &crate::pcode::PcodeBasicBlock,

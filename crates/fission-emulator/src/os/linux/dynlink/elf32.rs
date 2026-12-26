@@ -359,9 +359,10 @@ pub(super) fn elf32_dynamic_tables(data: &[u8]) -> Result<Elf32DynamicTables> {
                             }
                         }
                         symbol_count = Some(symoffset.saturating_add(chain_idx));
-                    } else if max_bucket == 0 {
-                        symbol_count = Some(symoffset);
                     }
+                    // When every bucket is 0 the table is empty, so
+                    // `symoffset` is only a lower bound; fall through to the
+                    // `.dynsym`/`.dynstr` span below.
                 }
             }
         }

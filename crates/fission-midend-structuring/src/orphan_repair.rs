@@ -169,13 +169,7 @@ pub fn try_repair_orphan_gotos(
         for label in orphans {
             let block_idx = find_block_index_by_label(host, &label)?;
             let fragment = emit_orphan_target_block(host, block_idx).ok()?;
-            // Never let a falling-through body (or an earlier appended
-            // fragment) run straight into a label emitted only for an orphan
-            // goto.
-            if !tail_always_transfers(&body) {
-                body.push(PreHirStmt::Return(None, Default::default()));
-            }
-            body.extend(fragment);
+            append_orphan_fragment(&mut body, fragment);
             repaired_any = true;
         }
 
@@ -193,6 +187,16 @@ pub fn try_repair_orphan_gotos(
     } else {
         Some(body)
     }
+}
+
+fn append_orphan_fragment(body: &mut Vec<PreHirStmt>, fragment: Vec<PreHirStmt>) {
+    // Never let a falling-through body (or an earlier appended
+    // fragment) run straight into a label emitted only for an orphan
+    // goto.
+    if !tail_always_transfers(body) {
+        body.push(PreHirStmt::Return(None, Default::default()));
+    }
+    body.extend(fragment);
 }
 
 fn tail_always_transfers(stmts: &[PreHirStmt]) -> bool {
