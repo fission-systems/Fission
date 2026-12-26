@@ -131,6 +131,78 @@ impl<'a> PreviewBuilder<'a> {
         let expr = self.lower_varnode(input, visiting)?;
         Ok(self.coerce_varnode_storage_view(expr, input, false))
     }
+
+    fn lower_zero_extension(
+        &mut self,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        // Zero-extend from a narrower source must first keep only the source
+        // width. Classic x86 `movzx r32/r64, r8` after a wider ADD (e.g. RC4
+        // keystream `(s[i]+s[j]) % 256`) is exactly this: the p-code is
+        // `INT_ZEXT edx <- al` after `INT_ADD eax, …`. If the low-byte
+        // truncation is lost, the sum is used as a pointer index and can
+        // go out of bounds of a 256-byte table.
+        let output = op
+            .output
+            .as_ref()
+            .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
+        let input = op
+            .inputs
+            .first()
+            .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
+        let expr = self.lower_varnode(input, visiting)?;
+        let expr = self.opaque_integer_operand_view(expr, input, op.opcode);
+        // Partial-register ZExt (`movzx r32, al` / `movzx r32, ax`) must keep a
+        // source-width truncation before widening. Prefer an explicit narrow cast
+        // plus AND mask so normalize cannot drop the low-byte lane when the parent
+        // was a wider ADD (RC4 keystream index: `(s[i]+s[j]) % 256`).
+        // Do not apply this to full-width 4→8 ZExt (ordinary zero-extend).
+        if input.size > 0 && input.size <= 2 && input.size < output.size {
+            let narrow_ty = type_from_size(input.size, false);
+            let out_ty = pcode_output_type_from_size(op.opcode, output.size);
+            let bits = (input.size as u32).saturating_mul(8);
+            let mask = (1i64 << bits) - 1;
+            let truncated = PreHirExpr::Cast {
+                ty: narrow_ty,
+                expr: Box::new(expr),
+            };
+            return Ok(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(truncated),
+                rhs: Box::new(PreHirExpr::Const(mask, out_ty.clone())),
+                ty: out_ty,
+            });
+        }
+        // A 32-bit signed SUBPIECE (or signed arithmetic result) must
+        // be interpreted as unsigned at 32 bits before widening. A
+        // cast directly to u64 would instead sign-extend in C.
+        // The exception is a register widened into itself (x86-64
+        // `rax = zext(eax)` after a 32-bit write): the storage already
+        // names that lane, and the register-width merge reads the
+        // plain widening as the register's own value.
+        let low_lane_offset = if self.options.is_big_endian {
+            output
+                .offset
+                .saturating_add(u64::from(output.size.saturating_sub(input.size)))
+        } else {
+            output.offset
+        };
+        let own_low_lane = !input.is_constant
+            && !output.is_constant
+            && input.space_id == output.space_id
+            && input.offset == low_lane_offset;
+        let expr = if own_low_lane {
+            expr
+        } else {
+            Self::view_zext_source_as_unsigned(expr, input.size, output.size)
+        };
+        Ok(PreHirExpr::Cast {
+            ty: pcode_output_type_from_size(op.opcode, output.size),
+            expr: Box::new(expr),
+        })
+    }
+
     fn lower_def_op_inner(
         &mut self,
         op: &PcodeOp,
@@ -138,72 +210,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirExpr, MlilPreviewError> {
         match op.opcode {
             PcodeOpcode::Copy => self.lower_copy_operand(op, visiting),
-            PcodeOpcode::IntZExt => {
-                // Zero-extend from a narrower source must first keep only the source
-                // width. Classic x86 `movzx r32/r64, r8` after a wider ADD (e.g. RC4
-                // keystream `(s[i]+s[j]) % 256`) is exactly this: the p-code is
-                // `INT_ZEXT edx <- al` after `INT_ADD eax, …`. If the low-byte
-                // truncation is lost, the sum is used as a pointer index and can
-                // go out of bounds of a 256-byte table.
-                let output = op
-                    .output
-                    .as_ref()
-                    .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
-                let input = op
-                    .inputs
-                    .first()
-                    .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
-                let expr = self.lower_varnode(input, visiting)?;
-                let expr = self.opaque_integer_operand_view(expr, input, op.opcode);
-                // Partial-register ZExt (`movzx r32, al` / `movzx r32, ax`) must keep a
-                // source-width truncation before widening. Prefer an explicit narrow cast
-                // plus AND mask so normalize cannot drop the low-byte lane when the parent
-                // was a wider ADD (RC4 keystream index: `(s[i]+s[j]) % 256`).
-                // Do not apply this to full-width 4→8 ZExt (ordinary zero-extend).
-                if input.size > 0 && input.size <= 2 && input.size < output.size {
-                    let narrow_ty = type_from_size(input.size, false);
-                    let out_ty = pcode_output_type_from_size(op.opcode, output.size);
-                    let bits = (input.size as u32).saturating_mul(8);
-                    let mask = (1i64 << bits) - 1;
-                    let truncated = PreHirExpr::Cast {
-                        ty: narrow_ty,
-                        expr: Box::new(expr),
-                    };
-                    return Ok(PreHirExpr::Binary {
-                        op: PreHirBinaryOp::And,
-                        lhs: Box::new(truncated),
-                        rhs: Box::new(PreHirExpr::Const(mask, out_ty.clone())),
-                        ty: out_ty,
-                    });
-                }
-                // A 32-bit signed SUBPIECE (or signed arithmetic result) must
-                // be interpreted as unsigned at 32 bits before widening. A
-                // cast directly to u64 would instead sign-extend in C.
-                // The exception is a register widened into itself (x86-64
-                // `rax = zext(eax)` after a 32-bit write): the storage already
-                // names that lane, and the register-width merge reads the
-                // plain widening as the register's own value.
-                let low_lane_offset = if self.options.is_big_endian {
-                    output
-                        .offset
-                        .saturating_add(u64::from(output.size.saturating_sub(input.size)))
-                } else {
-                    output.offset
-                };
-                let own_low_lane = !input.is_constant
-                    && !output.is_constant
-                    && input.space_id == output.space_id
-                    && input.offset == low_lane_offset;
-                let expr = if own_low_lane {
-                    expr
-                } else {
-                    Self::view_zext_source_as_unsigned(expr, input.size, output.size)
-                };
-                Ok(PreHirExpr::Cast {
-                    ty: pcode_output_type_from_size(op.opcode, output.size),
-                    expr: Box::new(expr),
-                })
-            }
+            PcodeOpcode::IntZExt => self.lower_zero_extension(op, visiting),
             PcodeOpcode::Cast | PcodeOpcode::IntSExt => {
                 let output = op
                     .output
