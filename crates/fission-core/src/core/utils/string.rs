@@ -241,6 +241,29 @@ fn is_operator_punct_token(tok: &str) -> bool {
 /// splitting only on whitespace outside `<...>` template arguments and keeping
 /// spaced C++ operator names (`operator<< <T>`, `operator new[]`) intact.
 fn trailing_qualified_name(prefix: &str) -> &str {
+    let tokens = qualified_name_tokens(prefix);
+    let Some(&(mut start, end)) = tokens.last() else {
+        return prefix;
+    };
+    let mut idx = tokens.len() - 1;
+    while idx > 0 {
+        let prev = tokens[idx - 1];
+        let prev_text = &prefix[prev.0..prev.1];
+        let cur_text = &prefix[start..end];
+        let keep_prev = (cur_text.starts_with('<') && is_operator_punct_token(prev_text))
+            || (matches!(cur_text, "new" | "new[]" | "delete" | "delete[]")
+                && (prev_text == "operator" || prev_text.ends_with("::operator")));
+        if keep_prev {
+            start = prev.0;
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+    &prefix[start..end]
+}
+
+fn qualified_name_tokens(prefix: &str) -> Vec<(usize, usize)> {
     let bytes = prefix.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -276,25 +299,7 @@ fn trailing_qualified_name(prefix: &str) -> &str {
     if let Some(start) = token_start {
         tokens.push((start, bytes.len()));
     }
-    let Some(&(mut start, end)) = tokens.last() else {
-        return prefix;
-    };
-    let mut idx = tokens.len() - 1;
-    while idx > 0 {
-        let prev = tokens[idx - 1];
-        let prev_text = &prefix[prev.0..prev.1];
-        let cur_text = &prefix[start..end];
-        let keep_prev = (cur_text.starts_with('<') && is_operator_punct_token(prev_text))
-            || (matches!(cur_text, "new" | "new[]" | "delete" | "delete[]")
-                && (prev_text == "operator" || prev_text.ends_with("::operator")));
-        if keep_prev {
-            start = prev.0;
-            idx -= 1;
-        } else {
-            break;
-        }
-    }
-    &prefix[start..end]
+    tokens
 }
 
 /// `name` without a trailing `const`/`volatile` word, if it ends in one that
