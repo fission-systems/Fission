@@ -919,10 +919,12 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
 /// either lies outside the span of addresses this function's ops occupy (a
 /// PLT stub, another function, the cold fragment a compiler split off) or is
 /// an entry the loader or the call tables know. A target inside the span that
-/// is no block start is left to the builder as before. The pass applies only
-/// when the function ends in a block that does not fall through (the appended
-/// block must not become some block's fallthrough). Anything else returns
-/// `None` with no allocation.
+/// is no block start is left to the builder as before. Each stub block must
+/// follow a block that does not fall through (preferring the last block, or
+/// an earlier `Return`/`Branch`/`BranchInd` block when the tail ends in a
+/// noreturn call or trap without a trailing `ret`) so no existing block gains a
+/// synthetic fallthrough edge. Anything else returns `None` with no
+/// allocation.
 pub(super) fn split_external_conditional_branches(
     pcode: &PcodeFunction,
     binary: Option<&LoadedBinary>,
@@ -979,21 +981,23 @@ pub(super) fn split_external_conditional_branches(
     if sites.is_empty() {
         return None;
     }
-    // The appended blocks follow the last block in layout order, so that block
-    // must end by transferring control elsewhere.
-    let last = pcode.blocks.last()?;
-    let ends_without_fallthrough = block_terminator_op(last).is_some_and(|op| {
-        matches!(op.opcode, PcodeOpcode::Return | PcodeOpcode::BranchInd)
-            || (op.opcode == PcodeOpcode::Branch && op.inputs.len() == 1)
-    }) && last.ops.last().is_some_and(|op| {
-        matches!(
-            op.opcode,
-            PcodeOpcode::Return | PcodeOpcode::BranchInd | PcodeOpcode::Branch
-        )
-    });
-    if !ends_without_fallthrough {
-        return None;
-    }
+    // Each stub block must follow a block that transfers control elsewhere so
+    // it never becomes that block's layout fallthrough. Prefer the last block
+    // when it ends cleanly; otherwise reuse the last earlier block that does
+    // (for example, a fast-path `ret` when the cold tail ends in a noreturn
+    // call with no trailing `ret`).
+    let ends_without_fallthrough = |block: &crate::pcode::PcodeBasicBlock| {
+        block_terminator_op(block).is_some_and(|op| {
+            matches!(op.opcode, PcodeOpcode::Return | PcodeOpcode::BranchInd)
+                || (op.opcode == PcodeOpcode::Branch && op.inputs.len() == 1)
+        }) && block.ops.last().is_some_and(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Return | PcodeOpcode::BranchInd | PcodeOpcode::Branch
+            )
+        })
+    };
+    let insert_after = pcode.blocks.iter().rposition(ends_without_fallthrough)?;
 
     let mut used: std::collections::HashSet<u64, rustc_hash::FxBuildHasher> = pcode
         .blocks
@@ -1035,7 +1039,8 @@ pub(super) fn split_external_conditional_branches(
             constant_val: 0,
         };
     }
-    blocks.extend(appended);
+    let insert_at = insert_after + 1;
+    blocks.splice(insert_at..insert_at, appended);
     Some(PcodeFunction { blocks })
 }
 
@@ -1194,6 +1199,66 @@ mod external_conditional_branch_tests {
         pcode.blocks[1].ops.clear();
         let context = context_knowing_callee();
         assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    #[test]
+    fn an_earlier_non_falling_block_hosts_the_exit_stub_when_the_last_block_ends_in_a_call() {
+        // Entry branches to the cold tail (2) or falls through to fast-path ret (1).
+        // The cold tail checks the stack limit against external CALLEE and falls
+        // through to a tail call (3) with no trailing ret.
+        let pcode = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![control(
+                        0,
+                        PcodeOpcode::CBranch,
+                        0x1000,
+                        vec![ram(0x1010), flag()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1004,
+                    successors: Vec::new(),
+                    ops: vec![control(1, PcodeOpcode::Return, 0x1004, vec![ram(0)])],
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x1010,
+                    successors: Vec::new(),
+                    ops: vec![control(
+                        2,
+                        PcodeOpcode::CBranch,
+                        0x1010,
+                        vec![ram(CALLEE), flag()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 3,
+                    start_address: 0x1016,
+                    successors: Vec::new(),
+                    ops: vec![control(3, PcodeOpcode::Call, 0x1016, vec![ram(0x3000)])],
+                },
+            ],
+        };
+        let context = context_knowing_callee();
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("fast-path ret at block 1 hosts the external exit stub");
+        assert_eq!(split.blocks.len(), 5);
+
+        let address_to_index = build_address_to_index_map(&split);
+        let layout = build_layout_fallthrough_map(&split);
+        let successors = build_successor_index_map(&split, &address_to_index, &layout);
+        // Stub sits at index 2 (after ret at index 1); original blocks 2 and 3
+        // move to 3 and 4 with all edges preserved.
+        assert_eq!(successors[0], vec![1, 3], "entry branches to ret or cold");
+        assert!(successors[1].is_empty(), "ret must not fall into stub");
+        assert!(successors[2].is_empty(), "stub must not fall into cold");
+        assert_eq!(successors[3], vec![2, 4], "cold branches to stub or tail");
+        assert!(successors[4].is_empty(), "tail call stays last");
     }
 
     #[test]
