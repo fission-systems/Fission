@@ -128,6 +128,7 @@ pub(crate) fn build_guest(max_inst: u64, ttd_interval: u64, handler: bool) -> Em
 #[derive(Debug, PartialEq)]
 struct End {
     exit_signal: Option<i32>,
+    exit_reason: Option<String>,
     exit_code: Option<u32>,
     pc: u64,
     inst_count: u64,
@@ -137,6 +138,7 @@ struct End {
 fn end_of(emu: &mut Emulator) -> End {
     End {
         exit_signal: emu.exit_signal,
+        exit_reason: emu.metrics.exit_reason.clone(),
         exit_code: emu.exit_code,
         pc: emu.pc,
         inst_count: emu.inst_count,
@@ -170,6 +172,7 @@ fn finish(emu: &mut Emulator) {
 fn a_guest_kill_terminates_at_the_instruction_after_the_syscall() {
     let end = unbounded(false);
     assert_eq!(end.exit_signal, Some(sig::SIGTERM));
+    assert_eq!(end.exit_reason.as_deref(), Some("signal"));
     assert_eq!(end.exit_code, None, "killed by the signal, not exited");
     assert_eq!(
         end.pc, AFTER_KILL,
