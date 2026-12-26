@@ -298,6 +298,7 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::Int2Comp => input(0)?.wrapping_neg(),
             PcodeOpcode::IntAdd => input(0)?.wrapping_add(input(1)?),
             PcodeOpcode::IntSub => input(0)?.wrapping_sub(input(1)?),
+            PcodeOpcode::IntMult => input(0)?.wrapping_mul(input(1)?),
             PcodeOpcode::IntAnd => input(0)? & input(1)?,
             PcodeOpcode::IntOr => input(0)? | input(1)?,
             PcodeOpcode::IntXor => input(0)? ^ input(1)?,

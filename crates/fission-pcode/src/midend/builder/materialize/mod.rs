@@ -93,7 +93,20 @@ impl<'a> PreviewBuilder<'a> {
         // `allocframe`, ARM `stmfd sp!, {.., lr}`): `unaffected` does not list
         // the link register (calls clobber it), but it is equally ABI
         // bookkeeping and not a source-visible store.
+        let is_returned_link_reg = !self.options.calling_convention.call_pushes_return_address()
+            && self.options.cspec_return_offset != Some(saved_origin.offset)
+            && self.pcode.blocks.iter().any(|block| {
+                block.ops.iter().any(|ret_op| {
+                    ret_op.opcode == PcodeOpcode::Return
+                        && ret_op.inputs.first().is_some_and(|inp| {
+                            inp.space_id == saved_origin.space_id
+                                && inp.offset == saved_origin.offset
+                                && inp.size == saved_origin.size
+                        })
+                })
+            });
         let preserved = register_namer.is_return_target_register(&saved_origin)
+            || is_returned_link_reg
             || saved_name.is_some_and(|saved_name| {
                 self.options.cspec_unaffected_offsets.iter().any(|offset| {
                     register_namer
@@ -139,6 +152,29 @@ impl<'a> PreviewBuilder<'a> {
             return true;
         }
 
+        // Caller-allocated save area (e.g. s390x `stmg r11, r15, 88(r15)` paired
+        // with `lmg`): a preserved register still holding its entry value is
+        // stored to `SP + const` in the entry block and restored at a return
+        // block without being read as a source value afterwards.
+        if preserved
+            && let Some(site) = self.current_lowering_site
+            && site.block_idx == 0
+            && let Some(entry) = self.pcode.blocks.first()
+            && self
+                .resolve_stack_pointer_plus_const_at(&op.inputs[1], site, 8)
+                .is_some()
+            && !entry.ops[..site.op_idx].iter().any(|prev| {
+                prev.output.as_ref().is_some_and(|out| {
+                    out.space_id == saved_origin.space_id
+                        && out.offset < saved_origin.offset + u64::from(saved_origin.size)
+                        && saved_origin.offset < out.offset + u64::from(out.size)
+                })
+            })
+            && self.has_epilogue_restore_for_register(&saved_origin, &register_namer)
+        {
+            return true;
+        }
+
         // Preserve the legacy path for callers that provide real disassembly
         // text but no resolved `.cspec` model.
         let Some(asm) = op.asm_mnemonic.as_deref() else {
@@ -153,6 +189,102 @@ impl<'a> PreviewBuilder<'a> {
             || asm.starts_with("PUSH R13")
             || asm.starts_with("PUSH R14")
             || asm.starts_with("PUSH R15")
+    }
+
+    fn resolve_stack_pointer_plus_const_at(
+        &self,
+        vn: &Varnode,
+        use_site: LoweringSite,
+        depth: usize,
+    ) -> Option<i64> {
+        let register_namer = self.register_namer();
+        if register_namer.is_stack_pointer_varnode(vn) {
+            return Some(0);
+        }
+        let depth = depth.checked_sub(1)?;
+        let (def_site, def) = self.lookup_def_site_at(vn, Some(use_site))?;
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                self.resolve_stack_pointer_plus_const_at(def.inputs.first()?, def_site, depth)
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd if def.inputs.len() >= 2 => {
+                if let Some(base) =
+                    self.resolve_stack_pointer_plus_const_at(&def.inputs[0], def_site, depth)
+                    && let Some(c) = self.constant_value_at(&def.inputs[1], def_site)
+                {
+                    return base.checked_add(c as i64);
+                }
+                if let Some(base) =
+                    self.resolve_stack_pointer_plus_const_at(&def.inputs[1], def_site, depth)
+                    && let Some(c) = self.constant_value_at(&def.inputs[0], def_site)
+                {
+                    return base.checked_add(c as i64);
+                }
+                None
+            }
+            PcodeOpcode::IntSub | PcodeOpcode::PtrSub if def.inputs.len() >= 2 => {
+                let base =
+                    self.resolve_stack_pointer_plus_const_at(&def.inputs[0], def_site, depth)?;
+                let c = self.constant_value_at(&def.inputs[1], def_site)?;
+                base.checked_sub(c as i64)
+            }
+            _ => None,
+        }
+    }
+
+    fn has_epilogue_restore_for_register(
+        &self,
+        saved: &Varnode,
+        register_namer: &RegisterNamer,
+    ) -> bool {
+        let is_return = register_namer.is_return_target_register(saved)
+            || (!self.options.calling_convention.call_pushes_return_address()
+                && self.options.cspec_return_offset != Some(saved.offset)
+                && self.pcode.blocks.iter().any(|block| {
+                    block.ops.iter().any(|ret_op| {
+                        ret_op.opcode == PcodeOpcode::Return
+                            && ret_op.inputs.first().is_some_and(|inp| {
+                                inp.space_id == saved.space_id
+                                    && inp.offset == saved.offset
+                                    && inp.size == saved.size
+                            })
+                    })
+                }));
+        self.pcode.blocks.iter().any(|block| {
+            let Some(ret_idx) = block
+                .ops
+                .iter()
+                .position(|op| op.opcode == PcodeOpcode::Return)
+            else {
+                return false;
+            };
+            let ret_addr = block.ops[ret_idx].address;
+            let Some(load_idx) = block.ops[..ret_idx].iter().rposition(|op| {
+                op.opcode == PcodeOpcode::Load
+                    && op.output.as_ref().is_some_and(|out| {
+                        out.space_id == saved.space_id
+                            && out.offset == saved.offset
+                            && out.size == saved.size
+                    })
+            }) else {
+                return false;
+            };
+            let load_addr = block.ops[load_idx].address;
+            // All ops from the restore load to the return belong to the
+            // epilogue (either the same multi-register restore instruction or
+            // the return itself), and non-return registers are not read before
+            // returning.
+            let between_clean = block.ops[load_idx + 1..ret_idx].iter().all(|mid| {
+                (mid.address == load_addr || mid.address == ret_addr)
+                    && (is_return
+                        || !mid.inputs.iter().any(|inp| {
+                            inp.space_id == saved.space_id
+                                && inp.offset < saved.offset + u64::from(saved.size)
+                                && saved.offset < inp.offset + u64::from(inp.size)
+                        }))
+            });
+            between_clean
+        })
     }
 
     /// Element/value type for a store/load varnode: float when the defining
