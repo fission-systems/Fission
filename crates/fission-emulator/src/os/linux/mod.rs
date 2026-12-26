@@ -1,6 +1,7 @@
 pub mod abi;
 pub mod dynlink;
 pub mod image_info;
+pub mod irelative;
 pub mod libc;
 pub mod loader;
 pub mod signal;
