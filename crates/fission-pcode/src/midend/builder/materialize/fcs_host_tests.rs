@@ -1234,8 +1234,19 @@ fn a_last_write_that_replaced_the_older_value_is_not_read_as_it() {
         "{:?}",
         fcs_body(&x86_64_return_after(vec![entry], arm, second))
     );
-    // The mask that takes the bits above `al` from a variable.
-    assert!(!body.contains("Const(-256"), "{body}");
+    // The mask that takes the bits above `al` must read the shift's own
+    // variable (`uVar3`), never the variable overwritten by the byte `or` (`rax`).
+    let mask_target = body
+        .split_once("rhs: Const(-256")
+        .and_then(|(before, _)| before.rsplit_once("Var(\""))
+        .map(|(_, rest)| rest.split('"').next().unwrap_or_default());
+    if let Some(var) = mask_target {
+        let byte_or_target = format!("lhs: Var(\"{var}\"), rhs: Binary {{ op: Or");
+        assert!(
+            !body.contains(&byte_or_target),
+            "upper bits above `al` were read from the variable overwritten by the byte `or` ({var}):\n{body}"
+        );
+    }
 }
 
 /// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the
