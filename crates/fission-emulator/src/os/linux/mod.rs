@@ -129,7 +129,7 @@ impl LinuxEnv {
         simos.register_procedure("puts", Box::new(libc::Puts));
         simos.register_procedure("printf", Box::new(libc::Printf));
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
-        simos.register_procedure("__snprintf_chk", Box::new(libc::Snprintf));
+        simos.register_procedure("__snprintf_chk", Box::new(libc::SnprintfChk));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
         simos.register_procedure("open", Box::new(libc::Open));
         simos.register_procedure("open64", Box::new(libc::Open));
