@@ -37,6 +37,24 @@ pub(super) fn write_indirect_trace(
     Ok(())
 }
 
+/// Write `entries` as JSONL to `path`, including when the guest run faulted
+/// partway through (#2954).
+pub(super) fn write_execution_trace<T: serde::Serialize>(path: &Path, entries: &[T]) -> Result<()> {
+    tracing::info!("Dumping execution trace to {}", path.display());
+    let f = std::fs::File::create(path)
+        .with_context(|| format!("Failed to create trace file {}", path.display()))?;
+    let mut writer = std::io::BufWriter::new(f);
+    use std::io::Write;
+    for entry in entries {
+        serde_json::to_writer(&mut writer, entry)?;
+        writer.write_all(b"\n")?;
+    }
+    writer
+        .flush()
+        .with_context(|| format!("Failed to flush trace file {}", path.display()))?;
+    Ok(())
+}
+
 fn load_binary(path: &Path) -> Result<LoadedBinary> {
     crate::cli::unpack::load_analysed(path)
 }
@@ -207,4 +225,31 @@ fn render(view: &IndirectTargetsView) -> String {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_execution_trace;
+
+    #[test]
+    fn write_execution_trace_writes_jsonl_and_flushes() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let path = dir.path().join("run.trace");
+        let entries = vec![
+            serde_json::json!({ "pc": 4096, "op": "mov" }),
+            serde_json::json!({ "pc": 4100, "op": "store" }),
+        ];
+        write_execution_trace(&path, &entries).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(lines[0]).unwrap()["pc"],
+            4096
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(lines[1]).unwrap()["op"],
+            "store"
+        );
+    }
 }
