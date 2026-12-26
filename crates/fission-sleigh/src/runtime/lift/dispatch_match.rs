@@ -277,24 +277,85 @@ pub(super) fn dispatch_at_branch_with(
                     }
                 }
             }
+            PcodeOpcode::Int2Comp if op.inputs.len() == 1 => {
+                let input = read(&env, &written, &op.inputs[0]);
+                match (input.is_plain_constant(), input.added_const) {
+                    (true, Some(value)) => {
+                        let width_bits = output.size.saturating_mul(8).min(64);
+                        let width_mask = if width_bits == 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << width_bits) - 1
+                        };
+                        Dispatch {
+                            added_const: Some(value.wrapping_neg() & width_mask),
+                            ..Dispatch::default()
+                        }
+                    }
+                    _ => Dispatch::opaque(),
+                }
+            }
             PcodeOpcode::IntAnd if op.inputs.len() == 2 => {
                 let lhs = read(&env, &written, &op.inputs[0]);
                 let rhs = read(&env, &written, &op.inputs[1]);
-                let is_absolute_table_target = |value: Dispatch, mask: &Varnode| {
-                    value.table.is_some()
-                        && value.added_const.is_none()
-                        && value.entry_scale.is_none()
-                        && !value.opaque
-                        && clears_only_low_pointer_bit(mask)
+                let clears_low_bit = |mask: &Varnode, mask_val: Dispatch| {
+                    let width_bits = mask.size.saturating_mul(8).min(64);
+                    let width_mask = if width_bits == 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << width_bits) - 1
+                    };
+                    clears_only_low_pointer_bit(mask)
+                        || (mask_val.is_plain_constant()
+                            && mask_val
+                                .added_const
+                                .is_some_and(|v| (v & width_mask) | 1 == width_mask))
                 };
-                if is_absolute_table_target(lhs, &op.inputs[1]) {
+                let is_absolute_table_target =
+                    |value: Dispatch, mask: &Varnode, mask_val: Dispatch| {
+                        value.table.is_some()
+                            && value.added_const.is_none()
+                            && value.entry_scale.is_none()
+                            && !value.opaque
+                            && clears_low_bit(mask, mask_val)
+                    };
+                if lhs.is_plain_constant() && rhs.is_plain_constant() {
+                    if let (Some(a), Some(b)) = (lhs.added_const, rhs.added_const) {
+                        Dispatch {
+                            added_const: Some(a & b),
+                            ..Dispatch::default()
+                        }
+                    } else {
+                        Dispatch::opaque()
+                    }
+                } else if is_absolute_table_target(lhs, &op.inputs[1], rhs) {
                     Dispatch {
                         target_clears_low_bit: true,
                         ..lhs
                     }
-                } else if is_absolute_table_target(rhs, &op.inputs[0]) {
+                } else if is_absolute_table_target(rhs, &op.inputs[0], lhs) {
                     Dispatch {
                         target_clears_low_bit: true,
+                        ..rhs
+                    }
+                } else if !lhs.opaque
+                    && lhs.table.is_none()
+                    && lhs.index_source.is_some()
+                    && rhs.is_plain_constant()
+                {
+                    // Index mask (e.g. `a & 7` for `a % 8`): stays an index,
+                    // never a plain constant or opaque addend.
+                    Dispatch {
+                        index_exact: false,
+                        ..lhs
+                    }
+                } else if !rhs.opaque
+                    && rhs.table.is_none()
+                    && rhs.index_source.is_some()
+                    && lhs.is_plain_constant()
+                {
+                    Dispatch {
+                        index_exact: false,
                         ..rhs
                     }
                 } else {
