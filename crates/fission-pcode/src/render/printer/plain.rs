@@ -374,7 +374,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     rhs_str = as_byte_address(rhs, rhs_str);
                 }
                 if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
-                    if let Some(count) = width_minus_shift_count(rhs) {
+                    let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                         let count_str = print_expr_prec(count, 60, depth + 1);
                         (
                             format!(
@@ -388,13 +388,12 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                             format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                             prec,
                         )
+                    };
+                    if *op == HirBinaryOp::Shl {
+                        wrap_narrow_shift_left(rendered, ty, precedence)
+                    } else {
+                        (rendered, precedence)
                     }
-                } else if *op == HirBinaryOp::Shl {
-                    wrap_narrow_shift_left(
-                        format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
-                        ty,
-                        prec,
-                    )
                 } else {
                     (
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
