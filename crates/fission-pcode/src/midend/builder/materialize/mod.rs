@@ -1710,6 +1710,20 @@ impl<'a> PreviewBuilder<'a> {
                 preserve_materialization,
             );
             name
+        } else if let Some(name) = self
+            .merge_sibling_cmov_entry_register_binding_name(block, op_idx, output)
+            .filter(|n| name_claim_is_safe(self, n))
+        {
+            // Sibling arm of a guarded cmov writing the same entry-owned
+            // register into the same merge block: share the parameter carrier
+            // so the post-merge read observes both arms.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
         } else if primary_return_live_out_name.is_some()
             && !Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
             // ARM/AArch64 r0/x0 are both param and return; forcing the HW name
