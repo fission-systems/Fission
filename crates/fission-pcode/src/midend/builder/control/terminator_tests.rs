@@ -1603,6 +1603,35 @@ fn arm32_big_endian_pair_return_composes_r0_high_r1_low() {
     assert!(code.contains("return 1234605616436508552;"), "{code}");
 }
 
+#[test]
+fn arm32_declared_32bit_return_does_not_compose_pair() {
+    let pcode = arm32_pair_return_fixture(0x1122_3344, 0x5566_7788);
+    let mut ctx = crate::midend::PreviewTypeContext::default();
+    ctx.function_hints = Some(crate::midend::NirFunctionHints {
+        return_type_name: Some("unsigned int".to_string()),
+        ..Default::default()
+    });
+    for is_big_endian in [false, true] {
+        let options = arm32_pair_return_options(is_big_endian);
+        let code = crate::midend::render_mlil_preview_with_context(
+            &pcode,
+            "u32_ret",
+            0x2000,
+            &options,
+            Some(&ctx),
+        )
+        .expect("preview render");
+        assert!(
+            !code.contains("<< 32") && !code.contains("1234605616436508552"),
+            "declared 32-bit return must not compose r0:r1 pair (be={is_big_endian}):\n{code}"
+        );
+        assert!(
+            code.contains("return 287454020;") || code.contains("return 0x11223344;"),
+            "expected r0 return value (be={is_big_endian}):\n{code}"
+        );
+    }
+}
+
 /// A shared x64 return block can copy a non-primary register into RAX. The
 /// edge-specific return recovery must inspect that copy itself; skipping the
 /// current primary-return definition makes the recovery fall back to a

@@ -327,7 +327,8 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
 
         // 4 args (16 bytes)
         "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
-        | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" | "GetPrivateProfileIntA"
+        | "HeapSetInformation" | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW"
+        | "GetPrivateProfileIntA"
         | "LoadStringA"
         | "FindWindowExA"
         | "FindWindowExW"

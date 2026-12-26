@@ -774,12 +774,12 @@ Windows), or the path of a manifest (a value with `/` or `\`, or ending in
 }
 ```
 
-Set `limits.request_timeout_ms` above the longest wait the provider makes on its
-own. A request that runs past it is cancelled, and a provider that does not
+A request that runs past its deadline is cancelled, and a provider that does not
 answer the cancel is killed, with every process it started. **Killing a
 debugger can end the process it is debugging** (Windows does). The default is
-10 seconds; the WinDbg provider waits up to 30 seconds in `attach`, `step` and
-`detach`, hence 40 above.
+40 seconds for a `debug/1` request, above the 30 seconds the WinDbg provider
+waits in `attach`, `step` and `detach`. `limits.request_timeout_ms` overrides it;
+keep it above the longest wait the provider makes on its own.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported

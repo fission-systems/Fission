@@ -992,6 +992,91 @@ fn diamond_join_lowers_branch_local_register_defs_as_select() {
     );
 }
 
+/// A diamond select evaluates `branch_idx`'s condition at the join block,
+/// after one of the two arms has already run. When an arm overwrites a
+/// variable read by that condition (for example `test`/`xor` clobbering
+/// `of`/`sf` after a `jge` branch), emitting the select at the join reads
+/// the arm's clobbered flags instead of the branch's.
+#[test]
+fn diamond_select_declines_when_arm_overwrites_branch_condition_var() {
+    let of = register(0x20b, 1);
+    let sf = register(0x207, 1);
+    let cond = Varnode {
+        size: 1,
+        ..varnode(0x80)
+    };
+    let rax = register(0x00, 8);
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![of.clone(), sf.clone()],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(100)]),
+                op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                // Clobber the flags read by block 0's branch condition.
+                op(
+                    4,
+                    PcodeOpcode::Copy,
+                    Some(of.clone()),
+                    vec![constant_sized(0, 1)],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::Copy,
+                    Some(sf.clone()),
+                    vec![constant_sized(1, 1)],
+                ),
+                op(6, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(300)]),
+                op(7, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(0x1030, 3, vec![op(8, PcodeOpcode::Return, None, vec![rax])]),
+    ]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("branch block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("then block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("else block");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+    let result = builder
+        .try_lower_diamond_select_for_varnode(&register(0x00, 8), &mut HashSet::default())
+        .expect("diamond select check");
+    assert_eq!(
+        result, None,
+        "must not emit a join-block select whose condition reads flags overwritten by an arm"
+    );
+}
+
 #[test]
 fn diamond_join_returns_copy_through_join_value_for_each_condition_arm() {
     let cond = varnode(0x80);

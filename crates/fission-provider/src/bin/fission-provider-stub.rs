@@ -143,6 +143,12 @@ fn main() {
                 eprintln!("stub: taking my time");
                 pending = Some(id);
             }
+            // Waits for as long as it is asked to, then has nothing.
+            "debug.events.poll" => {
+                let wait = params["timeout_ms"].as_u64().unwrap_or(0);
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                answer(&id, json!({"event": null}));
+            }
             // Never answers, cancelled or not.
             "deaf" => {}
             "crash" => {

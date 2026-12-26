@@ -175,13 +175,69 @@ impl<'a> PreviewBuilder<'a> {
         saw_return
     }
 
+    /// True when the function's declared return type (from debug info or type
+    /// context) fits in a single 32-bit ARM register (or is `void`). In that
+    /// case `r1` is scratch/argument state, never the other half of a 64-bit
+    /// return pair — composing `(r0, r1)` puts the wrong register in the low
+    /// half on big-endian ARM.
+    fn arm32_declared_return_fits_single_register(&self) -> bool {
+        let Some(raw) = self
+            .type_context
+            .and_then(|ctx| ctx.function_hints.as_ref())
+            .and_then(|hints| hints.return_type_name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return false;
+        };
+        if raw.contains('*')
+            || super::super::super::type_hints::surface_integer_return_type(raw).is_some()
+        {
+            return true;
+        }
+        let normalized = raw
+            .split_whitespace()
+            .filter(|word| !matches!(*word, "const" | "volatile" | "restrict"))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        matches!(
+            normalized.as_str(),
+            "void"
+                | "bool"
+                | "_bool"
+                | "float"
+                | "unsigned"
+                | "signed"
+                | "long"
+                | "signed long"
+                | "signed long int"
+                | "long int"
+                | "unsigned long"
+                | "unsigned long int"
+                | "int8_t"
+                | "uint8_t"
+                | "int16_t"
+                | "uint16_t"
+                | "int32_t"
+                | "uint32_t"
+                | "size_t"
+                | "ssize_t"
+                | "intptr_t"
+                | "uintptr_t"
+                | "ptrdiff_t"
+        )
+    }
+
     pub(super) fn lower_arm32_return_pair_expr_from_block(
         &mut self,
         block_idx: usize,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !self.arm32_function_returns_consistent_pair() {
+        if self.arm32_declared_return_fits_single_register()
+            || !self.arm32_function_returns_consistent_pair()
+        {
             return Ok(None);
         }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =

@@ -309,6 +309,25 @@ impl DecodedPcodeFunction {
     /// were not lifted: a fall-through or a direct branch leaving a window
     /// that ends at `end`.
     pub fn flow_past(&self, end: u64, memory_context: &DecodeMemoryContext) -> Vec<u64> {
+        self.flow_past_filtered(end, memory_context, true, false)
+    }
+
+    /// Fall-through targets past `end` from non-call, non-trap instructions.
+    /// Unlike [`Self::flow_past`], this excludes direct/indirect tail-call
+    /// branches as well as `Call`, `CallInd`, and `CallOther` so callers can
+    /// report a function that silently runs off its byte boundary into the
+    /// next symbol without flagging tail calls or unrecognized traps.
+    pub fn fallthrough_past(&self, end: u64, memory_context: &DecodeMemoryContext) -> Vec<u64> {
+        self.flow_past_filtered(end, memory_context, false, true)
+    }
+
+    fn flow_past_filtered(
+        &self,
+        end: u64,
+        memory_context: &DecodeMemoryContext,
+        include_branches: bool,
+        exclude_calls_and_traps: bool,
+    ) -> Vec<u64> {
         let mut by_instruction = BTreeMap::<u64, Vec<PcodeOp>>::new();
         for op in self.function.blocks.iter().flat_map(|block| &block.ops) {
             by_instruction
@@ -328,7 +347,17 @@ impl DecodedPcodeFunction {
             let ops = by_instruction.entry(address).or_default();
             ops.sort_by_key(|op| op.seq_num);
             let (falls, branches) = instruction_successors(ops, fallthrough);
-            let falls = falls.filter(|_| !call_never_returns(address, ops, memory_context));
+            let blocked_by_call_or_trap = exclude_calls_and_traps
+                && ops.last().is_some_and(|last| {
+                    matches!(
+                        last.opcode,
+                        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+                    )
+                });
+            let falls = falls
+                .filter(|_| !blocked_by_call_or_trap)
+                .filter(|_| !call_never_returns(address, ops, memory_context));
+            let branches = branches.filter(|_| include_branches);
             past.extend(
                 [falls, branches]
                     .into_iter()
