@@ -251,6 +251,7 @@ impl<'a> PreviewBuilder<'a> {
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
+        let mut skip_terminator_cache = false;
         let mut lowered = if crate::midend::cfg::block_ends_in_proven_noreturn_call(
             block,
             self.options,
@@ -797,26 +798,44 @@ impl<'a> PreviewBuilder<'a> {
                                     recovered_selector
                                         .as_ref()
                                         .map(|selector| {
-                                            let render_expr =
-                                                if Self::selector_expr_is_side_effect_free(
-                                                    &selector.discriminant,
-                                                ) {
-                                                    selector.discriminant.clone()
-                                                } else {
-                                                    selector_alias
-                                                        .as_ref()
-                                                        .map(|alias| {
-                                                            this.recover_branchind_render_selector_expr(
-                                                                idx,
-                                                                alias,
-                                                                selector.discriminant.clone(),
-                                                                &mut visiting,
-                                                            )
-                                                        })
-                                                        .unwrap_or_else(|| {
-                                                            selector.discriminant.clone()
-                                                        })
-                                                };
+                                            let (load_mutated, mutated_load_binding) =
+                                                selector_alias
+                                                    .as_ref()
+                                                    .map(|alias| {
+                                                        this.selector_alias_binding_if_load_mutated(
+                                                            idx, term_idx, alias,
+                                                        )
+                                                    })
+                                                    .unwrap_or((false, None));
+                                            if load_mutated && mutated_load_binding.is_none() {
+                                                // Avoid caching an unsound `*ptr` switch expr
+                                                // before `lower_block_stmts` binds the loaded
+                                                // selector.
+                                                skip_terminator_cache = true;
+                                            }
+                                            let render_expr = if let Some(binding) =
+                                                mutated_load_binding
+                                            {
+                                                binding
+                                            } else if Self::selector_expr_is_side_effect_free(
+                                                &selector.discriminant,
+                                            ) {
+                                                selector.discriminant.clone()
+                                            } else {
+                                                selector_alias
+                                                    .as_ref()
+                                                    .map(|alias| {
+                                                        this.recover_branchind_render_selector_expr(
+                                                            idx,
+                                                            alias,
+                                                            selector.discriminant.clone(),
+                                                            &mut visiting,
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        selector.discriminant.clone()
+                                                    })
+                                            };
                                             this.normalize_rendered_selector_expr(
                                                 render_expr,
                                                 selector.min_val,
@@ -992,7 +1011,9 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.web_reads != web_reads_before {
             self.join_web.terminator_web_reads.insert(idx);
         }
-        self.terminator_cache.insert(idx, lowered.clone());
+        if !skip_terminator_cache {
+            self.terminator_cache.insert(idx, lowered.clone());
+        }
         Ok(lowered)
     }
 
