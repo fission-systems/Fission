@@ -233,10 +233,8 @@ fn index_definitions<'a>(
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         let mut block_def_map: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
         for (op_idx, op) in block.ops.iter().enumerate() {
-            let record = |key: VarnodeKey,
-                          block_def_map: &mut HashMap<VarnodeKey, Vec<usize>>,
-                          def_sites: &mut HashMap<VarnodeKey, Vec<DefSite<'a>>>,
-                          defs: &mut HashMap<VarnodeKey, DefSite<'a>>| {
+            let mut record = |vn: &Varnode| {
+                let key = VarnodeKey::from(vn);
                 let site = DefSite {
                     block_idx,
                     op_idx,
@@ -247,46 +245,26 @@ fn index_definitions<'a>(
                 defs.insert(key, site);
             };
             if let Some(output) = &op.output {
-                record(
-                    VarnodeKey::from(output),
-                    &mut block_def_map,
-                    &mut def_sites,
-                    &mut defs,
-                );
-            } else if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && !op_is_lifted_return(block, op_idx)
-            {
-                let float_result = call_result_read_as_float(
+                record(output);
+                continue;
+            }
+            let call = matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                && !op_is_lifted_return(block, op_idx);
+            if !call && !op_is_supervisor_call(options, op) {
+                continue;
+            }
+            primary_result_registers.iter().for_each(&mut record);
+            if call
+                && call_result_read_as_float(
                     pcode,
                     &options.userop_classes,
                     block_idx,
                     op_idx,
                     &float_result_registers,
                     &primary_result_registers,
-                );
-                let registers = primary_result_registers.iter().chain(
-                    float_result
-                        .then_some(float_result_registers.iter())
-                        .into_iter()
-                        .flatten(),
-                );
-                for vn in registers {
-                    record(
-                        VarnodeKey::from(vn),
-                        &mut block_def_map,
-                        &mut def_sites,
-                        &mut defs,
-                    );
-                }
-            } else if op_is_supervisor_call(options, op) {
-                for vn in &primary_result_registers {
-                    record(
-                        VarnodeKey::from(vn),
-                        &mut block_def_map,
-                        &mut def_sites,
-                        &mut defs,
-                    );
-                }
+                )
+            {
+                float_result_registers.iter().for_each(record);
             }
         }
         block_defs.push(block_def_map);
