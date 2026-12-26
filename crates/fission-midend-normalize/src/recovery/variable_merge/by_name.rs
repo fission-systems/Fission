@@ -427,7 +427,7 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
         }
     }
 
-    if !extension_plan.is_empty() && apply_widening_plan(&mut func.body, &extension_plan) {
+    if !extension_plan.is_empty() && apply_widening_plan(func, &extension_plan) {
         changed = true;
     }
 
