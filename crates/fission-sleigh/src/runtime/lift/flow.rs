@@ -32,6 +32,148 @@ pub(super) fn instruction_successors(
     }
 }
 
+/// Whether `ins_ops` at `address` executes a supervisor call whose syscall
+/// number is statically proven (along straight-line predecessors with no
+/// intervening branch target or call) to be listed in `spec.numbers`.
+///
+/// The walk checks at most 16 instructions backwards and stops conservatively
+/// at any branch target, entry point, control-flow op, call, or non-constant
+/// write to the syscall-number register.
+pub(super) fn is_noreturn_syscall_site(
+    address: u64,
+    ins_ops: &[PcodeOp],
+    decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    instruction_lengths: &BTreeMap<u64, u64>,
+    known_branch_targets: &BTreeSet<u64>,
+    syscall_userop_ids: &BTreeSet<u32>,
+    spec: &NoreturnSyscallSpec,
+) -> Option<Vec<u64>> {
+    if syscall_userop_ids.is_empty() || spec.numbers.is_empty() {
+        return None;
+    }
+    let syscall_pos = ins_ops.iter().position(|op| {
+        if op.opcode != PcodeOpcode::CallOther {
+            return false;
+        }
+        op.inputs
+            .first()
+            .and_then(|input| const_value(input))
+            .and_then(|id| u32::try_from(id).ok())
+            .is_some_and(|id| syscall_userop_ids.contains(&id))
+    })?;
+    // Refuse if the same instruction contains any branch/return/call before or
+    // after the syscall.
+    if ins_ops.iter().enumerate().any(|(i, op)| {
+        i != syscall_pos
+            && matches!(
+                op.opcode,
+                PcodeOpcode::Branch
+                    | PcodeOpcode::CBranch
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::Return
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+            )
+    }) {
+        return None;
+    }
+
+    let check_slice = |ops: &[PcodeOp]| -> Option<Option<u64>> {
+        let mut consts = HashMap::<Varnode, u64>::new();
+        let mut nr_value: Option<Option<u64>> = None;
+        let spec_start = spec.nr_reg_offset;
+        let spec_end = spec
+            .nr_reg_offset
+            .saturating_add(u64::from(spec.nr_reg_size));
+        for op in ops {
+            if let Some(out) = op.output.as_ref() {
+                let resolved = match op.opcode {
+                    PcodeOpcode::Copy | PcodeOpcode::IntZExt => op
+                        .inputs
+                        .first()
+                        .and_then(|vn| const_value(vn).or_else(|| consts.get(vn).copied())),
+                    _ => None,
+                };
+                if let Some(val) = resolved {
+                    consts.insert(out.clone(), val);
+                } else {
+                    consts.remove(out);
+                }
+                if is_register_space_id(out.space_id) {
+                    let out_start = out.offset;
+                    let out_end = out.offset.saturating_add(u64::from(out.size));
+                    if out_start < spec_end && spec_start < out_end {
+                        if out_start == spec_start && out_end == spec_end {
+                            nr_value = Some(resolved);
+                        } else {
+                            // Partial overlap with the syscall number register.
+                            nr_value = Some(None);
+                        }
+                    }
+                }
+            }
+        }
+        nr_value
+    };
+
+    if let Some(val_opt) = check_slice(&ins_ops[..syscall_pos]) {
+        let val = val_opt?;
+        return (spec.numbers.binary_search(&val).is_ok()).then_some(Vec::new());
+    }
+
+    // Walk backwards along unique straight-line predecessors.
+    let mut cur = address;
+    let mut chain = Vec::new();
+    for _ in 0..16 {
+        if known_branch_targets.contains(&cur) {
+            return None;
+        }
+        // Find a decoded instruction whose fallthrough lands exactly on `cur`.
+        let mut unique_pred: Option<(u64, &Vec<PcodeOp>)> = None;
+        for (&pred_addr, pred_ops) in decoded.range(..cur).rev() {
+            let Some(&len) = instruction_lengths.get(&pred_addr) else {
+                continue;
+            };
+            let end = pred_addr.saturating_add(len);
+            if end < cur {
+                if cur.saturating_sub(pred_addr) > 32 {
+                    break;
+                }
+                continue;
+            }
+            if end == cur {
+                if unique_pred.is_some() {
+                    return None;
+                }
+                unique_pred = Some((pred_addr, pred_ops));
+            }
+        }
+        let (pred_addr, pred_ops) = unique_pred?;
+        if pred_ops.iter().any(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Branch
+                    | PcodeOpcode::CBranch
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::Return
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+            )
+        }) {
+            return None;
+        }
+        chain.push(cur);
+        if let Some(val_opt) = check_slice(pred_ops) {
+            let val = val_opt?;
+            return (spec.numbers.binary_search(&val).is_ok()).then_some(chain);
+        }
+        cur = pred_addr;
+    }
+    None
+}
+
 /// Whether the instruction whose p-code is `ops` calls, whatever its
 /// condition codes say.
 fn is_unconditional_call(ops: &[PcodeOp]) -> bool {
@@ -337,5 +479,165 @@ impl DecodedPcodeFunction {
             );
         }
         past.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod noreturn_syscall_tests {
+    use super::*;
+
+    fn reg(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: 4,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn cst(val: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: 0,
+            offset: val,
+            size,
+            is_constant: true,
+            constant_val: val as i64,
+        }
+    }
+
+    fn op(
+        addr: u64,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: addr,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn linux_x64_spec() -> NoreturnSyscallSpec {
+        NoreturnSyscallSpec {
+            nr_reg_offset: 0,
+            nr_reg_size: 8,
+            numbers: vec![60, 231],
+        }
+    }
+
+    #[test]
+    fn exit_and_exit_group_prove_noreturn_while_write_and_join_do_not() {
+        let spec = linux_x64_spec();
+        let ids: BTreeSet<u32> = [5u32].into_iter().collect();
+        let syscall_ops = vec![
+            op(
+                0x1005,
+                PcodeOpcode::Copy,
+                Some(reg(0x8, 8)),
+                vec![cst(0x1007, 8)],
+            ),
+            op(0x1005, PcodeOpcode::CallOther, None, vec![cst(5, 4)]),
+        ];
+
+        // Positive: mov eax, 231; syscall
+        let mut decoded = BTreeMap::new();
+        let mut lengths = BTreeMap::new();
+        decoded.insert(
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(reg(0, 8)),
+                vec![cst(231, 8)],
+            )],
+        );
+        lengths.insert(0x1000, 5);
+        let targets = BTreeSet::from([0x1000]);
+        assert!(is_noreturn_syscall_site(
+            0x1005,
+            &syscall_ops,
+            &decoded,
+            &lengths,
+            &targets,
+            &ids,
+            &spec,
+        )
+        .is_some());
+
+        // Positive: mov eax, 60; xor edi, edi; syscall
+        let mut decoded_exit = BTreeMap::new();
+        let mut lengths_exit = BTreeMap::new();
+        decoded_exit.insert(
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(reg(0, 8)),
+                vec![cst(60, 8)],
+            )],
+        );
+        lengths_exit.insert(0x1000, 5);
+        decoded_exit.insert(
+            0x1005,
+            vec![op(
+                0x1005,
+                PcodeOpcode::Copy,
+                Some(reg(0x38, 8)),
+                vec![cst(0, 8)],
+            )],
+        );
+        lengths_exit.insert(0x1005, 2);
+        let syscall_at_1007 = vec![op(0x1007, PcodeOpcode::CallOther, None, vec![cst(5, 4)])];
+        let chain = is_noreturn_syscall_site(
+            0x1007,
+            &syscall_at_1007,
+            &decoded_exit,
+            &lengths_exit,
+            &targets,
+            &ids,
+            &spec,
+        )
+        .expect("mov eax, 60; xor edi, edi; syscall must prove noreturn");
+        assert!(chain.contains(&0x1005));
+
+        // Negative: write (syscall 1)
+        let mut decoded_write = BTreeMap::new();
+        decoded_write.insert(
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(reg(0, 8)),
+                vec![cst(1, 8)],
+            )],
+        );
+        assert!(is_noreturn_syscall_site(
+            0x1005,
+            &syscall_ops,
+            &decoded_write,
+            &lengths,
+            &targets,
+            &ids,
+            &spec,
+        )
+        .is_none());
+
+        // Negative: branch target lands directly at syscall (bypassing mov eax, 231)
+        let join_targets = BTreeSet::from([0x1000, 0x1005]);
+        assert!(is_noreturn_syscall_site(
+            0x1005,
+            &syscall_ops,
+            &decoded,
+            &lengths,
+            &join_targets,
+            &ids,
+            &spec,
+        )
+        .is_none());
     }
 }

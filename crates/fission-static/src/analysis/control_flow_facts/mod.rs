@@ -544,6 +544,7 @@ impl<'a> FlowFactSlices<'a> {
             flow_edges,
             noreturn_callsites,
             noreturn_targets: noreturn_targets_for(binary),
+            noreturn_syscall: noreturn_syscall_for(binary),
             mapped_data: binary.mapped_data_in_range(entry_address, limit_addr),
             additional_decode_entries,
             readonly_windows: readonly_windows_for(binary),
@@ -681,6 +682,31 @@ struct CachedNoReturnTargets {
 
 static NORETURN_TARGETS_CACHE: OnceLock<Mutex<LruCache<String, CachedNoReturnTargets>>> =
     OnceLock::new();
+
+/// OS-level syscall numbers that never return when executed directly with a
+/// statically known syscall-number register.
+///
+/// For Linux x86-64 ELF binaries, `exit` (60) and `exit_group` (231) terminate
+/// the calling thread/process and never return to the following byte.
+fn noreturn_syscall_for(
+    binary: &LoadedBinary,
+) -> Option<fission_sleigh::runtime::NoreturnSyscallSpec> {
+    if !fission_core::core::ghidra_no_return::binary_format_to_ghidra_format(&binary.inner().format)
+        .is_some_and(|fmt| fmt == fission_core::core::ghidra_no_return::GHIDRA_FORMAT_ELF)
+    {
+        return None;
+    }
+    let spec = binary.load_spec()?;
+    if spec.pair.language_id.0.starts_with("x86:LE:64:") {
+        Some(fission_sleigh::runtime::NoreturnSyscallSpec {
+            nr_reg_offset: 0x0, // RAX in x86-64 SLEIGH register space
+            nr_reg_size: 8,
+            numbers: vec![60, 231], // exit, exit_group
+        })
+    } else {
+        None
+    }
+}
 
 /// The entries [`no_return_functions_for`](crate::analysis::noreturn::no_return_functions_for)
 /// finds, ascending, shared so that one decode context per function costs no
