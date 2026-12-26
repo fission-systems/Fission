@@ -631,6 +631,26 @@ fn extract_const_address(expr: &PreHirExpr) -> Option<u64> {
             rhs,
             ..
         } => extract_const_address(lhs)?.checked_mul(extract_const_address(rhs)?),
+        // Upper-immediate constructors (`lui` on RISC-V / MIPS) lift as
+        // `imm << 12` / `imm << 16`, often combined via `or`.
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let shift = u32::try_from(extract_const_address(rhs)?).ok()?;
+            if shift >= 64 {
+                return None;
+            }
+            extract_const_address(lhs)?.checked_shl(shift)
+        }
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs,
+            rhs,
+            ..
+        } => Some(extract_const_address(lhs)? | extract_const_address(rhs)?),
         _ => None,
     }
 }
@@ -1143,5 +1163,64 @@ mod tests {
         let ambiguous = std::collections::HashMap::from([("\"D \"".to_string(), None)]);
         let kept = restore_literal_table_bases(entry(table()), &ambiguous, false);
         assert!(recover_switch_discriminant(&kept, &opts).is_none());
+    }
+
+    #[test]
+    fn recovers_discriminant_through_shifted_upper_immediate_table_base() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let shl = |lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: u64_ty.clone(),
+        };
+        let or_op = |lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: u64_ty.clone(),
+        };
+        let and_op = |lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: u64_ty.clone(),
+        };
+        let c = |v: i64| PreHirExpr::Const(v, u64_ty.clone());
+
+        // RISC-V `lui + addi`: ((0x1000 << 12) + 0x158) + ((a & 7) << 2)
+        let rv_base = add(shl(c(0x1000), c(12)), c(0x158));
+        let rv_idx = shl(and_op(PreHirExpr::Var("a".to_string()), c(7)), c(2));
+        let rv_expr = load32(add(rv_idx, rv_base));
+        let rv_opts = options_with_section(0x1000000, 0x1001000);
+        let rv_sel = recover_switch_discriminant(&rv_expr, &rv_opts).expect("riscv table");
+        assert_eq!(rv_sel.table_base, 0x1000158);
+        assert_eq!(rv_sel.min_val, 0);
+        assert_eq!(
+            rv_sel.discriminant,
+            and_op(PreHirExpr::Var("a".to_string()), c(7))
+        );
+
+        // MIPS `lui + lw` with low-bit clear mask: -2 & *(uint *)(((a & 7) << 2) + ((1 << 16) | 0x168))
+        let mips_base = or_op(shl(c(1), c(16)), c(0x168));
+        let mips_idx = shl(and_op(PreHirExpr::Var("a".to_string()), c(7)), c(2));
+        let mips_expr = and_op(c(-2), load32(add(mips_idx, mips_base)));
+        let mips_opts = options_with_section(0x10000, 0x11000);
+        let mips_sel = recover_switch_discriminant(&mips_expr, &mips_opts).expect("mips table");
+        assert_eq!(mips_sel.table_base, 0x10168);
+        assert_eq!(
+            mips_sel.discriminant,
+            and_op(PreHirExpr::Var("a".to_string()), c(7))
+        );
+
+        // Negative control: unmapped shifted base must still be rejected.
+        let unmapped = load32(add(
+            shl(PreHirExpr::Var("a".to_string()), c(2)),
+            add(shl(c(0xdead), c(12)), c(0x10)),
+        ));
+        assert!(recover_switch_discriminant(&unmapped, &rv_opts).is_none());
     }
 }
