@@ -285,3 +285,105 @@ mod signed_global_displacement_tests {
         );
     }
 }
+
+#[test]
+fn sp_copy_lowers_to_address_of_covering_local_but_skips_frame_pointer() {
+    use crate::pcode::PcodeFunction;
+
+    let reg = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rsp = reg(0x20);
+    let rbp = reg(0x28);
+    let rsi = reg(0x30);
+    let r10 = reg(0x90);
+
+    let sub_rsp = PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::IntSub,
+        address: 0x1000,
+        output: Some(rsp.clone()),
+        inputs: vec![rsp.clone(), Varnode::constant(8, 8)],
+        asm_mnemonic: None,
+    };
+    let copy_to_rsi = PcodeOp {
+        seq_num: 1,
+        opcode: PcodeOpcode::Copy,
+        address: 0x1004,
+        output: Some(rsi.clone()),
+        inputs: vec![rsp.clone()],
+        asm_mnemonic: None,
+    };
+    let load_via_rsi = PcodeOp {
+        seq_num: 2,
+        opcode: PcodeOpcode::Load,
+        address: 0x1007,
+        output: Some(r10),
+        inputs: vec![Varnode::constant(3, 4), rsi],
+        asm_mnemonic: None,
+    };
+    let copy_to_rbp = PcodeOp {
+        seq_num: 3,
+        opcode: PcodeOpcode::Copy,
+        address: 0x100a,
+        output: Some(rbp),
+        inputs: vec![rsp],
+        asm_mnemonic: None,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                sub_rsp,
+                copy_to_rsi.clone(),
+                load_via_rsi,
+                copy_to_rbp.clone(),
+            ],
+        }],
+    };
+    let mut options = NirRenderOptions {
+        format: "ELF64".into(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        pointer_size: 8,
+        is_64bit: true,
+        ..NirRenderOptions::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    let (_, slot_offset) = builder
+        .resolve_stack_address_of_op(
+            &copy_to_rsi,
+            builder.current_lowering_site,
+            &mut HashSet::default(),
+        )
+        .expect("copy from rsp resolves to a stack offset");
+    builder
+        .ensure_stack_slot_binding(StackBase::Rsp, slot_offset, type_from_size(4, false))
+        .expect("register slot covering rsp");
+
+    assert!(
+        matches!(
+            builder.stack_local_address_expr(&copy_to_rsi),
+            Some(PreHirExpr::AddressOfLocal(_))
+        ),
+        "Copy rsi <- rsp (zero-disp lea) must take the address of the covering local even when only dereferenced as a Load pointer"
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    assert!(
+        builder.stack_local_address_expr(&copy_to_rbp).is_none(),
+        "frame-pointer setup copy (mov rbp, rsp) must not rewrite to AddressOfLocal"
+    );
+}
