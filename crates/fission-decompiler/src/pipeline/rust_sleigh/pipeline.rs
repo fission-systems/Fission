@@ -157,8 +157,20 @@ fn decode_bounds(
     let fallback_default_bytes = config.default_decode_bytes.max(1).min(max_bytes_limit);
 
     let (window, limited) = if function_size > 0 {
+        let effective = if config.continue_past_indirect_branch
+            && config.use_next_function_distance_if_unknown
+        {
+            // Loader function extents stop at `ret`/`jmp reg` when junk bytes
+            // separate an obfuscated `push target; ret` or constant `jmp reg`
+            // from its target block in the gap before the next function.
+            next_function_distance(binary, entry_address)
+                .filter(|&dist| dist > function_size)
+                .unwrap_or(function_size)
+        } else {
+            function_size
+        };
         (
-            function_size.min(max_bytes_limit),
+            effective.min(max_bytes_limit),
             function_size > max_bytes_limit,
         )
     } else {

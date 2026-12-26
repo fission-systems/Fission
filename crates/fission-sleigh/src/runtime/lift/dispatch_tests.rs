@@ -276,3 +276,159 @@ fn attach_inferred_indirect_edges_replaces_the_broadcast_union_with_the_dispatch
     assert_eq!(func.blocks[0].successors, vec![2, 3]);
     assert_eq!(func.blocks[1].successors, vec![4, 5]);
 }
+
+#[test]
+fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
+    let reg = |offset: u64| Varnode {
+        space_id: 4,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: 2,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let c = |val: i64| Varnode::constant(val, 8);
+    let op = |seq_num: u32,
+              address: u64,
+              opcode: PcodeOpcode,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (rax, rsp, rip) = (reg(0x0), reg(0x20), reg(0x288));
+    let bytes = [0u8; 32];
+
+    // jmp_reg: mov rax, 0x100a; add rax, 5; jmp rax -> 0x100f
+    let decoded_jmp = BTreeMap::from([
+        (
+            0x1000,
+            vec![op(
+                0,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![c(0x100a)],
+            )],
+        ),
+        (
+            0x1007,
+            vec![op(
+                1,
+                0x1007,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax.clone(), c(5)],
+            )],
+        ),
+    ]);
+    let jmp_ops = vec![op(
+        2,
+        0x100b,
+        PcodeOpcode::BranchInd,
+        None,
+        vec![rax.clone()],
+    )];
+    assert_eq!(
+        super::jump_table::resolve_straight_line_const_target(
+            &rax,
+            &decoded_jmp,
+            &jmp_ops,
+            0x100b,
+            0x1000,
+            &bytes,
+        ),
+        Some(0x100f)
+    );
+
+    // push_ret: mov rax, 0x100b; push rax; ret -> 0x100b
+    let decoded_push = BTreeMap::from([
+        (
+            0x1000,
+            vec![op(
+                0,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![c(0x100b)],
+            )],
+        ),
+        (
+            0x1007,
+            vec![
+                op(
+                    1,
+                    0x1007,
+                    PcodeOpcode::Copy,
+                    Some(tmp(0x10)),
+                    vec![rax.clone()],
+                ),
+                op(
+                    2,
+                    0x1007,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), c(8)],
+                ),
+                op(
+                    3,
+                    0x1007,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![c(3), rsp.clone(), tmp(0x10)],
+                ),
+            ],
+        ),
+    ]);
+    let ret_ops = vec![
+        op(
+            4,
+            0x1008,
+            PcodeOpcode::Load,
+            Some(rip.clone()),
+            vec![c(3), rsp.clone()],
+        ),
+        op(
+            5,
+            0x1008,
+            PcodeOpcode::IntAdd,
+            Some(rsp.clone()),
+            vec![rsp, c(8)],
+        ),
+        op(6, 0x1008, PcodeOpcode::Return, None, vec![rip.clone()]),
+    ];
+    assert_eq!(
+        super::jump_table::resolve_straight_line_const_target(
+            &rip,
+            &decoded_push,
+            &ret_ops,
+            0x1008,
+            0x1000,
+            &bytes,
+        ),
+        Some(0x100b)
+    );
+
+    // Negative control: an intervening Call blocks constant propagation.
+    let mut with_call = decoded_jmp;
+    with_call.insert(
+        0x1009,
+        vec![op(9, 0x1009, PcodeOpcode::Call, None, vec![c(0x2000)])],
+    );
+    assert_eq!(
+        super::jump_table::resolve_straight_line_const_target(
+            &rax, &with_call, &jmp_ops, 0x100b, 0x1000, &bytes,
+        ),
+        None
+    );
+}

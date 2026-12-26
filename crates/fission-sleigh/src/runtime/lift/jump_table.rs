@@ -514,16 +514,39 @@ pub(super) fn infer_branchind_jump_table_targets(
     }
     // A computed jump to one fixed address is also an indirect CFG edge:
     // Hexagon's hardware-loop tail branches through SA0, which its `loop0`
-    // setup writes from a constant. Only follow constants defined in the
-    // current straight-line run (stop at any control transfer in an earlier
-    // instruction), so an unrelated block's definition of the same register
-    // cannot turn a genuine computed jump into a bogus direct edge.
-    let mut local_defs: HashMap<Varnode, &PcodeOp> = HashMap::new();
-    for op in current_ops {
-        if let Some(output) = &op.output {
-            local_defs.insert(output.clone(), op);
-        }
-    }
+    // setup writes from a constant, and x86 obfuscated jumps compute
+    // `lea rax, [rip+delta]; add rax, k; jmp rax`. Only follow constants
+    // defined in the current straight-line run (stop at any control transfer
+    // in an earlier instruction), so an unrelated block's definition of the
+    // same register cannot turn a genuine computed jump into a bogus edge.
+    let Some(target) = resolve_straight_line_const_target(
+        branch_target,
+        decoded,
+        current_ops,
+        current_address,
+        entry_address,
+        bytes,
+    ) else {
+        return Vec::new();
+    };
+    vec![target]
+}
+
+/// Forward constant and stack-slot propagation across the straight-line run
+/// ending at `current_address` (stopping at any earlier control transfer).
+///
+/// Handles both:
+/// - constant register jumps (`lea rax, [rip+delta]; add rax, 5; jmp rax`)
+/// - pushed constant returns (`lea rax, [rip+delta]; push rax; ret`)
+pub(super) fn resolve_straight_line_const_target(
+    target_vn: &Varnode,
+    decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    current_ops: &[PcodeOp],
+    current_address: u64,
+    entry_address: u64,
+    bytes: &[u8],
+) -> Option<u64> {
+    let mut prefix_runs: Vec<&[PcodeOp]> = Vec::new();
     for (_addr, ops) in decoded.range(..current_address).rev() {
         if ops.iter().any(|op| {
             matches!(
@@ -538,22 +561,173 @@ pub(super) fn infer_branchind_jump_table_targets(
         }) {
             break;
         }
-        for op in ops.iter().rev() {
-            if let Some(output) = &op.output {
-                local_defs.entry(output.clone()).or_insert(op);
+        prefix_runs.push(ops.as_slice());
+    }
+    prefix_runs.reverse();
+
+    let mut const_vals: HashMap<Varnode, u64> = HashMap::new();
+    let mut base_offsets: HashMap<Varnode, (Varnode, i64)> = HashMap::new();
+    let mut stack_consts: HashMap<(Varnode, i64), u64> = HashMap::new();
+
+    let read_const = |vn: &Varnode, consts: &HashMap<Varnode, u64>| -> Option<u64> {
+        if vn.is_constant {
+            Some(vn.constant_val as u64)
+        } else {
+            consts.get(vn).copied()
+        }
+    };
+    let read_base_off =
+        |vn: &Varnode, offsets: &HashMap<Varnode, (Varnode, i64)>| -> Option<(Varnode, i64)> {
+            if vn.is_constant {
+                None
+            } else if let Some(entry) = offsets.get(vn) {
+                Some(entry.clone())
+            } else if vn.space_id == 4 {
+                Some((vn.clone(), 0))
+            } else {
+                None
+            }
+        };
+    let mask_for_size = |size: u32, val: u64| -> u64 {
+        if size >= 8 {
+            val
+        } else {
+            val & ((1u64 << (size * 8)) - 1)
+        }
+    };
+
+    for op in prefix_runs
+        .into_iter()
+        .flat_map(|ops| ops.iter())
+        .chain(current_ops.iter())
+    {
+        match op.opcode {
+            PcodeOpcode::Copy => {
+                let (Some(out), Some(src)) = (op.output.as_ref(), op.inputs.first()) else {
+                    continue;
+                };
+                if let Some(c) = read_const(src, &const_vals) {
+                    const_vals.insert(out.clone(), mask_for_size(out.size, c));
+                    base_offsets.remove(out);
+                } else if let Some(bo) = read_base_off(src, &base_offsets) {
+                    base_offsets.insert(out.clone(), bo);
+                    const_vals.remove(out);
+                } else {
+                    const_vals.remove(out);
+                    base_offsets.remove(out);
+                }
+            }
+            PcodeOpcode::IntZExt => {
+                let (Some(out), Some(src)) = (op.output.as_ref(), op.inputs.first()) else {
+                    continue;
+                };
+                if let Some(c) = read_const(src, &const_vals) {
+                    const_vals.insert(out.clone(), mask_for_size(src.size, c));
+                    base_offsets.remove(out);
+                } else {
+                    const_vals.remove(out);
+                    base_offsets.remove(out);
+                }
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::IntSub => {
+                let (Some(out), [lhs, rhs]) = (op.output.as_ref(), op.inputs.as_slice()) else {
+                    continue;
+                };
+                let lc = read_const(lhs, &const_vals);
+                let rc = read_const(rhs, &const_vals);
+                if let (Some(l), Some(r)) = (lc, rc) {
+                    let v = if op.opcode == PcodeOpcode::IntAdd {
+                        l.wrapping_add(r)
+                    } else {
+                        l.wrapping_sub(r)
+                    };
+                    const_vals.insert(out.clone(), mask_for_size(out.size, v));
+                    base_offsets.remove(out);
+                } else if let (Some((base, off)), Some(r)) = (read_base_off(lhs, &base_offsets), rc)
+                {
+                    let delta = if op.opcode == PcodeOpcode::IntAdd {
+                        off.wrapping_add(r as i64)
+                    } else {
+                        off.wrapping_sub(r as i64)
+                    };
+                    base_offsets.insert(out.clone(), (base, delta));
+                    const_vals.remove(out);
+                } else if op.opcode == PcodeOpcode::IntAdd {
+                    if let (Some(l), Some((base, off))) = (lc, read_base_off(rhs, &base_offsets)) {
+                        base_offsets.insert(out.clone(), (base, off.wrapping_add(l as i64)));
+                        const_vals.remove(out);
+                    } else {
+                        const_vals.remove(out);
+                        base_offsets.remove(out);
+                    }
+                } else {
+                    const_vals.remove(out);
+                    base_offsets.remove(out);
+                }
+            }
+            PcodeOpcode::IntAnd | PcodeOpcode::IntOr | PcodeOpcode::IntXor => {
+                let (Some(out), [lhs, rhs]) = (op.output.as_ref(), op.inputs.as_slice()) else {
+                    continue;
+                };
+                if let (Some(l), Some(r)) =
+                    (read_const(lhs, &const_vals), read_const(rhs, &const_vals))
+                {
+                    let v = match op.opcode {
+                        PcodeOpcode::IntAnd => l & r,
+                        PcodeOpcode::IntOr => l | r,
+                        _ => l ^ r,
+                    };
+                    const_vals.insert(out.clone(), mask_for_size(out.size, v));
+                } else {
+                    const_vals.remove(out);
+                }
+                base_offsets.remove(out);
+            }
+            PcodeOpcode::Store => {
+                let [_, addr, val] = op.inputs.as_slice() else {
+                    stack_consts.clear();
+                    continue;
+                };
+                if let Some(bo) = read_base_off(addr, &base_offsets) {
+                    if let Some(c) = read_const(val, &const_vals) {
+                        stack_consts.insert(bo, mask_for_size(val.size, c));
+                    } else {
+                        stack_consts.remove(&bo);
+                    }
+                } else {
+                    stack_consts.clear();
+                }
+            }
+            PcodeOpcode::Load => {
+                let (Some(out), [_, addr]) = (op.output.as_ref(), op.inputs.as_slice()) else {
+                    continue;
+                };
+                if let Some(c) =
+                    read_base_off(addr, &base_offsets).and_then(|bo| stack_consts.get(&bo).copied())
+                {
+                    const_vals.insert(out.clone(), mask_for_size(out.size, c));
+                    base_offsets.remove(out);
+                } else {
+                    const_vals.remove(out);
+                    base_offsets.remove(out);
+                }
+            }
+            _ => {
+                if let Some(out) = op.output.as_ref() {
+                    const_vals.remove(out);
+                    base_offsets.remove(out);
+                }
             }
         }
     }
-    let Some(target) = eval_const_expr(branch_target, &local_defs, 0) else {
-        return Vec::new();
-    };
+
+    let target = read_const(target_vn, &const_vals)?;
     if target == current_address
         || internal_byte_offset(entry_address, bytes.len(), target).is_none()
-        || !decoded.contains_key(&target)
     {
-        return Vec::new();
+        return None;
     }
-    vec![target]
+    Some(target)
 }
 
 /// Targets a `BranchInd` reads out of a jump table, given the definitions that
