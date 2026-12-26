@@ -196,6 +196,7 @@ impl<'a> PreviewBuilder<'a> {
         // forward path. Keeping it as terminator bare-skips the guard and either
         // drops or unconditionally applies INT_MIN/INT_MAX-style copies.
         let terminator_index = self.materialize_block_terminator_index(block);
+        let materialized_before = self.materialized_vns.len();
         let diag = preview_builder_diag_enabled();
         let stage_started = diag.then(std::time::Instant::now);
         let mut body = self.composed_entry_stmts(block_idx);
@@ -241,6 +242,25 @@ impl<'a> PreviewBuilder<'a> {
 
         self.lowered_block_stmts_cache
             .insert(block_idx, std::rc::Rc::new(body.clone()));
+        // If this block's terminator was queried before its statements ran
+        // (e.g. a short-circuit lookahead probe), it may have fallen back to a
+        // raw hardware-register name instead of a binding just minted here.
+        if self.materialized_vns.len() != materialized_before {
+            if self.virtual_block_map.is_empty() {
+                self.terminator_cache.remove(&block_idx);
+            } else {
+                let vmap = &self.virtual_block_map;
+                let pcode_len = self.pcode.blocks.len();
+                self.terminator_cache.retain(|&idx, _| {
+                    let mapped = if idx < pcode_len {
+                        idx
+                    } else {
+                        vmap.get(idx - pcode_len).copied().unwrap_or(idx)
+                    };
+                    mapped != block_idx
+                });
+            }
+        }
         Ok(body)
     }
 
