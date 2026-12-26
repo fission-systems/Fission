@@ -1246,37 +1246,42 @@ impl<'a> PreviewBuilder<'a> {
             .or_insert(Some(address));
     }
 
+    fn lower_constant_operand(&mut self, vn: &Varnode) -> PreHirExpr {
+        let address = vn.constant_val as u64;
+        // In a zero-based (PIE / relocatable) image, a link-time address
+        // reaches a register at pointer width (e.g. RIP-relative lea or a
+        // GOT load), not as a narrow immediate such as `mov ecx, 0x1000`.
+        let narrow_pie_imm = self.options.image_base == 0
+            && self.options.pointer_size > 0
+            && vn.size < self.options.pointer_size;
+        if narrow_pie_imm {
+            return constant_value(vn);
+        }
+        if let Some(name) = self.options.global_names.get(&address) {
+            // The loader names a scanned string by its text. Printed, the
+            // literal no longer says where it is, so the address it was
+            // read from is kept beside it, as for one read below.
+            if is_string_literal_name(name) {
+                self.record_string_literal_address(name, address);
+            }
+            return PreHirExpr::AddressOfGlobal(name.clone());
+        }
+        // Short strings the load-time scan is right to skip -- see
+        // `read_string_literal_from_binary`.
+        if let Some(literal) = self.read_string_literal_from_binary(address) {
+            self.record_string_literal_address(&literal, address);
+            return PreHirExpr::AddressOfGlobal(literal);
+        }
+        constant_value(vn)
+    }
+
     fn lower_varnode_inner(
         &mut self,
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
         if vn.is_constant {
-            let address = vn.constant_val as u64;
-            // In a zero-based (PIE / relocatable) image, a link-time address
-            // reaches a register at pointer width (e.g. RIP-relative lea or a
-            // GOT load), not as a narrow immediate such as `mov ecx, 0x1000`.
-            let narrow_pie_imm = self.options.image_base == 0
-                && self.options.pointer_size > 0
-                && vn.size < self.options.pointer_size;
-            if !narrow_pie_imm {
-                if let Some(name) = self.options.global_names.get(&address) {
-                    // The loader names a scanned string by its text. Printed, the
-                    // literal no longer says where it is, so the address it was
-                    // read from is kept beside it, as for one read below.
-                    if is_string_literal_name(name) {
-                        self.record_string_literal_address(name, address);
-                    }
-                    return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
-                }
-                // Short strings the load-time scan is right to skip -- see
-                // `read_string_literal_from_binary`.
-                if let Some(literal) = self.read_string_literal_from_binary(address) {
-                    self.record_string_literal_address(&literal, address);
-                    return Ok(PreHirExpr::AddressOfGlobal(literal));
-                }
-            }
-            return Ok(constant_value(vn));
+            return Ok(self.lower_constant_operand(vn));
         }
 
         // A pointer can be materialized as arithmetic over a literal's base
