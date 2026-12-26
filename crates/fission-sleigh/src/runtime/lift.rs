@@ -536,18 +536,21 @@ impl RuntimeSleighFrontend {
                             memory_context,
                             little_endian,
                         );
-                        let rewritten_const = if inferred_targets.len() == 1 {
-                            resolve_straight_line_const_target(
-                                branch_target,
-                                &decoded,
-                                &ins_ops,
-                                current,
-                                entry_address,
-                                bytes,
-                            )
-                        } else {
-                            None
-                        };
+                        let is_unconditional_branchind = !cbranch_exits_to_fallthrough
+                            && !ins_ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch);
+                        let rewritten_const =
+                            if is_unconditional_branchind && inferred_targets.len() == 1 {
+                                resolve_straight_line_const_target(
+                                    branch_target,
+                                    &decoded,
+                                    &ins_ops,
+                                    current,
+                                    entry_address,
+                                    bytes,
+                                )
+                            } else {
+                                None
+                            };
                         if let Some(target) = rewritten_const {
                             let size = branch_target.size;
                             if let Some(branch_op) = ins_ops.last_mut() {
