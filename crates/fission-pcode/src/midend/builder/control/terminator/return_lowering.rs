@@ -824,6 +824,9 @@ impl<'a> PreviewBuilder<'a> {
             let ret_vn = self
                 .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
                 .unwrap_or(ret_vn);
+            let ret_vn = self
+                .widen_lane0_of_vector_return_def(block, ret_op_idx, term_idx, &ret_vn)
+                .unwrap_or(ret_vn);
             // x86 cmov: last def of EAX may be a guarded Copy inside a same-block
             // CBranch skip. Inlining that Copy's RHS always is wrong (it only runs
             // on the taken path). Prefer the live register *name* so prior
@@ -1022,6 +1025,80 @@ impl<'a> PreviewBuilder<'a> {
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
         )
         .map(Some)
+    }
+
+    /// When a lane-expanded SIMD instruction (e.g. x86-64 `addps xmm0, xmm1`
+    /// or AArch64 `cnt v0.16b, v0.16b` / `eor v0.16b, v0.16b, v1.16b`) writes
+    /// all 16 bytes of the float return slot across multiple non-overlapping
+    /// lanes at the same instruction address, return the full 16-byte register
+    /// instead of silently dropping lanes 1..N as a scalar lane-0 return.
+    pub(super) fn widen_lane0_of_vector_return_def(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        ret_op_idx: usize,
+        term_idx: usize,
+        ret_vn: &Varnode,
+    ) -> Option<Varnode> {
+        const VECTOR_BYTES: u64 = 16;
+        const FULL_MASK: u16 = 0xffff;
+        if ret_vn.size >= VECTOR_BYTES as u32
+            || !self.register_namer().is_float_return_register(ret_vn)
+        {
+            return None;
+        }
+        let lane0_addr = block.ops.get(ret_op_idx)?.address;
+        let whole = Varnode {
+            size: VECTOR_BYTES as u32,
+            ..ret_vn.clone()
+        };
+        // A later instruction can consume the lanes as a temporary mask or
+        // replace them. Coverage alone then cannot establish a vector return.
+        if block.ops.get(ret_op_idx + 1..term_idx)?.iter().any(|op| {
+            op.address != lane0_addr
+                && op.inputs.iter().chain(op.output.iter()).any(|vn| {
+                    vn.space_id == whole.space_id
+                        && predicate_matching::varnodes_overlap(vn, &whole)
+                })
+        }) {
+            return None;
+        }
+        let base_off = ret_vn.offset;
+        let mut covered: u16 = 0;
+        let mut non_zeroing_writes = 0usize;
+        for op in block.ops.iter().take(term_idx) {
+            if op.address != lane0_addr {
+                continue;
+            }
+            let Some(out) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_register_space_id(out.space_id) || out.size == 0 {
+                continue;
+            }
+            let rel_start = out.offset.checked_sub(base_off)?;
+            if rel_start >= VECTOR_BYTES {
+                continue;
+            }
+            let rel_end = rel_start.saturating_add(u64::from(out.size));
+            if rel_end > VECTOR_BYTES {
+                continue;
+            }
+            for byte in rel_start..rel_end {
+                covered |= 1u16 << byte;
+            }
+            let self_clearing = match (op.opcode, op.inputs.as_slice()) {
+                (PcodeOpcode::IntXor | PcodeOpcode::IntSub, [left, right]) => left == right,
+                (PcodeOpcode::Copy, [src]) => src.is_constant && src.constant_val == 0,
+                _ => false,
+            };
+            if !self_clearing {
+                non_zeroing_writes += 1;
+            }
+        }
+        // Require at least two non-zeroing lane writes so a scalar AArch64
+        // `fadd d0, d0, d1` paired with its architectural upper-half zero clear
+        // stays scalar instead of widening to 16 bytes.
+        (non_zeroing_writes >= 2 && covered == FULL_MASK).then_some(whole)
     }
 
     /// True when `ret_op_idx` is a Copy that a same-block CBranch can skip
