@@ -82,6 +82,18 @@ fn a_hang_is_cancelled_then_killed() {
 }
 
 #[test]
+fn an_event_poll_is_given_its_wait_on_top_of_the_deadline() {
+    let mut stub = stub("ok");
+    stub.options.timeouts.request = Some(Duration::from_secs(1));
+    stub.options.timeouts.cancel_grace = Duration::from_millis(100);
+    let mut session = start(&stub);
+    let result = session
+        .call("debug.events.poll", json!({"timeout_ms": 2000}))
+        .expect("the poll");
+    assert_eq!(result, json!({"event": null}));
+}
+
+#[test]
 fn a_cancel_answered_in_time_keeps_the_session() {
     let mut stub = stub("ok");
     stub.options.timeouts.request = Some(Duration::from_millis(300));
