@@ -290,6 +290,50 @@ fn frame_pointer_setup_is_not_an_escaped_local_address() {
 }
 
 #[test]
+fn overlapping_partial_fixed_frame_access_registers_stack_frame_backing() {
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let ymm = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1240, 32);
+    let ptr8 = crate::midend::builder::materialize::test_support::varnode(0x9d00);
+    let dword = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+
+    let pcode = PcodeFunction {
+        blocks: vec![block(vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(0x50)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), ymm],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(ptr8.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(3, PcodeOpcode::Load, Some(dword), vec![constant(3), ptr8]),
+        ])],
+    };
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder
+        .run_incremental_heritage()
+        .expect("overlapping fixed-frame accesses should classify");
+
+    assert!(
+        builder.stack_frame_backing.is_some(),
+        "a 32-byte store at [rsp+0] overlapped by a 4-byte load at [rsp+8] requires byte-addressable stack_frame backing"
+    );
+}
+
+#[test]
 fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
     let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
