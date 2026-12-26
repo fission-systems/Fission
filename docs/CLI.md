@@ -1670,6 +1670,10 @@ bounded separately by the lift's instruction and byte budgets.
 
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
+Config files are discovered only from `FISSION_CONFIG` and then
+`<config_dir>/fission/fission.toml` (otherwise built-in defaults apply); a
+`fission.toml` in the current directory or its parent directories is ignored so
+untrusted working directories cannot change analysis output or create log files.
 An unknown name, a missing `=`, or a value that is not a non-negative integer is
 rejected when the command line is parsed.
 
