@@ -631,6 +631,18 @@ fn extract_const_address(expr: &PreHirExpr) -> Option<u64> {
             rhs,
             ..
         } => extract_const_address(lhs)?.checked_mul(extract_const_address(rhs)?),
+        // Split immediate materializations (e.g. RISC-V `lui + addi`,
+        // `(4096 << 12) + 344`) arrive un-folded inside jump-table loads.
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let base = extract_const_address(lhs)?;
+            let shift = u32::try_from(extract_const_address(rhs)?).ok()?;
+            base.checked_shl(shift)
+        }
         _ => None,
     }
 }
@@ -1143,5 +1155,34 @@ mod tests {
         let ambiguous = std::collections::HashMap::from([("\"D \"".to_string(), None)]);
         let kept = restore_literal_table_bases(entry(table()), &ambiguous, false);
         assert!(recover_switch_discriminant(&kept, &opts).is_none());
+    }
+
+    #[test]
+    fn split_immediate_shl_add_table_base_recovers_discriminant() {
+        let opts = options_with_section(0x1000000, 0x1001000);
+        let shl_base = add(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Const(0x1000, uint64())),
+                rhs: Box::new(PreHirExpr::Const(12, uint64())),
+                ty: uint64(),
+            },
+            PreHirExpr::Const(0x158, uint64()),
+        );
+        let scaled_idx = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(PreHirExpr::Var("idx".to_string())),
+            rhs: Box::new(PreHirExpr::Const(2, uint64())),
+            ty: uint64(),
+        };
+        let load_expr = load32(add(
+            PreHirExpr::Const(0, uint64()),
+            add(scaled_idx, shl_base),
+        ));
+        let recovered = recover_switch_discriminant(&load_expr, &opts)
+            .expect("split lui+addi table base should recover selector");
+        assert_eq!(recovered.table_base, 0x1000158);
+        assert_eq!(recovered.entry_size, 4);
+        assert_eq!(recovered.discriminant, PreHirExpr::Var("idx".to_string()));
     }
 }
