@@ -120,6 +120,7 @@ impl LinuxEnv {
         simos.register_procedure("fgets", Box::new(stdio::Fgets));
         simos.register_procedure("getchar", Box::new(stdio::Getchar));
         simos.register_procedure("gets", Box::new(stdio::Gets));
+        simos.register_procedure("fputs", Box::new(stdio::Fputs));
         simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
         simos.register_procedure("putc", Box::new(stdio::Fputc));
         simos.register_procedure("fputc", Box::new(stdio::Fputc));
