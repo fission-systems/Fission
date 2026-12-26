@@ -19,6 +19,7 @@ mod ground_truth_return_width;
 mod ground_truth_stub_arity;
 mod ground_truth_undefined;
 mod ground_truth_unhandled_userop;
+mod incomplete_lift;
 mod metamorphic_relations;
 mod mutation_kill_rate;
 mod oracle_calibration;

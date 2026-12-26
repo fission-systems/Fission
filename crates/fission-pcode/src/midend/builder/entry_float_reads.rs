@@ -89,7 +89,7 @@ impl<'a> PreviewBuilder<'a> {
         Some(PreHirExpr::Var(name))
     }
 
-    fn float_bank_abi(&self) -> fission_midend_core::AbiState {
+    pub(super) fn float_bank_abi(&self) -> fission_midend_core::AbiState {
         fission_midend_core::AbiState::new(
             self.options.calling_convention,
             self.options.is_64bit,
@@ -196,7 +196,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 }
 
-fn is_float_operation(opcode: PcodeOpcode) -> bool {
+pub(super) fn is_float_operation(opcode: PcodeOpcode) -> bool {
     matches!(
         opcode,
         PcodeOpcode::FloatEqual
@@ -230,7 +230,7 @@ fn replaces_register(op: &PcodeOp, vn: &Varnode) -> bool {
 
 /// `x ^ x`, `x - x` and `x == x` make a constant out of any register; they
 /// are no evidence that it held an argument.
-fn is_self_cancelling(op: &PcodeOp) -> bool {
+pub(super) fn is_self_cancelling(op: &PcodeOp) -> bool {
     matches!(
         op.opcode,
         PcodeOpcode::IntXor

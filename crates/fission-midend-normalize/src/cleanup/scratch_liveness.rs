@@ -21,7 +21,9 @@
 //! value, a call target or argument, a returned value, or the right-hand side
 //! of a write to a binding that is not itself scratch. A scratch definition
 //! whose own right-hand side contains a `Call` is a root regardless of whether
-//! anything reads it, because removing it would delete the call.
+//! anything reads it, because removing it would delete the call. The marker for
+//! a value that could not be recovered is spelled as a call but is none, so an
+//! unread one goes like any other value.
 //!
 //! `TempPreserved` deliberately does **not** veto here. That marker holds a
 //! materialisation point for builder-stage consumers — predicate proofs,
@@ -37,6 +39,7 @@ use crate::prelude::*;
 use crate::recovery::assigned_flag_vars;
 use crate::{HashMap, HashSet};
 use fission_midend_core::is_pure_intrinsic_call;
+use fission_midend_core::labels::UNRECOVERED_VALUE;
 
 /// Remove scratch assignments outside the observable dependency closure.
 /// Returns `true` if anything was removed.
@@ -264,11 +267,13 @@ pub(super) fn is_builder_minted_temp(name: &str) -> bool {
 }
 
 /// Whether evaluating `expr` calls something. The flag primitives
-/// (`__carry`, `__sborrow`, ...) are spelled as calls and are computations.
+/// (`__carry`, `__sborrow`, ...) are spelled as calls and are computations,
+/// and the unrecovered-value marker stands for a value.
 fn expr_contains_call(expr: &PreHirExpr) -> bool {
     match expr {
         PreHirExpr::Call { target, args, .. } => {
-            !is_pure_intrinsic_call(target) || args.iter().any(expr_contains_call)
+            (!is_pure_intrinsic_call(target) && target != UNRECOVERED_VALUE)
+                || args.iter().any(expr_contains_call)
         }
         PreHirExpr::Var(_)
         | PreHirExpr::AddressOfGlobal(_)
@@ -457,6 +462,37 @@ mod tests {
         assert!(prune_unobservable_scratch(&mut f));
         assert_eq!(names(&f), vec!["local_4"], "{:?}", f.body);
         assert!(f.locals.iter().all(|b| !b.name.starts_with("xVar")));
+    }
+
+    /// An assignment of the unrecovered-value marker nothing reads stores
+    /// nothing anyone can see; one a store reads stays, and so does a call.
+    #[test]
+    fn retires_unread_unrecovered_values_and_keeps_calls() {
+        let call = |target: &str| PreHirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args: Vec::new(),
+            ty: u32_ty(),
+        };
+        let mut f = func(
+            vec![
+                temp("uVar1"),
+                temp("uVar2"),
+                temp("uVar3"),
+                temp("uVar4"),
+                local("out"),
+            ],
+            vec![
+                set("uVar1", call(UNRECOVERED_VALUE)),
+                set("uVar2", var("uVar1")),
+                set("uVar3", call(UNRECOVERED_VALUE)),
+                set("uVar4", call("sub_1000")),
+                set("out", var("uVar3")),
+                PreHirStmt::Return(Some(var("out")), Default::default()),
+            ],
+        );
+        assert!(prune_unobservable_scratch(&mut f));
+        assert_eq!(names(&f), vec!["uVar3", "uVar4", "out"], "{:?}", f.body);
     }
 
     fn flag_primitive(target: &str, a: PreHirExpr, b: PreHirExpr) -> PreHirExpr {

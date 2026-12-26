@@ -275,3 +275,29 @@ fn two_operand_add_functions_do_not_collapse_across_rare_abis() {
         );
     }
 }
+
+/// VIS `faligndata` stays an operation that names GSR. As p-code it is a logical
+/// right shift of the second doubleword, which the printer writes as `>>` on a
+/// signed value, so the printed C smeared the sign bit over the first doubleword.
+#[test]
+fn sparc_faligndata_is_printed_as_an_operation_on_gsr() {
+    // alignaddr %o1,%g0,%o3; ldd [%o3],%f0; ldd [%o3+8],%f2;
+    // faligndata %f0,%f2,%f4; retl; std %f4,[%o0]
+    let code = assert_disasm_and_decomp(
+        "sparc64_faligndata",
+        "sparc:BE:64:default",
+        "0x1000",
+        &[
+            0x97, 0xb2, 0x43, 0x00, 0xc1, 0x1a, 0xc0, 0x00, 0xc5, 0x1a, 0xe0, 0x08, 0x89, 0xb0,
+            0x09, 0x02, 0x81, 0xc3, 0xe0, 0x08, 0xc9, 0x3a, 0x00, 0x00,
+        ],
+    );
+    let operands = code
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("extern "))
+        .find_map(|line| line.split_once("faligndata(").map(|(_, rest)| rest))
+        .unwrap_or_else(|| panic!("no faligndata operation:\n{code}"));
+    // The two doublewords and GSR.
+    assert_eq!(operands.matches(", ").count(), 2, "{code}");
+    assert!(!code.contains(">>"), "{code}");
+}

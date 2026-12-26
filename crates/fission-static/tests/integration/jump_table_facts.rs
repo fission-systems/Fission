@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use fission_loader::loader::LoadedBinary;
+use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder, SectionInfo};
 use fission_static::analysis::build_xref_index;
 use fission_static::analysis::function_control_flow_facts_batch;
 use fission_static::analysis::jump_tables::jump_table_edges_for;
@@ -65,4 +65,61 @@ fn xrefs_give_the_dispatch_outgoing_and_each_case_an_incoming_jump() {
         assert_eq!(into.len(), 1, "case {case:#x}");
         assert_eq!(into[0].source.address, JMP);
     }
+}
+
+/// `lea rbx,[table]; cmp edi,1; ja default; mov eax,edi;
+/// movsxd rax,[rbx+rax*4]; add rax,rbx; jmp rax; case0: (invalid at 0x1017);
+/// case1: ret; default: ret`, with the two-entry table in `.rodata`.
+fn switch_with_an_invalid_case() -> LoadedBinary {
+    let code: &[u8] = &[
+        0x48, 0x8d, 0x1d, 0xf9, 0x0f, 0x00, 0x00, 0x83, 0xff, 0x01, 0x77, 0x0d, 0x89, 0xf8, 0x48,
+        0x63, 0x04, 0x83, 0x48, 0x01, 0xd8, 0xff, 0xe0, 0x06, 0xc3, 0xc3,
+    ];
+    let table: Vec<u8> = [0x1017_i32, 0x1018]
+        .iter()
+        .flat_map(|case| (case - 0x2000).to_le_bytes())
+        .collect();
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        0x1000,
+        "x86:LE:64:default",
+        "gcc",
+        "test",
+    );
+    let mut data = code.to_vec();
+    data.resize(0x40, 0);
+    data.extend_from_slice(&table);
+    let section = |name: &str, address: u64, offset: u64, size: usize, code: bool| SectionInfo {
+        name: name.to_string(),
+        virtual_address: address,
+        virtual_size: size as u64,
+        file_offset: offset,
+        file_size: size as u64,
+        is_executable: code,
+        is_readable: true,
+        is_writable: false,
+    };
+    LoadedBinaryBuilder::new("switch.elf".to_string(), DataBuffer::Heap(data))
+        .format("ELF")
+        .is_64bit(true)
+        .entry_point(0x1000)
+        .load_spec(load_spec)
+        .add_function(fission_loader::loader::FunctionInfo {
+            name: "dispatch".to_string(),
+            address: 0x1000,
+            size: code.len() as u64,
+            ..Default::default()
+        })
+        .add_section(section(".text", 0x1000, 0, code.len(), true))
+        .add_section(section(".rodata", 0x2000, 0x40, table.len(), false))
+        .build()
+        .expect("fixture")
+}
+
+/// The base is set outside the dispatch block, so the table is only good on a
+/// finished CFG. A case that does not lift leaves none, as in the decompiler.
+#[test]
+fn a_table_that_cannot_be_checked_on_a_whole_function_is_not_reported() {
+    let edges = jump_table_edges_for(&switch_with_an_invalid_case());
+    assert!(edges.is_empty(), "{edges:x?}");
 }

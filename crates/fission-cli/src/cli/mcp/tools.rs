@@ -64,7 +64,7 @@ pub(super) fn static_tool_definitions() -> &'static [Value] {
 /// with, which has to be something the server offers.
 fn decompile_description(confirm_with: &str) -> String {
     format!(
-        "Decompile one function to C (or Go/Rust/Python/experimental llvm-ir with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `globals`, `frame` and `declared_callees`, and with `details: true` also `variables` and `line_mappings` (printed line to instruction addresses); a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with {confirm_with}."
+        "Decompile one function to C (or Go/Rust/Python/experimental llvm-ir with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `globals`, `frame` and `declared_callees`, and with `details: true` also `variables` and `line_mappings` (printed line to instruction addresses); a failed item has `error` and `fell_back: true`. `incomplete_lift` on an item means `code` holds only part of the function, and says what is missing. The output is an estimate: confirm answer-critical details with {confirm_with}."
     )
 }
 

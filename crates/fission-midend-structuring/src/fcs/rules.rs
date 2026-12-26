@@ -8,8 +8,9 @@
 
 use std::rc::Rc;
 
+use super::bitset::{BitCfg, bits};
 use super::cert::{Arm, Cost, Edge, Exit, Region};
-use super::cfg::{Cfg, Term, bits};
+use super::cfg::Term;
 
 /// Label scope policy (RFC §4.3). `E` is the P0 policy. `F` (function-wide
 /// labels) exists only so the Oracle can measure whether it would ever help
@@ -23,7 +24,7 @@ pub enum Scope {
 /// Everything a rule needs besides its premises.
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
-    pub cfg: &'a Cfg,
+    pub cfg: &'a BitCfg<'a>,
     pub h_max: u32,
     pub scope: Scope,
 }
@@ -101,7 +102,7 @@ impl Cand {
     }
 
     /// CLOSE: a closed derivation is the only kind that may be emitted.
-    pub fn is_closed(&self, cfg: &Cfg) -> bool {
+    pub fn is_closed(&self, cfg: &BitCfg) -> bool {
         self.own == cfg.all() && self.entry == 0 && self.cont.is_none() && self.ext == 0
     }
 }
@@ -240,7 +241,7 @@ fn merged_cont<'a>(
 /// C6 / I2: every edge entering the result from outside targets an offered
 /// block.
 fn entering_edges_target_offered(ctx: &Ctx, own: u64, top: u64) -> bool {
-    super::cfg::bits(own & !top).all(|v| ctx.cfg.pred(v) & !own == 0)
+    bits(own & !top).all(|v| ctx.cfg.pred(v) & !own == 0)
 }
 
 /// The pending explicit gotos and the cost of a COND or SWITCH over these arms.
@@ -370,7 +371,7 @@ pub fn switch_sets(ctx: &Ctx, b: usize, rest: u64) -> Option<Vec<(usize, u64)>> 
     };
     let mut held = 0u64;
     let mut sets = Vec::new();
-    for target in bits(targets) {
+    for &target in targets.iter() {
         let set = reached_within(ctx.cfg, target, rest);
         if held & set != 0 {
             return None;
@@ -381,7 +382,7 @@ pub fn switch_sets(ctx: &Ctx, b: usize, rest: u64) -> Option<Vec<(usize, u64)>> 
     (held == rest).then_some(sets)
 }
 
-fn reached_within(cfg: &Cfg, start: usize, within: u64) -> u64 {
+fn reached_within(cfg: &BitCfg, start: usize, within: u64) -> u64 {
     let mut seen = bit(start) & within;
     loop {
         let next = seen | (cfg.succ_of(seen) & within);
@@ -476,7 +477,7 @@ pub fn seq(ctx: &Ctx, h1: &Cand, h2: &Cand) -> Option<Cand> {
 
 /// The certificate of SEQ.
 pub(super) fn seq_region(h1: &Cand, h2: &Cand) -> Region {
-    Region::Sequence(Rc::clone(&h1.expr), Rc::clone(&h2.expr))
+    Region::Sequence(vec![Rc::clone(&h1.expr), Rc::clone(&h2.expr)])
 }
 
 /// SEQ without its certificate. `entering` is every edge into the owned set of
@@ -515,9 +516,7 @@ pub fn seed(ctx: &Ctx) -> Option<Cand> {
             Term::Br(_) => leaves(ctx, b).into_iter().find(|c| c.cont.is_none()),
             Term::Ret => leaves(ctx, b).into_iter().next(),
             Term::Cond(..) => cond(ctx, b, ArmIn::Goto, ArmIn::Goto),
-            Term::Switch(targets) => {
-                switch(ctx, b, &vec![ArmIn::Goto; targets.count_ones() as usize])
-            }
+            Term::Switch(targets) => switch(ctx, b, &vec![ArmIn::Goto; targets.len()]),
         }
     };
     let mut acc = leaf(0)?;

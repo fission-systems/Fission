@@ -6,7 +6,9 @@
 //! `apply_ppc_reservation_xer_byte_reverse.py`, `apply_mips_word_count_and_fcc.py`,
 //! `apply_fused_multiply_add_and_rounding.py`, `apply_hexagon_lane_operations.py`,
 //! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
-//! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`) or pins a neighbouring
+//! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`,
+//! `apply_hexagon_circular_and_decbin.py`, `apply_sparc_vis_state.py`,
+//! `apply_riscv_fclass_and_vector_config.py`) or pins a neighbouring
 //! value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
 //! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon,s390x}` 8.2.2. Hexagon's are worked out by
@@ -143,6 +145,28 @@ const RV64: Isa = Isa {
     cases: RV64_CASES,
 };
 
+const RV64_CLASSIFY: Isa = Isa {
+    cases: RV64_CLASSIFY_CASES,
+    ..RV64
+};
+
+const RV64_VECTOR_CONFIG: Isa = Isa {
+    cases: RV64_VECTOR_CONFIG_CASES,
+    ..RV64
+};
+
+const RV32_CLASSIFY: Isa = Isa {
+    language: "RISCV:LE:32:default",
+    cases: RV32_CLASSIFY_CASES,
+    ..RV64
+};
+
+const RV32_VECTOR_CONFIG: Isa = Isa {
+    language: "RISCV:LE:32:default",
+    cases: RV32_VECTOR_CONFIG_CASES,
+    ..RV64
+};
+
 const LOONG: Isa = Isa {
     language: "Loongarch:LE:64:lp64d",
     big_endian: false,
@@ -206,6 +230,19 @@ fn riscv_float_moves_conversions_and_bitmanip() {
 }
 
 #[test]
+fn riscv_fclass_sets_one_bit_of_the_class_mask() {
+    check(&RV64_CLASSIFY);
+    check(&RV32_CLASSIFY);
+}
+
+/// `vl` for VLEN = 256, the width of the spec's vector registers: `min(AVL, VLMAX)`.
+#[test]
+fn riscv_vector_configuration_writes_rd_vl_and_vtype() {
+    check(&RV64_VECTOR_CONFIG);
+    check(&RV32_VECTOR_CONFIG);
+}
+
+#[test]
 fn loongarch_fused_multiply_store_conditional_and_byte_pick() {
     check(&LOONG);
 }
@@ -261,6 +298,67 @@ fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
 }
 
 const SPARC_CASES: &[Case] = &[
+    // alignaddr %o0,%o1,%o2
+    Case {
+        name: "alignaddr_aligns_the_sum_down",
+        code: "95b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("o2", 0x8000),
+    },
+    Case {
+        name: "alignaddr_records_the_offset_in_gsr",
+        code: "95b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x5),
+    },
+    // alignaddr %o0,%o1,%g0
+    Case {
+        name: "alignaddr_to_g0_still_sets_gsr",
+        code: "81b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x5),
+    },
+    Case {
+        name: "alignaddr_to_g0_leaves_g0_zero",
+        code: "81b20309",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("g0", 0x0),
+    },
+    // alignaddrl %o0,%o1,%o2
+    Case {
+        name: "alignaddrl_records_the_negated_offset_in_gsr",
+        code: "95b20349",
+        regs: &[("o0", 0x8003), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("GSR", 0x3),
+    },
+    // faligndata %f0,%f2,%f4
+    Case {
+        name: "faligndata_extracts_at_gsr_align",
+        code: "89b00902",
+        regs: &[
+            ("GSR", 0x1b),
+            ("fd0", 0x0011223344556677),
+            ("fd2", 0x8899aabbccddeeff),
+        ],
+        mem: 0x0,
+        out: ("fd4", 0x33445566778899aa),
+    },
+    Case {
+        name: "faligndata_at_offset_zero_keeps_the_first_source",
+        code: "89b00902",
+        regs: &[
+            ("GSR", 0x18),
+            ("fd0", 0x0011223344556677),
+            ("fd2", 0x8899aabbccddeeff),
+        ],
+        mem: 0x0,
+        out: ("fd4", 0x0011223344556677),
+    },
     // brz,pt %o0, 1f; mov 1, %o0; mov 2, %o1; 1: nop
     Case {
         name: "brz_tests_the_register_before_the_delay_slot",
@@ -1170,6 +1268,342 @@ const RV64_CASES: &[Case] = &[
     },
 ];
 
+const RV64_CLASSIFY_CASES: &[Case] = &[
+    // fmv.{w,d}.x fa0, a0; fclass.{s,d} a0, fa0
+    Case {
+        name: "fclass_s_negative_infinity",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0xff800000)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    Case {
+        name: "fclass_s_negative_normal",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0xc0490fdb)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    Case {
+        name: "fclass_s_negative_subnormal",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x80000001)],
+        mem: 0x0,
+        out: ("a0", 0x4),
+    },
+    Case {
+        name: "fclass_s_negative_zero",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x80000000)],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    Case {
+        name: "fclass_s_positive_zero",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x10),
+    },
+    Case {
+        name: "fclass_s_positive_subnormal",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x7fffff)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    Case {
+        name: "fclass_s_positive_normal",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x800000)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    Case {
+        name: "fclass_s_positive_infinity",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x7f800000)],
+        mem: 0x0,
+        out: ("a0", 0x80),
+    },
+    Case {
+        name: "fclass_s_signaling_nan",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0xffa00001)],
+        mem: 0x0,
+        out: ("a0", 0x100),
+    },
+    Case {
+        name: "fclass_s_quiet_nan",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0x7fc00000)],
+        mem: 0x0,
+        out: ("a0", 0x200),
+    },
+    Case {
+        name: "fclass_d_negative_infinity",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0xfff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    Case {
+        name: "fclass_d_negative_normal",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0xc00921fb54442d18)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+    Case {
+        name: "fclass_d_negative_subnormal",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x8000000000000001)],
+        mem: 0x0,
+        out: ("a0", 0x4),
+    },
+    Case {
+        name: "fclass_d_negative_zero",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x8000000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    Case {
+        name: "fclass_d_positive_zero",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x0)],
+        mem: 0x0,
+        out: ("a0", 0x10),
+    },
+    Case {
+        name: "fclass_d_positive_subnormal",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0xfffffffffffff)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    Case {
+        name: "fclass_d_positive_normal",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x10000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    Case {
+        name: "fclass_d_positive_infinity",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x7ff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x80),
+    },
+    Case {
+        name: "fclass_d_signaling_nan",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x7ff0000000000001)],
+        mem: 0x0,
+        out: ("a0", 0x100),
+    },
+    Case {
+        name: "fclass_d_quiet_nan",
+        code: "530505f2531505e2",
+        regs: &[("a0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x200),
+    },
+    // A single that is not NaN-boxed is the canonical NaN.
+    Case {
+        name: "fclass_s_unboxed",
+        code: "530505f2531505e0",
+        regs: &[("a0", 0x3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x200),
+    },
+    Case {
+        name: "fclass_s_half_boxed",
+        code: "530505f2531505e0",
+        regs: &[("a0", 0xfffffffe3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x200),
+    },
+];
+
+const RV64_VECTOR_CONFIG_CASES: &[Case] = &[
+    // vsetvli a0, a1, e32, m1, ta, ma
+    Case {
+        name: "vsetvli_grants_vlmax",
+        code: "57f5050d",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    // vsetvli a0, a1, e32, m1, ta, ma
+    Case {
+        name: "vsetvli_grants_a_short_avl",
+        code: "57f5050d",
+        regs: &[("a1", 0x5)],
+        mem: 0x0,
+        out: ("a0", 0x5),
+    },
+    // vsetvli a0, zero, e8, m1, ta, ma
+    Case {
+        name: "vsetvli_x0_asks_for_vlmax",
+        code: "5775000c",
+        regs: &[("a0", 0x3)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    // vsetivli a0, 17, e32, m1, ta, ma
+    Case {
+        name: "vsetivli_immediate_avl",
+        code: "57f508cd",
+        regs: &[],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    // vsetivli a0, 17, e8, m1, ta, ma
+    Case {
+        name: "vsetivli_immediate_below_vlmax",
+        code: "57f508cc",
+        regs: &[],
+        mem: 0x0,
+        out: ("a0", 0x11),
+    },
+    // vsetvl a0, a0, a1 (e32, m8, ta, ma)
+    Case {
+        name: "vsetvl_type_from_register",
+        code: "5775b580",
+        regs: &[("a0", 0x3e8), ("a1", 0xd3)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    // vsetvl a0, zero, a1
+    Case {
+        name: "vsetvl_x0_asks_for_vlmax",
+        code: "5775b080",
+        regs: &[("a1", 0xd3)],
+        mem: 0x0,
+        out: ("a0", 0x40),
+    },
+    // vsetvl a1, a0, a1: rd is rs2
+    Case {
+        name: "vsetvl_rd_is_the_type_register",
+        code: "d775b580",
+        regs: &[("a0", 0x7), ("a1", 0xd0)],
+        mem: 0x0,
+        out: ("a1", 0x7),
+    },
+    // vsetvli a1, a1, e32, m8, tu, mu: rd is rs1
+    Case {
+        name: "vsetvli_rd_is_the_avl",
+        code: "d7f53501",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a1", 0x40),
+    },
+    // vsetvli zero, a0, e16, m2, ta, ma; csrr a0, vl
+    Case {
+        name: "vl_is_written",
+        code: "5770950c732500c2",
+        regs: &[("a0", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x20),
+    },
+    // vsetvli a0, a1, e32, m1, ta, ma; csrr a0, vtype
+    Case {
+        name: "vtype_is_written",
+        code: "57f5050d732510c2",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0xd0),
+    },
+    // vsetivli zero, 31, e8, mf2, ta, ma; csrr a0, vl
+    Case {
+        name: "vsetivli_writes_vl_without_rd",
+        code: "57f07fcc732500c2",
+        regs: &[],
+        mem: 0x0,
+        out: ("a0", 0x10),
+    },
+    // csrwi vstart, 3; vsetvli a0, a1, e32, m1, ta, ma; csrr a0, vstart
+    Case {
+        name: "vstart_is_reset",
+        code: "73d0810057f5050d73258000",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // vsetvli t0, a1, e8, m2; vsetvli zero, zero, e16, m4; csrr a0, vl
+    Case {
+        name: "x0_x0_keeps_vl",
+        code: "d7f2150c5770a00c732500c2",
+        regs: &[("a1", 0x32)],
+        mem: 0x0,
+        out: ("a0", 0x32),
+    },
+    // vsetvli a0, a1, e64, mf8, ta, ma: SEW > LMUL * VLEN
+    Case {
+        name: "unsupported_type_grants_nothing",
+        code: "57f5d50d",
+        regs: &[("a0", 0x7), ("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    // vsetvli a0, a1, e64, mf8, ta, ma; csrr a0, vtype
+    Case {
+        name: "unsupported_type_sets_vill",
+        code: "57f5d50d732510c2",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+    // vsetvl a0, a0, a1: a reserved bit of the type
+    Case {
+        name: "reserved_type_bit_sets_vill",
+        code: "5775b580732510c2",
+        regs: &[("a0", 0x64), ("a1", 0x100)],
+        mem: 0x0,
+        out: ("a0", 0x8000000000000000),
+    },
+];
+
+const RV32_CLASSIFY_CASES: &[Case] = &[
+    // fmv.w.x fa0, a0; fclass.s a0, fa0
+    Case {
+        name: "rv32_fclass_s_negative_infinity",
+        code: "530505f0531505e0",
+        regs: &[("a0", 0xff800000)],
+        mem: 0x0,
+        out: ("a0", 0x1),
+    },
+    // fcvt.d.w fa0, a0; fclass.d a0, fa0
+    Case {
+        name: "rv32_fclass_d_negative_normal",
+        code: "530505d2531505e2",
+        regs: &[("a0", 0xffffffff)],
+        mem: 0x0,
+        out: ("a0", 0x2),
+    },
+];
+
+const RV32_VECTOR_CONFIG_CASES: &[Case] = &[
+    // vsetvli a0, a1, e32, m1, ta, ma
+    Case {
+        name: "rv32_vsetvli",
+        code: "57f5050d",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x8),
+    },
+    // vsetvli a0, a1, e64, mf8, ta, ma; csrr a0, vtype
+    Case {
+        name: "rv32_vill_is_bit_31",
+        code: "57f5d50d732510c2",
+        regs: &[("a1", 0x64)],
+        mem: 0x0,
+        out: ("a0", 0x80000000),
+    },
+];
+
 const LOONG_CASES: &[Case] = &[
     // movgr2fr.d $fa0, $a0; movgr2fr.d $fa1, $a1; movgr2fr.d $fa2, $a2; fmadd.d $fa0, $fa0, $fa1, $fa2; movfr2gr.d $a0, $fa0
     Case {
@@ -1623,6 +2057,56 @@ const MIPS_R6_CASES: &[Case] = &[
 ];
 
 const HEXAGON_CASES: &[Case] = &[
+    // r0 = memw(r1++#4:circ(m0)): the buffer is [cs0, cs0 + length), wherever it starts
+    Case {
+        name: "circular_increment_wraps_at_the_end_of_the_cs0_buffer",
+        code: "20c08199",
+        regs: &[("r1", 0x8020), ("m0", 32), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r1", 0x8004),
+    },
+    // r1:0 = memd(r2++#-8:circ(m0))
+    Case {
+        name: "circular_decrement_wraps_below_cs0",
+        code: "e0c1c299",
+        regs: &[("r2", 0x8008), ("m0", 32), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r2", 0x8020),
+    },
+    // r0 = memw(r1++I:circ(m1)) with I = -2 words, against cs1
+    Case {
+        name: "circular_i_increment_is_signed_scaled_and_uses_cs1",
+        code: "00e28199",
+        regs: &[
+            ("r1", 0x8008),
+            ("m1", 0xf0fc0020),
+            ("cs0", 0x8100),
+            ("cs1", 0x8004),
+        ],
+        mem: 0x0,
+        out: ("r1", 0x8020),
+    },
+    // memh(r1++I:circ(m1)) = r2 with I = 200 halfwords: I has more than seven bits
+    Case {
+        name: "circular_i_increment_keeps_its_high_bits",
+        code: "02e241a9",
+        regs: &[
+            ("r1", 0x8100),
+            ("m1", 0x10900400),
+            ("cs1", 0x8000),
+            ("r2", 0x1234),
+        ],
+        mem: 0x0,
+        out: ("r1", 0x8290),
+    },
+    // r0 = memw(r1++#4:circ(m0)) with K = 3: the buffer is 32-byte aligned and CS is unused
+    Case {
+        name: "circular_increment_with_a_k_field_ignores_cs",
+        code: "20c08199",
+        regs: &[("r1", 0x8054), ("m0", 0x03000018), ("cs0", 0x8004)],
+        mem: 0x0,
+        out: ("r1", 0x8040),
+    },
     // r1:0 = vmpyweh(r3:2,r5:4):<<1:rnd:sat
     Case {
         name: "vmpyweh_scales_rounds_and_saturates",

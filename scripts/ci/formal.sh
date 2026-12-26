@@ -47,7 +47,7 @@ check_base() {
     [[ "$code" == 1 ]] || return 1
     mkdir "$recovery" || return 1
     mv "$out/base.json" "$recovery/stale.json" || return 1
-    echo "Base audit failed. Checking the reviewed Cargo.lock recovery pin for $base." >> "$summary"
+    echo "Base audit failed. Checking the reviewed Cargo.toml recovery pin for $base." >> "$summary"
     measure base-revalidation python3 scripts/ci/formal_base.py "$base_dir" "$recovery" "$base" || return 1
     cp "$recovery/report.json" "$out/base.json" || return 1
     echo "Compared against a fresh strict base replay and conformance run." >> "$summary"
@@ -79,7 +79,7 @@ else
     replay=(--replay)
     measure scalar "${formal[@]}" conformance --output "$out/scalar" --json > "$out/check.json"
 fi
-measure prove "${formal[@]}" prove "${replay[@]}" --json > "$out/prove.json"
+measure prove "${formal[@]}" prove ${replay[@]+"${replay[@]}"} --json > "$out/prove.json"
 # The suites that compare the emulator: P-code programs and time travel.
 emulator() {
     "${formal[@]}" conformance --output "$out/$1" --suite "$1" --timeout 1200 --json "${@:2}"
@@ -90,7 +90,7 @@ if [[ "$SUITE" == candidate ]]; then
     unless=(--base "$BASE")
 fi
 for suite in pcode replay; do
-    measure "$suite" emulator "$suite" "${unless[@]}" > "$out/$suite.json"
+    measure "$suite" emulator "$suite" ${unless[@]+"${unless[@]}"} > "$out/$suite.json"
     jq -r --arg suite "$suite" '"\($suite) conformance \(.status): \(.reason)"' "$out/$suite.json" |
         tee -a "$summary"
 done
@@ -98,7 +98,7 @@ evidence=()
 if [[ -d "$out/scalar" ]]; then
     evidence=(--evidence "$out/scalar")
 fi
-measure report "${formal[@]}" report "${evidence[@]}" "${compare[@]}" --json > "$out/report.json"
+measure report "${formal[@]}" report ${evidence[@]+"${evidence[@]}"} ${compare[@]+"${compare[@]}"} --json > "$out/report.json"
 jq -e --arg sha "$SHA" '.source_revision == $sha and .status == "passed" and
     .profile == "strict" and .metrics.stale_proofs == 0' "$out/report.json"
 jq '.metrics' "$out/report.json" >> "$summary"

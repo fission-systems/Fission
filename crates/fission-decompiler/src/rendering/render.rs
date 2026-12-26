@@ -742,6 +742,7 @@ mod worker_abi_tests;
 mod tests {
     use super::*;
 
+    mod neon_tests;
     mod thumb_it_tests;
     use fission_core::architecture::{
         BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,

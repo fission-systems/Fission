@@ -69,10 +69,41 @@ pub fn truncate(s: &str, max_len: usize) -> String {
     format!("{kept}...")
 }
 
+/// Extract a trailing GCC clone decoration such as `[clone .cold]` or
+/// `[clone .constprop.0]` and return the base name plus an identifier-safe
+/// suffix (e.g. `cold`, `constprop_0`).
+fn split_clone_suffix(name: &str) -> (&str, Option<String>) {
+    let trimmed = name.trim_end();
+    let Some(base) = trimmed.strip_suffix(']') else {
+        return (name, None);
+    };
+    let Some(marker) = base.rfind(" [clone ") else {
+        return (name, None);
+    };
+    let raw_tag = base[marker + " [clone ".len()..].trim();
+    if raw_tag.is_empty() {
+        return (name, None);
+    }
+    let mut tag = String::with_capacity(raw_tag.len());
+    for ch in raw_tag.chars() {
+        if ch.is_ascii_alphanumeric() {
+            tag.push(ch);
+        } else if !tag.is_empty() && !tag.ends_with('_') {
+            tag.push('_');
+        }
+    }
+    let tag = tag.trim_end_matches('_');
+    if tag.is_empty() {
+        return (name, None);
+    }
+    (base[..marker].trim_end(), Some(tag.to_string()))
+}
+
 /// Normalize a symbol-like name into a stable decompiler-facing identifier.
 ///
 /// This strips common import/export decorations, module prefixes, and C-style
-/// signature suffixes while preserving structured names like `{lambda#1}`.
+/// signature suffixes while preserving structured names like `{lambda#1}` and
+/// GCC clone tags like `[clone .cold]`.
 pub fn sanitize_symbol_name(name: &str) -> String {
     let mut sanitized = name.trim().to_string();
     if let Some((_, tail)) = sanitized.rsplit_once('!') {
@@ -89,17 +120,23 @@ pub fn sanitize_symbol_name(name: &str) -> String {
     if sanitized.starts_with('{') {
         return sanitized;
     }
-    if let Some(paren) = sanitized.find('(') {
-        let prefix = sanitized[..paren].trim_end();
+    let (without_clone, clone_tag) = split_clone_suffix(&sanitized);
+    let mut base = without_clone.to_string();
+    if let Some(paren) = base.find('(') {
+        let prefix = base[..paren].trim_end();
         if !prefix.is_empty() {
-            sanitized = prefix
+            base = prefix
                 .split_whitespace()
                 .last()
                 .unwrap_or(prefix)
                 .to_string();
         }
     }
-    sanitized
+    if let Some(tag) = clone_tag {
+        base.push('_');
+        base.push_str(&tag);
+    }
+    base
 }
 
 /// `name` without a trailing `const`/`volatile` word, if it ends in one that
@@ -205,6 +242,24 @@ mod tests {
         );
         assert_eq!(sanitize_symbol_name("int __cdecl foo(int)"), "foo");
         assert_eq!(sanitize_symbol_name("{lambda#1}"), "{lambda#1}");
+    }
+
+    #[test]
+    fn sanitize_symbol_name_preserves_gcc_clone_suffixes() {
+        assert_eq!(sanitize_symbol_name("thrower(int)"), "thrower");
+        assert_eq!(
+            sanitize_symbol_name("thrower(int) [clone .cold]"),
+            "thrower_cold"
+        );
+        assert_eq!(
+            sanitize_symbol_name("foo(int, char*) [clone .constprop.0] [export]"),
+            "foo_constprop_0"
+        );
+        assert_eq!(sanitize_symbol_name("bar [clone .isra.0]"), "bar_isra_0");
+        assert_ne!(
+            sanitize_symbol_name("thrower(int)"),
+            sanitize_symbol_name("thrower(int) [clone .cold]")
+        );
     }
 
     #[test]

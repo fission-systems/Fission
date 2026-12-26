@@ -4,9 +4,10 @@
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
+use super::bitset::{BitCfg, bits, proper_submasks, submasks};
 use super::bound;
 use super::cert::{Cost, Region, pareto};
-use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
+use super::cfg::{Cfg, Decline, Term};
 use super::rules::{
     ArmIn, Cand, Ctx, Scope, cond_region, cond_sets_ok, cond_shape, leaves, seed, seq_region,
     seq_shape, switch_region, switch_sets, switch_shape,
@@ -401,6 +402,9 @@ impl Chart<'_> {
 
 /// A7 and A8: the height cap to use, or why the function is declined.
 fn admit(cfg: &Cfg, config: &Config) -> Result<u32, Decline> {
+    if !cfg.is_loop_free() {
+        return Err(Decline::Cyclic);
+    }
     let n = cfg.n();
     let max = config.max_n.min(MAX_CHART_N);
     if n > max {
@@ -427,8 +431,12 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         Ok(h) => h,
         Err(d) => return Outcome::Declined(d),
     };
+    let cfg = match BitCfg::new(cfg) {
+        Ok(cfg) => cfg,
+        Err(d) => return Outcome::Declined(d),
+    };
     let ctx = Ctx {
-        cfg,
+        cfg: &cfg,
         h_max,
         scope: Scope::E,
     };
@@ -439,7 +447,7 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
         .map(|c| c.cost.lex())
         .filter(|_| config.s3);
     if let (Label::Exact, Some(budget)) = (label, budget)
-        && bound::exceeds(cfg, budget)
+        && bound::exceeds(&cfg, budget)
     {
         return Outcome::Inconclusive {
             work: budget.saturating_add(1),

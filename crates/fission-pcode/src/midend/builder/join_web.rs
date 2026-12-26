@@ -231,6 +231,9 @@ pub(super) struct JoinWebState {
     pub(super) repair: Option<JoinWebSeed>,
     /// Rebuild only: the seed this builder was created with.
     pub(super) seed: Option<std::rc::Rc<JoinWebSeed>>,
+    /// Rebuild only: the edge copies the first lowering was missing (see
+    /// `split_joins.rs`).
+    pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -1645,6 +1648,30 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         .any(|(index, node)| reached[index] && node.reads & !assigned_in[index] != 0)
 }
 
+/// The work a rebuild may use: what the first lowering left. The outer `None`
+/// means that a rebuild cannot fit in it and must not start, the inner one
+/// that nothing is metered.
+fn rebuild_meter(
+    meter: Option<&fission_core::work_budget::WorkMeter>,
+    used_before: u64,
+) -> Option<Option<fission_core::work_budget::WorkMeter>> {
+    let Some(meter) = meter else {
+        return Some(None);
+    };
+    let used = meter.usage().nir_build;
+    let headroom = meter.limits().nir_build.saturating_sub(used);
+    if meter.exhausted().is_some() || headroom < used.saturating_sub(used_before) {
+        return None;
+    }
+    Some(Some(fission_core::work_budget::WorkMeter::new(
+        fission_core::work_budget::StageWorkLimits {
+            nir_build: headroom,
+            normalize: u64::MAX,
+            render: u64::MAX,
+        },
+    )))
+}
+
 /// Whether two register storages share a byte.
 fn storages_overlap(a: SsaStorageKey, b: SsaStorageKey) -> bool {
     a.space_id == b.space_id
@@ -2078,36 +2105,50 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         }) else {
-            restore(&parent, first_origins);
-            return first;
+            // No web to rename. The function may still have a join that some
+            // edge never assigns (`split_joins.rs`).
+            let rebuilt = match (
+                &first,
+                checkpoint,
+                rebuild_meter(meter.as_ref(), used_before),
+            ) {
+                (Ok(first), Some(checkpoint), Some(scratch)) => {
+                    fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before);
+                    let rebuild =
+                        || self.rebuild_with_split_join_copies(address, first, checkpoint);
+                    match &scratch {
+                        Some(scratch) => {
+                            fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
+                                .filter(|_| scratch.exhausted().is_none())
+                        }
+                        None => rebuild(),
+                    }
+                }
+                _ => None,
+            };
+            let origins = take_register_origins();
+            let Some((fresh, second)) = rebuilt else {
+                restore(&parent, first_origins);
+                fission_midend_core::operand_metatypes::set_operand_metatype_names(
+                    first_metatype_names,
+                );
+                fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
+                return first;
+            };
+            restore(&parent, origins);
+            *self = fresh;
+            return Ok(second);
         };
         let webs = seed.webs.len();
-        // The work the rebuild may use: what the first lowering left. A
-        // rebuild that cannot fit in it is not started.
-        let scratch = match &meter {
-            None => None,
-            Some(meter) => {
-                let limits = meter.limits();
-                let used = meter.usage().nir_build;
-                let headroom = limits.nir_build.saturating_sub(used);
-                if meter.exhausted().is_some() || headroom < used.saturating_sub(used_before) {
-                    restore(&parent, first_origins);
-                    self.telemetry
-                        .materialization
-                        .join_web_declined_budget_count += webs;
-                    if join_web_diag_enabled() {
-                        eprintln!("[JOINWEB] join-web-skipped fn=0x{address:x} budget");
-                    }
-                    return first;
-                }
-                Some(fission_core::work_budget::WorkMeter::new(
-                    fission_core::work_budget::StageWorkLimits {
-                        nir_build: headroom,
-                        normalize: u64::MAX,
-                        render: u64::MAX,
-                    },
-                ))
+        let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
+            restore(&parent, first_origins);
+            self.telemetry
+                .materialization
+                .join_web_declined_budget_count += webs;
+            if join_web_diag_enabled() {
+                eprintln!("[JOINWEB] join-web-skipped fn=0x{address:x} budget");
             }
+            return first;
         };
         let seed = std::rc::Rc::new(seed);
         let mut rebuild = || {

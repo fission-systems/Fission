@@ -38,6 +38,8 @@ pub struct RustSleighPipelineEvidence {
     pub nir_fallback_kind_refined: Option<String>,
     pub nir_fallback_reason_summary: Option<String>,
     pub pipeline_stage_status: BTreeMap<String, String>,
+    /// What the lift this result was rendered from leaves out.
+    pub incomplete_lift: Option<super::IncompleteLift>,
 }
 
 impl RustSleighPipelineEvidence {
@@ -62,6 +64,7 @@ impl RustSleighPipelineEvidence {
             nir_fallback_kind_refined: None,
             nir_fallback_reason_summary: None,
             pipeline_stage_status: BTreeMap::new(),
+            incomplete_lift: None,
         }
     }
 }

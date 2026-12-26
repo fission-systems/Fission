@@ -67,9 +67,18 @@ on:
         default: 1
         description: >-
           With parallel_lanes, split nextest over this many "core" jobs
-          (1 to 3): 2 divides the tests (`--partition count:K/2`), 3 the
-          packages (scripts/ci/split_packages.py). The caller decides from the
+          (1 to 3): 2 divides the tests (`--partition count:K/2`) unless
+          partition_by_package is true, 3 divides the packages
+          (scripts/ci/split_packages.py). The caller decides from the
           selected packages (scripts/ci/select_affected_crates.py).
+      partition_by_package:
+        type: boolean
+        required: false
+        default: false
+        description: >-
+          Split a 2-part run by package (scripts/ci/split_packages.py) instead
+          of by test count, avoiding duplicate compilation of the heavier crate
+          (used by test-macos so fission-pcode runs alone in part 1).
       evidence_name:
         type: string
         required: false
@@ -128,7 +137,7 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || format('[{0}{1}]',
-          inputs.partitions == 2 && '{"lane":"core","part":1},{"lane":"core","part":2}' ||
+          inputs.partitions == 2 && (inputs.partition_by_package && '{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"}' || '{"lane":"core","part":1},{"lane":"core","part":2}') ||
           inputs.partitions == 3 && '{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"},{"lane":"core","part":3,"by":"packages:"}' ||
           '{"lane":"core"}',
           (inputs.crates == '' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests ||
@@ -187,9 +196,14 @@ jobs:
       - name: Install system dependencies (Linux · base)
         if: runner.os == 'Linux'
         run: |
+          # ubuntu-latest already ships gcc, file, and pkg-config; skip apt
+          # unless one is missing. (Cargo.lock has no openssl-sys.)
+          if command -v gcc >/dev/null && command -v file >/dev/null && command -v pkg-config >/dev/null; then
+            echo "Base system dependencies already installed."
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            libssl-dev \
             build-essential \
             file \
             pkg-config

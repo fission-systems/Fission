@@ -264,6 +264,7 @@ pub fn indirect_targets_view(
         image: image.identity().content.to_string(),
         function_address: entry,
         function_name: name_at(entry),
+        incomplete_lift: lifted.incomplete.map(|incomplete| incomplete.message),
         sites: sites
             .into_iter()
             .map(|(address, mut site)| {

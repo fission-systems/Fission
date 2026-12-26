@@ -61,11 +61,16 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
+
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: fission-semantic-fuzz-${{ runner.os }}
+          shared-key: fission-cli-${{ runner.os }}-release
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build fission-cli (release)
         run: cargo build -p fission-cli --release --locked

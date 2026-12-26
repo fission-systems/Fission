@@ -81,8 +81,9 @@ jobs:
       - name: Cache Rust Build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: fission-native-debugger-${{ runner.os }}
+          shared-key: native-debugger-${{ runner.os }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
@@ -153,6 +154,7 @@ jobs:
         with:
           shared-key: fission-compile-surface-${{ runner.os }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compile every feature configuration
         run: scripts/audit/compile_surface.sh
 

@@ -643,6 +643,9 @@ pub struct LoadedBinaryInner {
     /// discovery from pattern context; read through
     /// [`LoadedBinary::runs_in_low_bit_mode`].
     pub low_bit_mode_starts: Vec<u64>,
+    /// `[start, end)` ranges the object file marks as data inside its code (ELF
+    /// `$d` mapping symbols), ascending. Empty when the image carries none.
+    pub mapped_data_ranges: Vec<(u64, u64)>,
 }
 
 /// Parsed binary information with O(1), allocation-free cloning.
@@ -844,6 +847,15 @@ impl LoadedBinary {
             .is_ok()
     }
 
+    /// The parts of `[start, end)` the object file marks as data.
+    pub fn mapped_data_in_range(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        self.mapped_data_ranges
+            .iter()
+            .copied()
+            .filter(|&(from, to)| from < end && to > start)
+            .collect()
+    }
+
     /// Record `address` (mode bit ignored) as a low-bit-mode function entry.
     pub fn mark_low_bit_mode_start(&mut self, address: u64) {
         let address = address & !1;
@@ -911,4 +923,5 @@ pub struct LoadedBinaryBuilder {
     inferred_types: Vec<InferredTypeInfo>,
     cfg_label_leaders: Vec<u64>,
     low_bit_mode_starts: Vec<u64>,
+    mapped_data_ranges: Vec<(u64, u64)>,
 }

@@ -10,6 +10,8 @@ use fission_dir::{EmulatorHarness, PreHirHirPair, StubbedEnd, call_sites, decomp
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::decomp::facts::FactStore;
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::io::BufRead;
 use std::path::Path;
 
 const OBSERVED_BUFFER_LEN: usize = 3;
@@ -17,47 +19,96 @@ const INSTRUCTION_LIMIT: u64 = 10_000;
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [mode, path, name, rest @ ..] = args.as_slice() else {
-        bail!("usage: concrete_replay <observe|python> <binary> <function> [input byte byte byte]");
+    let [mode, path, rest @ ..] = args.as_slice() else {
+        bail!(
+            "usage: concrete_replay <observe|observe-batch|python> <binary> [function [input byte byte byte]]"
+        );
     };
     let path = Path::new(path);
     let binary = LoadedBinary::from_file(path).context("load binary")?;
+    let facts = FactStore::from_binary(&binary);
+    match (mode.as_str(), rest) {
+        ("observe-batch", []) => observe_batch(path, &binary, &facts),
+        ("python", [name]) => {
+            let function = find_function(&binary, name)?;
+            let pair = decompile_one(&binary, &facts, function).context("decompile function")?;
+            print!("{}", python::export(&pair.hir)?);
+            Ok(())
+        }
+        ("observe", [name, input, a, b, c]) => {
+            let function = find_function(&binary, name)?;
+            let pair = decompile_one(&binary, &facts, function).context("decompile function")?;
+            let flow = call_sites(&binary, function.address)?;
+            let mut harness = EmulatorHarness::build(path, Some(INSTRUCTION_LIMIT))?;
+            let initial = [a.parse()?, b.parse()?, c.parse()?];
+            let payload = observe(
+                function,
+                &pair,
+                &flow,
+                &mut harness,
+                input.parse()?,
+                initial,
+            )?;
+            println!("{payload}");
+            Ok(())
+        }
+        _ => bail!("invalid arguments for {mode}"),
+    }
+}
+
+fn find_function<'a>(binary: &'a LoadedBinary, name: &str) -> Result<&'a FunctionInfo> {
     let matches = binary
         .inner()
         .functions
         .iter()
-        .filter(|function| function.name == *name)
+        .filter(|function| function.name == name)
         .collect::<Vec<_>>();
     let [function] = matches.as_slice() else {
         bail!("expected one exact symbol named {name}");
     };
-    let facts = FactStore::from_binary(&binary);
-    let pair = decompile_one(&binary, &facts, function).context("decompile function")?;
-    match (mode.as_str(), rest) {
-        ("python", []) => print!("{}", python::export(&pair.hir)?),
-        ("observe", [input, a, b, c]) => {
-            let initial = [a.parse()?, b.parse()?, c.parse()?];
-            observe(path, &binary, function, &pair, input.parse()?, initial)?;
+    Ok(function)
+}
+
+fn observe_batch(path: &Path, binary: &LoadedBinary, facts: &FactStore) -> Result<()> {
+    let mut harness = EmulatorHarness::build(path, Some(INSTRUCTION_LIMIT))?;
+    let mut cache = BTreeMap::new();
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.context("read batch case")?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
         }
-        _ => bail!("invalid arguments for {mode}"),
+        let parts = trimmed.split_whitespace().collect::<Vec<_>>();
+        let [name, input, a, b, c] = parts.as_slice() else {
+            bail!("invalid observe-batch line: {trimmed}");
+        };
+        if !cache.contains_key(*name) {
+            let function = find_function(binary, name)?;
+            let pair = decompile_one(binary, facts, function).context("decompile function")?;
+            let flow = call_sites(binary, function.address)?;
+            cache.insert((*name).to_string(), (function, pair, flow));
+        }
+        let (function, pair, flow) = cache.get(*name).expect("inserted above");
+        let initial = [a.parse()?, b.parse()?, c.parse()?];
+        let payload = observe(function, pair, flow, &mut harness, input.parse()?, initial)?;
+        println!("{payload}");
     }
     Ok(())
 }
 
 fn observe(
-    path: &Path,
-    binary: &LoadedBinary,
     function: &FunctionInfo,
     pair: &PreHirHirPair,
+    flow: &fission_dir::MachineFlow,
+    harness: &mut EmulatorHarness,
     input: u32,
     initial: [u8; OBSERVED_BUFFER_LEN],
-) -> Result<()> {
-    let flow = call_sites(binary, function.address)?;
+) -> Result<serde_json::Value> {
     ensure!(
         flow.calls.is_empty() && flow.tail_jumps.is_empty(),
         "fixture functions must be leaf functions"
     );
-    let mut harness = EmulatorHarness::build(path, Some(INSTRUCTION_LIMIT))?;
     let scratch = harness.install_scratch(&initial)?;
     let args = match function.name.as_str() {
         "mix_word" => vec![u64::from(input)],
@@ -90,7 +141,7 @@ fn observe(
     )
     .context("evaluate printed HIR")?;
     ensure!(tree.calls.is_empty(), "unexpected call from HIR");
-    let machine = harness.call_stubbed(function.address, &args, &flow, &|_| 0)?;
+    let machine = harness.call_stubbed(function.address, &args, flow, &|_| 0)?;
     ensure!(machine.calls.is_empty(), "unexpected emulated call");
     ensure!(
         machine.undefined_frame_read.is_none(),
@@ -100,16 +151,12 @@ fn observe(
         bail!("emulator ended without a return: {:?}", machine.end);
     };
     let hir_return = tree.ret.context("HIR ended without a return")?;
-    println!(
-        "{}",
-        json!({
-            "address": format!("{:#x}", function.address),
-            "instruction_limit": INSTRUCTION_LIMIT,
-            "emulator": observation(returned as u32, initial, scratch, machine.writes),
-            "hir": observation(hir_return as u32, initial, scratch, tree.writes),
-        })
-    );
-    Ok(())
+    Ok(json!({
+        "address": format!("{:#x}", function.address),
+        "instruction_limit": INSTRUCTION_LIMIT,
+        "emulator": observation(returned as u32, initial, scratch, machine.writes),
+        "hir": observation(hir_return as u32, initial, scratch, tree.writes),
+    }))
 }
 
 fn observation(

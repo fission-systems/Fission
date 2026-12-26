@@ -16,10 +16,10 @@
 //! block by block, none costs more than the all-goto seed, which is the
 //! incumbent.
 
-use super::cfg::{Cfg, bits, proper_submasks};
+use super::bitset::{BitCfg, bits, proper_submasks};
 
 /// The fewest candidates a full chart can keep for the owned set `r`.
-pub(super) fn fewest_candidates(cfg: &Cfg, r: u64) -> u64 {
+pub(super) fn fewest_candidates(cfg: &BitCfg, r: u64) -> u64 {
     let blocks = u64::from(r.count_ones());
     let leaving = |b| u64::from((cfg.succ(b) & !r).count_ones());
     let edges_out: u64 = bits(r).map(leaving).sum();
@@ -31,7 +31,7 @@ pub(super) fn fewest_candidates(cfg: &Cfg, r: u64) -> u64 {
 /// `false` says nothing. Every pair of owned sets looked at here costs the chart
 /// at least one rule application, so this never takes more than `budget` steps,
 /// and it ends as soon as the answer is known.
-pub(super) fn exceeds(cfg: &Cfg, budget: u64) -> bool {
+pub(super) fn exceeds(cfg: &BitCfg, budget: u64) -> bool {
     let mut fewest = vec![0u64];
     let mut spent = 0u64;
     for r in 1..=cfg.all() {

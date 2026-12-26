@@ -273,6 +273,28 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
                     ) {
                         continue;
                     }
+                    let restricted;
+                    let constraint = match constraint {
+                        UseConstraint::Ptr(element) => {
+                            let pointer = NirType::Ptr(Box::new(element.clone()));
+                            match flow_graph.integer_viewed().restrict(&binding.name, pointer) {
+                                NirType::Ptr(element) => {
+                                    restricted = UseConstraint::Ptr(*element);
+                                    &restricted
+                                }
+                                _ => constraint,
+                            }
+                        }
+                        UseConstraint::Exact(ty) => {
+                            restricted = UseConstraint::Exact(
+                                flow_graph
+                                    .integer_viewed()
+                                    .restrict(&binding.name, ty.clone()),
+                            );
+                            &restricted
+                        }
+                        _ => constraint,
+                    };
                     round_changed |= merge_constraint(binding, constraint, pointer_bits);
                 }
             }

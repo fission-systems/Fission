@@ -1147,16 +1147,16 @@ vcvt_59_32_dt: ".u32.f32"  is ((TMode=0 &     c0809=3 &     c2424=1)
 	& Dd & Dm & vcvt_59_fbits_built { Dd = FPToFixed(Dm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
 vcvt_59_32_dt: ".f16.s16"  is ((TMode=0 &     c0809=0 &     c2424=0)
 	|   (TMode=1 & thv_c0809=0 & thv_c2828=0))
-	& Dd & Dm & vcvt_59_fbits_built { Dd = FixedToFP(Dm, 32:1, 32:1, vcvt_59_fbits_built, 0:1, $(FPRounding_TIEEVEN)); }
+	& Dd & Dm & vcvt_59_fbits_built { Dd = FixedToFP(Dm, 16:1, 16:1, vcvt_59_fbits_built, 0:1, $(FPRounding_TIEEVEN)); }
 vcvt_59_32_dt: ".f16.u16"  is ((TMode=0 &     c0809=0 &     c2424=1)
 	|   (TMode=1 & thv_c0809=0 & thv_c2828=1))
-	& Dd & Dm & vcvt_59_fbits_built { Dd = FixedToFP(Dm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_TIEEVEN)); }
+	& Dd & Dm & vcvt_59_fbits_built { Dd = FixedToFP(Dm, 16:1, 16:1, vcvt_59_fbits_built, 1:1, $(FPRounding_TIEEVEN)); }
 vcvt_59_32_dt: ".s16.f16"  is ((TMode=0 &     c0809=1 &     c2424=0)
 	|   (TMode=1 & thv_c0809=1 & thv_c2828=0))
-	& Dd & Dm & vcvt_59_fbits_built { Dd = FPToFixed(Dm, 32:1, 32:1, vcvt_59_fbits_built, 0:1, $(FPRounding_ZERO)); }
+	& Dd & Dm & vcvt_59_fbits_built { Dd = FPToFixed(Dm, 16:1, 16:1, vcvt_59_fbits_built, 0:1, $(FPRounding_ZERO)); }
 vcvt_59_32_dt: ".u16.f16"  is ((TMode=0 &     c0809=1 &     c2424=1)
 	|   (TMode=1 & thv_c0809=1 & thv_c2828=1))
-	& Dd & Dm & vcvt_59_fbits_built { Dd = FPToFixed(Dm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
+	& Dd & Dm & vcvt_59_fbits_built { Dd = FPToFixed(Dm, 16:1, 16:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
 
 vcvt_59_64_dt: ".f32.s32"  is ((TMode=0 &     c0809=2 &     c2424=0)
 	|   (TMode=1 & thv_c0809=2 & thv_c2828=0))
@@ -1172,16 +1172,16 @@ vcvt_59_64_dt: ".u32.f32"  is ((TMode=0 &     c0809=3 &     c2424=1)
 	& Qd & Qm & vcvt_59_fbits_built { Qd = FPToFixed(Qm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
 vcvt_59_64_dt: ".f16.s16"  is ((TMode=0 &     c0809=0 &     c2424=0)
 	|   (TMode=1 & thv_c0809=0 & thv_c2828=0))
-	& Qd & Qm & vcvt_59_fbits_built { Qd = FixedToFP(Qm, 32:1, 32:1, vcvt_59_fbits_built, 0:1, $(FPRounding_TIEEVEN)); }
+	& Qd & Qm & vcvt_59_fbits_built { Qd = FixedToFP(Qm, 16:1, 16:1, vcvt_59_fbits_built, 0:1, $(FPRounding_TIEEVEN)); }
 vcvt_59_64_dt: ".f16.u16"  is ((TMode=0 &     c0809=0 &     c2424=1)
 	|   (TMode=1 & thv_c0809=0 & thv_c2828=1))
-	& Qd & Qm & vcvt_59_fbits_built { Qd = FixedToFP(Qm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_TIEEVEN)); }
+	& Qd & Qm & vcvt_59_fbits_built { Qd = FixedToFP(Qm, 16:1, 16:1, vcvt_59_fbits_built, 1:1, $(FPRounding_TIEEVEN)); }
 vcvt_59_64_dt: ".s16.f16"  is ((TMode=0 &     c0809=1 &     c2424=0)
 	|   (TMode=1 & thv_c0809=1 & thv_c2828=0))
-	& Qd & Qm & vcvt_59_fbits_built { Qd = FPToFixed(Qm, 32:1, 32:1, vcvt_59_fbits_built, 0:1, $(FPRounding_ZERO)); }
+	& Qd & Qm & vcvt_59_fbits_built { Qd = FPToFixed(Qm, 16:1, 16:1, vcvt_59_fbits_built, 0:1, $(FPRounding_ZERO)); }
 vcvt_59_64_dt: ".u16.f16"  is ((TMode=0 &     c0809=1 &     c2424=1)
 	|   (TMode=1 & thv_c0809=1 & thv_c2828=1))
-	& Qd & Qm & vcvt_59_fbits_built { Qd = FPToFixed(Qm, 32:1, 32:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
+	& Qd & Qm & vcvt_59_fbits_built { Qd = FPToFixed(Qm, 16:1, 16:1, vcvt_59_fbits_built, 1:1, $(FPRounding_ZERO)); }
 
 # Should add rounding here, if dt2 is s32 or u32 then rounding is
 # FPRounding_ZERO otherwise FPROunding_TIEEVEN

@@ -32,6 +32,13 @@ pub(super) struct Dispatch {
     /// that neither the block nor its entry state fixes. A table read is
     /// bounded by a compare on it, and the reader needs to know which.
     pub(super) index_source: Option<VarnodeKey>,
+    /// The table offset is `index_source` itself, scaled at most once: it was
+    /// not looked up in another table or added to itself on the way. Only
+    /// then does a range check on `index_source` also count the entries.
+    pub(super) index_exact: bool,
+    /// Computed from a value read from memory, so as an index it is no longer
+    /// the register the load was addressed by.
+    loaded: bool,
     /// Width in bytes of the load that read the table entry.
     pub(super) entry_width: Option<u32>,
     /// How the loaded entry was widened before use: `Some(true)` sign-,
@@ -141,6 +148,7 @@ pub(super) fn dispatch_at_branch_with(
             }
             return Dispatch {
                 index_source: Some(key),
+                index_exact: true,
                 ..Dispatch::default()
             };
         };
@@ -259,6 +267,13 @@ pub(super) fn dispatch_at_branch_with(
                         entry_scale: entry.entry_scale,
                         target_clears_low_bit: false,
                         opaque: false,
+                        // One side indexes, unchanged; `x + x` doubles it.
+                        index_exact: match (lhs.index_source, rhs.index_source) {
+                            (Some(_), None) => lhs.index_exact,
+                            (None, Some(_)) => rhs.index_exact,
+                            _ => false,
+                        },
+                        loaded: lhs.loaded || rhs.loaded,
                     }
                 }
             }
@@ -334,11 +349,15 @@ pub(super) fn dispatch_at_branch_with(
                             _ => factor(k).map(|f| lhs.index_scale.unwrap_or(1).wrapping_mul(f)),
                         },
                         index_source: lhs.index_source,
+                        index_exact: lhs.index_exact && lhs.index_scale.is_none(),
+                        loaded: lhs.loaded,
                         ..Dispatch::default()
                     },
                     (Some(k), None) if op.opcode == PcodeOpcode::IntMult => Dispatch {
                         index_scale: Some(k),
                         index_source: rhs.index_source,
+                        index_exact: rhs.index_exact && rhs.index_scale.is_none(),
+                        loaded: rhs.loaded,
                         ..Dispatch::default()
                     },
                     _ => Dispatch::opaque(),
@@ -354,6 +373,8 @@ pub(super) fn dispatch_at_branch_with(
                         table: addr.added_const,
                         table_scale: addr.index_scale,
                         index_source: addr.index_source,
+                        index_exact: addr.index_exact && !addr.loaded,
+                        loaded: true,
                         entry_width: Some(output.size),
                         ..Dispatch::default()
                     }

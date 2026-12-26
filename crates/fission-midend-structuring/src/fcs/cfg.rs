@@ -5,34 +5,49 @@
 //! bodies, conditions and case values are carried opaquely by
 //! [`super::emit::Tables`].
 
+use std::rc::Rc;
+
 use super::cert::Edge;
 
-/// Hard limit of the bitset representation (`u64` block sets).
-pub const MAX_BLOCKS: usize = 64;
-
-/// Hard limit of the bitset representation (`u128` edge sets).
-const MAX_EDGES: usize = 128;
-
 /// One terminator (RFC §2, A4/A5). Targets are block indices; `Cond(t, f)`
-/// carries the true and the false successor, `Switch(targets)` the set of its
-/// distinct targets, whatever number of case values each has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// carries the true and the false successor, `Switch(targets)` its distinct
+/// targets in ascending order ([`Term::switch`]), whatever number of case values
+/// each has.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Term {
     Br(usize),
     Cond(usize, usize),
-    Switch(u64),
+    Switch(Rc<[usize]>),
     Ret,
 }
 
 impl Term {
+    /// A `Switch` to `targets`, which may come in any order and repeat.
+    pub fn switch(targets: impl IntoIterator<Item = usize>) -> Term {
+        let mut targets: Vec<usize> = targets.into_iter().collect();
+        targets.sort_unstable();
+        targets.dedup();
+        Term::Switch(targets.into())
+    }
+
     /// The successor blocks in slot order: true edge first, `switch` targets
     /// ascending.
     pub fn targets(&self) -> Vec<usize> {
-        match *self {
-            Term::Br(x) => vec![x],
-            Term::Cond(t, f) => vec![t, f],
-            Term::Switch(targets) => bits(targets).collect(),
+        match self {
+            Term::Br(x) => vec![*x],
+            Term::Cond(t, f) => vec![*t, *f],
+            Term::Switch(targets) => targets.to_vec(),
             Term::Ret => vec![],
+        }
+    }
+
+    /// The number of slots.
+    fn ways(&self) -> usize {
+        match self {
+            Term::Br(_) => 1,
+            Term::Cond(..) => 2,
+            Term::Switch(targets) => targets.len(),
+            Term::Ret => 0,
         }
     }
 
@@ -49,50 +64,93 @@ impl Term {
 pub enum Decline {
     /// No blocks.
     Empty,
-    /// More blocks or edges than the bitset representation holds.
+    /// More blocks or edges than a bit set holds, or than the host may bring.
     TooManyBlocks,
-    /// A terminator names a block that does not exist.
+    /// A terminator names a block that does not exist, or a `Switch` does not
+    /// list its targets once each and ascending.
     BadTarget,
     /// `Cond` or `Switch` with one successor (A4).
     DegenerateCond,
     /// A cycle, including a self edge (A1).
     Cyclic,
-    /// A block not reachable from block 0 (A3).
+    /// A block that no entry reaches (A3).
     Unreachable,
     /// Block 0 has a predecessor (A3).
     EntryHasPredecessor,
+    /// The entries are not distinct blocks of the graph with block 0 first.
+    BadEntry,
     /// `h_max = 0` with a `Cond` or `Switch` block (A8).
     HeightCapZero,
     /// More blocks than the mode's limit (A7).
     TooLargeForMode { n: usize, max: usize },
 }
 
-/// An admitted acyclic CFG with entry block 0.
+/// An admitted CFG: every block is reachable from an entry, block 0 first.
+/// [`Cfg::new`] admits only what [`Cfg::is_loop_free`] says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cfg {
     terms: Vec<Term>,
-    succ: Vec<u64>,
-    pred: Vec<u64>,
-    /// Every edge, by source then slot; an edge set is a set of positions here.
+    entries: Vec<usize>,
+    succ: Lists,
+    pred: Lists,
+    /// Every edge, by source then slot.
     edges: Vec<Edge>,
-    /// The edges into each block, as an edge set.
-    into: Vec<u128>,
+}
+
+/// A list of blocks for each block, all in one allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Lists {
+    /// Where the list of each block starts, and the end of the last one.
+    starts: Vec<usize>,
+    blocks: Vec<usize>,
+}
+
+impl Lists {
+    /// For each of `n` blocks, what the pairs that begin with it end with, in
+    /// the order of `pairs`.
+    fn of_pairs(n: usize, pairs: impl Iterator<Item = (usize, usize)> + Clone) -> Lists {
+        let mut starts = vec![0; n + 1];
+        for (b, _) in pairs.clone() {
+            starts[b + 1] += 1;
+        }
+        for b in 0..n {
+            starts[b + 1] += starts[b];
+        }
+        let mut free = starts.clone();
+        let mut blocks = vec![0; starts[n]];
+        for (b, x) in pairs {
+            blocks[free[b]] = x;
+            free[b] += 1;
+        }
+        Lists { starts, blocks }
+    }
+
+    fn of(&self, b: usize) -> &[usize] {
+        &self.blocks[self.starts[b]..self.starts[b + 1]]
+    }
+}
+
+/// Whether a block may lead to itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelfEdges {
+    Allowed,
+    Refused,
 }
 
 /// Why block `b`'s terminator (one of `n` blocks) is not admissible.
-fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
-    let one_way = match *t {
-        Term::Cond(x, y) => x == y,
-        Term::Switch(targets) => targets.count_ones() < 2,
-        Term::Br(_) | Term::Ret => false,
-    };
-    if one_way {
-        return Some(Decline::DegenerateCond);
+fn terminator_defect(n: usize, b: usize, t: &Term, self_edges: SelfEdges) -> Option<Decline> {
+    match t {
+        Term::Cond(x, y) if x == y => return Some(Decline::DegenerateCond),
+        Term::Switch(targets) if targets.len() < 2 => return Some(Decline::DegenerateCond),
+        Term::Switch(targets) if !targets.is_sorted_by(|x, y| x < y) => {
+            return Some(Decline::BadTarget);
+        }
+        _ => {}
     }
     t.targets().into_iter().find_map(|x| {
         if x >= n {
             Some(Decline::BadTarget)
-        } else if x == b {
+        } else if x == b && self_edges == SelfEdges::Refused {
             Some(Decline::Cyclic)
         } else {
             None
@@ -100,109 +158,132 @@ fn terminator_defect(n: usize, b: usize, t: &Term) -> Option<Decline> {
     })
 }
 
-/// Successor and predecessor sets of `terms`, or why the targets are bad.
-fn adjacency(terms: &[Term]) -> Result<(Vec<u64>, Vec<u64>), Decline> {
+/// Successors and predecessors in `terms`, or why there is none or a terminator
+/// is bad.
+fn adjacency(terms: &[Term], self_edges: SelfEdges) -> Result<(Lists, Lists), Decline> {
     let n = terms.len();
+    if n == 0 {
+        return Err(Decline::Empty);
+    }
     for (b, t) in terms.iter().enumerate() {
-        if let Some(d) = terminator_defect(n, b, t) {
+        if let Some(d) = terminator_defect(n, b, t, self_edges) {
             return Err(d);
         }
     }
-    let mut succ = vec![0u64; n];
-    let mut pred = vec![0u64; n];
-    let edges = terms
-        .iter()
-        .enumerate()
-        .flat_map(|(b, t)| t.targets().into_iter().map(move |x| (b, x)));
-    for (b, x) in edges {
-        succ[b] |= 1 << x;
-        pred[x] |= 1 << b;
+    // By source, then target, so that the lists of both directions ascend.
+    let mut edges = Vec::new();
+    for (b, t) in terms.iter().enumerate() {
+        let mut targets = t.targets();
+        targets.sort_unstable();
+        edges.extend(targets.into_iter().map(|x| (b, x)));
     }
+    let succ = Lists::of_pairs(n, edges.iter().copied());
+    let pred = Lists::of_pairs(n, edges.iter().map(|&(b, x)| (x, b)));
     Ok((succ, pred))
 }
 
 /// Kahn's algorithm: acyclic iff every block is removed.
-fn is_acyclic(succ: &[u64], pred: &[u64]) -> bool {
-    let mut indeg: Vec<u32> = pred.iter().map(|p| p.count_ones()).collect();
-    let mut stack: Vec<usize> = (0..succ.len()).filter(|&b| indeg[b] == 0).collect();
+fn is_acyclic(n: usize, succ: &Lists, pred: &Lists) -> bool {
+    let mut indeg: Vec<usize> = (0..n).map(|b| pred.of(b).len()).collect();
+    let mut stack: Vec<usize> = (0..n).filter(|&b| indeg[b] == 0).collect();
     let mut removed = 0;
     while let Some(b) = stack.pop() {
         removed += 1;
-        for x in bits(succ[b]) {
+        for &x in succ.of(b) {
             indeg[x] -= 1;
             if indeg[x] == 0 {
                 stack.push(x);
             }
         }
     }
-    removed == succ.len()
+    removed == n
 }
 
-/// Blocks reachable from block 0.
-fn reachable_from_entry(succ: &[u64]) -> u64 {
-    let mut seen = 1u64;
-    let mut work = vec![0usize];
+/// Whether `entries` are distinct blocks among `n`, block 0 first.
+fn are_entries(entries: &[usize], n: usize) -> bool {
+    let mut seen = vec![false; n];
+    let is_new = |&b: &usize| b < n && !std::mem::replace(&mut seen[b], true);
+    entries.first() == Some(&0) && entries.iter().all(is_new)
+}
+
+/// Whether every one of `n` blocks is reachable from one of `entries`.
+fn all_reachable(n: usize, entries: &[usize], succ: &Lists) -> bool {
+    let mut seen = vec![false; n];
+    let mut work = entries.to_vec();
+    let mut reached = 0;
     while let Some(b) = work.pop() {
-        let fresh = succ[b] & !seen;
-        seen |= fresh;
-        work.extend(bits(fresh));
+        if !std::mem::replace(&mut seen[b], true) {
+            reached += 1;
+            work.extend(succ.of(b));
+        }
     }
-    seen
+    reached == n
 }
 
 impl Cfg {
-    /// Admit `terms` (block 0 is the entry) or say why not.
+    /// Admit `terms` as a graph without cycles whose one entry is block 0, or
+    /// say why not.
     pub fn new(terms: Vec<Term>) -> Result<Cfg, Decline> {
-        let n = terms.len();
-        if n == 0 {
-            return Err(Decline::Empty);
-        }
-        if n > MAX_BLOCKS {
-            return Err(Decline::TooManyBlocks);
-        }
-        let (succ, pred) = adjacency(&terms)?;
-        if !is_acyclic(&succ, &pred) {
+        let (succ, pred) = adjacency(&terms, SelfEdges::Refused)?;
+        if !is_acyclic(terms.len(), &succ, &pred) {
             return Err(Decline::Cyclic);
         }
-        if pred[0] != 0 {
+        if !pred.of(0).is_empty() {
             return Err(Decline::EntryHasPredecessor);
         }
-        if reachable_from_entry(&succ) != Self::mask_of(n) {
+        Self::with_adjacency(terms, vec![0], (succ, pred))
+    }
+
+    /// Admit any graph, cycles and self edges included, or say why not.
+    /// `entries[0]` is block 0, which may have predecessors; the entries are
+    /// distinct, and every block is reachable from one of them.
+    pub fn whole(terms: Vec<Term>, entries: Vec<usize>) -> Result<Cfg, Decline> {
+        let adjacency = adjacency(&terms, SelfEdges::Allowed)?;
+        if !are_entries(&entries, terms.len()) {
+            return Err(Decline::BadEntry);
+        }
+        Self::with_adjacency(terms, entries, adjacency)
+    }
+
+    /// The graph of `terms`, whose successors and predecessors are given.
+    fn with_adjacency(
+        terms: Vec<Term>,
+        entries: Vec<usize>,
+        (succ, pred): (Lists, Lists),
+    ) -> Result<Cfg, Decline> {
+        let n = terms.len();
+        if !all_reachable(n, &entries, &succ) {
             return Err(Decline::Unreachable);
         }
         let edges: Vec<Edge> = (0..n).flat_map(|b| edges_leaving(&terms, b)).collect();
-        if edges.len() > MAX_EDGES {
-            return Err(Decline::TooManyBlocks);
-        }
-        let mut into = vec![0u128; n];
-        let targets = terms.iter().flat_map(Term::targets);
-        for (at, target) in targets.enumerate() {
-            into[target] |= 1 << at;
-        }
         Ok(Cfg {
             terms,
+            entries,
             succ,
             pred,
             edges,
-            into,
         })
-    }
-
-    fn mask_of(n: usize) -> u64 {
-        if n == 64 { u64::MAX } else { (1u64 << n) - 1 }
     }
 
     pub fn n(&self) -> usize {
         self.terms.len()
     }
 
-    /// Every block.
-    pub fn all(&self) -> u64 {
-        Self::mask_of(self.n())
+    /// The blocks where control comes in from outside, block 0 first.
+    pub fn entries(&self) -> &[usize] {
+        &self.entries
     }
 
+    /// One entry, no predecessor of it, and no cycle: what [`Cfg::new`] admits.
+    pub fn is_loop_free(&self) -> bool {
+        self.entries.len() == 1
+            && self.pred(0).is_empty()
+            && is_acyclic(self.n(), &self.succ, &self.pred)
+    }
+
+    /// The terminator of `b`. A `Switch` shares its list of targets.
     pub fn term(&self, b: usize) -> Term {
-        self.terms[b]
+        self.terms[b].clone()
     }
 
     /// Target block of an edge named by a certificate; `None` when the edge
@@ -212,7 +293,7 @@ impl Cfg {
             (Term::Br(x), 0) => Some(*x),
             (Term::Cond(t, _), 0) => Some(*t),
             (Term::Cond(_, f), 1) => Some(*f),
-            (Term::Switch(targets), slot) => bits(*targets).nth(slot as usize),
+            (Term::Switch(targets), slot) => targets.get(slot as usize).copied(),
             _ => None,
         }
     }
@@ -227,90 +308,47 @@ impl Cfg {
         &self.edges
     }
 
-    /// The edge set holding only `e`, which must be an edge of this CFG.
-    pub fn edge_bit(&self, e: Edge) -> u128 {
-        let at = self.edges.binary_search(&e).expect("an edge of this CFG");
-        1 << at
+    /// The successors of one block, each once, ascending.
+    pub fn succ(&self, b: usize) -> &[usize] {
+        self.succ.of(b)
     }
 
-    /// The edges of an edge set, by source then slot.
-    pub fn edges_in(&self, set: u128) -> impl Iterator<Item = Edge> + '_ {
-        ones(set).map(|at| self.edges[at])
+    /// The predecessors of one block, each once, ascending.
+    pub fn pred(&self, b: usize) -> &[usize] {
+        self.pred.of(b)
     }
 
-    /// The edges whose target is in the block set, as an edge set.
-    pub fn edges_into(&self, set: u64) -> u128 {
-        bits(set).fold(0, |acc, b| acc | self.into[b])
-    }
-
-    /// Successor set of one block.
-    pub fn succ(&self, b: usize) -> u64 {
-        self.succ[b]
-    }
-
-    /// Predecessor set of one block.
-    pub fn pred(&self, b: usize) -> u64 {
-        self.pred[b]
-    }
-
-    /// Union of the successor sets of a block set.
-    pub fn succ_of(&self, set: u64) -> u64 {
-        bits(set).fold(0, |acc, b| acc | self.succ[b])
-    }
-
-    /// Reverse postorder, visiting a block's successors true-edge first.
-    /// Deterministic; one valid topological order.
+    /// Reverse postorder from block 0, visiting a block's successors true-edge
+    /// first. Deterministic; one valid topological order of a loop-free graph.
+    /// Blocks that only a later entry reaches are not in it.
     pub fn rpo(&self) -> Vec<usize> {
-        fn dfs(cfg: &Cfg, b: usize, seen: &mut u64, post: &mut Vec<usize>) {
-            *seen |= 1 << b;
-            for x in cfg.terms[b].targets() {
-                if *seen & (1 << x) == 0 {
-                    dfs(cfg, x, seen, post);
+        let mut seen = vec![false; self.n()];
+        let mut post = Vec::with_capacity(self.n());
+        // The way down from block 0: each block with the next slot to follow.
+        let mut path = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((b, slot)) = path.last_mut() {
+            let edge = Edge {
+                src: *b,
+                slot: *slot,
+            };
+            *slot += 1;
+            match self.edge_target(edge) {
+                Some(x) if !std::mem::replace(&mut seen[x], true) => path.push((x, 0)),
+                Some(_) => {}
+                None => {
+                    post.push(edge.src);
+                    path.pop();
                 }
             }
-            post.push(b);
         }
-        let mut post = Vec::new();
-        let mut seen = 0u64;
-        dfs(self, 0, &mut seen, &mut post);
         post.reverse();
         post
     }
 }
 
-/// Positions of the set bits, ascending.
-fn ones(mut set: u128) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        (set != 0).then(|| {
-            let i = set.trailing_zeros() as usize;
-            set &= set - 1;
-            i
-        })
-    })
-}
-
-/// Set bits of a block set, ascending.
-pub fn bits(set: u64) -> impl Iterator<Item = usize> {
-    ones(u128::from(set))
-}
-
 /// The edges leaving `b`, in slot order.
 fn edges_leaving(terms: &[Term], b: usize) -> impl Iterator<Item = Edge> + use<> {
-    let slots = terms[b].targets().len() as u8;
+    let slots = terms[b].ways() as u32;
     (0..slots).map(move |slot| Edge { src: b, slot })
-}
-
-/// Every submask of `mask`, descending, `mask` and `0` included.
-pub fn submasks(mask: u64) -> impl Iterator<Item = u64> {
-    std::iter::successors(Some(mask), move |&s| {
-        (s != 0).then(|| s.wrapping_sub(1) & mask)
-    })
-}
-
-/// The nonempty proper submasks of `mask`, descending.
-pub fn proper_submasks(mask: u64) -> impl Iterator<Item = u64> {
-    std::iter::successors(Some(mask.wrapping_sub(1) & mask), move |&s| {
-        Some(s.wrapping_sub(1) & mask)
-    })
-    .take_while(|&s| s != 0)
 }

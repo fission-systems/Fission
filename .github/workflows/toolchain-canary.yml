@@ -73,8 +73,12 @@ jobs:
           tool: nextest
       - name: Install system dependencies
         run: |
+          if command -v gcc >/dev/null && command -v file >/dev/null && command -v pkg-config >/dev/null; then
+            echo "Base system dependencies already installed."
+            exit 0
+          fi
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libssl-dev build-essential file pkg-config
+          sudo apt-get install -y --no-install-recommends build-essential file pkg-config
       - name: Record the toolchain
         id: version
         run: |

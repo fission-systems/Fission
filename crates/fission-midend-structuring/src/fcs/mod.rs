@@ -7,20 +7,26 @@
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
-//! - [`cfg`]: admission over an abstract acyclic CFG (§2);
+//! - [`cfg`]: the abstract CFG and its admission (§2), of any size;
+//! - [`bitset`]: a small CFG as bit sets, for what enumerates sets of blocks;
 //! - [`cert`]: the grammar as a certificate, and the cost vector (§3, §6);
 //! - [`rules`]: interface algebra and inference rules (§4);
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - `bound`: what a full chart must spend, known before it is filled;
+//! - [`planner`]: one pass over the dominator tree, for any graph with one entry,
+//!   loops and irreducible cycles included; only tests call it;
+//! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
+//! - [`check_view`]: the same for the graph planned over (ADR 0038);
 //! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`dispatch`]: the blocks that choose one way by one value (ADR 0038, P2);
 //! - [`view`]: the abstract graph and every question put to the host (ADR 0038);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
+pub mod bitset;
 mod bound;
 pub mod census;
 pub mod cert;
@@ -28,19 +34,24 @@ pub mod cfg;
 pub mod chart;
 pub mod check;
 mod check_dispatch;
+pub mod check_view;
 pub mod dispatch;
 pub mod emit;
 pub mod host;
 pub mod oracle;
+pub mod planner;
 pub mod rules;
+pub mod seed;
 mod survivors;
 pub mod view;
 
-pub use cert::{Arm, Cost, Edge, Exit, Region};
+use std::slice::from_ref;
+
+pub use cert::{After, Arm, Cost, Edge, Exit, LoopForm, Region};
 pub use cfg::{Cfg, Decline, Term};
 pub use chart::{Config, Family, Label, LastPlan, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
-pub use emit::{Case, CaseTable, Stmt, Tables, materialize};
+pub use emit::{Case, CaseTable, LoopTest, Stmt, Tables, materialize};
 pub use oracle::{OracleResult, oracle};
 pub use rules::Scope;
 
@@ -74,7 +85,7 @@ pub fn run<B: Clone + PartialEq, T: Clone + PartialEq>(
         Outcome::Inconclusive { work } => return Run::Inconclusive { work },
         Outcome::Closed(p) => p,
     };
-    let stmts = match materialize(cfg, &plan.cert, tables) {
+    let stmts = match materialize(cfg, from_ref(&plan.cert), tables) {
         Ok(s) => s,
         Err(e) => {
             return Run::Rejected {
@@ -86,7 +97,7 @@ pub fn run<B: Clone + PartialEq, T: Clone + PartialEq>(
             };
         }
     };
-    match check(cfg, tables, &plan.cert, &stmts) {
+    match check(cfg, tables, from_ref(&plan.cert), &stmts) {
         Ok(()) => Run::Emitted { plan, stmts },
         Err(error) => Run::Rejected { plan, error },
     }

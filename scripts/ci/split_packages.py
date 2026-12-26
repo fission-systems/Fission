@@ -30,11 +30,14 @@ WITH_CLI = {
 # 4 cores on 2026-12-22 (`cargo test --no-run --timings` and nextest's JUnit
 # report); smaller packages are left out. The values only balance the parts: a
 # stale one makes a part longer and never drops a test.
+# Updated 2026-12-25 after #2975 (.sla loading) cut fission-emulator nearly in
+# half while leaving fission-dir + fission-sleigh stacked in core 3/3 (runs
+# 51767015305: 650/449/782 s, 51774491920: 504/301/584 s).
 SECONDS = {
-    "fission-emulator": 1280,
     "fission-sleigh": 755,
+    "fission-dir": 700,
+    "fission-emulator": 660,
     "fission-cli": 600,
-    "fission-dir": 495,
     "fission-pcode": 250,
     "fission-midend-normalize": 215,
     "fission-solver": 165,

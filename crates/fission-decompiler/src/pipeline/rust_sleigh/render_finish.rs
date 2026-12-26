@@ -320,6 +320,7 @@ pub(crate) fn finish_rust_sleigh_render(
             knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
+            incomplete_lift: None,
         });
     }
 
@@ -354,6 +355,7 @@ pub(crate) fn finish_rust_sleigh_render(
             knowledge_provenance,
             evidence: evidence.clone(),
             learned_facts,
+            incomplete_lift: None,
         });
     }
 

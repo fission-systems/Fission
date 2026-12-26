@@ -38,6 +38,7 @@ impl LoadedBinaryBuilder {
             inferred_types: Vec::new(),
             cfg_label_leaders: Vec::new(),
             low_bit_mode_starts: Vec::new(),
+            mapped_data_ranges: Vec::new(),
         }
     }
 
@@ -202,6 +203,12 @@ impl LoadedBinaryBuilder {
         self
     }
 
+    /// `[start, end)` ranges the object file marks as data.
+    pub fn mapped_data_ranges(mut self, ranges: impl IntoIterator<Item = (u64, u64)>) -> Self {
+        self.mapped_data_ranges.extend(ranges);
+        self
+    }
+
     pub fn cfg_label_leaders(mut self, leaders: impl IntoIterator<Item = u64>) -> Self {
         self.cfg_label_leaders.extend(leaders);
         self
@@ -333,6 +340,9 @@ impl LoadedBinaryBuilder {
         let mut low_bit_mode_starts = self.low_bit_mode_starts;
         low_bit_mode_starts.sort_unstable();
         low_bit_mode_starts.dedup();
+        let mut mapped_data_ranges = self.mapped_data_ranges;
+        mapped_data_ranges.sort_unstable();
+        mapped_data_ranges.dedup();
 
         // The builder hashed these bytes when it took them and nothing has
         // written to them since, so the state fingerprint need not hash the
@@ -375,6 +385,7 @@ impl LoadedBinaryBuilder {
             symbol_version_names: self.symbol_version_names,
             cfg_label_leaders,
             low_bit_mode_starts,
+            mapped_data_ranges,
         };
 
         Ok(LoadedBinary::from_inner(inner))

@@ -17,7 +17,7 @@ use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
-use fission_midend_structuring::fcs::check::check_view;
+use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,
@@ -269,6 +269,17 @@ fn a_cyclic_cfg_is_declined_by_admission() {
     match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
         HostOutcome::Declined(HostDecline::Admission(Decline::Cyclic)) => {}
         other => panic!("expected a cyclic decline, got {other:?}"),
+    }
+}
+
+/// The graph has no limit any more; what the host asks FCS for still has.
+#[test]
+fn a_function_over_the_host_limit_is_still_declined() {
+    let next = |b: usize| if b == 64 { T::Ret } else { T::Br(b + 1) };
+    let mut host = host_of(&(0..65).map(next).collect::<Vec<_>>());
+    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
+        other => panic!("expected a size decline, got {other:?}"),
     }
 }
 
@@ -707,6 +718,7 @@ fn joined_return() -> (Cfg, HostTables) {
         bodies: (0..5).map(|b| vec![assign_const("b", b)]).collect(),
         terms: vec![test(0), test(1), None, None, Some(returning("r"))],
         cases: vec![None; 5],
+        empty: vec![false; 5],
     };
     (Cfg::new(terms).unwrap(), tables)
 }
@@ -723,7 +735,7 @@ fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
 }
 
 /// What each says of [`joined_return`] that the host did not.
-const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
     ("one edge's value on another", Clause::Edge, |v| {
         guard(v, cond_var(1), "v2")
     }),
@@ -740,7 +752,14 @@ const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 8] = [
         v.tables.terms[2] = Some(returning("r"))
     }),
     ("a changed body", Clause::Edge, |v| {
-        v.tables.bodies[3].clear()
+        v.tables.bodies[3].clear();
+        v.tables.empty[3] = true;
+    }),
+    ("statements called nothing", Clause::Prov, |v| {
+        v.tables.empty[3] = true
+    }),
+    ("an entry of the table gone", Clause::Prov, |v| {
+        v.tables.empty.pop();
     }),
     ("swapped arms", Clause::Edge, |v| {
         let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();

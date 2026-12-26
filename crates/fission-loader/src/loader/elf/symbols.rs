@@ -20,6 +20,7 @@ impl ElfLoader {
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         function_descriptors: &HashMap<u64, u64>,
         external_slots: &ExternalSlots,
+        out_mapping_marks: &mut Vec<MappingMark>,
         endian: Endian,
         machine: u16,
     ) {
@@ -71,6 +72,20 @@ impl ElfLoader {
                 continue;
             }
             if is_elf_mapping_symbol(&name) {
+                if let Some(shdr) = shdrs.get(sym.st_shndx as usize) {
+                    let (base, value) = if is_relocatable {
+                        let base = section_addresses.get(sym.st_shndx as usize).copied();
+                        let base = base.unwrap_or(0);
+                        (base, base.saturating_add(sym.st_value))
+                    } else {
+                        (shdr.sh_addr, sym.st_value)
+                    };
+                    out_mapping_marks.push(MappingMark {
+                        section_end: base.saturating_add(shdr.sh_size),
+                        address: value,
+                        is_data: name.starts_with("$d"),
+                    });
+                }
                 continue;
             }
             let binding = sym.st_info >> 4;
@@ -132,6 +147,12 @@ impl ElfLoader {
             };
 
             if sym_type == STT_OBJECT {
+                // `SHN_ABS` symbols with size 0 (e.g. ELF version-definition
+                // symbols such as `VL_1.0` / `ZLIB_1.2.2` at value 0) are
+                // absolute constants, not section-backed data objects.
+                if sym.st_shndx == SHN_ABS && sym.st_size == 0 {
+                    continue;
+                }
                 out_globals.entry(raw_address).or_insert(name);
                 if sym.st_size != 0 {
                     out_global_sizes.entry(raw_address).or_insert(sym.st_size);
@@ -214,6 +235,7 @@ impl ElfLoader {
         for function in deferred_labels {
             push_unique_function(out_funcs, existing_addresses, existing_imports, function);
         }
+        drop_kernel_prefix_padding_symbols(out_funcs, existing_addresses);
     }
 
     pub(super) fn parse_symbols_32(
@@ -234,6 +256,7 @@ impl ElfLoader {
         out_global_sizes: &mut HashMap<u64, u64>,
         out_aliases: &mut Vec<LoaderSymbolInfo>,
         out_low_bit_mode_starts: &mut Vec<u64>,
+        out_mapping_marks: &mut Vec<MappingMark>,
         endian: Endian,
         is_arm: bool,
     ) {
@@ -287,6 +310,20 @@ impl ElfLoader {
                 continue;
             }
             if is_elf_mapping_symbol(&name) {
+                if let Some(shdr) = shdrs.get(sym.st_shndx as usize) {
+                    let (base, value) = if is_relocatable {
+                        let base = section_addresses.get(sym.st_shndx as usize).copied();
+                        let base = base.unwrap_or(0);
+                        (base, base.saturating_add(u64::from(sym.st_value)))
+                    } else {
+                        (u64::from(shdr.sh_addr), u64::from(sym.st_value))
+                    };
+                    out_mapping_marks.push(MappingMark {
+                        section_end: base.saturating_add(u64::from(shdr.sh_size)),
+                        address: value,
+                        is_data: name.starts_with("$d"),
+                    });
+                }
                 if is_arm && sym.st_shndx != SHN_UNDEF && sym.st_shndx != SHN_ABS {
                     let address = if is_relocatable {
                         section_addresses
@@ -361,6 +398,11 @@ impl ElfLoader {
             }
 
             if sym_type == STT_OBJECT {
+                // `SHN_ABS` symbols with size 0 (e.g. ELF version-definition
+                // symbols at value 0) are absolute constants, not data objects.
+                if sym.st_shndx == SHN_ABS && sym.st_size == 0 {
+                    continue;
+                }
                 out_globals.entry(address).or_insert(name);
                 if sym.st_size != 0 {
                     out_global_sizes
@@ -430,7 +472,36 @@ impl ElfLoader {
                 out_low_bit_mode_starts.push(function.address);
             }
         }
+        drop_kernel_prefix_padding_symbols(out_funcs, existing_addresses);
     }
+}
+
+/// One `$a`/`$t`/`$x`/`$d` mapping symbol: what starts at `address`.
+pub(super) struct MappingMark {
+    section_end: u64,
+    address: u64,
+    is_data: bool,
+}
+
+/// The stretches `$d` mapping symbols mark as data, each running to the next
+/// mapping symbol of its section or to the section's end.
+pub(super) fn mapped_data_ranges(mut marks: Vec<MappingMark>) -> Vec<(u64, u64)> {
+    marks.sort_unstable_by_key(|mark| (mark.section_end, mark.address, mark.is_data));
+    let mut ranges = Vec::new();
+    for (index, mark) in marks.iter().enumerate() {
+        if !mark.is_data {
+            continue;
+        }
+        let end = marks[index + 1..]
+            .iter()
+            .find(|next| next.section_end != mark.section_end || next.address > mark.address)
+            .filter(|next| next.section_end == mark.section_end)
+            .map_or(mark.section_end, |next| next.address);
+        if end > mark.address {
+            ranges.push((mark.address, end));
+        }
+    }
+    ranges
 }
 
 /// Where a symbol's code or data actually begins.
@@ -635,6 +706,58 @@ fn is_assembler_local_label(name: &str, binding: u8) -> bool {
     binding == STB_LOCAL && name.starts_with(".L")
 }
 
+/// Drop Linux kernel function-prefix padding symbols (`__pfx_<name>`) that
+/// immediately precede `<name>`.
+///
+/// Kernels built with call-depth tracking / FineIBT / kCFI emit a short
+/// `__pfx_<name>` padding slot (typically 16 bytes) right before `<name>`.
+/// It is not a standalone callable body, so listing it as a function fills
+/// `.ko` inventories with entries that fail to decode.
+fn drop_kernel_prefix_padding_symbols(
+    out_funcs: &mut Vec<FunctionInfo>,
+    existing_addresses: &mut HashSet<u64>,
+) {
+    let mut entries: HashMap<String, Vec<u64>> = HashMap::new();
+    for function in out_funcs.iter().filter(|f| !f.is_import) {
+        entries
+            .entry(function.name.clone())
+            .or_default()
+            .push(function.address);
+    }
+    let is_prefix_padding = |function: &FunctionInfo| {
+        if function.is_import {
+            return false;
+        }
+        let Some(base) = function.name.strip_prefix("__pfx_") else {
+            return false;
+        };
+        if base.is_empty() {
+            return false;
+        }
+        let Some(target_addrs) = entries.get(base) else {
+            return false;
+        };
+        target_addrs.iter().any(|&target_addr| {
+            let Some(gap) = target_addr.checked_sub(function.address) else {
+                return false;
+            };
+            if function.size > 0 {
+                function.size <= 32 && gap == function.size
+            } else {
+                (1..=32).contains(&gap)
+            }
+        })
+    };
+    out_funcs.retain(|function| {
+        if is_prefix_padding(function) {
+            existing_addresses.remove(&function.address);
+            false
+        } else {
+            true
+        }
+    });
+}
+
 fn is_elf_mapping_symbol(name: &str) -> bool {
     matches!(name, "$a" | "$d" | "$t" | "$x")
         || name
@@ -643,4 +766,28 @@ fn is_elf_mapping_symbol(name: &str) -> bool {
             .or_else(|| name.strip_prefix("$t."))
             .or_else(|| name.strip_prefix("$x."))
             .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MappingMark, mapped_data_ranges};
+
+    #[test]
+    fn data_runs_to_the_next_mapping_symbol_of_its_section() {
+        let mark = |section_end, address, is_data| MappingMark {
+            section_end,
+            address,
+            is_data,
+        };
+        // Two sections, symbols out of order, data closing both of them.
+        let ranges = mapped_data_ranges(vec![
+            mark(0x300, 0x2f8, true),
+            mark(0x200, 0x140, true),
+            mark(0x200, 0x100, false),
+            mark(0x200, 0x1f0, true),
+            mark(0x200, 0x150, false),
+            mark(0x300, 0x200, false),
+        ]);
+        assert_eq!(ranges, [(0x140, 0x150), (0x1f0, 0x200), (0x2f8, 0x300)]);
+    }
 }

@@ -19,8 +19,11 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         let replace_current_wrapper = selection.constructor.is_replace_current_wrapper();
         let opcode_len = if replace_current_wrapper {
             0
-        } else if selection.constructor.constructor_template.template_source
-            == CompiledTemplateSource::SpecDerived
+        } else if selection
+            .constructor
+            .constructor_template
+            .template_source
+            .is_spec_derived()
         {
             if selection.is_instruction_root
                 && constructor_consumes_sequential_operand_bytes(compiled, selection.constructor)?

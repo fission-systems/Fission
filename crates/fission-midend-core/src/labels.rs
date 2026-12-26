@@ -20,6 +20,26 @@ pub const UNRECOVERED_ARGUMENT: &str = "__fission_unrecovered_arg";
 /// the tree; the output spells the placeholder for a reader instead.
 pub const UNRECOVERED_ARGUMENT_SURFACE: &str = "UNRECOVERED_ARG";
 
+/// Call target printed for a value the builder could not rebuild: a read
+/// of bytes that several writes make up and that it has no expression for.
+/// Visibly unrecovered, never one of the writes standing for the whole.
+pub const UNRECOVERED_VALUE: &str = "__fission_unrecovered_value";
+
+/// Call target for byte ranges joined into a value wider than any integer
+/// type; the arguments are ordered from the most significant range down.
+pub const CONCATENATION: &str = "__fission_concat";
+
+/// What a call target that marks a value prints as, or `None` for any other
+/// target. No instruction calls a marker.
+pub fn value_marker_surface(target: &str) -> Option<&'static str> {
+    match target {
+        UNRECOVERED_ARGUMENT => Some(UNRECOVERED_ARGUMENT_SURFACE),
+        UNRECOVERED_VALUE => Some("UNRECOVERED_VALUE"),
+        CONCATENATION => Some("CONCAT"),
+        _ => None,
+    }
+}
+
 /// Call target for an indirect call whose callee the builder could not
 /// resolve: `args[0]` is the callee pointer, the rest are the arguments.
 pub const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";

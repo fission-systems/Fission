@@ -270,8 +270,9 @@ impl X86BlockDefinitions {
 
 /// Whether a call leaves `vn` as it found it: a register the cspec's
 /// `<unaffected>` list names (at any width of the same general-purpose
-/// register), or, where no list was loaded, one the convention's own table
-/// names callee-saved. A call may clobber every other register.
+/// register, and any bytes of it), or, where no list was loaded, one the
+/// convention's own table names callee-saved. A call may clobber every other
+/// register.
 pub(in crate::midend::builder) fn is_callee_saved_register(
     options: &MlilPreviewOptions,
     namer: &crate::midend::cspec::RegisterNamer,
@@ -281,7 +282,16 @@ pub(in crate::midend::builder) fn is_callee_saved_register(
         if options.cspec_unaffected_offsets.contains(&vn.offset) {
             return true;
         }
-        let Some(vn_family) = namer.gpr_family_index_at(vn.offset, vn.size) else {
+        // Some bytes of a register word have no name of their own (bytes 2 and
+        // 3 of EBX): they are kept with the word that holds them.
+        let word = u64::from(options.pointer_size.max(1));
+        let start = vn.offset - vn.offset % word;
+        let family = namer.gpr_family_index_at(vn.offset, vn.size).or_else(|| {
+            (vn.offset + u64::from(vn.size) <= start + word)
+                .then(|| namer.gpr_family_index_at(start, options.pointer_size))
+                .flatten()
+        });
+        let Some(vn_family) = family else {
             return false;
         };
         return options.cspec_unaffected_offsets.iter().any(|&offset| {

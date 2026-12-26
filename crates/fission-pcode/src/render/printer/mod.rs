@@ -9,6 +9,7 @@ mod ctx_expr;
 mod ctx_stmt;
 mod ops;
 mod plain;
+mod scalar_class;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -113,8 +114,13 @@ impl LineTrace<'_> {
                 return;
             }
             match expr {
-                HirExpr::Call { target, .. }
-                    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT => {}
+                HirExpr::Call { target, args, .. }
+                    if fission_midend_core::labels::value_marker_surface(target).is_some() =>
+                {
+                    for arg in args {
+                        collect(arg, sites, depth + 1);
+                    }
+                }
                 HirExpr::Call { origin, args, .. } => {
                     sites.push(*origin);
                     for arg in args {
@@ -559,6 +565,7 @@ impl<'a> PrintCtx<'a> {
                     .is_some_and(|text| surface_array_declarator(Some(text)).is_some())
                     && !self.direct_var_has_aggregate_access_mismatch(name, access_ty)
                     && !self.direct_var_has_scalar_access_width_mismatch(name, access_ty)
+                    && !self.float_access_through_integer_pointee(name, access_ty)
             })
     }
 }

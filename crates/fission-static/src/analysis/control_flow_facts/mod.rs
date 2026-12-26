@@ -543,6 +543,8 @@ impl<'a> FlowFactSlices<'a> {
             flow_leaders: flow_leaders.into_iter().collect(),
             flow_edges,
             noreturn_callsites,
+            noreturn_targets: noreturn_targets_for(binary),
+            mapped_data: binary.mapped_data_in_range(entry_address, limit_addr),
             additional_decode_entries,
             readonly_windows: readonly_windows_for(binary),
         }
@@ -671,6 +673,47 @@ struct CachedReadOnlyWindows {
 
 static READONLY_WINDOWS_CACHE: OnceLock<Mutex<LruCache<String, CachedReadOnlyWindows>>> =
     OnceLock::new();
+
+struct CachedNoReturnTargets {
+    storage: fission_loader::loader::LoadedBinaryStorageToken,
+    targets: std::sync::Arc<Vec<u64>>,
+}
+
+static NORETURN_TARGETS_CACHE: OnceLock<Mutex<LruCache<String, CachedNoReturnTargets>>> =
+    OnceLock::new();
+
+/// The entries [`no_return_functions_for`](crate::analysis::noreturn::no_return_functions_for)
+/// finds, ascending, shared so that one decode context per function costs no
+/// copy of the set.
+fn noreturn_targets_for(binary: &LoadedBinary) -> std::sync::Arc<Vec<u64>> {
+    let cache = NORETURN_TARGETS_CACHE.get_or_init(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(FACTS_CACHE_CAPACITY).expect("non-zero cache capacity"),
+        ))
+    });
+    let key = facts_cache_key(binary);
+    if let Some(hit) = cache
+        .lock()
+        .expect("no-return target cache poisoned")
+        .get(&key)
+        .filter(|entry| entry.storage.matches(binary))
+    {
+        return hit.targets.clone();
+    }
+    let targets = std::sync::Arc::new(
+        crate::analysis::noreturn::no_return_functions_for(binary)
+            .into_iter()
+            .collect::<Vec<u64>>(),
+    );
+    cache.lock().expect("no-return target cache poisoned").put(
+        key,
+        CachedNoReturnTargets {
+            storage: binary.storage_token(),
+            targets: targets.clone(),
+        },
+    );
+    targets
+}
 
 /// Non-executable readable sections, for the jump-table reader.
 ///
