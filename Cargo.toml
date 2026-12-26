@@ -162,6 +162,22 @@ version_check.opt-level = 0
 [profile.dev.package.rhai]
 opt-level = 0
 
+# Cold-path CLI-argument and error-formatting dependencies (only `fission-cli`
+# depends on `clap` -> `clap_builder` and `miette` -> `textwrap`). Measured on
+# GCP n2d-standard-16 (2026-12-25, clean `cargo build --tests -p fission-cli
+# -p fission-pcode`, CARGO_INCREMENTAL=0): 50.3 CPU-s -> 5.5 CPU-s (-89.1%).
+# `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`, `cpp_demangle`,
+# `msvc-demangler`, and `tracing-subscriber` stay at 3: lowering them pushed
+# `fission-dir` ground_truth_fixture_regressions past its 120 s timeout in PR
+# #3031 CI (`core 3/3` runs 160416139590 / 160443872109). `zstd-sys` also stays
+# at 3 (raised `fission-cli --lib` runtime from 4.86 s to 12.63 s).
+[profile.dev.package.clap_builder]
+opt-level = 0
+[profile.dev.package.miette]
+opt-level = 0
+[profile.dev.package.textwrap]
+opt-level = 0
+
 [profile.wasm-dev]
 inherits = "dev"
 opt-level = 1

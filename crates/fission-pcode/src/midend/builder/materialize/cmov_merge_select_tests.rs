@@ -504,3 +504,69 @@ fn predicated_in_place_self_update_is_not_applied_twice() {
         "in-place update must not be applied a second time at the join:\n{code}"
     );
 }
+
+/// `mov r8, 7; mov rax, 5; cmovne rax, r8; cmovne r8, rsi; return rax + r8`.
+/// The first move reads the default the second one may leave in place.
+fn a_default_read_by_one_cmov_and_kept_by_the_next() -> PcodeFunction {
+    let (rax, rdi, rsi, r8) = (reg(0, 8), reg(0x38, 8), reg(0x30, 8), reg(0x80, 8));
+    let constant = |value| Varnode::constant(value, 8);
+    let copy = |seq, address, out: &Varnode, value| {
+        mk(
+            seq,
+            address,
+            PcodeOpcode::Copy,
+            Some(out.clone()),
+            vec![value],
+        )
+    };
+    let skip_unless_zero = |seq, address, unique| {
+        [
+            mk(
+                seq,
+                address,
+                PcodeOpcode::IntEqual,
+                Some(uniq(unique, 1)),
+                vec![rdi.clone(), constant(0)],
+            ),
+            cbranch(seq + 1, address, address + 4, uniq(unique, 1)),
+        ]
+    };
+    let mut ops = vec![
+        copy(0, 0x1000, &r8, constant(7)),
+        copy(1, 0x1004, &rax, constant(5)),
+    ];
+    ops.extend(skip_unless_zero(2, 0x1008, 0x10));
+    ops.push(copy(4, 0x1008, &rax, r8.clone()));
+    ops.extend(skip_unless_zero(5, 0x100c, 0x20));
+    ops.push(copy(7, 0x100c, &r8, rsi));
+    ops.push(mk(
+        8,
+        0x1010,
+        PcodeOpcode::IntAdd,
+        Some(rax),
+        vec![reg(0, 8), r8],
+    ));
+    ops.push(mk(9, 0x1014, PcodeOpcode::Return, None, vec![constant(0)]));
+    PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        }],
+    }
+}
+
+#[test]
+fn a_default_survives_a_later_guarded_write_of_its_register() {
+    let code = render_x64(&a_default_read_by_one_cmov_and_kept_by_the_next()).expect("render");
+    // The register the second move writes has its 7 on the path that skips it.
+    let second = code
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = param_2;"))
+        .unwrap_or_else(|| panic!("no guarded write of the argument:\n{code}"));
+    assert!(
+        code.contains(&format!("{second} = 7;")),
+        "`{second}` is read with no value when the move is skipped:\n{code}"
+    );
+}

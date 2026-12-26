@@ -561,3 +561,55 @@ fn an_unimpl_instruction_after_a_call_that_never_returns_is_reported() {
         .unwrap_or_else(|| panic!("incomplete:\n{}", result.code));
     assert_eq!(incomplete.address, Some(0x1004), "{incomplete:?}");
 }
+
+/// `set_and_add: mov rsi, 100` (size 7) falling straight into
+/// `add2: lea rax, [rdi + rsi]; ret` leaves `add2` out of `set_and_add`'s lift.
+/// Reporting it as incomplete stops `verify` from certifying the empty body
+/// as `Equivalent`.
+#[test]
+fn a_function_that_falls_through_into_the_next_is_reported() {
+    let code: &[u8] = &[
+        0x48, 0xc7, 0xc6, 0x64, 0x00, 0x00, 0x00, // 0x1000: mov rsi, 100
+        0x48, 0x8d, 0x04, 0x37, // 0x1007: lea rax, [rdi + rsi]
+        0xc3, // 0x100b: ret
+    ];
+    let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+        "ELF",
+        BASE,
+        "x86:LE:64:default",
+        "gcc",
+        "test",
+    );
+    let function = |name: &str, address: u64, size: u64| FunctionInfo {
+        name: name.to_string(),
+        address,
+        size,
+        ..Default::default()
+    };
+    let image = LoadedBinaryBuilder::new("fall.elf".to_string(), DataBuffer::Heap(code.to_vec()))
+        .format("ELF")
+        .is_64bit(true)
+        .entry_point(BASE)
+        .load_spec(load_spec)
+        .add_function(function("set_and_add", 0x1000, 7))
+        .add_function(function("add2", 0x1007, 5))
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: BASE,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture");
+    let result = decompile_at(&image, 0x1000);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("expected incomplete:\n{}", result.code));
+    assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeLimit);
+    assert_eq!(incomplete.address, Some(0x1007), "{incomplete:?}");
+    assert!(result.code.starts_with(WARNING), "{}", result.code);
+}
