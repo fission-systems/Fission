@@ -189,27 +189,25 @@ fn find_signature_open_paren(s: &str) -> Option<usize> {
 /// Skip template contents and operator spellings in both signature and name scans.
 fn top_level_delimiters(s: &str) -> impl Iterator<Item = usize> + '_ {
     let bytes = s.as_bytes();
-    let mut i = 0;
+    let mut skip_until = 0;
     let mut depth = 0usize;
     let mut ident = false;
-    std::iter::from_fn(move || {
-        while i < bytes.len() {
-            if let Some(end) = advance_past_operator(bytes, i, ident, depth) {
-                i = end;
-                ident = false;
-                continue;
-            }
-            let b = bytes[i];
-            i += 1;
-            ident = b.is_ascii_alphanumeric() || b == b'_';
-            match b {
-                b'<' => depth += 1,
-                b'>' => depth = depth.saturating_sub(1),
-                _ if depth == 0 && (b == b'(' || b.is_ascii_whitespace()) => return Some(i - 1),
-                _ => {}
-            }
+    bytes.iter().enumerate().filter_map(move |(i, &b)| {
+        if i < skip_until {
+            return None;
         }
-        None
+        if let Some(end) = advance_past_operator(bytes, i, ident, depth) {
+            skip_until = end;
+            ident = false;
+            return None;
+        }
+        ident = b.is_ascii_alphanumeric() || b == b'_';
+        match b {
+            b'<' => depth += 1,
+            b'>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        (depth == 0 && (b == b'(' || b.is_ascii_whitespace())).then_some(i)
     })
 }
 
