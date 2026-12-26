@@ -306,6 +306,11 @@ impl ScanSpec {
     }
 }
 
+struct ScanFormat<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
 enum ScanStep {
     Continue,
     Assigned,
@@ -328,10 +333,11 @@ impl StdinReader {
     fn scan_step(
         &mut self,
         emu: &mut Emulator,
-        bytes: &[u8],
-        fi: &mut usize,
+        format: &mut ScanFormat<'_>,
         arg: usize,
     ) -> Result<ScanStep> {
+        let bytes = format.bytes;
+        let fi = &mut format.offset;
         let literal = bytes[*fi];
         *fi += 1;
         if literal.is_ascii_whitespace() {
@@ -371,10 +377,10 @@ impl StdinReader {
     }
 
     fn scan(&mut self, emu: &mut Emulator, bytes: &[u8]) -> Result<u64> {
-        let mut fi = 0;
+        let mut format = ScanFormat { bytes, offset: 0 };
         let mut assigned = 0;
-        while fi < bytes.len() {
-            match self.scan_step(emu, bytes, &mut fi, assigned + 1)? {
+        while format.offset < bytes.len() {
+            match self.scan_step(emu, &mut format, assigned + 1)? {
                 ScanStep::Continue => {}
                 ScanStep::Assigned => assigned += 1,
                 ScanStep::EndOfInput if assigned == 0 => return Ok(u64::MAX),
