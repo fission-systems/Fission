@@ -884,7 +884,6 @@ impl<'a> PreviewBuilder<'a> {
 
     fn carried_register_overwritten(
         &self,
-        block: &crate::pcode::PcodeBasicBlock,
         carrier: LoweringSite,
         site: LoweringSite,
         carried: &Varnode,
@@ -894,7 +893,7 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             0
         };
-        block.ops[start.min(site.op_idx)..site.op_idx]
+        self.pcode.blocks[site.block_idx].ops[start.min(site.op_idx)..site.op_idx]
             .iter()
             .any(|op| match &op.output {
                 Some(written) => Self::register_storages_overlap(written, carried),
@@ -958,7 +957,7 @@ impl<'a> PreviewBuilder<'a> {
             let Some((carrier_site, carrier_op)) = dominating else {
                 break;
             };
-            if self.carried_register_overwritten(block, carrier_site, site, carried) {
+            if self.carried_register_overwritten(carrier_site, site, carried) {
                 break;
             }
             if visited.contains(&carrier_site) {
