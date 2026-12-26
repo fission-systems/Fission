@@ -97,6 +97,9 @@ impl<'a> PreviewBuilder<'a> {
         if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
             return self.lower_callother(op, recovered_args, visiting);
         }
+        if let Some(syscall_expr) = self.try_lower_x86_int80_syscall_call(op, visiting)? {
+            return Ok(syscall_expr);
+        }
         let target = if let Some(target) = op.inputs.first() {
             if let Some(name) = self.resolve_relocation_call_target_name(op) {
                 name
@@ -336,6 +339,8 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or_else(|| "__pcodeop_unknown".to_string());
         let args = if let Some(recovered_args) = recovered_args {
             recovered_args
+        } else if target == "syscall" && op.inputs.len() == 1 {
+            self.recover_x86_linux_syscall_args(visiting)?
         } else {
             op.inputs
                 .iter()
@@ -434,6 +439,128 @@ impl<'a> PreviewBuilder<'a> {
             args,
             ty,
         })
+    }
+
+    /// Lower i386 Linux `int 0x80` (`tmp = swi(0x80); CallInd tmp`) as a
+    /// `syscall(nr, arg0, ...)` call carrying the Linux i386 ABI registers.
+    fn try_lower_x86_int80_syscall_call(
+        &mut self,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if op.opcode != PcodeOpcode::CallInd || self.options.is_64bit {
+            return Ok(None);
+        }
+        if !self
+            .options
+            .language_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("x86:LE:32:"))
+        {
+            return Ok(None);
+        }
+        let Some(target_vn) = op.inputs.first() else {
+            return Ok(None);
+        };
+        let Some((_, producer)) = self.lookup_def_site(target_vn) else {
+            return Ok(None);
+        };
+        if producer.opcode != PcodeOpcode::CallOther {
+            return Ok(None);
+        }
+        let is_swi = producer
+            .inputs
+            .first()
+            .and_then(callother_index)
+            .and_then(|idx| self.options.userops.get(&(idx as u32)))
+            .is_some_and(|name| name == "swi");
+        let is_int80 = producer
+            .inputs
+            .get(1)
+            .is_some_and(|vn| vn.is_constant && (vn.constant_val as u8) == 0x80);
+        if !is_swi || !is_int80 {
+            return Ok(None);
+        }
+        let args = self.recover_x86_linux_syscall_args(visiting)?;
+        Ok(Some(PreHirExpr::Call {
+            origin: Some(fission_midend_core::ir::CallOrigin {
+                instruction_address: op.address,
+                pcode_sequence: op.seq_num,
+            }),
+            target: "syscall".to_string(),
+            args,
+            ty: type_from_size(self.options.pointer_size, false),
+        }))
+    }
+
+    /// Recover `(syscall_nr, arg0, ...)` from the Linux x86/x86-64 syscall
+    /// register convention, stopping at the last register with a reaching
+    /// definition before this instruction.
+    fn recover_x86_linux_syscall_args(
+        &mut self,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
+        let is_x86_64 = self.options.is_64bit
+            && matches!(
+                self.options.calling_convention,
+                CallingConvention::SystemVAmd64
+            );
+        let is_x86_32 = !self.options.is_64bit
+            && matches!(self.options.calling_convention, CallingConvention::X86_32);
+        let slots: &[(u64, u32)] = if is_x86_64 {
+            // rax, rdi, rsi, rdx, r10, r8, r9
+            &[
+                (0x00, 8),
+                (0x38, 8),
+                (0x30, 8),
+                (0x10, 8),
+                (0x90, 8),
+                (0x80, 8),
+                (0x88, 8),
+            ]
+        } else if is_x86_32 {
+            // eax, ebx, ecx, edx, esi, edi, ebp
+            &[
+                (0x00, 4),
+                (0x0c, 4),
+                (0x04, 4),
+                (0x08, 4),
+                (0x18, 4),
+                (0x1c, 4),
+                (0x14, 4),
+            ]
+        } else {
+            return Ok(Vec::new());
+        };
+        let reg_space = if self.pcode_uses_runtime_space_numbering() {
+            RUST_SLEIGH_REGISTER_SPACE_ID
+        } else {
+            REGISTER_SPACE_ID
+        };
+        let varnodes: Vec<Varnode> = slots
+            .iter()
+            .map(|&(offset, size)| Varnode {
+                space_id: reg_space,
+                offset,
+                size,
+                is_constant: false,
+                constant_val: 0,
+            })
+            .collect();
+        let Some(last_defined) = varnodes
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, vn)| self.lookup_def_site(vn).is_some())
+            .map(|(idx, _)| idx)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut args = Vec::with_capacity(last_defined + 1);
+        for vn in &varnodes[..=last_defined] {
+            args.push(self.lower_varnode(vn, visiting)?);
+        }
+        Ok(args)
     }
 
     pub(in crate::midend) fn lower_intrinsic_call(
@@ -601,5 +728,187 @@ mod packed_fp_tests {
         let binding =
             builder.ensure_temp_binding_for_output(&op, op.output.as_ref().unwrap(), false);
         assert_eq!(binding.ty, expected);
+    }
+
+    #[test]
+    fn x86_64_syscall_recovers_number_and_defined_args() {
+        let reg = |offset: u64| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mk =
+            |seq_num: u32, opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+                PcodeOp {
+                    seq_num,
+                    address: 0x1000 + u64::from(seq_num),
+                    opcode,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                }
+            };
+        let syscall = mk(
+            4,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        );
+        let pcode = fission_pcode_ir::pcode::PcodeFunction {
+            blocks: vec![fission_pcode_ir::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    mk(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x00)),
+                        vec![Varnode::constant(1, 8)],
+                    ),
+                    mk(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x38)),
+                        vec![Varnode::constant(1, 8)],
+                    ),
+                    mk(
+                        2,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x30)),
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                    mk(
+                        3,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x10)),
+                        vec![Varnode::constant(3, 8)],
+                    ),
+                    syscall.clone(),
+                ],
+            }],
+        };
+        let mut options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            language_id: Some("x86:LE:64:default".into()),
+            ..Default::default()
+        };
+        options.userops.insert(5, "syscall".into());
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: 4,
+        });
+        let expr = builder
+            .lower_callother(&syscall, None, &mut HashSet::default())
+            .expect("lower syscall");
+        let PreHirExpr::Call { target, args, .. } = expr else {
+            panic!("expected Call, got {expr:?}");
+        };
+        assert_eq!(target, "syscall");
+        assert_eq!(args.len(), 4);
+        assert!(matches!(args[0], PreHirExpr::Const(1, _)));
+        assert!(matches!(args[1], PreHirExpr::Const(1, _)));
+        assert!(matches!(args[2], PreHirExpr::Const(0x2000, _)));
+        assert!(matches!(args[3], PreHirExpr::Const(3, _)));
+    }
+
+    #[test]
+    fn x86_32_int80_callind_lowers_as_syscall_with_abi_args() {
+        let reg = |offset: u64| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let tmp = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mk =
+            |seq_num: u32, opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+                PcodeOp {
+                    seq_num,
+                    address: 0x1000 + u64::from(seq_num),
+                    opcode,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                }
+            };
+        let callind = mk(5, PcodeOpcode::CallInd, None, vec![tmp.clone()]);
+        let pcode = fission_pcode_ir::pcode::PcodeFunction {
+            blocks: vec![fission_pcode_ir::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    mk(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x00)),
+                        vec![Varnode::constant(4, 4)],
+                    ),
+                    mk(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x0c)),
+                        vec![Varnode::constant(1, 4)],
+                    ),
+                    mk(
+                        2,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x04)),
+                        vec![Varnode::constant(0x2000, 4)],
+                    ),
+                    mk(
+                        3,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x08)),
+                        vec![Varnode::constant(3, 4)],
+                    ),
+                    mk(
+                        4,
+                        PcodeOpcode::CallOther,
+                        Some(tmp),
+                        vec![Varnode::constant(16, 4), Varnode::constant(-128, 1)],
+                    ),
+                    callind.clone(),
+                ],
+            }],
+        };
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            language_id: Some("x86:LE:32:default".into()),
+            ..Default::default()
+        };
+        options.userops.insert(16, "swi".into());
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: 5,
+        });
+        let expr = builder
+            .lower_call(&callind, None, &mut HashSet::default())
+            .expect("lower int 0x80");
+        let PreHirExpr::Call { target, args, .. } = expr else {
+            panic!("expected Call, got {expr:?}");
+        };
+        assert_eq!(target, "syscall");
+        assert_eq!(args.len(), 4);
+        assert!(matches!(args[0], PreHirExpr::Const(4, _)));
+        assert!(matches!(args[1], PreHirExpr::Const(1, _)));
+        assert!(matches!(args[2], PreHirExpr::Const(0x2000, _)));
+        assert!(matches!(args[3], PreHirExpr::Const(3, _)));
     }
 }
