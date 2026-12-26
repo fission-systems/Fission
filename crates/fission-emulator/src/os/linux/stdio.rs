@@ -269,6 +269,103 @@ impl SimProcedure for Gets {
     }
 }
 
+struct ScanSpec {
+    suppress: bool,
+    width: usize,
+    int_width: usize,
+    conv: u8,
+}
+
+fn scan_spec(bytes: &[u8], at: &mut usize, ptr_size: usize) -> Option<ScanSpec> {
+    let suppress = bytes.get(*at) == Some(&b'*');
+    *at += usize::from(suppress);
+    let start = *at;
+    while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+        *at += 1;
+    }
+    let width = std::str::from_utf8(&bytes[start..*at])
+        .ok()?
+        .parse()
+        .unwrap_or(usize::MAX);
+    let (int_width, skip) = match bytes.get(*at..)? {
+        [b'h', b'h', ..] => (1, 2),
+        [b'h', ..] => (2, 1),
+        [b'l', b'l', ..] => (8, 2),
+        [b'l', ..] => (ptr_size, 1),
+        _ => (4, 0),
+    };
+    *at += skip;
+    let conv = *bytes.get(*at)?;
+    *at += 1;
+    Some(ScanSpec {
+        suppress,
+        width,
+        int_width,
+        conv,
+    })
+}
+
+impl StdinReader {
+    fn skip_space(&mut self, emu: &mut Emulator) {
+        while let Some(b) = self.next(emu) {
+            if !b.is_ascii_whitespace() {
+                self.unread(b);
+                break;
+            }
+        }
+    }
+
+    fn integer(
+        &mut self,
+        emu: &mut Emulator,
+        conv: u8,
+        width: usize,
+    ) -> std::result::Result<Option<u64>, ()> {
+        let mut radix = if matches!(conv, b'x' | b'X') { 16 } else { 10 };
+        let mut negative = false;
+        let mut prefix_zero = false;
+        let mut allow_prefix = matches!(conv, b'i' | b'x' | b'X');
+        let mut digits = 0;
+        let mut value = 0u64;
+        for i in 0..width {
+            let Some(b) = self.next(emu) else {
+                if i == 0 {
+                    return Err(());
+                }
+                break;
+            };
+            if i == 0 && matches!(b, b'+' | b'-') {
+                negative = b == b'-';
+                continue;
+            }
+            if prefix_zero && matches!(b, b'x' | b'X') {
+                radix = 16;
+                digits = 0;
+                prefix_zero = false;
+                continue;
+            }
+            let Some(digit) = char::from(b).to_digit(radix) else {
+                self.unread(b);
+                break;
+            };
+            prefix_zero = allow_prefix && b == b'0';
+            allow_prefix = false;
+            if prefix_zero && conv == b'i' {
+                radix = 8;
+            }
+            value = value
+                .wrapping_mul(u64::from(radix))
+                .wrapping_add(u64::from(digit));
+            digits += 1;
+        }
+        Ok((digits != 0).then_some(if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        }))
+    }
+}
+
 /// `int scanf(const char *fmt, ...)` (and `__isoc99_scanf`, `__isoc23_scanf`).
 pub struct Scanf;
 impl SimProcedure for Scanf {
@@ -288,12 +385,7 @@ impl SimProcedure for Scanf {
                 while fi < bytes.len() && bytes[fi].is_ascii_whitespace() {
                     fi += 1;
                 }
-                while let Some(b) = reader.next(emu) {
-                    if !b.is_ascii_whitespace() {
-                        reader.unread(b);
-                        break;
-                    }
-                }
+                reader.skip_space(emu);
                 continue;
             }
             if bytes[fi] != b'%' {
@@ -311,49 +403,15 @@ impl SimProcedure for Scanf {
                 continue;
             }
             fi += 1;
-            if fi >= bytes.len() {
+            let Some(ScanSpec {
+                suppress,
+                width,
+                int_width,
+                conv,
+            }) = scan_spec(bytes, &mut fi, ptr_size)
+            else {
                 break;
-            }
-            let suppress = bytes[fi] == b'*';
-            if suppress {
-                fi += 1;
-            }
-            let mut width = usize::MAX;
-            let w_start = fi;
-            while fi < bytes.len() && bytes[fi].is_ascii_digit() {
-                fi += 1;
-            }
-            if fi > w_start {
-                if let Ok(w) = std::str::from_utf8(&bytes[w_start..fi])
-                    .unwrap_or("")
-                    .parse::<usize>()
-                {
-                    width = w;
-                }
-            }
-            let mut len_mod = 0i8; // -2=hh, -1=h, 0=int, 1=l, 2=ll
-            if fi < bytes.len() {
-                if bytes[fi] == b'h' {
-                    len_mod -= 1;
-                    fi += 1;
-                    if fi < bytes.len() && bytes[fi] == b'h' {
-                        len_mod -= 1;
-                        fi += 1;
-                    }
-                } else if bytes[fi] == b'l' {
-                    len_mod += 1;
-                    fi += 1;
-                    if fi < bytes.len() && bytes[fi] == b'l' {
-                        len_mod += 1;
-                        fi += 1;
-                    }
-                }
-            }
-            if fi >= bytes.len() {
-                break;
-            }
-            let conv = bytes[fi];
-            fi += 1;
+            };
             if conv == b'%' {
                 let Some(b) = reader.next(emu) else {
                     if assigned == 0 {
@@ -368,71 +426,18 @@ impl SimProcedure for Scanf {
                 continue;
             }
             if conv != b'c' {
-                while let Some(b) = reader.next(emu) {
-                    if !b.is_ascii_whitespace() {
-                        reader.unread(b);
-                        break;
-                    }
-                }
+                reader.skip_space(emu);
             }
             let mut tok = Vec::new();
-            let int_width = match len_mod {
-                ..=-2 => 1,
-                -1 => 2,
-                0 => 4,
-                1 => ptr_size,
-                _ => 8,
-            };
             match conv {
                 b'd' | b'i' | b'u' | b'x' | b'X' => {
-                    let is_hex = matches!(conv, b'x' | b'X');
-                    let mut read_any = false;
-                    while tok.len() < width {
-                        let Some(b) = reader.next(emu) else {
-                            break;
-                        };
-                        read_any = true;
-                        let ok = if tok.is_empty() && matches!(b, b'+' | b'-') {
-                            true
-                        } else if is_hex {
-                            b.is_ascii_hexdigit()
-                        } else if conv == b'i'
-                            && tok.len() == 1
-                            && tok[0] == b'0'
-                            && matches!(b, b'x' | b'X')
-                        {
-                            true
-                        } else {
-                            b.is_ascii_digit()
-                        };
-                        if !ok {
-                            reader.unread(b);
+                    let val = match reader.integer(emu, conv, width) {
+                        Ok(Some(value)) => value,
+                        Ok(None) => break,
+                        Err(()) => {
+                            hit_eof_before_match = assigned == 0;
                             break;
                         }
-                        tok.push(b);
-                    }
-                    if tok.is_empty() {
-                        if !read_any && assigned == 0 {
-                            hit_eof_before_match = true;
-                        }
-                        break;
-                    }
-                    let s = String::from_utf8_lossy(&tok);
-                    let parsed = if is_hex {
-                        u64::from_str_radix(s.trim_start_matches('+'), 16).ok()
-                    } else if conv == b'u' {
-                        s.parse::<u64>().ok()
-                    } else if conv == b'i' {
-                        if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                            u64::from_str_radix(rest, 16).ok()
-                        } else {
-                            s.parse::<i64>().ok().map(|v| v as u64)
-                        }
-                    } else {
-                        s.parse::<i64>().ok().map(|v| v as u64)
-                    };
-                    let Some(val) = parsed else {
-                        break;
                     };
                     if !suppress {
                         let dst = emu.read_arg(arg_idx)?;
@@ -876,6 +881,27 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn scanf_auto_base_preserves_the_first_non_digit() {
+        let mut emu = tiny_emu();
+        let base = 0x402000;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.seed_stdin(b"0xAf!");
+        emu.state.write_ram_unwatched(base, b"%i\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 32).unwrap();
+        Scanf.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 1);
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, base + 32, 4).unwrap(),
+            175u32.to_le_bytes()
+        );
+        assert_eq!(emu.guest_stdin(1), b"!");
     }
 
     #[test]
