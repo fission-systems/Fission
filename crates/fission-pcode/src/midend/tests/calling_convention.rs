@@ -6362,10 +6362,17 @@ fn an_argument_merging_the_entry_value_with_writes_is_kept() {
         !args.is_empty() && !args.contains(','),
         "the declared argument is kept: release({args})\n{code}"
     );
-    assert!(
-        !["5", "7", "param_1"].contains(&args.as_str()),
-        "the argument is not one path's value: release({args})\n{code}"
-    );
+    if args == "param_1" {
+        assert!(
+            code.contains("param_1 = 5;") && code.contains("param_1 = 7;"),
+            "param_1 is only valid as the merged argument when both writes assign to it:\n{code}"
+        );
+    } else {
+        assert!(
+            !["5", "7"].contains(&args.as_str()),
+            "the argument is not one path's value: release({args})\n{code}"
+        );
+    }
 }
 
 #[test]
