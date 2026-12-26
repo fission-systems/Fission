@@ -268,7 +268,9 @@ pub struct BinaryTargetFacts<'a> {
     /// and/or the GNU ABI tag note, not assumed from the format alone.
     pub os: Option<&'a str>,
     /// Positive source-language detection; `None` means no language-specific
-    /// marker was found. Any non-C marker defers FKB application.
+    /// marker was found and uses the C consumer language. Known markers map
+    /// to the canonical FKB applicability names (`c`, `cpp`, `rust`, `go`);
+    /// unknown markers defer FKB application.
     pub language: Option<&'a str>,
 }
 
@@ -359,14 +361,31 @@ fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
     false
 }
 
+/// Map a detected source-language marker to the canonical FKB applicability
+/// language name. A missing marker means C; unrecognised markers fail closed.
+fn canonical_language(language: Option<&str>) -> Option<&'static str> {
+    let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some("c");
+    };
+    match language.to_ascii_lowercase().as_str() {
+        "c" => Some("c"),
+        "c++" | "cpp" | "cpp_rtti" => Some("cpp"),
+        "rust" | "rust_vtable" => Some("rust"),
+        "go" | "golang" => Some("go"),
+        _ => None,
+    }
+}
+
 /// Build a fail-closed FKB ConsumerContext from loaded binary facts.
 ///
 /// FKB serves Linux x86-64 and AArch64 ELF and Windows x86-64 PE targets.
 /// Linux C knowledge is published by `fission-data`; images for the other
 /// targets come from libraries that users build themselves (`fpk3 names`).
-/// Unknown OS, ABI or language evidence and other formats and architectures
-/// return `None` so callers defer knowledge application instead of guessing a
-/// target.
+/// The detected language maps to a canonical applicability name (`c`, `cpp`,
+/// `rust`, `go`), and the resolver applies only records whose applicability
+/// covers it. Unknown OS, ABI or language evidence and other formats and
+/// architectures return `None` so callers defer knowledge application instead
+/// of guessing a target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
@@ -411,18 +430,7 @@ pub fn consumer_context_from_binary_facts(
         "aarch64" | "arm64" => "aarch64",
         _ => return None,
     };
-    let language = facts
-        .language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    let language = match language.as_deref() {
-        None | Some("c") => "c",
-        // C++ is served on Windows only, where the knowledge is byte-identified
-        // names; the published Linux knowledge is verified for C.
-        Some("c++" | "cpp" | "cpp_rtti") if windows => "cpp",
-        Some(_) => return None,
-    };
+    let language = canonical_language(facts.language)?;
     let abi = facts.abi?.trim().to_ascii_lowercase();
     let (os, binary_format, data_model, abi_ref) = match (windows, architecture, abi.as_str()) {
         (false, "x86_64", "gcc" | "clang" | "sysv" | "sysv-amd64") => {

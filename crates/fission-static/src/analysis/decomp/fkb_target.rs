@@ -132,4 +132,60 @@ mod tests {
         let binary = linux_elf64("AARCH64:LE:64:v8A", "AARCH64", "default", 0);
         assert!(fkb_consumer_context(&binary).is_none());
     }
+
+    fn with_inferred_source(mut binary: LoadedBinary, source: &str) -> LoadedBinary {
+        binary
+            .inner_mut()
+            .inferred_types
+            .push(fission_loader::loader::InferredTypeInfo {
+                name: "Fixture".to_string(),
+                mangled_name: String::new(),
+                kind: "struct".to_string(),
+                source: source.to_string(),
+                fields: Vec::new(),
+                size: 0,
+                metadata_address: 0,
+                vtables: Vec::new(),
+                bases: Vec::new(),
+            });
+        binary
+    }
+
+    #[test]
+    fn detected_language_markers_map_to_fkb_language_names() {
+        for (source, expected) in [("cpp_rtti", "cpp"), ("rust_vtable", "rust"), ("go", "go")] {
+            let binary =
+                with_inferred_source(linux_elf64("x86:LE:64:default", "x86", "gcc", 3), source);
+            let context =
+                fkb_consumer_context(&binary).unwrap_or_else(|| panic!("context for {source}"));
+            assert_eq!(
+                context
+                    .languages
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        let mut go = linux_elf64("x86:LE:64:default", "x86", "gcc", 3);
+        go.go_version = Some("go1.22.3".into());
+        let context = fkb_consumer_context(&go).expect("go version context");
+        assert_eq!(
+            context
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["go"]
+        );
+
+        for source in ["swift", "objc"] {
+            let binary =
+                with_inferred_source(linux_elf64("x86:LE:64:default", "x86", "gcc", 3), source);
+            assert!(
+                fkb_consumer_context(&binary).is_none(),
+                "unsupported source {source}"
+            );
+        }
+    }
 }
