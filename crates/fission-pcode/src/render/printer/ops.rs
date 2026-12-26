@@ -77,6 +77,17 @@ pub(super) fn operand_casts(
     ) {
         return [Some("unsigned __int128"), None];
     }
+    // `1 << 32` would shift a 32-bit literal past its width (UB in C, 0 on x86-64).
+    if let (
+        HirBinaryOp::Shl,
+        HirExpr::Const(_, NirType::Int { bits, .. }),
+        HirExpr::Const(shift, _),
+    ) = (op, operands[0].0, operands[1].0)
+        && *bits <= 64
+        && (32..64).contains(shift)
+    {
+        return [Some("unsigned long long"), None];
+    }
     if !matches!(
         op,
         HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
@@ -225,6 +236,16 @@ pub(super) fn separate_unary_minus(symbol: &str, inner: String) -> String {
         format!("({inner})")
     } else {
         inner
+    }
+}
+
+/// Truncate a narrow left shift (`0 < bits < 32`) back to its IR width so C
+/// integer promotion does not leak shifted-out high bits into the result.
+pub(super) fn wrap_narrow_shift_left(rendered: String, ty: &NirType, prec: u8) -> (String, u8) {
+    if matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits < 32) {
+        (format!("({})({rendered})", print_type(ty)), 110)
+    } else {
+        (rendered, prec)
     }
 }
 

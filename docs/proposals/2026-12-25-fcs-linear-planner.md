@@ -53,10 +53,12 @@ A loop is a block `h` that dominates the source of some edge back to it, plus th
 
 **The loop's form is part of the certificate from PR 2 (design call):** `Forever`, `While` or `DoWhile`. #2842 chooses it in `loop_form.rs`, which runs in `to_pre_hir` *after* the checker accepted, and which can move a `return` behind the loop. Here the planner picks `While` when `h` is a test with an empty body and one arm is the `break`, and `DoWhile` when the last block is such a test (its body stays in the loop) and no `continue` skips it. The checker derives the edges from that form, and FCS does not rewrite the loop after the check. Normalization still may, as for any driver: `recovery/for_loops.rs` turns some `while` loops into `for`. The checker vouches for the structured body, `verify` for the final text. No `return` has to move: it is a leaf node, so it can be the follow block.
 
-1. **Choose the follow block** `f`, where `break` leads **(design call)**. Candidates: no follow; the target outside `h`'s dominator subtree with the most exit edges; and the blocks outside the loop whose immediate dominator is in it, at most the 8 with the most ways in. For each, *held* is `h`'s dominator subtree without what `f` reaches. Minimize, in order: edges that need a `goto` (they leave *held* and do not go to `f`, or go to `f` from inside a `switch`), blocks held, reverse postorder.
+1. **Choose the follow block** `f`, where `break` leads **(design call)**. Candidates: no follow; the target outside `h`'s dominator subtree with the most exit edges; and the blocks outside the loop whose immediate dominator is in it, at most 8: those that hold the most loops first, then those with the most ways in. For each, *held* is `h`'s dominator subtree without what `f` reaches. Minimize, in order: loops in *held* that are no part of `h`'s own cycle; edges that need a `goto` (they leave *held* and do not go to `f`, or go to `f` from inside a `switch`); blocks held; reverse postorder.
 2. Blocks reached only from the loop stay inside, so `if (bad) return -1;` prints where it happens.
 3. The follow block moves out, behind the loop. So does **everything reachable from it that would otherwise stay inside**, or its label would be out of scope.
 4. If the follow block is not `next`, one jump stands behind the loop (`After` in #2842).
+
+The first criterion was added on 2026-12-26. With fewest `goto`s first, loops in a row that share a cleanup exit nested in one another, ten of them at depth 11: the shared exit became the follow block of the first loop and held all later code inside it. A loop printed inside a loop it is no part of misleads a reader, and the extra `goto`s are the ones such source has. The criterion holds among the candidates tried, and a loop has one follow block: of two separate parts behind a loop that each hold a loop, one stays inside. On 336 distinct real cyclic graphs of up to 16 blocks, 4 plans changed and the total went from 77 to 81 `goto`s.
 
 Step 1 is close to #2842's `Partitioner::extent` but not the same. That one asks first whether the loop outgrows the planner's room, which no longer matters, and tries every entered block of the exit tails, keeping a target only if an edge that leaves the held blocks leads to it; a block deeper in a tail is left out here because the tail's own first block releases at least as much. PR 5 tests that against `partition.rs`.
 
@@ -64,6 +66,7 @@ Step 1 is close to #2842's `Partitioner::extent` but not the same. That one asks
 
 - **Irreducible.** No entry of a multi-entry cycle dominates the others, so the cycle is not a loop by 2.3. Its blocks are ordinary joins and the backward edge is a `goto`. No block is copied and no edge has to be cut first.
 - **`switch`.** Each target with one way in is an arm; a target shared between arms is a join and stands after the `switch`. As today, a case never runs into the next; that costs a `goto` when the source did fall through. How often is not measured.
+- **A comparison tree becomes a `switch` only up to a bound:** the sum of its comparison depths, which is what the check walks, may be at most 65,536 (361 comparisons in a row, or a balanced tree with 4,096 ways out). A larger one stays as comparisons.
 
 ### 2.5 Choices that affect readability
 
@@ -86,7 +89,7 @@ How much this fold and the shared-`return` rule can matter [model]: on the 1,394
 
 ### 2.6 Cost
 
-Dominators use the iterative algorithm already in the crate: quadratic at worst, near-linear in practice. Placement visits each edge once. Follow selection does not walk the loop: the tails outside it are disjoint dominator subtrees, so each of the at most 10 candidates is priced on a small graph with one node per tail, and an edge is read once per loop it leaves. The edges leaving a subtree are counted for all subtrees in one pass beforehand. Join ordering sorts; 1,314 of the 1,394 graphs have at most 2 joins at any block, and the maximum is 8 [model]. There is no budget to exhaust, so no "out of budget" result.
+Dominators are Lengauer-Tarjan's, in `ImmDomTree::from_entry`; the iterative algorithm used there before was quadratic on functions with many loops. Placement visits each edge once. Follow selection does not walk the loop: the tails outside it are disjoint dominator subtrees, so each of the at most 10 candidates is priced on a small graph with one node per tail, and an edge is read once per loop it leaves. The edges leaving a subtree are counted for all subtrees in one pass beforehand. Join ordering sorts; 1,314 of the 1,394 graphs have at most 2 joins at any block, and the maximum is 8 [model]. There is no budget to exhaust, so no "out of budget" result.
 
 ### 2.7 What the host does not give plainly
 
@@ -223,7 +226,7 @@ Everything runs behind `FISSION_FCS`. Default output does not change until step 
 | 2 | Certificate with loops, loop forms and entries; checker, emitter, interpreter tests | #2842's shape and rejection tests pass, including those of `loop_form`; forced FCS output byte-identical |
 | 3 | Remove the 64-block, 128-edge and 256-arm limits from graph, certificate, checker, emitter and View | forced FCS output byte-identical where it answered before; checker time linear on synthetic graphs up to 4,096 blocks |
 | 4 | The planner, loop-free, in tests only | gotos compared with the chart on all graphs up to 5 blocks and random ones up to 7; every plan accepted by the checker |
-| 5 | Loops and irreducible graphs in the planner | #2842's shapes; random graphs up to 200 blocks agree with the interpreter; no more gotos than `partition.rs` in total. **Then the loop experiment (below)**, in a throwaway tree |
+| 5 | Loops and irreducible graphs in the planner | #2842's shapes; random graphs up to 200 blocks agree with the interpreter; at most 5% more gotos in total than `partition.rs`, on real and on random graphs each. **Then the loop experiment (below)**, in a throwaway tree |
 | 6 | **a:** FCS uses the planner for loop-free functions, own `return`s become leaves, chart moves to test code. **b:** the repairs the experiment named, one PR each. **c:** loops | no budget or size decline left; `verify` as above; planning time (section 9) |
 | 7 | Whole graph for irreducible functions | no irreducible decline; `verify` |
 | 8 | `Leave` | checker rejects a wrong value; gotos fall, printed calls do not rise |
@@ -264,7 +267,7 @@ There is room [inferred]: in the forced runs FCS took 2.3% of all instructions, 
 | `switch` | 56 | 207 | reference |
 | `for` | 56 | 38 | reported; see section 11 |
 
-These are **not** the gate (design call). They were measured with all of #2689's repairs and before #2842's last `switch` commit, on the functions that differed there; whether they are reachable without the repairs is unknown. The gate is measured again at step 6c: #2842 merged onto the same `main` in a throwaway tree, the same twelve binaries, and the functions for which both give an FCS body. On those, at most #2842's gotos and at least its `switch`es.
+These are **not** the gate (design call). They were measured with all of #2689's repairs and before #2842's last `switch` commit, on the functions that differed there; whether they are reachable without the repairs is unknown. The gate is measured again at step 6c: #2842 merged onto the same `main` in a throwaway tree, the same twelve binaries, and the functions for which both give an FCS body. On those, at most 5% more gotos than #2842 (the bound of step 5, changed 2026-12-26 with rule 2.3) and at least its `switch`es.
 
 **The larger test is elsewhere.** Default output has 12,797 gotos in the 3,252 sample functions, and forcing today's FCS moved that by only +22. Nearly all gotos are therefore in functions FCS does not take yet [inferred], so no result above predicts the outcome there. Step 10 is the first real answer, reported by function size.
 

@@ -229,7 +229,7 @@ pub(super) fn print_expr_prec_ctx(
                 (format!("{symbol}{inner}"), 110)
             }
         }
-        HirExpr::Binary { op, lhs, rhs, .. } => {
+        HirExpr::Binary { op, lhs, rhs, ty } => {
             let prec = binary_precedence(*op);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
             let operand_ty = |operand: &HirExpr| {
@@ -283,9 +283,9 @@ pub(super) fn print_expr_prec_ctx(
             {
                 rhs_str = format!("(unsigned long long){rhs_str}");
             }
-            // Address arithmetic on a global is in bytes, while C steps `&g`
-            // by the size of `g`, which the declaration takes from the symbol
-            // (a whole array prints as one wide scalar). Only a typed pointer
+            // Address arithmetic on a global or local is in bytes, while C
+            // steps `&g` / `&v` by the declared size of the variable (a whole
+            // array can print as one wide scalar). Only a typed pointer
             // variable is rescaled to elements upstream.
             if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
                 lhs_str = as_byte_address(lhs, lhs_str);
@@ -304,8 +304,8 @@ pub(super) fn print_expr_prec_ctx(
                 }
             }
 
-            if *op == HirBinaryOp::Shr {
-                if let Some(count) = width_minus_shift_count(rhs) {
+            if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
+                let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
                         format!(
@@ -319,6 +319,11 @@ pub(super) fn print_expr_prec_ctx(
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                         prec,
                     )
+                };
+                if *op == HirBinaryOp::Shl {
+                    wrap_narrow_shift_left(rendered, ty, precedence)
+                } else {
+                    (rendered, precedence)
                 }
             } else {
                 (
@@ -453,12 +458,12 @@ pub(super) fn print_expr_prec_ctx(
     }
 }
 
-/// `printed`, stepping by bytes when it is the address of a global. A string
-/// literal is already a `char` array, and an operand that was turned into an
-/// integer no longer starts with `&`.
+/// `printed`, stepping by bytes when it is the address of a global or local.
+/// A string literal is already a `char` array, and an operand that was turned
+/// into an integer no longer starts with `&`.
 pub(super) fn as_byte_address(expr: &HirExpr, printed: String) -> String {
     match expr {
-        HirExpr::AddressOfGlobal(_) if printed.starts_with('&') => {
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) if printed.starts_with('&') => {
             format!("(uint8_t *){printed}")
         }
         _ => printed,
