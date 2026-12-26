@@ -110,9 +110,16 @@ impl LinuxEnv {
         simos.register_procedure("rindex", Box::new(libc::Rindex));
         simos.register_procedure("strrchr", Box::new(libc::Rindex));
         simos.register_procedure("strtol", Box::new(libc::Strtol));
+        simos.register_procedure("atoi", Box::new(libc::Atoi));
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
         simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc99_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc23_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("fgets", Box::new(stdio::Fgets));
+        simos.register_procedure("getchar", Box::new(stdio::Getchar));
+        simos.register_procedure("gets", Box::new(stdio::Gets));
         simos.register_procedure("fputs", Box::new(stdio::Fputs));
         simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
         simos.register_procedure("putc", Box::new(stdio::Fputc));

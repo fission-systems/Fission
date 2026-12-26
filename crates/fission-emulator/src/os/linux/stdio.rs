@@ -150,6 +150,9 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     }
 }
 
+mod input;
+pub use input::{Fgets, Getchar, Gets, Scanf};
+
 /// Write to a standard output stream (1 or 2). Standard input is not
 /// writable.
 fn write_stream(emu: &mut Emulator, fd: u64, bytes: &[u8]) -> Option<usize> {
@@ -513,6 +516,80 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn scanf_auto_base_preserves_the_first_non_digit() {
+        let mut emu = tiny_emu();
+        let base = 0x402000;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.seed_stdin(b"0xAf!");
+        emu.state.write_ram_unwatched(base, b"%i\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 32).unwrap();
+        Scanf.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 1);
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, base + 32, 4).unwrap(),
+            175u32.to_le_bytes()
+        );
+        assert_eq!(emu.guest_stdin(1), b"!");
+    }
+
+    #[test]
+    fn scanf_fgets_and_getchar_match_the_probe() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let stdin = stream(&mut emu, 0);
+        emu.seed_stdin(b"7\n42\nZ");
+
+        // scanf("%d\n", &a)
+        let fmt = base;
+        let a_ptr = base + 0x40;
+        let buf = base + 0x80;
+        emu.state.write_ram_unwatched(fmt, b"%d\n\0").unwrap();
+        emu.write_register_u64("RDI", fmt).unwrap();
+        emu.write_register_u64("RSI", a_ptr).unwrap();
+        Scanf.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 1);
+        let ram = emu.state.ram_space();
+        let a = i32::from_le_bytes(
+            emu.state
+                .read_space(ram, a_ptr, 4)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(a, 7);
+
+        // fgets(buf, 32, stdin)
+        emu.write_register_u64("RDI", buf).unwrap();
+        emu.write_register_u64("RSI", 32).unwrap();
+        emu.write_register_u64("RDX", stdin).unwrap();
+        Fgets.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), buf);
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "42\n");
+
+        // getchar()
+        Getchar.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), u64::from(b'Z'));
+
+        // EOF on next getchar()
+        Getchar.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
+
+        // gets(buf)
+        emu.seed_stdin(b"hello\n");
+        emu.write_register_u64("RDI", buf).unwrap();
+        Gets.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), buf);
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "hello");
     }
 
     #[test]
