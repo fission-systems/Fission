@@ -1632,6 +1632,135 @@ fn arm32_declared_32bit_return_does_not_compose_pair() {
     }
 }
 
+#[test]
+fn widens_lane_expanded_16_byte_vector_return_but_keeps_scalar_lane0() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let sysv_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let xmm0_lanes: Vec<PcodeOp> = (0..4u64)
+        .map(|lane| PcodeOp {
+            seq_num: lane as u32,
+            opcode: PcodeOpcode::FloatAdd,
+            address: 0x1000,
+            output: Some(reg(0x1200 + lane * 4, 4)),
+            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1240 + lane * 4, 4)],
+            asm_mnemonic: None,
+        })
+        .collect();
+    let pcode_vec = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: xmm0_lanes,
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_vec, &sysv_options, None);
+    let widened = b.widen_lane0_of_vector_return_def(&pcode_vec.blocks[0], 0, 4, &reg(0x1200, 4));
+    assert_eq!(
+        widened.as_ref().map(|vn| (vn.offset, vn.size)),
+        Some((0x1200, 16)),
+        "expected 4-lane addps to widen to 16 bytes"
+    );
+
+    // Negative control: scalar `addss` writes only lane 0 (4 bytes).
+    let pcode_scalar = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::FloatAdd,
+                address: 0x1000,
+                output: Some(reg(0x1200, 4)),
+                inputs: vec![reg(0x1200, 4), reg(0x1240, 4)],
+                asm_mnemonic: None,
+            }],
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_scalar, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_scalar.blocks[0], 0, 1, &reg(0x1200, 4))
+            .is_none(),
+        "scalar addss must not widen to 16 bytes"
+    );
+
+    // Negative control: all-lane self-clearing `xorps xmm0, xmm0` must not widen.
+    let zero_lanes: Vec<PcodeOp> = (0..4u64)
+        .map(|lane| PcodeOp {
+            seq_num: lane as u32,
+            opcode: PcodeOpcode::IntXor,
+            address: 0x1000,
+            output: Some(reg(0x1200 + lane * 4, 4)),
+            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1200 + lane * 4, 4)],
+            asm_mnemonic: None,
+        })
+        .collect();
+    let pcode_zero = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: zero_lanes,
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_zero, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_zero.blocks[0], 0, 4, &reg(0x1200, 4))
+            .is_none(),
+        "all-lane self-clearing xorps must not widen"
+    );
+
+    // Negative control: scalar AArch64 `fadd d0, d0, d1` plus upper-64 zero
+    // clear has only one non-zeroing write and must stay scalar `double`.
+    let pcode_scalar_zext = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::FloatAdd,
+                    address: 0x1000,
+                    output: Some(reg(0x1200, 8)),
+                    inputs: vec![reg(0x1200, 8), reg(0x1240, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(reg(0x1208, 8)),
+                    inputs: vec![Varnode::constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_scalar_zext, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_scalar_zext.blocks[0], 0, 2, &reg(0x1200, 8))
+            .is_none(),
+        "scalar float op with upper-half zero clear must not widen"
+    );
+}
+
 /// A shared x64 return block can copy a non-primary register into RAX. The
 /// edge-specific return recovery must inspect that copy itself; skipping the
 /// current primary-return definition makes the recovery fall back to a
@@ -4253,134 +4382,5 @@ fn x64_partial_return_write_splices_into_covering_return_register() {
     assert!(
         ax_code.contains("-65536") || ax_code.contains("ffff0000"),
         "expected ax splice mask in:\n{ax_code}"
-    );
-}
-
-#[test]
-fn widens_lane_expanded_16_byte_vector_return_but_keeps_scalar_lane0() {
-    let reg = |offset, size| Varnode {
-        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
-        offset,
-        size,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let sysv_options = preview_options_with_cspec(MlilPreviewOptions {
-        is_64bit: true,
-        is_big_endian: false,
-        pointer_size: 8,
-        format: "ELF64".to_string(),
-        image_base: 0x1000,
-        sections: vec![(0x1000, 0x2000)],
-        calling_convention: CallingConvention::SystemVAmd64,
-        ..Default::default()
-    });
-    let xmm0_lanes: Vec<PcodeOp> = (0..4u64)
-        .map(|lane| PcodeOp {
-            seq_num: lane as u32,
-            opcode: PcodeOpcode::FloatAdd,
-            address: 0x1000,
-            output: Some(reg(0x1200 + lane * 4, 4)),
-            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1240 + lane * 4, 4)],
-            asm_mnemonic: None,
-        })
-        .collect();
-    let pcode_vec = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: vec![],
-            ops: xmm0_lanes,
-        }],
-    };
-    let b = PreviewBuilder::new(&pcode_vec, &sysv_options, None);
-    let widened = b.widen_lane0_of_vector_return_def(&pcode_vec.blocks[0], 0, 4, &reg(0x1200, 4));
-    assert_eq!(
-        widened.as_ref().map(|vn| (vn.offset, vn.size)),
-        Some((0x1200, 16)),
-        "expected 4-lane addps to widen to 16 bytes"
-    );
-
-    // Negative control: scalar `addss` writes only lane 0 (4 bytes).
-    let pcode_scalar = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: vec![],
-            ops: vec![PcodeOp {
-                seq_num: 0,
-                opcode: PcodeOpcode::FloatAdd,
-                address: 0x1000,
-                output: Some(reg(0x1200, 4)),
-                inputs: vec![reg(0x1200, 4), reg(0x1240, 4)],
-                asm_mnemonic: None,
-            }],
-        }],
-    };
-    let b = PreviewBuilder::new(&pcode_scalar, &sysv_options, None);
-    assert!(
-        b.widen_lane0_of_vector_return_def(&pcode_scalar.blocks[0], 0, 1, &reg(0x1200, 4))
-            .is_none(),
-        "scalar addss must not widen to 16 bytes"
-    );
-
-    // Negative control: all-lane self-clearing `xorps xmm0, xmm0` must not widen.
-    let zero_lanes: Vec<PcodeOp> = (0..4u64)
-        .map(|lane| PcodeOp {
-            seq_num: lane as u32,
-            opcode: PcodeOpcode::IntXor,
-            address: 0x1000,
-            output: Some(reg(0x1200 + lane * 4, 4)),
-            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1200 + lane * 4, 4)],
-            asm_mnemonic: None,
-        })
-        .collect();
-    let pcode_zero = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: vec![],
-            ops: zero_lanes,
-        }],
-    };
-    let b = PreviewBuilder::new(&pcode_zero, &sysv_options, None);
-    assert!(
-        b.widen_lane0_of_vector_return_def(&pcode_zero.blocks[0], 0, 4, &reg(0x1200, 4))
-            .is_none(),
-        "all-lane self-clearing xorps must not widen"
-    );
-
-    // Negative control: scalar AArch64 `fadd d0, d0, d1` plus upper-64 zero
-    // clear has only one non-zeroing write and must stay scalar `double`.
-    let pcode_scalar_zext = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: vec![],
-            ops: vec![
-                PcodeOp {
-                    seq_num: 0,
-                    opcode: PcodeOpcode::FloatAdd,
-                    address: 0x1000,
-                    output: Some(reg(0x1200, 8)),
-                    inputs: vec![reg(0x1200, 8), reg(0x1240, 8)],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 1,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1000,
-                    output: Some(reg(0x1208, 8)),
-                    inputs: vec![Varnode::constant(0, 8)],
-                    asm_mnemonic: None,
-                },
-            ],
-        }],
-    };
-    let b = PreviewBuilder::new(&pcode_scalar_zext, &sysv_options, None);
-    assert!(
-        b.widen_lane0_of_vector_return_def(&pcode_scalar_zext.blocks[0], 0, 2, &reg(0x1200, 8))
-            .is_none(),
-        "scalar float op with upper-half zero clear must not widen"
     );
 }
