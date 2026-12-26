@@ -59,4 +59,12 @@ fn a_jump_to_a_return_thunk_returns_without_a_call() {
         "{:?}",
         run.end
     );
+
+    // The same jump site must be recognized at its guest address for PIE.
+    harness.image_bias = 0x400000;
+    let relocated = harness.relocate_flow(&flow);
+    assert_eq!(
+        relocated.return_jumps.iter().copied().collect::<Vec<_>>(),
+        [0x401003]
+    );
 }
