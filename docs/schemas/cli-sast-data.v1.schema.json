@@ -1,0 +1,587 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-sast-data.v1.schema.json",
+  "title": "fission_cli sast data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli sast --json` and `fission_cli --contract v1 sast`. Source and binary check results for review; never vulnerability verdicts.",
+  "type": "object",
+  "required": [
+    "schema",
+    "nature",
+    "mode",
+    "languages",
+    "checks",
+    "results",
+    "coverage",
+    "budgets",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fission.sast.v1"
+    },
+    "nature": {
+      "const": "leads"
+    },
+    "mode": {
+      "enum": [
+        "source",
+        "binary",
+        "binary_with_source"
+      ]
+    },
+    "languages": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "c",
+          "cpp",
+          "rust",
+          "python",
+          "binary"
+        ]
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "cwe",
+          "title",
+          "description",
+          "level"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "cwe": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "cwe",
+          "tier",
+          "basis",
+          "origin",
+          "language",
+          "location",
+          "sink",
+          "slots",
+          "arguments",
+          "fingerprint"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "cwe": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "lead",
+              "unknown",
+              "observed"
+            ]
+          },
+          "basis": {
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "source",
+              "binary"
+            ]
+          },
+          "language": {
+            "enum": [
+              "c",
+              "cpp",
+              "rust",
+              "python",
+              "binary"
+            ]
+          },
+          "function": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "column": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "end_line": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "end_column": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "function_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "sink": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "slot",
+                "origins",
+                "tainted"
+              ],
+              "properties": {
+                "slot": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "storage": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "conversion": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "origins": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "file": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "function": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "line": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "column": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "call_site": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "taint": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "text": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "size": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "frame_offset": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "index": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "callee": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "address": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reason": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "base": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                },
+                "tainted": {
+                  "type": "boolean"
+                },
+                "string_literal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "constant": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "frame_offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "room": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "source_location": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "column": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "end_line": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "end_column": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "function_address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "flow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "line": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "column": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "end_line": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "end_column": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "address": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "function_address": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "evidence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "files",
+        "functions",
+        "sink_sites",
+        "results",
+        "by_check",
+        "unknowns_by_reason"
+      ],
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "functions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sink_sites": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "results": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_check": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "leads",
+              "unknowns"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "leads": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unknowns": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "unknowns_by_reason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "required": [
+        "max_iterations",
+        "max_atoms",
+        "max_loop_passes"
+      ],
+      "properties": {
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_atoms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_loop_passes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "language",
+          "functions"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "c",
+              "cpp",
+              "rust",
+              "python",
+              "binary"
+            ]
+          },
+          "functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "parse_warnings": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

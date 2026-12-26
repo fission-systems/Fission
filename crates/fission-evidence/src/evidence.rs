@@ -30,6 +30,9 @@ pub enum Predicate {
     IndirectCallTarget,
     /// Control reached an indirect jump target.
     IndirectJumpTarget,
+    /// An emulator run observed source-derived bytes in a checked argument
+    /// slot of a sink call site.
+    TaintedSinkArgument,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -45,6 +48,19 @@ pub enum Value {
         at: RuntimeLocation,
         /// Why the value could not be attributed to code.
         reason: UnattributedReason,
+    },
+    /// One sink call argument carried source-derived bytes in a run.
+    TaintedSinkArgument {
+        /// Call site offset from the image base.
+        call_site_offset: u64,
+        sink: String,
+        slot: usize,
+        /// Taint source labels found in the slot value or the memory it
+        /// points to, sorted and deduplicated.
+        labels: Vec<String>,
+        /// Memory bytes inspected at the pointer target, or 0 when the slot
+        /// was a direct value.
+        bytes_checked: u64,
     },
 }
 
@@ -202,7 +218,7 @@ impl Evidence {
         let value_run = match &self.value {
             Value::RuntimeCode(code) => Some(&code.at.run),
             Value::Address { at, .. } => Some(&at.run),
-            Value::Code(_) => None,
+            Value::TaintedSinkArgument { .. } | Value::Code(_) => None,
         };
         for named in [entity_run, value_run].into_iter().flatten() {
             if !matches!(&self.scope, Scope::Run { run, .. } if run == named) {

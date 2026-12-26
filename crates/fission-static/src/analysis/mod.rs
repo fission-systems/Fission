@@ -16,6 +16,7 @@ pub mod patch;
 pub(crate) mod persisted;
 pub mod prototype_hint;
 pub(crate) mod runtime_callback;
+pub mod sast;
 pub mod string_xrefs;
 pub mod strings;
 pub mod value_set;

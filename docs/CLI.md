@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
+| Follow references, run SAST and recognize functions | `xrefs`, `callgraph`, `leads`, `sast`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
@@ -1007,6 +1007,7 @@ instruction; use `--coverage` for which code ran.
 | `--lib-path DIR` | Searched first for `DT_NEEDED` libraries, repeatable (`FISSION_LIB_PATH`) |
 | `--lazy-bind` | Bind PLT slots on first call (`FISSION_LAZY_BIND`) |
 | `--taint-range ADDR:SIZE` | Mark a guest memory range as an untrusted taint source (repeatable, implies `--taint`) |
+| `--taint-evidence FILE` | Observe taint labels in sink-call argument slots and add claims to an evidence ledger (implies `--taint`) |
 
 A flag that is not given leaves its environment variable in charge.
 
@@ -2086,6 +2087,10 @@ review, never a vulnerability verdict.**
   default 16) and `--max-callers` (callers per hop, default 16) bound the
   search. Hitting a bound ends that flow as `truncated` and `flows_truncated`
   counts flows not printed; nothing is dropped silently.
+- `--format sarif` emits SARIF 2.1.0 check results instead of the JSON lead
+  list (`--sarif-profile default` gives `review`/`none`; `github` gives
+  `fail`/warning-or-note). `--evidence STORE` upgrades matching SARIF results
+  to tier `observed` using a ledger written by `sandbox --taint-evidence`.
 - For a `printf`-style sink with a literal format, each conversion's
   argument slot is reported too, labelled with its conversion (`%s`).
 
@@ -2114,6 +2119,13 @@ JSON (`schema: "fission.leads.v1"`, addresses as hex strings):
   to one that calls a sink. They claim no data relation and are weaker
   evidence than `flows`. `call_paths_complete: false` means the search hit
   its node budget.
+- `checks`: the CWE check results (`sast`'s `CheckResult` shape) over the same
+  binary sites: `check`, `cwe`, `tier`, `basis`, `sink`, `slots`, the inspected
+  `arguments` with their origins, optional `source_location`, `flow`, `reason`,
+  `evidence_id`/`observed_labels` for `observed` results, and a stable
+  `fingerprint`. `coverage.check` carries per-check lead/unknown counts and
+  unknowns by reason. `leads --evidence STORE` upgrades matching check results
+  to tier `observed` in JSON and SARIF output.
 - `coverage`: functions, lifted, lift failures, sink sites, sites reaching a
   source, unanalyzed sites, and sink calls outside any discovered function.
 
@@ -2128,6 +2140,44 @@ return value is reported but not descended into, indirect calls only count
 when the xref index resolved them, and coverage is bounded by function
 discovery and import naming for the binary. An empty result is not proof of
 safety.
+
+---
+
+## Source and Binary SAST (`sast`)
+
+```bash
+fission_cli sast src/ --json
+fission_cli sast app.c --format sarif
+fission_cli sast app.py --sink run_cmd:0 --source recv:out1 --json
+fission_cli sast httpd --source-dir src/ --json
+```
+
+`sast <binary> --evidence STORE` reads an evidence ledger written by
+`sandbox --taint-evidence` and upgrades matching binary results to tier
+`observed` (with the evidence id and labels attached).
+
+`sast` is the language-neutral SAST engine. Given a source file or directory
+it parses C, C++, Rust and Python with the language frontends, tracks input
+sources through assignments, calls and user functions, and runs the CWE checks
+(`command-from-input`, `command-not-literal`, `format-not-literal`,
+`stack-copy-unbounded`, `stack-copy-length`, `dangerous-routine`). Given a
+binary it reuses the `leads` call-site facts; with `--source-dir DIR` it
+attaches source line regions to binary call sites and merges source-only
+findings. `--lang` forces the source language, and `--sink` / `--source`
+extend or replace the routine tables exactly as in `leads`.
+
+Output is JSON (`schema: "fission.sast.v1"`, written by `--json` or
+`--format json`), text (default), or SARIF 2.1.0 (`--format sarif`). The
+default SARIF profile emits `kind: "review"`, `level: "none"`; pass
+`--sarif-profile github` for `kind: "fail"` with warning/note levels, whose
+message still says lead for review. `--output FILE` writes the rendered output
+instead of stdout. **Every result is a lead for review, never a vulnerability
+verdict.**
+
+Results carry the check id, CWE id, tier (`lead` or `unknown`), the rule
+clause (`basis`), the inspected argument slots with their origins, an optional
+call path (`flow`), and a stable SHA-256 fingerprint. Unknown facts are
+reported with their reason instead of being dropped.
 
 ---
 
@@ -2403,6 +2453,15 @@ Prefer plain text when:
 Do not treat `inventory` as a cosmetic alias for `decomp --all`. It owns a different workflow.
 
 ---
+
+`sandbox --taint-evidence STORE` computes the sink call sites `leads` would
+report, sets breakpoints at them, and at each hit reads the checked argument
+slots and the memory they point to for taint labels. Each tainted slot is
+stored as a `fission-evidence` claim (`tainted_sink_argument`) with the run's
+input digest, instruction budget, stop reason and `control_tracking_complete`.
+Read the ledger back with `fission_cli sast <binary> --evidence STORE --json`
+or `leads --format sarif --evidence STORE`: matching results become tier
+`observed`. A run that stops before reaching a sink produces no observation.
 
 ## Removed before 1.0
 

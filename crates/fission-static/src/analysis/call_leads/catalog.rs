@@ -29,7 +29,7 @@ pub struct SourceSpec {
 /// A routine that writes data from some argument slots into a destination
 /// buffer. Followed when a local buffer reaching a sink was filled by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PropagatorSpec {
+pub struct PropagatorSpec {
     pub name: &'static str,
     pub dest_slot: usize,
     pub data_slots: &'static [usize],
@@ -159,8 +159,12 @@ const PROPAGATORS: &[PropagatorSpec] = &[
     },
 ];
 
-pub(crate) fn propagator(name: &str) -> Option<&'static PropagatorSpec> {
+pub fn propagator(name: &str) -> Option<&'static PropagatorSpec> {
     PROPAGATORS.iter().find(|spec| spec.name == name)
+}
+
+pub fn propagator_specs() -> &'static [PropagatorSpec] {
+    PROPAGATORS
 }
 
 pub fn default_sinks() -> Vec<SinkSpec> {
@@ -301,7 +305,7 @@ impl FromStr for SourceSpec {
 
 /// One `printf` conversion that consumes an argument: the conversion
 /// character, or `*` for a width/precision argument.
-pub(crate) fn printf_conversions(format: &str) -> Vec<String> {
+pub fn printf_conversions(format: &str) -> Vec<String> {
     const MAX: usize = 32;
     let bytes = format.as_bytes();
     let mut out = Vec::new();

@@ -36,11 +36,13 @@ mod pcode_stages;
 mod pcode_topology;
 mod raw_pcode;
 mod rust_decomp;
+mod sast;
 #[cfg(feature = "script")]
 mod script;
 mod search;
 mod similar;
 mod strings;
+mod taint_observe;
 mod verify_batch;
 mod xrefs;
 
@@ -284,6 +286,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
+        ParsedInvocation::Sast(args) => sast::run(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
 }
@@ -1675,6 +1678,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     };
 
     let trace_stdin = stdin_bytes.clone();
+    let taint_sink_sites = if args.taint_evidence.is_some() {
+        taint_observe::collect_sink_sites(&binary)?
+    } else {
+        Vec::new()
+    };
 
     // Create Emulator and Run
     let mut emu = fission_emulator::core::Emulator::new(state, binary, sleigh, arch, os)?
@@ -1742,12 +1750,19 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if args.coverage {
         emu.add_observer(Box::new(fission_emulator::observe::Coverage::new()));
     }
-    let taint_enabled = args.taint || !args.taint_ranges.is_empty();
+    let taint_enabled =
+        args.taint || !args.taint_ranges.is_empty() || args.taint_evidence.is_some();
     if taint_enabled {
         emu.set_shadow_mode(fission_emulator::observe::ShadowMode::Taint);
     }
     for &(addr, size) in &args.taint_ranges {
         emu.taint_range(addr, size as u64, format!("cli:0x{addr:x}:{size}"));
+    }
+    let mut taint_observations = Vec::new();
+    if args.taint_evidence.is_some() {
+        for site in &taint_sink_sites {
+            emu.set_breakpoint(site.call_site);
+        }
     }
     if args.indirect_trace_out.is_some() {
         emu.add_observer(Box::new(
@@ -1771,7 +1786,36 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
     } else {
-        let outcome = emu.run().map(|_| ());
+        let mut taint_stop = String::new();
+        let outcome = if args.taint_evidence.is_some() {
+            let mut result: Result<()> = Ok(());
+            loop {
+                match emu.resume() {
+                    Ok(fission_emulator::RunOutcome::HitBreakpoint(pc)) => {
+                        taint_observe::observe_at_pc(
+                            &mut emu,
+                            pc,
+                            &taint_sink_sites,
+                            &mut taint_observations,
+                        );
+                        emu.clear_breakpoint(pc);
+                    }
+                    Ok(other) => {
+                        taint_stop = format!("{other:?}").to_ascii_lowercase();
+                        break;
+                    }
+                    Err(error) => {
+                        taint_stop = "error".to_string();
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
+            result
+        } else {
+            taint_stop = "completed".to_string();
+            emu.run().map(|_| ())
+        };
         // A run that failed still observed something; the trace says it is
         // incomplete.
         if let Some(path) = &args.indirect_trace_out {
@@ -1782,6 +1826,58 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             );
             let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
             evidence::write_indirect_trace(&emu, path, inputs, error.as_deref())?;
+        }
+        if let Some(store_path) = &args.taint_evidence {
+            let image = fission_analysis_kernel::ImageView::new(&emu.binary)?;
+            let inputs = fission_analysis_kernel::record::inputs_digest(
+                &args.args,
+                trace_stdin.as_deref(),
+                args.max_inst,
+            );
+            let control_complete = emu.taint.control_tracking_complete();
+            let run_id = taint_observe::run_id(
+                &image,
+                &inputs,
+                &taint_stop,
+                emu.inst_count,
+                control_complete,
+            );
+            let mut assumptions = std::collections::BTreeSet::new();
+            assumptions.insert(format!("input digest: {}", inputs.as_str()));
+            assumptions.insert(format!("stop: {taint_stop}"));
+            assumptions.insert(format!("instructions executed: {}", emu.inst_count));
+            assumptions.insert(format!(
+                "instruction budget: {}",
+                args.max_inst
+                    .map_or_else(|| "unbounded".to_string(), |value| value.to_string())
+            ));
+            assumptions.insert(format!("control_tracking_complete: {}", control_complete));
+            assumptions.insert(format!(
+                "control_scopes_dropped: {}",
+                emu.taint.control_scopes_dropped()
+            ));
+            if outcome.is_err() {
+                assumptions.insert(
+                    "run ended with an error before or after the observed site".to_string(),
+                );
+            }
+            let (added, duplicate) = taint_observe::write_observations(
+                store_path,
+                &image,
+                &taint_observations,
+                assumptions,
+                run_id,
+            )?;
+            tracing::info!(
+                "{}",
+                taint_observe::describe(&taint_stop, taint_observations.len())
+            );
+            tracing::info!(
+                "evidence store {}: {} added, {} already held",
+                store_path.display(),
+                added,
+                duplicate
+            );
         }
         outcome?;
     }
