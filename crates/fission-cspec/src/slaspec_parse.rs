@@ -266,7 +266,14 @@ impl PreprocessorState {
         }
 
         if is_active && !trimmed.starts_with('@') {
-            self.lines.push(substitute_macros(trimmed, &self.defines));
+            let substituted = if trimmed.starts_with("define $(REGISTER_SPACE)")
+                && let Some(rest) = trimmed.strip_prefix("define $(REGISTER_SPACE)")
+            {
+                format!("define register{}", substitute_macros(rest, &self.defines))
+            } else {
+                substitute_macros(trimmed, &self.defines)
+            };
+            self.lines.push(substituted);
         }
         Ok(())
     }
@@ -882,5 +889,37 @@ define register offset=$(MULTI_WITH) size=$(OUT)[r0 r1];
                 .any(|r| r.name == "r1" && r.offset == 0x24 && r.size == 4),
             "expected r1 at 0x24 size 4 in {parsed:?}"
         );
+    }
+
+    #[test]
+    fn parses_define_register_space_macro_without_capturing_mmio_space() {
+        let tmp =
+            std::env::temp_dir().join(format!("fission_slaspec_regspace_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let entry = tmp.join("avr_like.slaspec");
+        std::fs::write(
+            &entry,
+            r#"@define REGISTER_SPACE "mem"
+define $(REGISTER_SPACE) offset=0x18 size=1 [ R24 R25 ];
+define $(REGISTER_SPACE) offset=0x1e size=2 [ Z ];
+define mem offset=0x5d size=1 [ IO_REG ];
+"#,
+        )
+        .unwrap();
+
+        let parsed = parse_registers_from_slaspec(&entry).expect("parse macro space slaspec");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            parsed
+                .iter()
+                .any(|r| r.name == "r24" && r.offset == 0x18 && r.size == 1)
+        );
+        assert!(
+            parsed
+                .iter()
+                .any(|r| r.name == "z" && r.offset == 0x1e && r.size == 2)
+        );
+        assert!(!parsed.iter().any(|r| r.name == "io_reg"));
     }
 }

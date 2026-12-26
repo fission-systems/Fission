@@ -1518,10 +1518,10 @@ impl<'a> PreviewBuilder<'a> {
 
             let is_ret_reg = namer.is_primary_return_register(output);
 
-            if !is_param_reg && !is_ret_reg {
-                let candidate = self
-                    .sla_hw_name(output.offset, output.size)
-                    .unwrap_or_else(|| "reg".to_string());
+            if !is_param_reg
+                && !is_ret_reg
+                && let Some(candidate) = self.sla_hw_name(output.offset, output.size)
+            {
                 let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
                     && (is_flag
