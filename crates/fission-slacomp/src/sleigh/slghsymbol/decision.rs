@@ -1,6 +1,7 @@
 //! DecisionNode, DecisionProperties and the constructor operand sink.
 
 use super::*;
+use crate::sleigh::slghpattern::PatternBlock;
 
 // ---------------------------------------------------------------------------
 // DecisionNode
@@ -100,44 +101,37 @@ impl DecisionNode {
         max
     }
 
-    /// C++ `DecisionNode::getNumFixed(int4 low,int4 size,bool context)`.
-    fn get_num_fixed(&self, low: i32, size: i32, context: bool) -> i32 {
-        let mut count = 0;
-        let mut m: u32 = if size == 32 { 0 } else { 1u32 << size };
-        m = m.wrapping_sub(1);
-        for (pat, _) in &self.list {
-            let mask = pat.get_mask(low, size, context);
-            if (mask & m) == m {
-                count += 1;
-            }
-        }
-        count
-    }
-
-    /// C++ `DecisionNode::getScore(int4 low,int4 size,bool context)`.
-    fn get_score(&self, low: i32, size: i32, context: bool, counters: &mut [i32]) -> f64 {
+    /// C++ `DecisionNode::getScore(int4 low,int4 size,bool context)`, over
+    /// `fixed`: the patterns that specify the whole field (the set whose size
+    /// is `DecisionNode::getNumFixed`).
+    fn get_score(
+        blocks: &[Option<&PatternBlock>],
+        fixed: &[u64],
+        low: i32,
+        size: i32,
+        counters: &mut [i32],
+    ) -> f64 {
         let num_bins = 1usize << size;
-        let mut m: u32 = 1u32 << size;
-        m = m.wrapping_sub(1);
 
         let mut total = 0i32;
         let count = &mut counters[..num_bins];
         count.fill(0);
 
-        for (pat, _) in &self.list {
-            let mask = pat.get_mask(low, size, context);
-            if (mask & m) != m {
-                continue; // Skip if field not fully specified
+        for (word, &bits) in fixed.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let pat = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let val = blocks[pat].map_or(0, |b| b.get_value(low, size));
+                total += 1;
+                count[val as usize] += 1;
             }
-            let val = pat.get_value(low, size, context);
-            total += 1;
-            count[val as usize] += 1;
         }
         if total <= 0 {
             return -1.0;
         }
         let mut sc = 0.0f64;
-        let listlen = self.list.len() as i32;
+        let listlen = blocks.len() as i32;
         for &c in count.iter() {
             if c <= 0 {
                 continue;
@@ -157,51 +151,78 @@ impl DecisionNode {
         let mut counters = [0; 1 << MAX_FIELD_BITS];
         let mut score = 0.0f64;
         let mut maxfixed = 1i32;
+        let mut chosen = None;
+
+        // Each stream's blocks and, per bit, the set of patterns that specify
+        // it: a field's set is the intersection over its bits.
+        let words = self.list.len().div_ceil(64);
+        let streams = [true, false].map(|context| {
+            let blocks: Vec<_> = self
+                .list
+                .iter()
+                .map(|(pat, _)| pat.get_block(context))
+                .collect();
+            let length = 8 * self.get_maximum_length(context).max(0) as usize;
+            let mut specified = vec![0u64; length * words];
+            for (pat, block) in blocks.iter().enumerate() {
+                let Some(block) = block else { continue };
+                for bit in 0..length {
+                    let mask = block.get_mask(bit as i32, 1);
+                    specified[bit * words + pat / 64] |= u64::from(mask) << (pat % 64);
+                }
+            }
+            (context, blocks, specified)
+        });
+        let num_fixed = |set: &[u64]| set.iter().map(|w| w.count_ones() as i32).sum::<i32>();
 
         // single-bit fields, context then instruction
-        for context in [true, false] {
-            let maxlength = 8 * self.get_maximum_length(context);
-            for sbit in 0..maxlength {
-                let numfixed = self.get_num_fixed(sbit, 1, context);
+        for (context, blocks, specified) in &streams {
+            for (sbit, fixed) in specified.chunks_exact(words).enumerate() {
+                let sbit = sbit as i32;
+                let numfixed = num_fixed(fixed);
                 if numfixed < maxfixed {
                     continue;
                 }
-                let sc = self.get_score(sbit, 1, context, &mut counters);
+                let sc = Self::get_score(blocks, fixed, sbit, 1, &mut counters);
                 if numfixed > maxfixed && sc > 0.0 {
                     score = sc;
                     maxfixed = numfixed;
-                    self.startbit = sbit;
-                    self.bitsize = 1;
-                    self.contextdecision = context;
+                    chosen = Some((sbit, 1, *context));
                     continue;
                 }
                 if sc > score {
                     score = sc;
-                    self.startbit = sbit;
-                    self.bitsize = 1;
-                    self.contextdecision = context;
+                    chosen = Some((sbit, 1, *context));
                 }
             }
         }
 
         // multi-bit fields (2..=8), context then instruction
-        for context in [true, false] {
-            let maxlength = 8 * self.get_maximum_length(context);
-            for size in 2..=MAX_FIELD_BITS {
-                let mut sbit = 0;
-                while sbit < maxlength - size + 1 {
-                    if self.get_num_fixed(sbit, size, context) >= maxfixed {
-                        let sc = self.get_score(sbit, size, context, &mut counters);
+        for (context, blocks, specified) in &streams {
+            let length = specified.len() / words;
+            // The set of the field of the current size starting at each bit.
+            let mut fields = specified.clone();
+            for size in 2..=MAX_FIELD_BITS as usize {
+                for sbit in 0..(length + 1).saturating_sub(size) {
+                    let fixed = &mut fields[sbit * words..(sbit + 1) * words];
+                    let last = &specified[(sbit + size - 1) * words..][..words];
+                    for (word, bit) in fixed.iter_mut().zip(last) {
+                        *word &= bit;
+                    }
+                    if num_fixed(fixed) >= maxfixed {
+                        let (sbit, size) = (sbit as i32, size as i32);
+                        let sc = Self::get_score(blocks, fixed, sbit, size, &mut counters);
                         if sc > score {
                             score = sc;
-                            self.startbit = sbit;
-                            self.bitsize = size;
-                            self.contextdecision = context;
+                            chosen = Some((sbit, size, *context));
                         }
                     }
-                    sbit += 1;
                 }
             }
+        }
+        drop(streams);
+        if let Some(field) = chosen {
+            (self.startbit, self.bitsize, self.contextdecision) = field;
         }
         if score <= 0.0 {
             self.bitsize = 0; // treat the node as terminal

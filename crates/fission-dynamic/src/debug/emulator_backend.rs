@@ -85,6 +85,9 @@ pub const REVERSE_CONTINUE_BUDGET: u64 = 100_000_000;
 
 pub struct EmulatorBackend {
     pub emulator: Option<Emulator>,
+    /// The first instruction of the launched program: where its one reported
+    /// thread started. 0 (unknown) before a launch.
+    thread_start: u64,
     /// Session-owned timeline receiving one snapshot for each emulated stop.
     timeline: Option<Arc<Mutex<Timeline>>>,
     /// Why the last `continue` stopped. `run` discards this, and a front end
@@ -114,6 +117,7 @@ impl EmulatorBackend {
             emulator: None,
             timeline: None,
             last_outcome: None,
+            thread_start: 0,
             events: std::collections::VecDeque::new(),
             stdout_reported: 0,
             deadline: None,
@@ -328,6 +332,7 @@ impl EmulatorBackend {
             // seek to: single steps never reach the run loop's recording.
             emu.record_ttd_snapshot();
         }
+        self.thread_start = emu.pc;
         self.emulator = Some(emu);
         if let Some(timeline) = &self.timeline {
             if let Ok(mut timeline) = timeline.lock() {
@@ -1138,7 +1143,7 @@ impl ExecutionBackend for EmulatorBackend {
 
     fn get_state(&self) -> crate::debug::types::DebugState {
         let mut state = crate::debug::types::DebugState::default();
-        if let Some(emu) = &self.emulator {
+        if self.emulator.is_some() {
             state.attached_pid = Some(EMULATED_PID);
             state.main_thread_id = Some(EMULATED_THREAD_ID);
             // The machine ran to the end of the program; there is nothing
@@ -1155,7 +1160,7 @@ impl ExecutionBackend for EmulatorBackend {
                 EMULATED_THREAD_ID,
                 crate::debug::types::ThreadInfo {
                     thread_id: EMULATED_THREAD_ID,
-                    start_address: emu.pc,
+                    start_address: self.thread_start,
                     suspended: true,
                     is_main: true,
                 },

@@ -46,6 +46,7 @@ const STREAM_OBJECTS: [&str; 3] = ["_IO_2_1_stdin_", "_IO_2_1_stdout_", "_IO_2_1
 
 #[derive(Clone, Copy)]
 enum DataImportKind {
+    Stream(u64),
     Pointer,
     EmptyPtrArray,
 }
@@ -73,9 +74,36 @@ fn bare_import_name(name: &str) -> &str {
 }
 
 fn known_data_import(bare: &str) -> Option<DataImportKind> {
+    if let Some(fd) = STREAM_VARIABLES.iter().position(|name| *name == bare) {
+        return Some(DataImportKind::Stream(fd as u64 * 8));
+    }
+    if let Some(fd) = STREAM_OBJECTS.iter().position(|name| *name == bare) {
+        return Some(DataImportKind::Stream(
+            FILES_OFFSET + fd as u64 * FILE_STRIDE,
+        ));
+    }
     KNOWN_DATA_IMPORTS
         .iter()
         .find_map(|(name, kind)| (*name == bare).then_some(*kind))
+}
+
+impl DataImportKind {
+    fn bind(self, emu: &mut Emulator) -> Result<u64> {
+        if let Self::Stream(offset) = self {
+            return Ok(LinuxStdio::block(emu)? + offset);
+        }
+        let array = matches!(self, Self::EmptyPtrArray);
+        let size = if array { 16 } else { 8 };
+        let addr = emu.heap_alloc(size)?;
+        emu.state
+            .write_ram_unwatched(addr, &[0; 16][..size as usize])?;
+        if array {
+            let cell = guest_word(emu, addr + 8);
+            let ptr = usize::from(emu.arch.pointer_size);
+            emu.state.write_ram_unwatched(addr, &cell[..ptr])?;
+        }
+        Ok(addr)
+    }
 }
 
 pub struct LinuxStdio;
@@ -145,56 +173,20 @@ impl LinuxStdio {
             std::collections::HashMap::new();
         for (slot, name) in entries {
             let bare = bare_import_name(&name);
-            let stream = (0..3).find_map(|fd| {
-                if STREAM_VARIABLES[fd] == bare {
-                    Some((fd, false))
-                } else if STREAM_OBJECTS[fd] == bare {
-                    Some((fd, true))
-                } else {
-                    None
-                }
-            });
-            let data_kind = if stream.is_none() {
-                known_data_import(bare)
-            } else {
-                None
-            };
-            if stream.is_none() && data_kind.is_none() {
+            let Some(kind) = known_data_import(bare) else {
                 continue;
-            }
+            };
             let current = emu.state.read_space(ram, slot, ptr)?;
             let current = guest_load(emu, &current);
             if crate::os::linux::dynlink::is_bound_got_slot(&emu.state, &binary, current) {
                 continue;
             }
-            let address = if let Some((fd, is_object)) = stream {
-                let block = Self::block(emu)?;
-                if is_object {
-                    block + FILES_OFFSET + fd as u64 * FILE_STRIDE
-                } else {
-                    block + fd as u64 * 8
-                }
-            } else if let Some(&existing) = bound_data.get(bare) {
-                existing
+            let address = if let Some(&address) = bound_data.get(bare) {
+                address
             } else {
-                let kind = data_kind.expect("checked above");
-                let addr = match kind {
-                    DataImportKind::Pointer => {
-                        let addr = emu.heap_alloc(8)?;
-                        emu.state.write_ram_unwatched(addr, &[0u8; 8])?;
-                        addr
-                    }
-                    DataImportKind::EmptyPtrArray => {
-                        let addr = emu.heap_alloc(16)?;
-                        let array_addr = addr + 8;
-                        let cell = guest_word(emu, array_addr);
-                        emu.state.write_ram_unwatched(addr, &cell[..ptr])?;
-                        emu.state.write_ram_unwatched(array_addr, &[0u8; 8])?;
-                        addr
-                    }
-                };
-                bound_data.insert(bare.to_string(), addr);
-                addr
+                let address = kind.bind(emu)?;
+                bound_data.insert(bare.to_owned(), address);
+                address
             };
             let bytes = guest_word(emu, address);
             emu.state.write_ram_unwatched(slot, &bytes[..ptr])?;
@@ -208,7 +200,10 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     let file = emu.read_arg(arg)?;
     match LinuxStdio::file_fd(emu, file) {
         Some(fd) => Ok(Ok(fd)),
-        None => Ok(Err(fail(emu, EBADF)?)),
+        None => {
+            tracing::warn!("stdio: unknown FILE * 0x{file:X} (returning EBADF)");
+            Ok(Err(fail(emu, EBADF)?))
+        }
     }
 }
 
@@ -286,6 +281,27 @@ impl SimProcedure for Fwrite {
         tracing::info!("SimProcedure: fwrite(fd {fd}, {size} x {count}) -> {items}");
         emu.write_return_val(items)?;
         Ok(HleResult::Continue)
+    }
+}
+
+/// `int fputs(const char *s, FILE *stream)`: writes `s` without its NUL
+/// terminator and returns a non-negative count (or `EOF`).
+pub struct Fputs;
+impl SimProcedure for Fputs {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s_addr = emu.read_arg(0)?;
+        let fd = match stream_fd(emu, 1)? {
+            Ok(fd) => fd,
+            Err(done) => return Ok(done),
+        };
+        let s = read_string(emu, s_addr)?;
+        match write_stream(emu, fd, s.as_bytes()) {
+            Some(n) => {
+                emu.write_return_val(n as u64)?;
+                Ok(HleResult::Continue)
+            }
+            None => fail(emu, EBADF),
+        }
     }
 }
 
@@ -510,53 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn stderr_import_reads_a_file_that_maps_to_fd2() {
-        // The stripped compress fixture reaches `stderr` through a
-        // GLOB_DAT GOT slot.
-        let emu_slot = {
-            let mut emu = emu_for("compress_o2_stripped.elf", true);
-            let slot = emu
-                .binary
-                .inner()
-                .iat_symbols
-                .iter()
-                .find(|(_, name)| name.split('@').next() == Some("stderr"))
-                .map(|(&slot, _)| slot)
-                .expect("fixture imports stderr");
-            let ram = emu.state.ram_space();
-            // GOT slot -> the `stderr` variable -> the FILE.
-            let variable = u64::from_le_bytes(
-                emu.state
-                    .read_space(ram, slot, 8)
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-            );
-            assert!(variable < 0xFFFF_FFF0_0000_0000, "still an HLE trampoline");
-            let file = u64::from_le_bytes(
-                emu.state
-                    .read_space(ram, variable, 8)
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-            );
-            (LinuxStdio::file_fd(&emu, file), emu.stdio_block.is_some())
-        };
-        assert_eq!(emu_slot, (Some(2), true));
-    }
-
-    #[test]
-    fn file_fd_rejects_pointers_outside_the_three_streams() {
-        let mut emu = tiny_emu();
-        assert_eq!(LinuxStdio::file_fd(&emu, 0x1000), None);
-        let one = stream(&mut emu, 1);
-        assert_eq!(LinuxStdio::file_fd(&emu, one), Some(1));
-        assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
-        let past_end = stream(&mut emu, 2) + FILE_STRIDE;
-        assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
-    }
-
-    #[test]
     fn known_data_imports_bind_to_writable_cells_and_unknown_stay_unbound() {
         let mut emu = tiny_emu();
         let ram = emu.state.ram_space();
@@ -630,5 +599,82 @@ mod tests {
         assert_eq!(read_u64(&mut emu, envp), 0);
 
         assert_eq!(read_u64(&mut emu, unknown_slot), stub);
+    }
+
+    #[test]
+    fn stderr_import_reads_a_file_that_maps_to_fd2() {
+        // The stripped compress fixture reaches `stderr` through a
+        // GLOB_DAT GOT slot.
+        let emu_slot = {
+            let mut emu = emu_for("compress_o2_stripped.elf", true);
+            let slot = emu
+                .binary
+                .inner()
+                .iat_symbols
+                .iter()
+                .find(|(_, name)| name.split('@').next() == Some("stderr"))
+                .map(|(&slot, _)| slot)
+                .expect("fixture imports stderr");
+            let ram = emu.state.ram_space();
+            // GOT slot -> the `stderr` variable -> the FILE.
+            let variable = u64::from_le_bytes(
+                emu.state
+                    .read_space(ram, slot, 8)
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            );
+            assert!(variable < 0xFFFF_FFF0_0000_0000, "still an HLE trampoline");
+            let file = u64::from_le_bytes(
+                emu.state
+                    .read_space(ram, variable, 8)
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            );
+            (LinuxStdio::file_fd(&emu, file), emu.stdio_block.is_some())
+        };
+        assert_eq!(emu_slot, (Some(2), true));
+    }
+
+    #[test]
+    fn file_fd_rejects_pointers_outside_the_three_streams() {
+        let mut emu = tiny_emu();
+        assert_eq!(LinuxStdio::file_fd(&emu, 0x1000), None);
+        let one = stream(&mut emu, 1);
+        assert_eq!(LinuxStdio::file_fd(&emu, one), Some(1));
+        assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
+        let past_end = stream(&mut emu, 2) + FILE_STRIDE;
+        assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn fputs_writes_to_stdout_and_stderr_and_rejects_unknown_stream() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"via fputs\n\0")
+            .unwrap();
+
+        let stdout = stream(&mut emu, 1);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stdout).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 10);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"via fputs\n");
+
+        let stderr = stream(&mut emu, 2);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stderr).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.guest_stderr_bytes(), b"via fputs\n");
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
     }
 }

@@ -22,11 +22,13 @@ enforcing `TrustDecision::is_analysis_usable()`.
 A knowledge base that does not open is reported once as a warning, and the run
 continues without it.
 
-Target contexts fail closed. Two kinds of x86-64 program receive FKB knowledge:
+Target contexts fail closed. These programs receive FKB knowledge:
 
-- **Linux ELF64 C programs** with explicit OS/ABI evidence: the ELF Linux OSABI,
-  a GNU Linux ABI-tag note, or, for an image without that note such as a shared
-  library, a glibc symbol version; and a known compiler-spec ABI.
+- **Linux x86-64 and AArch64 ELF64 C programs** with explicit OS/ABI evidence:
+  the ELF Linux OSABI, a GNU Linux ABI-tag note, or, for an image without that
+  note such as a shared library, a glibc symbol version; and a known
+  compiler-spec ABI. AArch64 Linux uses the `abi:aapcs64` target that
+  `fission-data` names images use.
 - **Windows PE32+ C and C++ programs.** `fission-data` publishes no knowledge
   for this target. Build a names-only image from your own libraries, such as the
   static MSVC runtime, and point `FISSION_FKB_GENERATION` at it:

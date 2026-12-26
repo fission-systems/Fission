@@ -1129,6 +1129,21 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
                 "crates/fission-emulator/src/arch/aarch64.rs",
             ],
         },
+        CacheInvalidateLine | CacheInvalidateAll => ProcessorMeta {
+            status: "partial",
+            processors: Some(&["AARCH64"]),
+            language_variants: None,
+            extra_conditions: &[],
+            limitation: Some(
+                "Single-core coherent memory model: invalidates cached translated blocks for the addressed page or all blocks without modeling hardware cache hierarchy or privilege checks",
+            ),
+            extra_limitations: &[],
+            fallback_on_false: false,
+            evidence: &[
+                "crates/fission-emulator/src/os/env.rs",
+                "crates/fission-emulator/src/block_cache.rs",
+            ],
+        },
         ReadThreadPointer | WriteThreadPointer => ProcessorMeta {
             status: "partial",
             processors: Some(&["ARM"]),
