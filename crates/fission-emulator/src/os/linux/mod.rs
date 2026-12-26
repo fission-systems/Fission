@@ -177,6 +177,7 @@ impl LinuxEnv {
         simos.register_syscall(2, Box::new(syscall::SysOpen));
         simos.register_syscall(3, Box::new(syscall::SysClose));
         simos.register_syscall(5, Box::new(syscall::SysFstat));
+        simos.register_syscall(7, Box::new(syscall::SysPoll));
         simos.register_syscall(8, Box::new(syscall::SysLseek));
         simos.register_syscall(9, Box::new(syscall::SysMmap));
         simos.register_syscall(10, Box::new(syscall::SysMprotect));
@@ -190,10 +191,15 @@ impl LinuxEnv {
         simos.register_syscall(200, Box::new(syscall::SysTkill));
         simos.register_syscall(20, Box::new(syscall::SysWritev));
         simos.register_syscall(21, Box::new(syscall::SysAccess));
+        simos.register_syscall(23, Box::new(syscall::SysSelect));
         simos.register_syscall(24, Box::new(syscall::SysSchedYield));
+        simos.register_syscall(28, Box::new(syscall::SysMadvise));
+        simos.register_syscall(35, Box::new(syscall::SysNanosleep));
         simos.register_syscall(60, Box::new(syscall::SysExit));
         simos.register_syscall(63, Box::new(syscall::SysUname));
+        simos.register_syscall(89, Box::new(syscall::SysReadlink));
         simos.register_syscall(96, Box::new(syscall::SysGettimeofday));
+        simos.register_syscall(99, Box::new(syscall::SysSysinfo));
         simos.register_syscall(267, Box::new(syscall::SysReadlinkat));
         simos.register_syscall(102, Box::new(syscall::SysGetuid));
         simos.register_syscall(104, Box::new(syscall::SysGetgid));
@@ -203,11 +209,14 @@ impl LinuxEnv {
         simos.register_syscall(186, Box::new(syscall::SysGettid));
         simos.register_syscall(201, Box::new(syscall::SysTime));
         simos.register_syscall(202, Box::new(syscall::SysFutex));
+        simos.register_syscall(204, Box::new(syscall::SysSchedGetaffinity));
         simos.register_syscall(218, Box::new(syscall::SysSetTidAddress));
         simos.register_syscall(228, Box::new(syscall::SysClockGettime));
+        simos.register_syscall(230, Box::new(syscall::SysClockNanosleep));
         simos.register_syscall(231, Box::new(syscall::SysExit)); // exit_group
         simos.register_syscall(257, Box::new(syscall::SysOpenat));
         simos.register_syscall(262, Box::new(syscall::SysNewfstatat));
+        simos.register_syscall(271, Box::new(syscall::SysPoll)); // ppoll
         simos.register_syscall(302, Box::new(syscall::SysPrlimit64));
         simos.register_syscall(318, Box::new(syscall::SysGetrandom));
 

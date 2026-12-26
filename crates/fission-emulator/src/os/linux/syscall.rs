@@ -389,25 +389,40 @@ impl SimProcedure for SysReadlinkat {
         let path_ptr = emu.syscall_arg(1);
         let buf = emu.syscall_arg(2);
         let bufsiz = emu.syscall_arg(3) as usize;
-        let path = match read_string(emu, path_ptr) {
-            Ok(path) => path,
-            Err(_) => {
-                emu.set_syscall_return((-14i64) as u64)?; // EFAULT
-                return Ok(HleResult::Continue);
-            }
-        };
-        let Some(target) = emu.vfs.readlink(&path) else {
-            emu.set_syscall_return((-2i64) as u64)?; // ENOENT
-            return Ok(HleResult::Continue);
-        };
-        let bytes = target.as_bytes();
-        let count = bytes.len().min(bufsiz);
-        if count > 0 {
-            ram_write(emu, buf, &bytes[..count])?;
-        }
-        emu.set_syscall_return(count as u64)?;
-        Ok(HleResult::Continue)
+        run_readlink(emu, path_ptr, buf, bufsiz)
     }
+}
+
+/// `readlink(path, buf, bufsiz)` — shares VFS symlink handling with `readlinkat`.
+pub struct SysReadlink;
+impl SimProcedure for SysReadlink {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let path_ptr = emu.syscall_arg(0);
+        let buf = emu.syscall_arg(1);
+        let bufsiz = emu.syscall_arg(2) as usize;
+        run_readlink(emu, path_ptr, buf, bufsiz)
+    }
+}
+
+fn run_readlink(emu: &mut Emulator, path_ptr: u64, buf: u64, bufsiz: usize) -> Result<HleResult> {
+    let path = match read_string(emu, path_ptr) {
+        Ok(path) => path,
+        Err(_) => {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+    };
+    let Some(target) = emu.vfs.readlink(&path) else {
+        emu.set_syscall_return((-2i64) as u64)?; // ENOENT
+        return Ok(HleResult::Continue);
+    };
+    let bytes = target.as_bytes();
+    let count = bytes.len().min(bufsiz);
+    if count > 0 {
+        ram_write(emu, buf, &bytes[..count])?;
+    }
+    emu.set_syscall_return(count as u64)?;
+    Ok(HleResult::Continue)
 }
 
 pub struct SysClose;
@@ -1501,6 +1516,242 @@ impl SimProcedure for SysPrlimit64 {
     }
 }
 
+const POLLIN: i16 = 0x0001;
+const POLLOUT: i16 = 0x0004;
+const POLLNVAL: i16 = 0x0020;
+
+fn fd_ready_events(emu: &Emulator, fd: u64, events: i16) -> i16 {
+    let is_std_out = fd == 1 || fd == 2;
+    let is_open = fd <= 2 || emu.vfs.files.contains_key(&fd);
+    if !is_open {
+        return POLLNVAL;
+    }
+    let mut revents = 0i16;
+    if events & POLLIN != 0 && !is_std_out {
+        revents |= POLLIN;
+    }
+    if events & POLLOUT != 0 && fd != 0 {
+        revents |= POLLOUT;
+    }
+    revents
+}
+
+/// `poll(fds, nfds, timeout)` and `ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)`.
+pub struct SysPoll;
+impl SimProcedure for SysPoll {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fds = emu.syscall_arg(0);
+        let nfds = emu.syscall_arg(1);
+        const MAX_POLL_FDS: u64 = 65_536;
+        if nfds > MAX_POLL_FDS {
+            emu.set_syscall_return((-22i64) as u64)?; // EINVAL
+            return Ok(HleResult::Continue);
+        }
+        if nfds == 0 {
+            emu.set_syscall_return(0)?;
+            return Ok(HleResult::Continue);
+        }
+        if fds == 0 {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+        let ram = emu.state.ram_space();
+        let mut ready = 0u64;
+        for i in 0..nfds {
+            let entry = fds.wrapping_add(i.saturating_mul(8));
+            let Ok(raw) = emu.state.read_space(ram, entry, 8) else {
+                emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+                return Ok(HleResult::Continue);
+            };
+            let fd = super::guest_load(emu, &raw[0..4]) as u32 as i32;
+            let events = super::guest_load(emu, &raw[4..6]) as u16 as i16;
+            let revents = if fd < 0 {
+                0
+            } else {
+                fd_ready_events(emu, fd as u64, events)
+            };
+            if revents != 0 {
+                ready += 1;
+            }
+            let out = super::guest_bytes(emu, revents as u16 as u64, 2);
+            ram_write(emu, entry.wrapping_add(6), &out)?;
+        }
+        emu.set_syscall_return(ready)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `select(nfds, readfds, writefds, exceptfds, timeout)`.
+pub struct SysSelect;
+impl SimProcedure for SysSelect {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let nfds = emu.syscall_arg(0) as u32 as i32;
+        let readfds = emu.syscall_arg(1);
+        let writefds = emu.syscall_arg(2);
+        let exceptfds = emu.syscall_arg(3);
+        if !(0..=1024).contains(&nfds) {
+            emu.set_syscall_return((-22i64) as u64)?; // EINVAL
+            return Ok(HleResult::Continue);
+        }
+        let nbytes = (nfds as usize).div_ceil(8);
+        if nbytes == 0 {
+            emu.set_syscall_return(0)?;
+            return Ok(HleResult::Continue);
+        }
+        let ram = emu.state.ram_space();
+        let mut ready = 0u64;
+        if readfds != 0 {
+            let Ok(mut bits) = emu.state.read_space(ram, readfds, nbytes) else {
+                emu.set_syscall_return((-14i64) as u64)?;
+                return Ok(HleResult::Continue);
+            };
+            for fd in 0..(nfds as usize) {
+                let byte = fd / 8;
+                let mask = 1u8 << (fd % 8);
+                if bits[byte] & mask != 0 {
+                    if fd_ready_events(emu, fd as u64, POLLIN) & POLLIN != 0 {
+                        ready += 1;
+                    } else {
+                        bits[byte] &= !mask;
+                    }
+                }
+            }
+            ram_write(emu, readfds, &bits)?;
+        }
+        if writefds != 0 {
+            let Ok(mut bits) = emu.state.read_space(ram, writefds, nbytes) else {
+                emu.set_syscall_return((-14i64) as u64)?;
+                return Ok(HleResult::Continue);
+            };
+            for fd in 0..(nfds as usize) {
+                let byte = fd / 8;
+                let mask = 1u8 << (fd % 8);
+                if bits[byte] & mask != 0 {
+                    if fd_ready_events(emu, fd as u64, POLLOUT) & POLLOUT != 0 {
+                        ready += 1;
+                    } else {
+                        bits[byte] &= !mask;
+                    }
+                }
+            }
+            ram_write(emu, writefds, &bits)?;
+        }
+        if exceptfds != 0 {
+            let zeros = vec![0u8; nbytes];
+            ram_write(emu, exceptfds, &zeros)?;
+        }
+        emu.set_syscall_return(ready)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `madvise(addr, length, advice)` — advice hint, safe no-op returning 0.
+pub struct SysMadvise;
+impl SimProcedure for SysMadvise {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        emu.set_syscall_return(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+fn validate_and_zero_rem(emu: &mut Emulator, req: u64, rem: u64) -> Result<i64> {
+    if req == 0 {
+        return Ok(-14); // EFAULT
+    }
+    let word = usize::from(emu.arch.pointer_size);
+    let ram = emu.state.ram_space();
+    let Ok(bytes) = emu.state.read_space(ram, req, word * 2) else {
+        return Ok(-14); // EFAULT
+    };
+    let sec = super::guest_load(emu, &bytes[..word]) as i64;
+    let nsec = super::guest_load(emu, &bytes[word..word * 2]) as i64;
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
+        return Ok(-22); // EINVAL
+    }
+    if rem != 0 {
+        let zeros = vec![0u8; word * 2];
+        let _ = ram_write(emu, rem, &zeros);
+    }
+    Ok(0)
+}
+
+/// `nanosleep(req, rem)`.
+pub struct SysNanosleep;
+impl SimProcedure for SysNanosleep {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let req = emu.syscall_arg(0);
+        let rem = emu.syscall_arg(1);
+        let rc = validate_and_zero_rem(emu, req, rem)?;
+        emu.set_syscall_return(rc as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `clock_nanosleep(clockid, flags, request, remain)`.
+pub struct SysClockNanosleep;
+impl SimProcedure for SysClockNanosleep {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let req = emu.syscall_arg(2);
+        let rem = emu.syscall_arg(3);
+        let rc = validate_and_zero_rem(emu, req, rem)?;
+        // Linux `clock_nanosleep` returns a positive errno directly.
+        let ret = if rc < 0 { (-rc) as u64 } else { 0 };
+        emu.set_syscall_return(ret)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `sched_getaffinity(pid, cpusetsize, mask)` — single emulated CPU (bit 0).
+pub struct SysSchedGetaffinity;
+impl SimProcedure for SysSchedGetaffinity {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let size = emu.syscall_arg(1) as usize;
+        let mask_ptr = emu.syscall_arg(2);
+        if size == 0 {
+            emu.set_syscall_return((-22i64) as u64)?; // EINVAL
+            return Ok(HleResult::Continue);
+        }
+        if mask_ptr == 0 {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+        let write_len = size.min(1024);
+        let mut mask = vec![0u8; write_len];
+        mask[0] = 0x01;
+        ram_write(emu, mask_ptr, &mask)?;
+        let ret = write_len.min(usize::from(emu.arch.pointer_size));
+        emu.set_syscall_return(ret as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `sysinfo(info)` — reports a synthetic 256 MiB / 1-proc Linux host.
+pub struct SysSysinfo;
+impl SimProcedure for SysSysinfo {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let info = emu.syscall_arg(0);
+        if info == 0 {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+        let word = usize::from(emu.arch.pointer_size);
+        let struct_size = if word == 8 { 112 } else { 64 };
+        let mut buf = vec![0u8; struct_size];
+        // totalram at 4*word, freeram at 5*word, procs at 10*word (u16), mem_unit at end-4 (u32) on 64-bit / end-4 on 32-bit
+        let total = 256u64 * 1024 * 1024;
+        let free = 128u64 * 1024 * 1024;
+        buf[4 * word..5 * word].copy_from_slice(&super::guest_bytes(emu, total, word));
+        buf[5 * word..6 * word].copy_from_slice(&super::guest_bytes(emu, free, word));
+        let procs_off = if word == 8 { 80 } else { 40 };
+        buf[procs_off..procs_off + 2].copy_from_slice(&super::guest_bytes(emu, 1, 2));
+        let mem_unit_off = if word == 8 { 104 } else { 60 };
+        buf[mem_unit_off..mem_unit_off + 4].copy_from_slice(&super::guest_bytes(emu, 1, 4));
+        ram_write(emu, info, &buf)?;
+        emu.set_syscall_return(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 #[cfg(test)]
 mod lseek_tests {
     use super::lseek_target;
@@ -1518,5 +1769,111 @@ mod lseek_tests {
         assert_eq!(lseek_target(3, 100, -4, 1), None);
         assert_eq!(lseek_target(0, 100, -1, 0), None);
         assert_eq!(lseek_target(0, 100, 0, 9), None);
+    }
+}
+
+#[cfg(test)]
+mod common_syscall_tests {
+    use super::*;
+
+    fn tiny_emu() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/linux_x64_hello_sys.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("fixture");
+        let mut state = crate::MachineState::new();
+        crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
+        let spec = binary.load_spec().expect("load_spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &spec,
+            )
+            .unwrap()
+            .remove(0);
+        let arch =
+            crate::arch::ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary))
+                .unwrap();
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .unwrap();
+        emu.set_host_stdout_echo(false);
+        emu
+    }
+
+    #[test]
+    fn poll_reports_ready_std_fds_and_pollnval_for_closed_fd() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        let mut fds = [0u8; 24];
+        // fd 1, POLLOUT
+        fds[0..4].copy_from_slice(&1i32.to_le_bytes());
+        fds[4..6].copy_from_slice(&POLLOUT.to_le_bytes());
+        // fd 99, POLLIN (not open -> POLLNVAL)
+        fds[8..12].copy_from_slice(&99i32.to_le_bytes());
+        fds[12..14].copy_from_slice(&POLLIN.to_le_bytes());
+        // fd -1 (ignored -> revents 0)
+        fds[16..20].copy_from_slice(&(-1i32).to_le_bytes());
+        fds[20..22].copy_from_slice(&POLLIN.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &fds).unwrap();
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 3).unwrap();
+        SysPoll.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 2);
+
+        let ram = emu.state.ram_space();
+        let out = emu.state.read_space(ram, base, 24).unwrap();
+        assert_eq!(i16::from_le_bytes([out[6], out[7]]), POLLOUT);
+        assert_eq!(i16::from_le_bytes([out[14], out[15]]), POLLNVAL);
+        assert_eq!(i16::from_le_bytes([out[22], out[23]]), 0);
+    }
+
+    #[test]
+    fn nanosleep_validates_timespec_and_sysinfo_writes_memory_unit() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        // Valid {2, 0}
+        let mut ts = [0u8; 16];
+        ts[0..8].copy_from_slice(&2i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x20).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+
+        // Invalid nsec >= 1e9 -> EINVAL (-22)
+        ts[8..16].copy_from_slice(&1_000_000_000i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i64, -22);
+
+        // sched_getaffinity writes bit 0
+        emu.write_register_u64("RDI", 0).unwrap();
+        emu.write_register_u64("RSI", 8).unwrap();
+        emu.write_register_u64("RDX", base + 0x40).unwrap();
+        SysSchedGetaffinity.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 8);
+        let ram = emu.state.ram_space();
+        assert_eq!(emu.state.read_space(ram, base + 0x40, 1).unwrap(), [0x01]);
+
+        // sysinfo populates mem_unit = 1 and procs = 1
+        emu.write_register_u64("RDI", base + 0x80).unwrap();
+        SysSysinfo.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+        let si = emu.state.read_space(ram, base + 0x80, 112).unwrap();
+        assert_eq!(u32::from_le_bytes(si[104..108].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(si[80..82].try_into().unwrap()), 1);
     }
 }
