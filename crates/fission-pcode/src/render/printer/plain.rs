@@ -344,8 +344,13 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 // No bindings here: a bare variable's type is unknown, so a
                 // comparison with one keeps its operands as they are.
                 let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
+                let lhs_ty = if matches!(*op, HirBinaryOp::Shl | HirBinaryOp::Shr) {
+                    shift_operand_type(lhs, |_| None)
+                } else {
+                    operand_ty(lhs)
+                };
                 let [lhs_cast, rhs_cast] =
-                    operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
+                    operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
                 let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
                 {
                     Some(cast) => {

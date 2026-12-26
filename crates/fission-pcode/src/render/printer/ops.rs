@@ -39,17 +39,89 @@ pub(super) fn compare_operand_type<'a>(
     }
 }
 
-/// The casts, `[lhs, rhs]`, that make `lhs op rhs` printed as a C relational
-/// operator compute the p-code signed comparison (`INT_SLESS` /
-/// `INT_SLESSEQUAL`); C instead compares in the operands' converted type.
+/// The C type of a shift expression's left operand as C evaluates it.
 ///
-/// The p-code reads both operands at one width, the comparison's. HIR keeps
-/// no width on a comparison, so it is the wider operand width. A constant
-/// the builder left untyped (the zero of a sign test, `x < 0`, takes its type
-/// from an operand that had none) has no width of its own and takes the
-/// other operand's. Any other operand of unknown width (a bare variable
-/// without a binding, a pointer) leaves the comparison width unprovable, and
-/// then nothing is cast.
+/// In C, a shift expression (`a << n`, `a >> n`) takes the promoted type of its
+/// own left operand rather than the HIR node's `ty`. Since
+/// `pcode_output_type_from_size(IntLeft, _)` tags shifts unsigned even when the
+/// variable being shifted is declared signed, callers checking the operand of
+/// `HirBinaryOp::Shr` must follow nested shifts back to the operand C actually
+/// types. When an inner `Shl` widens its operand to avoid shifting past the
+/// operand's width (`operand_casts`), its C type is that widened unsigned type.
+pub(super) fn shift_operand_type<'a>(
+    operand: &HirExpr,
+    binding_type: impl Fn(&str) -> Option<&'a NirType> + Copy,
+) -> NirType {
+    match operand {
+        HirExpr::Var(name) => binding_type(name.as_str())
+            .cloned()
+            .unwrap_or(NirType::Unknown),
+        HirExpr::Binary {
+            op: HirBinaryOp::Shl,
+            lhs,
+            ty,
+            ..
+        } => {
+            let inner = shift_operand_type(lhs, binding_type);
+            if let (
+                NirType::Int {
+                    bits: target_bits, ..
+                },
+                NirType::Int { bits: lhs_bits, .. },
+            ) = (ty, &inner)
+                && *target_bits > (*lhs_bits).max(32)
+            {
+                return NirType::Int {
+                    bits: *target_bits,
+                    signed: false,
+                };
+            }
+            inner
+        }
+        HirExpr::Binary {
+            op: HirBinaryOp::Shr,
+            lhs,
+            ..
+        } => match shift_operand_type(lhs, binding_type) {
+            NirType::Int { bits, signed: true } => NirType::Int {
+                bits,
+                signed: false,
+            },
+            other => other,
+        },
+        HirExpr::Binary {
+            op: HirBinaryOp::Sar,
+            lhs,
+            ..
+        }
+        | HirExpr::Unary {
+            op: HirUnaryOp::Neg | HirUnaryOp::BitNot,
+            expr: lhs,
+            ..
+        } => shift_operand_type(lhs, binding_type),
+        other => expr_type(other),
+    }
+}
+
+/// The casts, `[lhs, rhs]`, that make `lhs op rhs` printed as a C operator
+/// preserve the p-code semantics:
+/// - signed relational comparisons (`INT_SLESS` / `INT_SLESSEQUAL`) compare in
+///   the operands' converted type, so unsigned operands are cast to signed;
+/// - logical right shifts (`INT_RIGHT` / `HirBinaryOp::Shr`) evaluate as
+///   arithmetic in C if the left operand is signed, so signed left operands
+///   are cast to the matching unsigned type;
+/// - left shifts (`INT_LEFT` / `HirBinaryOp::Shl`) whose left operand is
+///   narrower than the shift's HIR width (past 32 bits, where C promotion
+///   stops) are cast to the matching unsigned type so the shift does not
+///   overflow the operand width.
+///
+/// The p-code reads both operands of a comparison at one width, the
+/// comparison's. HIR keeps no width on a comparison, so it is the wider operand
+/// width. A constant the builder left untyped (the zero of a sign test,
+/// `x < 0`, takes its type from an operand that had none) has no width of its
+/// own and takes the other operand's. Any other operand of unknown width (a
+/// bare variable without a binding, a pointer) leaves the comparison width
+/// unprovable, and then nothing is cast.
 ///
 /// An unsigned operand of the comparison width is reinterpreted as the signed
 /// type of that width. A narrower unsigned operand is a value the lowering
@@ -61,21 +133,39 @@ pub(super) fn compare_operand_type<'a>(
 /// whose C type is signed, with the value the p-code reads.
 ///
 /// `operands` are `(lhs, its type)` and `(rhs, its type)`, the types from
-/// [`compare_operand_type`]. The left operand of a 128-bit shift, if it is a
-/// constant, is cast as well: a literal has no 128-bit type.
+/// [`compare_operand_type`] (or [`shift_operand_type`] for shifts). The left
+/// operand of a 128-bit shift, if it is a constant, is cast as well: a literal
+/// has no 128-bit type.
 pub(super) fn operand_casts(
     op: HirBinaryOp,
+    result_ty: &NirType,
     operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
-    // `4294967295 << 64` would be a shift of a 64-bit literal.
-    if matches!(
-        (op, operands[0].0),
-        (
-            HirBinaryOp::Shl,
+    if op == HirBinaryOp::Shl {
+        // `4294967295 << 64` would be a shift of a 64-bit literal.
+        if matches!(
+            operands[0].0,
             HirExpr::Const(_, NirType::Int { bits: 128, .. })
-        )
-    ) {
-        return [Some("unsigned __int128"), None];
+        ) {
+            return [Some("unsigned __int128"), None];
+        }
+        if let (
+            NirType::Int {
+                bits: target_bits, ..
+            },
+            NirType::Int { bits: lhs_bits, .. },
+        ) = (result_ty, operands[0].1)
+            && *target_bits > (*lhs_bits).max(32)
+        {
+            return [unsigned_int_type_name(*target_bits), None];
+        }
+        return [None, None];
+    }
+    if op == HirBinaryOp::Shr {
+        if let NirType::Int { bits, signed: true } = operands[0].1 {
+            return [unsigned_int_type_name(*bits), None];
+        }
+        return [None, None];
     }
     if !matches!(
         op,
@@ -119,6 +209,18 @@ fn signed_int_type_name(bits: u32) -> Option<&'static str> {
         32 => Some("int"),
         64 => Some("long long"),
         128 => Some("__int128"),
+        _ => None,
+    }
+}
+
+/// The C spelling of the unsigned integer type `bits` wide.
+fn unsigned_int_type_name(bits: u32) -> Option<&'static str> {
+    match bits {
+        8 => Some("unsigned char"),
+        16 => Some("unsigned short"),
+        32 => Some("unsigned int"),
+        64 => Some("unsigned long long"),
+        128 => Some("unsigned __int128"),
         _ => None,
     }
 }

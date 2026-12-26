@@ -1189,6 +1189,124 @@ fn width_minus_shift_count_zero_guard_parenthesizes_low_precedence_count() {
 }
 
 #[test]
+fn logical_right_shift_casts_signed_left_operand_and_widens_narrow_shift() {
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let u64_ty = u64_ty();
+    // Case 1: RV64 stripped (`long long a2; (a2 << 48) >> 48` where Shl.ty is u64).
+    let mut f64_signed = HirFunction {
+        name: "f64_signed".into(),
+        return_type: i64_ty.clone(),
+        ..Default::default()
+    };
+    f64_signed.params.push(NirBinding {
+        name: "a2".into(),
+        ty: i64_ty.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::ParamIndex(0)),
+        initializer: None,
+    });
+    f64_signed.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::Shr,
+            lhs: Box::new(HirExpr::Binary {
+                op: HirBinaryOp::Shl,
+                lhs: Box::new(HirExpr::Var("a2".into())),
+                rhs: Box::new(HirExpr::Const(48, u64_ty.clone())),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(HirExpr::Const(48, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        }),
+        Default::default(),
+    )];
+    let printed_s64 = print_hir_function_with_profile(&f64_signed, None, PrintProfile::Hir);
+    assert!(
+        printed_s64.contains("(unsigned long long)(a2 << 48) >> 48"),
+        "expected unsigned cast on signed shift lhs:\n{printed_s64}"
+    );
+
+    // Case 2: RV64 with DWARF `int b` (surface override on a 64-bit binding):
+    // `(b << 48) >> 48` must widen `b` before shifting by 48.
+    let mut f64_narrow = HirFunction {
+        name: "f64_narrow".into(),
+        return_type: i32_ty.clone(),
+        ..Default::default()
+    };
+    f64_narrow.params.push(NirBinding {
+        name: "b".into(),
+        ty: i64_ty.clone(),
+        surface_type_name: Some("int".into()),
+        origin: Some(NirBindingOrigin::ParamIndex(0)),
+        initializer: None,
+    });
+    f64_narrow.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::Shr,
+            lhs: Box::new(HirExpr::Binary {
+                op: HirBinaryOp::Shl,
+                lhs: Box::new(HirExpr::Var("b".into())),
+                rhs: Box::new(HirExpr::Const(48, u64_ty.clone())),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(HirExpr::Const(48, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        }),
+        Default::default(),
+    )];
+    let printed_narrow = print_hir_function_with_profile(&f64_narrow, None, PrintProfile::Hir);
+    assert!(
+        printed_narrow.contains("(unsigned long long)b << 48 >> 48"),
+        "expected widened unsigned shift without double cast:\n{printed_narrow}"
+    );
+
+    // Case 3: RV32 (`int b; (b << 16) >> 16`).
+    let mut f32_signed = HirFunction {
+        name: "f32_signed".into(),
+        return_type: i32_ty.clone(),
+        ..Default::default()
+    };
+    f32_signed.params.push(NirBinding {
+        name: "b".into(),
+        ty: i32_ty.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::ParamIndex(0)),
+        initializer: None,
+    });
+    f32_signed.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::Shr,
+            lhs: Box::new(HirExpr::Binary {
+                op: HirBinaryOp::Shl,
+                lhs: Box::new(HirExpr::Var("b".into())),
+                rhs: Box::new(HirExpr::Const(16, u64_ty.clone())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            }),
+            rhs: Box::new(HirExpr::Const(16, u64_ty.clone())),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        }),
+        Default::default(),
+    )];
+    let printed_s32 = print_hir_function_with_profile(&f32_signed, None, PrintProfile::Hir);
+    assert!(
+        printed_s32.contains("(unsigned int)(b << 16) >> 16"),
+        "expected unsigned int cast on signed 32-bit shift lhs:\n{printed_s32}"
+    );
+}
+
+#[test]
 fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
     let field_ty = NirType::Int {
         bits: 32,
