@@ -119,20 +119,25 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    fn lower_copy_operand(
+        &mut self,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        if let Some(address) = self.stack_local_address_expr(op) {
+            return Ok(address);
+        }
+        let input = &op.inputs[0];
+        let expr = self.lower_varnode(input, visiting)?;
+        Ok(self.coerce_varnode_storage_view(expr, input, false))
+    }
     fn lower_def_op_inner(
         &mut self,
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
         match op.opcode {
-            PcodeOpcode::Copy => {
-                if let Some(address) = self.stack_local_address_expr(op) {
-                    return Ok(address);
-                }
-                let input = &op.inputs[0];
-                let expr = self.lower_varnode(input, visiting)?;
-                Ok(self.coerce_varnode_storage_view(expr, input, false))
-            }
+            PcodeOpcode::Copy => self.lower_copy_operand(op, visiting),
             PcodeOpcode::IntZExt => {
                 // Zero-extend from a narrower source must first keep only the source
                 // width. Classic x86 `movzx r32/r64, r8` after a wider ADD (e.g. RC4
