@@ -649,6 +649,11 @@ pub struct EmulatorHarness {
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
+    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`).
+    image_bias: u64,
+    /// Extent of the mapped image relative to `image_bias` (for translating
+    /// observed image-range addresses back to loader coordinates).
+    image_end: u64,
 }
 
 /// The most zero-initialized image bytes one run seeds. Bounds the per-run
@@ -1038,7 +1043,11 @@ impl EmulatorHarness {
         // report is the only thing that may be.
         emu.set_host_stdout_echo(false);
 
+        let mut image_bias = 0u64;
+        let mut image_end = 0u64;
         if let Some(info) = linux_image {
+            image_bias = info.load_addr.wrapping_sub(emu.binary.inner().image_base);
+            image_end = info.brk.saturating_sub(info.load_addr);
             emu.apply_linux_image(info)?;
         }
         if let Some(info) = pe_image {
@@ -1071,6 +1080,71 @@ impl EmulatorHarness {
             zero_init_unseeded,
             seeded: None,
             ppc64_toc,
+            image_bias,
+            image_end,
+        })
+    }
+
+    fn guest_addr(&self, addr: u64) -> u64 {
+        addr.wrapping_add(self.image_bias)
+    }
+
+    fn loader_addr(&self, addr: u64) -> u64 {
+        if self.image_bias != 0
+            && addr >= self.image_bias
+            && addr < self.image_bias.saturating_add(self.image_end)
+        {
+            addr - self.image_bias
+        } else {
+            addr
+        }
+    }
+
+    fn relocate_flow<'a>(
+        &self,
+        flow: &'a crate::call_sites::MachineFlow,
+    ) -> std::borrow::Cow<'a, crate::call_sites::MachineFlow> {
+        let bias = self.image_bias;
+        if bias == 0 {
+            return std::borrow::Cow::Borrowed(flow);
+        }
+        std::borrow::Cow::Owned(crate::call_sites::MachineFlow {
+            calls: flow
+                .calls
+                .iter()
+                .map(|(&site, &ret)| (site.wrapping_add(bias), ret.map(|r| r.wrapping_add(bias))))
+                .collect(),
+            tail_jumps: flow
+                .tail_jumps
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            conditional_exits: flow
+                .conditional_exits
+                .iter()
+                .map(|(&site, &target)| (site.wrapping_add(bias), target.wrapping_add(bias)))
+                .collect(),
+            delay_slots: flow
+                .delay_slots
+                .iter()
+                .map(|(&site, &(start, end))| {
+                    (
+                        site.wrapping_add(bias),
+                        (start.wrapping_add(bias), end.wrapping_add(bias)),
+                    )
+                })
+                .collect(),
+            prefix_calls: flow
+                .prefix_calls
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            instructions: flow
+                .instructions
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            fp_boundary_site: flow.fp_boundary_site.map(|a| a.wrapping_add(bias)),
         })
     }
 
@@ -1334,7 +1408,8 @@ impl EmulatorHarness {
     }
 
     fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
-        let address = self.emu.normalize_low_bit_code_entry(address);
+        let normalized = self.emu.normalize_low_bit_code_entry(address);
+        let address = self.guest_addr(normalized);
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -1458,8 +1533,13 @@ impl EmulatorHarness {
             read_seeded: false,
             read_unseeded: false,
         });
+        let flow_instructions: BTreeSet<u64> = flow
+            .instructions
+            .iter()
+            .map(|&a| self.guest_addr(a))
+            .collect();
         self.emu
-            .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
+            .set_allowed_code_pcs(Some(Arc::new(flow_instructions)));
         let userops_before = self.emu.metrics.userops.clone();
         let syscalls_before = self.emu.metrics.syscalls.clone();
         let result = call(self);
@@ -1493,6 +1573,7 @@ impl EmulatorHarness {
                     continue;
                 }
                 for addr in start..end {
+                    let addr = self.loader_addr(addr);
                     anyhow::ensure!(
                         addresses.contains(&addr),
                         "typed memory observation: read outside declared ranges at {addr:#x}"
@@ -1505,6 +1586,7 @@ impl EmulatorHarness {
                     .checked_add(u64::from(size))
                     .context("typed observed write wraps address space")?;
                 for addr in start..end {
+                    let addr = self.loader_addr(addr);
                     anyhow::ensure!(
                         addresses.contains(&addr),
                         "typed memory observation: write outside declared ranges at {addr:#x}"
@@ -1531,10 +1613,22 @@ impl EmulatorHarness {
         self.baseline_byte(addr).is_some()
     }
 
+    fn baseline_guest_addr(&self, addr: u64) -> u64 {
+        if self.image_bias != 0
+            && addr >= fission_emulator::pcode::page_map::PAGE_SIZE
+            && addr < self.image_end
+        {
+            addr.wrapping_add(self.image_bias)
+        } else {
+            addr
+        }
+    }
+
     pub fn baseline_byte(&self, addr: u64) -> Option<u8> {
         if let Some(byte) = self.seeded_byte(addr) {
             return Some(byte);
         }
+        let addr = self.baseline_guest_addr(addr);
         // The raw space read zero-fills a page nothing mapped, which would
         // let a tree's stray load agree with machine code that never made it.
         if self.baseline_state.enforce_page_faults
@@ -1619,7 +1713,9 @@ impl EmulatorHarness {
             let ram = self.emu.state.ram_space();
             for range in self.zero_init.clone() {
                 let bytes: Vec<u8> = range.clone().map(|a| state.memory_byte(a)).collect();
-                self.emu.state.write_space(ram, range.start, &bytes)?;
+                self.emu
+                    .state
+                    .write_space(ram, self.guest_addr(range.start), &bytes)?;
             }
             self.seeded = Some(*state);
         }
@@ -1889,6 +1985,8 @@ impl EmulatorHarness {
         // harness, without modifying the caller's actual initial state.
         let entry_fp = self.emu.snapshot_preserved_fp_if_supported()?;
 
+        let flow = self.relocate_flow(flow).into_owned();
+        let flow = &flow;
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
         let mut allowed_code_pcs = flow.instructions.clone();
@@ -1908,7 +2006,10 @@ impl EmulatorHarness {
                 typed_reads: None,
                 typed_return_slot: None,
                 seeded: if self.seeded.is_some() {
-                    self.zero_init.clone()
+                    self.zero_init
+                        .iter()
+                        .map(|r| self.guest_addr(r.start)..self.guest_addr(r.end))
+                        .collect()
                 } else {
                     Vec::new()
                 },
@@ -1949,7 +2050,7 @@ impl EmulatorHarness {
                 break StubbedEnd::Returned(self.emu.read_register_u64(return_reg)?);
             }
             if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
-                break StubbedEnd::LeftDecodedCode(pc);
+                break StubbedEnd::LeftDecodedCode(self.loader_addr(pc));
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
@@ -1995,9 +2096,12 @@ impl EmulatorHarness {
                     *calls_before_unanswered = Some(n);
                 }
                 let writes = (stub.writes)(n, &args);
-                calls.push(ObservedCall { site: pc, args });
+                calls.push(ObservedCall {
+                    site: self.loader_addr(pc),
+                    args,
+                });
                 if is_call && flow.calls[&pc].is_none() {
-                    break StubbedEnd::NoReturnCall(pc);
+                    break StubbedEnd::NoReturnCall(self.loader_addr(pc));
                 }
                 // What the callee may do: write the memory the stub says,
                 // leave anything in the registers a call kills, and return.
@@ -2050,7 +2154,7 @@ impl EmulatorHarness {
                 && self.emu.pc != SENTINEL_RET
                 && !instructions_arc.contains(&self.emu.pc)
             {
-                break StubbedEnd::LeftDecodedCode(self.emu.pc);
+                break StubbedEnd::LeftDecodedCode(self.loader_addr(self.emu.pc));
             }
             match outcome {
                 RunOutcome::HitBreakpoint(_) => continue,
@@ -2153,7 +2257,21 @@ impl EmulatorHarness {
         }
 
         let (all_writes, writes) = if collect_written_values {
-            read_written_spans(&mut self.emu.state, ram, &all_written_addrs, &written)
+            let (all_w, w) =
+                read_written_spans(&mut self.emu.state, ram, &all_written_addrs, &written);
+            if self.image_bias != 0 {
+                (
+                    all_w
+                        .into_iter()
+                        .map(|(a, b)| (self.loader_addr(a), b))
+                        .collect(),
+                    w.into_iter()
+                        .map(|(a, b)| (self.loader_addr(a), b))
+                        .collect(),
+                )
+            } else {
+                (all_w, w)
+            }
         } else {
             (BTreeMap::new(), BTreeMap::new())
         };
@@ -2350,7 +2468,8 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
-        let address = self.emu.normalize_low_bit_code_entry(address);
+        let normalized = self.emu.normalize_low_bit_code_entry(address);
+        let address = self.guest_addr(normalized);
         self.last_call_args = args.to_vec();
         // Set up the call like a real `call`/`bl`: write the sentinel
         // return address to the link register (ARM/MIPS/PPC) or push it on
@@ -2369,7 +2488,7 @@ impl EmulatorHarness {
         // address so they can materialize the TOC pointer from it.
         if let Some(toc) = self.ppc64_toc {
             if self.emu.arch.name.starts_with("PowerPC:") {
-                self.emu.write_register_u64("r2", toc)?;
+                self.emu.write_register_u64("r2", self.guest_addr(toc))?;
                 if self.emu.arch.endian == fission_emulator::arch::Endianness::Little {
                     self.emu.write_register_u64("r12", address)?;
                 }

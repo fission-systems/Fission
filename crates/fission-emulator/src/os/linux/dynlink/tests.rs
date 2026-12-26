@@ -427,6 +427,7 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
     assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
     assert!(image.dynlink.loaded_libs.is_empty());
 
+    let bias = image.load_addr.wrapping_sub(binary.inner().image_base);
     let entries = relocation_entries(&data);
     let (relative_slot, relative_addend) = entries
         .iter()
@@ -434,15 +435,15 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .map(|(slot, _, addend, _)| (*slot, *addend))
         .expect("fixture contains R_AARCH64_RELATIVE");
     let relocated = state
-        .read_space(state.ram_space(), relative_slot, 8)
+        .read_space(state.ram_space(), relative_slot.wrapping_add(bias), 8)
         .unwrap();
     assert_eq!(
         u64::from_le_bytes(relocated.try_into().unwrap()),
-        relative_addend as u64
+        (relative_addend as u64).wrapping_add(bias)
     );
 
     let sentinel = 0x0000_0000_0042_4242u64;
-    let stats = apply_rela_aarch64(&mut state, &data, 0, |name| {
+    let stats = apply_rela_aarch64(&mut state, &data, bias, |name| {
         (name == "puts").then_some(sentinel)
     })
     .expect("apply supported AArch64 relocations");
@@ -454,7 +455,9 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .find(|(_, kind, _, _)| *kind == R_AARCH64_JUMP_SLOT)
         .map(|(slot, _, _, _)| *slot)
         .expect("fixture contains R_AARCH64_JUMP_SLOT");
-    let imported = state.read_space(state.ram_space(), jump_slot, 8).unwrap();
+    let imported = state
+        .read_space(state.ram_space(), jump_slot.wrapping_add(bias), 8)
+        .unwrap();
     assert_eq!(u64::from_le_bytes(imported.try_into().unwrap()), sentinel);
 }
 

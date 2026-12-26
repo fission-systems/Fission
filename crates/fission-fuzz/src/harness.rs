@@ -181,6 +181,8 @@ pub struct Harness {
     input_capacity: usize,
     /// Function harness: where the callee returns to. Never mapped.
     sentinel: u64,
+    /// Load bias applied to a PIE ELF image (guest VA minus loader VA).
+    image_bias: u64,
     /// Instructions retired by the last execution.
     pub last_instructions: u64,
 }
@@ -260,6 +262,13 @@ impl GuestImage {
         }
     }
 
+    fn load_bias(&self, binary: &LoadedBinary) -> u64 {
+        match self {
+            Self::Elf(info) => info.load_addr.wrapping_sub(binary.inner().image_base),
+            Self::Pe(_) => 0,
+        }
+    }
+
     fn apply(self, emu: &mut Emulator) -> Result<()> {
         match self {
             Self::Elf(info) => emu.apply_linux_image(*info),
@@ -333,6 +342,7 @@ impl Harness {
         let arch = ArchInfo::from_language_id(&lang_id, Some(&binary))
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;
         let os = image.os();
+        let image_bias = image.load_bias(&binary);
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_host_stdin(false);
         emu.set_host_stdout_echo(false);
         emu.vfs.host_files = opts.host_files;
@@ -352,7 +362,7 @@ impl Harness {
                     .saturating_add(opts.max_inst_per_exec.max(1) * 16),
             );
             let outcome = emu
-                .run_until_pc(stop)
+                .run_until_pc(stop.wrapping_add(image_bias))
                 .context("the run to the snapshot point failed")?;
             if outcome != RunOutcome::Returned {
                 bail!("the run to the snapshot point 0x{stop:x} stopped first: {outcome:?}");
@@ -393,6 +403,7 @@ impl Harness {
             input_end,
             input_capacity,
             sentinel,
+            image_bias,
             last_instructions: 0,
         })
     }
@@ -445,7 +456,7 @@ impl Harness {
         }
         self.emu.write_register_u64(sp_reg, new_sp)?;
         self.emu.set_call_frame(&values, self.sentinel)?;
-        self.emu.pc = address;
+        self.emu.pc = address.wrapping_add(self.image_bias);
         Ok(())
     }
 }

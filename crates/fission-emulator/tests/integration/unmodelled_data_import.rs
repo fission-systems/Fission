@@ -58,6 +58,7 @@ fn a_store_to_a_data_import_stops_the_run_naming_the_import() {
     // as the program's crash.
     assert_eq!(emu.exit_signal, None);
     assert!(emu.last_fault.is_none(), "{:?}", emu.last_fault);
-    // Stopped at the store, which did not retire.
-    assert_eq!(emu.pc, 0x1007);
+    // Stopped at the store, which did not retire (at the PIE load bias + 0x1007).
+    let load_addr = emu.image_info.as_ref().expect("image info").load_addr;
+    assert_eq!(emu.pc, load_addr + 0x1007);
 }
