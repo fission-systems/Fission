@@ -1951,7 +1951,33 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         tracing::info!("Wrote SRD snapshot to {}", path.display());
     }
 
+    // An unhandled guest fault on a signal-delivering OS (e.g. Linux SIGSEGV)
+    // terminates the guest cleanly inside `emu.run()` with `exit_signal` and
+    // `last_fault` set. In text mode, surface it as an error and exit non-zero,
+    // matching PE. In `--json` mode, keep exit 0 so `--contract v1` consumers
+    // still receive the report carrying `metrics.exit_reason = "memory_fault"`.
+    if let (Some(sig), Some(fault)) = (emu.exit_signal, emu.last_fault) {
+        let msg = format_unhandled_guest_fault(sig, fault);
+        if args.json {
+            eprintln!("{msg}");
+        } else {
+            return Err(anyhow::anyhow!("{msg}"));
+        }
+    }
+
     Ok(())
+}
+
+fn format_unhandled_guest_fault(sig: i32, fault: fission_emulator::core::GuestFault) -> String {
+    let reason = if fault.mapped {
+        "permission violation"
+    } else {
+        "page not mapped"
+    };
+    format!(
+        "memory access failed at guest PC 0x{:X}: {reason} at 0x{:X} ({:?}), terminated by signal {sig}",
+        fault.pc, fault.addr, fault.access
+    )
 }
 
 /// Returns whether this one-shot command reads `binary.functions` or
@@ -2953,5 +2979,27 @@ mod disasm_discovery_tests {
             before, after,
             "discovery must change the decode context here"
         );
+    }
+
+    #[test]
+    fn format_unhandled_guest_fault_reports_pc_address_and_reason() {
+        let fault = fission_emulator::core::GuestFault {
+            pc: 0x401027,
+            addr: 0x8,
+            access: fission_emulator::pcode::page_map::AccessKind::Write,
+            mapped: false,
+        };
+        let msg = super::format_unhandled_guest_fault(11, fault);
+        assert!(msg.contains("0x401027"), "{msg}");
+        assert!(msg.contains("0x8"), "{msg}");
+        assert!(msg.contains("page not mapped"), "{msg}");
+        assert!(msg.contains("Write"), "{msg}");
+        assert!(msg.contains("signal 11"), "{msg}");
+
+        let prot = fission_emulator::core::GuestFault {
+            mapped: true,
+            ..fault
+        };
+        assert!(super::format_unhandled_guest_fault(11, prot).contains("permission violation"));
     }
 }
