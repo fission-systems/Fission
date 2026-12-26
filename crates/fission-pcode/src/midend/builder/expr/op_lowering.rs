@@ -292,10 +292,31 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                let in_size = op.inputs[0].size;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                // P-code INT2FLOAT always reads its integer input as signed
+                // two's complement. Preserve that signedness explicitly so a
+                // variable or wide literal defaulted to unsigned (e.g. x87 fild
+                // of a signed dword) does not convert as a large positive value.
+                let in_bits = in_size.saturating_mul(8);
+                let non_negative_literal = in_bits > 0
+                    && in_bits <= 64
+                    && matches!(
+                        expr,
+                        PreHirExpr::Const(v, _)
+                            if v >= 0 && (v as u64) < (1u64 << (in_bits - 1))
+                    );
+                let signed_expr = if non_negative_literal || in_size == 0 || in_size > 16 {
+                    expr
+                } else {
+                    PreHirExpr::Cast {
+                        ty: type_from_size(in_size, true),
+                        expr: Box::new(expr),
+                    }
+                };
                 Ok(PreHirExpr::Cast {
                     ty: float_type_from_size(output.size),
-                    expr: Box::new(expr),
+                    expr: Box::new(signed_expr),
                 })
             }
             PcodeOpcode::FloatFloat2Float => {
@@ -367,20 +388,26 @@ impl<'a> PreviewBuilder<'a> {
                     .as_ref()
                     .map(|out| float_type_from_size(out.size))
                     .unwrap_or(NirType::Unknown);
-                // libm names the single-precision operation apart; spelling
-                // it as the `double` one says the operand was converted.
-                let single = op.output.as_ref().is_some_and(|out| out.size <= 4);
-                let name = match (op.opcode, single) {
-                    (PcodeOpcode::FloatAbs, false) => "fabs",
-                    (PcodeOpcode::FloatAbs, true) => "fabsf",
-                    (PcodeOpcode::FloatSqrt, false) => "sqrt",
-                    (PcodeOpcode::FloatSqrt, true) => "sqrtf",
-                    (PcodeOpcode::FloatCeil, false) => "ceil",
-                    (PcodeOpcode::FloatCeil, true) => "ceilf",
-                    (PcodeOpcode::FloatFloor, false) => "floor",
-                    (PcodeOpcode::FloatFloor, true) => "floorf",
-                    (PcodeOpcode::FloatRound, false) => "round",
-                    (PcodeOpcode::FloatRound, true) => "roundf",
+                // libm names the single- and extended-precision operations
+                // apart; spelling them as the `double` one says the operand
+                // was converted.
+                let size = op.output.as_ref().map_or(8, |out| out.size);
+                let name = match (op.opcode, size) {
+                    (PcodeOpcode::FloatAbs, ..=4) => "fabsf",
+                    (PcodeOpcode::FloatAbs, 5..=8) => "fabs",
+                    (PcodeOpcode::FloatAbs, _) => "fabsl",
+                    (PcodeOpcode::FloatSqrt, ..=4) => "sqrtf",
+                    (PcodeOpcode::FloatSqrt, 5..=8) => "sqrt",
+                    (PcodeOpcode::FloatSqrt, _) => "sqrtl",
+                    (PcodeOpcode::FloatCeil, ..=4) => "ceilf",
+                    (PcodeOpcode::FloatCeil, 5..=8) => "ceil",
+                    (PcodeOpcode::FloatCeil, _) => "ceill",
+                    (PcodeOpcode::FloatFloor, ..=4) => "floorf",
+                    (PcodeOpcode::FloatFloor, 5..=8) => "floor",
+                    (PcodeOpcode::FloatFloor, _) => "floorl",
+                    (PcodeOpcode::FloatRound, ..=4) => "roundf",
+                    (PcodeOpcode::FloatRound, 5..=8) => "round",
+                    (PcodeOpcode::FloatRound, _) => "roundl",
                     _ => unreachable!(),
                 };
                 self.lower_intrinsic_call(op, visiting, name, ty)
@@ -1809,5 +1836,67 @@ mod opaque_operand_view_tests {
             PcodeOpcode::IntAdd,
         );
         assert_ne!(view, PreHirExpr::Var("tmp_2004".to_string()));
+    }
+
+    #[test]
+    fn float_int2float_preserves_signed_integer_semantics() {
+        let pcode = crate::pcode::PcodeFunction { blocks: Vec::new() };
+        let opts = MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &opts, None);
+        let op = crate::pcode::PcodeOp {
+            address: 0x1000,
+            seq_num: 0,
+            opcode: PcodeOpcode::FloatInt2Float,
+            output: Some(Varnode {
+                space_id: 2,
+                offset: 0,
+                size: 10,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            inputs: vec![Varnode::constant(u32::MAX as i64, 4)],
+            asm_mnemonic: None,
+        };
+        let lowered = builder
+            .lower_def_op_inner(&op, &mut HashSet::default())
+            .expect("lower FloatInt2Float");
+        assert_eq!(
+            lowered,
+            PreHirExpr::Cast {
+                ty: float_type_from_size(10),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: type_from_size(4, true),
+                    expr: Box::new(PreHirExpr::Const(u32::MAX as i64, type_from_size(4, false))),
+                }),
+            }
+        );
+
+        let pos_op = crate::pcode::PcodeOp {
+            inputs: vec![Varnode::constant(42, 4)],
+            ..op
+        };
+        let pos_lowered = builder
+            .lower_def_op_inner(&pos_op, &mut HashSet::default())
+            .expect("lower positive FloatInt2Float");
+        assert_eq!(
+            pos_lowered,
+            PreHirExpr::Cast {
+                ty: float_type_from_size(10),
+                expr: Box::new(PreHirExpr::Const(42, type_from_size(4, false))),
+            }
+        );
+
+        let round_op = crate::pcode::PcodeOp {
+            opcode: PcodeOpcode::FloatRound,
+            inputs: vec![Varnode::constant(0, 10)],
+            ..pos_op
+        };
+        let round_lowered = builder
+            .lower_def_op_inner(&round_op, &mut HashSet::default())
+            .expect("lower 80-bit FloatRound");
+        assert!(
+            matches!(round_lowered, PreHirExpr::Call { ref target, .. } if target == "roundl"),
+            "{round_lowered:?}"
+        );
     }
 }
