@@ -1153,6 +1153,26 @@ fn c_string_literal_escapes_cover_subscripts_and_constant_names() {
         ..ctx
     };
     assert_eq!(print_expr_with_ctx(&cast, &ctx), r#"(uchar *)"\0337""#);
+
+    // An integer constant matching a symbol address inside division stays a
+    // plain number instead of printing as the symbol name.
+    let mut div_names = HashMap::new();
+    div_names.insert(0x1000, "_init".to_string());
+    let div_ctx = PrintCtx {
+        global_names: Some(&div_names),
+        ..ctx
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let div = HirExpr::Binary {
+        op: HirBinaryOp::Div,
+        lhs: Box::new(HirExpr::Var("x".to_string())),
+        rhs: Box::new(HirExpr::Const(0x1000, u32_ty.clone())),
+        ty: u32_ty,
+    };
+    assert_eq!(print_expr_with_ctx(&div, &div_ctx), "x / 4096");
 }
 
 #[test]

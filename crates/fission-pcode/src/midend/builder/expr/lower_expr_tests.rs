@@ -9384,3 +9384,30 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+#[test]
+fn narrow_immediate_in_pie_image_does_not_resolve_as_symbol_name() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let mut options = test_options();
+    options.image_base = 0;
+    options.pointer_size = 8;
+    options.global_names.insert(0x1000, "_init".to_string());
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let narrow = Varnode::constant(0x1000, 4);
+    assert_eq!(
+        builder
+            .lower_varnode(&narrow, &mut HashSet::default())
+            .expect("lower narrow immediate"),
+        PreHirExpr::Const(0x1000, type_from_size(4, false))
+    );
+
+    // Positive control: a pointer-sized constant still resolves.
+    let wide = Varnode::constant(0x1000, 8);
+    assert_eq!(
+        builder
+            .lower_varnode(&wide, &mut HashSet::default())
+            .expect("lower wide constant"),
+        PreHirExpr::AddressOfGlobal("_init".to_string())
+    );
+}
