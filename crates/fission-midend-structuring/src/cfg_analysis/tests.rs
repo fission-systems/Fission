@@ -347,31 +347,61 @@ fn from_entry_ignores_other_roots() {
     assert_eq!(all_roots.immediate_dominator(1), Some(2));
 }
 
-/// How many steps up the tree `from_entry` takes for `successors`.
-fn climbed_from_entry(successors: &[Vec<usize>]) -> usize {
+/// `from_entry` takes at most four steps up the tree for each block of
+/// `successors`, and gives what `compute` gives.
+fn assert_climbs_little(shape: &str, successors: &[Vec<usize>]) {
     let predecessors = build_predecessor_index_map(successors);
-    let before = util::CLIMBED.get();
+    let before = dom::CLIMBED.get();
     let tree = ImmDomTree::from_entry(0, successors, &predecessors);
-    let steps = util::CLIMBED.get() - before;
+    let steps = dom::CLIMBED.get() - before;
+    let blocks = successors.len();
+    assert!(
+        steps <= 4 * blocks,
+        "{shape}: {steps} steps, {blocks} blocks"
+    );
     assert_eq!(tree, ImmDomTree::compute(successors, &predecessors));
-    steps
 }
 
-/// `if (bad) goto cleanup;` in a row: every test leads to the next and to one
-/// exit, whose predecessors lie at every depth of the tree.
+/// Shapes on which climbing the tree once per edge, as `compute` does, takes a
+/// number of steps that is quadratic in the blocks.
 #[test]
-fn from_entry_climbs_a_row_of_tests_once() {
-    for tests in [512, 1_024, 4_096] {
-        let exit = tests + 1;
-        let row = (0..tests).map(|b| vec![b + 1, exit]);
-        let successors: Vec<Vec<usize>> = row.chain([vec![exit], vec![]]).collect();
-        let steps = climbed_from_entry(&successors);
-        assert!(steps <= 4 * tests, "{steps} steps for {tests} tests");
+fn from_entry_takes_few_steps_up_the_tree() {
+    for n in [512, 1_024, 2_048] {
+        // `if (bad) goto cleanup;` in a row.
+        let row = (0..n).map(|b| vec![b + 1, n + 1]);
+        assert_climbs_little(
+            "tests",
+            &row.chain([vec![n + 1], vec![]]).collect::<Vec<_>>(),
+        );
+
+        // The same, but a last `switch` leads to all those exits as well.
+        let row = (0..n).map(|b| vec![b + 1, n + 1 + b]);
+        let last = (0..n).map(|b| n + 1 + b).collect();
+        let exits = vec![vec![]; n];
+        let shallow_and_deep: Vec<Vec<usize>> = row.chain([last]).chain(exits).collect();
+        assert_climbs_little("shallow and deep", &shallow_and_deep);
+
+        // `while (c) { if (bad) goto cleanup; .. }` in a row.
+        let one = |i: usize| {
+            [
+                vec![3 * i + 1, 3 * i + 3],
+                vec![3 * i + 2, 3 * n + 1],
+                vec![3 * i],
+            ]
+        };
+        let loops: Vec<Vec<usize>> = (0..n).flat_map(one).chain([vec![], vec![]]).collect();
+        assert_climbs_little("loops", &loops);
+
+        // Loops in one another: the heads, then the blocks that repeat them.
+        let heads = (0..n).map(|b| vec![b + 1]);
+        let repeats = (0..n).map(|i| vec![n - 1 - i, n + i + 1]);
+        let nest: Vec<Vec<usize>> = heads.chain(repeats).chain([vec![]]).collect();
+        assert_climbs_little("nested loops", &nest);
     }
 }
 
 #[test]
-fn from_entry_gives_the_reference_tree_whatever_the_order_of_predecessors() {
+fn from_entry_gives_the_reference_tree() {
     let mut state = 0xB7E1_5162_8AED_2A6Bu64;
     let mut below = |n: usize| {
         state ^= state << 13;

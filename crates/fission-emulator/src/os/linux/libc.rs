@@ -427,35 +427,48 @@ impl SimProcedure for Printf {
     }
 }
 
+fn run_snprintf(emu: &mut Emulator, name: &str, fmt_arg_idx: usize) -> Result<HleResult> {
+    let buf = emu.read_arg(0).unwrap_or(0);
+    let size = emu.read_arg(1).unwrap_or(0) as usize;
+    let fmt_addr = emu.read_arg(fmt_arg_idx).unwrap_or(0);
+    let fmt = read_string(emu, fmt_addr)?;
+    let out = format_printf(emu, &fmt, fmt_arg_idx + 1)?;
+    if size > 0 && buf != 0 {
+        let mut bytes = out.as_bytes().to_vec();
+        // C snprintf: write at most size-1 chars + NUL when size > 0.
+        if bytes.len() >= size {
+            bytes.truncate(size.saturating_sub(1));
+        }
+        bytes.push(0);
+        let _ = emu.hle_write(buf, &bytes);
+    }
+    tracing::info!(
+        "SimProcedure: {}(0x{:X}, {}, \"{}\") -> {}",
+        name,
+        buf,
+        size,
+        fmt.escape_debug(),
+        out.len()
+    );
+    // Return would-be length (excluding NUL), like real snprintf.
+    emu.write_return_val(out.len() as u64)?;
+    Ok(HleResult::Continue)
+}
+
 /// `snprintf(buf, size, fmt, ...)` — writes formatted string into guest buffer.
 pub struct Snprintf;
 impl SimProcedure for Snprintf {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let buf = emu.read_arg(0).unwrap_or(0);
-        let size = emu.read_arg(1).unwrap_or(0) as usize;
-        let fmt_addr = emu.read_arg(2).unwrap_or(0);
-        let fmt = read_string(emu, fmt_addr)?;
-        // Args after fmt start at index 3.
-        let out = format_printf(emu, &fmt, 3)?;
-        if size > 0 && buf != 0 {
-            let mut bytes = out.as_bytes().to_vec();
-            // C snprintf: write at most size-1 chars + NUL when size > 0.
-            if bytes.len() >= size {
-                bytes.truncate(size.saturating_sub(1));
-            }
-            bytes.push(0);
-            let _ = emu.hle_write(buf, &bytes);
-        }
-        tracing::info!(
-            "SimProcedure: snprintf(0x{:X}, {}, \"{}\") -> {}",
-            buf,
-            size,
-            fmt.escape_debug(),
-            out.len()
-        );
-        // Return would-be length (excluding NUL), like real snprintf.
-        emu.write_return_val(out.len() as u64)?;
-        Ok(HleResult::Continue)
+        run_snprintf(emu, "snprintf", 2)
+    }
+}
+
+/// `__snprintf_chk(buf, maxlen, flag, slen, fmt, ...)` — glibc fortified
+/// `snprintf`, where `flag` and `slen` precede `fmt`.
+pub struct SnprintfChk;
+impl SimProcedure for SnprintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        run_snprintf(emu, "__snprintf_chk", 4)
     }
 }
 
@@ -1698,6 +1711,24 @@ mod tests {
     }
 
     #[test]
+    fn atoi_parses_signed_decimal_prefix() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state.write_ram_unwatched(base, b"  42\n\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 42);
+
+        emu.state.write_ram_unwatched(base, b"-17x\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -17);
+    }
+
+    #[test]
     fn path_error_flags_long_paths_and_components() {
         assert_eq!(path_error(b"short/path"), None);
         assert_eq!(path_error(&[b'a'; 255]), None);
@@ -2565,21 +2596,40 @@ mod tests {
     }
 
     #[test]
-    fn atoi_parses_signed_decimal_prefix() {
+    fn snprintf_chk_reads_fmt_after_flag_and_slen_and_truncates() {
+        use crate::os::OsEnvironment;
+        let env = super::super::LinuxEnv::new();
+
         let mut emu = tiny_emu();
         let base = 0x402000u64;
         emu.state
             .page_map
-            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
-        emu.state.write_ram_unwatched(base, b"  42\n\0").unwrap();
-        emu.write_register_u64("RDI", base).unwrap();
-        Atoi.run(&mut emu).unwrap();
-        assert_eq!(emu.read_register_u64("RAX").unwrap(), 42);
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let buf = base + 0x100;
+        let fmt = base + 0x200;
+        emu.state.write_ram_unwatched(fmt, b"n%d\0").unwrap();
+        // __snprintf_chk(buf, 17, 1, 32, "n%d", 1)
+        emu.write_register_u64("RDI", buf).unwrap();
+        emu.write_register_u64("RSI", 17).unwrap();
+        emu.write_register_u64("RDX", 1).unwrap(); // flag
+        emu.write_register_u64("RCX", 32).unwrap(); // slen
+        emu.write_register_u64("R8", fmt).unwrap(); // fmt
+        emu.write_register_u64("R9", 1).unwrap(); // arg5
+        env.dispatch_hle(&mut emu, "__snprintf_chk").unwrap();
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "n1");
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 2);
 
-        emu.state.write_ram_unwatched(base, b"-17x\0").unwrap();
-        emu.write_register_u64("RDI", base).unwrap();
-        Atoi.run(&mut emu).unwrap();
-        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -17);
+        // Truncation: maxlen=4 over "abcdef" (len 6) writes "abc\0" and returns 6.
+        let fmt2 = base + 0x240;
+        emu.state.write_ram_unwatched(fmt2, b"abcdef\0").unwrap();
+        emu.write_register_u64("RDI", buf).unwrap();
+        emu.write_register_u64("RSI", 4).unwrap();
+        emu.write_register_u64("RDX", 1).unwrap();
+        emu.write_register_u64("RCX", 32).unwrap();
+        emu.write_register_u64("R8", fmt2).unwrap();
+        env.dispatch_hle(&mut emu, "__snprintf_chk").unwrap();
+        assert_eq!(read_string(&mut emu, buf).unwrap(), "abc");
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 6);
     }
 
     #[test]

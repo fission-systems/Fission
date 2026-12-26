@@ -69,6 +69,23 @@ fn legacy_unordered_analyze(
     }
 
     stats.converged = true;
+    // Match ValueSetAnalyzer's post-convergence fact invariant: clear any
+    // speculative pre-widening facts emitted during iteration and evaluate each
+    // converged reachable block once in canonical block-index order.
+    analyzer.clear_facts();
+    let mut block_ids: Vec<usize> = analyzer.block_states.keys().copied().collect();
+    block_ids.sort_unstable();
+    for block_idx in block_ids {
+        let Some(block) = function.blocks.get(block_idx) else {
+            continue;
+        };
+        let Some(mut state) = analyzer.block_states.get(&block_idx).cloned() else {
+            continue;
+        };
+        for op in &block.ops {
+            analyzer.evaluate_op(&mut state, op);
+        }
+    }
     (analyzer, stats)
 }
 
@@ -755,8 +772,9 @@ fn budgets_unreachable_blocks_duplicates_and_determinism_hold() {
 
 #[test]
 fn real_binary_corpus_vsa_matches_legacy_solver_and_reports_metrics() {
-    let exe_path = std::env::current_exe().expect("current test binary exists");
-    let binary = LoadedBinary::from_file(&exe_path).expect("load current test binary");
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-loader/fixtures/go_hello_linux_amd64.elf");
+    let binary = LoadedBinary::from_file(&fixture_path).expect("load fixture binary");
     let load_spec = binary.load_spec().expect("current binary has load spec");
     let frontend =
         RuntimeSleighFrontend::new_for_load_spec(load_spec).expect("runtime sleigh frontend");
@@ -820,25 +838,18 @@ fn real_binary_corpus_vsa_matches_legacy_solver_and_reports_metrics() {
                 &legacy,
                 &format!("real binary fn @ {:#x}", func_info.address),
             );
-            // Any converged fact discovered by SCC scheduling must also be discovered by legacy,
-            // though legacy can transiently emit extra pre-widening facts if it visits a post-loop
-            // block before an upstream loop settles to Top.
-            let legacy_set: std::collections::BTreeSet<_> =
-                sorted_xref_keys(&legacy).into_iter().collect();
-            for key in sorted_xref_keys(&scc) {
-                assert!(
-                    legacy_set.contains(&key),
-                    "real binary fn @ {:#x}: scc xref {:?} missing from legacy",
-                    func_info.address,
-                    key
-                );
-            }
+            assert_eq!(
+                sorted_xref_keys(&scc),
+                sorted_xref_keys(&legacy),
+                "real binary fn @ {:#x}: converged xrefs must match regardless of worklist order",
+                func_info.address,
+            );
         }
     }
 
     assert!(
         lifted > 0,
-        "expected to lift real functions from test binary"
+        "expected to lift real functions from fixture binary"
     );
     assert!(both_converged > 0, "expected converged real functions");
 
