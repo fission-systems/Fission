@@ -246,6 +246,7 @@ impl<'a> PreviewBuilder<'a> {
                     ) && let Some(out) = op.output.as_ref()
                         && is_register_space_id(out.space_id)
                         && out.size == self.options.pointer_size
+                        && !self.output_is_stack_pointer_register(out)
                     {
                         updated_regs.insert(out.offset);
                     }
@@ -267,6 +268,7 @@ impl<'a> PreviewBuilder<'a> {
                     };
                     if !is_register_space_id(out.space_id)
                         || out.size != self.options.pointer_size
+                        || self.output_is_stack_pointer_register(out)
                         || !cursor_regs.contains(&out.offset)
                     {
                         continue;
