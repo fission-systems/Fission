@@ -212,9 +212,9 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
         assert_eq!(target.abi_ref, "abi:aapcs64");
     }
 
-    // No positive language marker still uses C consumer syntax; an explicit
-    // non-C marker defers FKB application.
-    assert!(
+    // Detection markers map to the canonical language names used by FKB
+    // applicability. No positive marker still uses C consumer syntax.
+    let linux_with_language = |language| {
         consumer_context_from_binary_facts(&BinaryTargetFacts {
             format: "ELF64",
             arch_spec: "x86:LE:64:default",
@@ -223,27 +223,47 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
             endian: Some("LE"),
             abi: Some("gcc"),
             os: Some("linux"),
-            language: None,
+            language,
         })
-        .is_some()
-    );
-    for language in ["C++", "Rust", "Go"] {
+    };
+    let no_marker = linux_with_language(None).expect("unmarked Linux program");
+    assert_eq!(no_marker.languages.iter().collect::<Vec<_>>(), ["c"]);
+    for (language, expected) in [
+        (Some("c"), "c"),
+        (Some("C"), "c"),
+        (Some("C++"), "cpp"),
+        (Some("cpp"), "cpp"),
+        (Some("cpp_rtti"), "cpp"),
+        (Some("Rust"), "rust"),
+        (Some("rust"), "rust"),
+        (Some("rust_vtable"), "rust"),
+        (Some("Go"), "go"),
+        (Some("go"), "go"),
+        (Some("golang"), "go"),
+    ] {
+        let context = linux_with_language(language).expect("Linux language context");
+        assert_eq!(
+            context.languages.iter().collect::<Vec<_>>(),
+            [expected],
+            "{language:?}"
+        );
+    }
+    for language in [
+        "Swift",
+        "swift",
+        "objc",
+        "Objective-C",
+        "Python",
+        "multi",
+        "Delphi/C++ Builder",
+    ] {
         assert!(
-            consumer_context_from_binary_facts(&BinaryTargetFacts {
-                format: "ELF64",
-                arch_spec: "x86:LE:64:default",
-                processor: Some("x86"),
-                bitness: Some(64),
-                endian: Some("LE"),
-                abi: Some("gcc"),
-                os: Some("linux"),
-                language: Some(language),
-            })
-            .is_none()
+            linux_with_language(Some(language)).is_none(),
+            "unsupported language marker must defer: {language}"
         );
     }
 
-    // Windows x86-64 programs get the PE target, for C and for C++.
+    // Windows x86-64 programs get the PE target for the same languages.
     let windows = |language| {
         consumer_context_from_binary_facts(&BinaryTargetFacts {
             format: "PE",
@@ -261,6 +281,9 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
         (Some("c"), "c"),
         (Some("C++"), "cpp"),
         (Some("cpp_rtti"), "cpp"),
+        (Some("Rust"), "rust"),
+        (Some("rust_vtable"), "rust"),
+        (Some("Go"), "go"),
     ] {
         let context = windows(language).expect("windows x86-64 context");
         assert_eq!(context.languages.iter().collect::<Vec<_>>(), [expected]);
@@ -270,7 +293,7 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
         assert_eq!(target.data_model, "LLP64");
         assert_eq!(target.abi_ref, "abi:ms-x64");
     }
-    for language in ["Rust", "Go"] {
+    for language in ["Swift", "objc", "Python", "multi"] {
         assert!(windows(Some(language)).is_none(), "{language}");
     }
 
