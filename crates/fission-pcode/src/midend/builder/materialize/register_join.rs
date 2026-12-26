@@ -109,6 +109,89 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// When this unconditional write to an entry-owned register flows directly
+    /// into a multi-predecessor merge block whose sibling predecessor updates
+    /// the same register via a guarded same-block cmov (bound to its entry
+    /// parameter carrier), reuse that same parameter carrier here so the merge
+    /// block observes this arm's write instead of dropping it.
+    pub(super) fn merge_sibling_cmov_entry_register_binding_name(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        if output.is_constant || !is_register_space_id(output.space_id) {
+            return None;
+        }
+        if !self
+            .register_namer()
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        let block_idx = self.lowering_block_index(block);
+        let term_idx = self
+            .block_terminator_index(block)
+            .unwrap_or(block.ops.len());
+        if self.last_alias_def_in_block(block, term_idx, output) != Some(op_idx) {
+            return None;
+        }
+        if !matches!(
+            self.register_value_reaching_block_entry(block_idx, output),
+            Some(ReachingRegisterCarrier::Entry)
+        ) {
+            return None;
+        }
+        let succs = self.heritage_successors.get(block_idx)?;
+        if succs.len() != 1 {
+            return None;
+        }
+        let merge_idx = succs[0];
+        let preds = self.predecessors.get(merge_idx)?;
+        if preds.len() < 2 {
+            return None;
+        }
+        let has_cmov_entry_sibling = preds.iter().copied().any(|pred_idx| {
+            if pred_idx == block_idx {
+                return false;
+            }
+            let Some(pred_block) = self.pcode.blocks.get(pred_idx) else {
+                return false;
+            };
+            let pred_term = self
+                .block_terminator_index(pred_block)
+                .unwrap_or(pred_block.ops.len());
+            let Some(def_idx) = self.last_alias_def_in_block(pred_block, pred_term, output) else {
+                return false;
+            };
+            if !self.op_is_inside_same_block_forward_cmov_body(pred_block, def_idx) {
+                return false;
+            }
+            let Some(pred_out) = pred_block.ops[def_idx].output.as_ref() else {
+                return false;
+            };
+            if pred_out.offset != output.offset || pred_out.size != output.size {
+                return false;
+            }
+            // No earlier write to `output` in the sibling: its cmov carrier
+            // is the same entry parameter.
+            !pred_block.ops[..def_idx].iter().any(|prior_op| {
+                prior_op
+                    .output
+                    .as_ref()
+                    .is_some_and(|prior_out| self.varnode_aliases_value(prior_out, output))
+            }) && matches!(
+                self.register_value_reaching_block_entry(pred_idx, output),
+                Some(ReachingRegisterCarrier::Entry)
+            )
+        });
+        if !has_cmov_entry_sibling {
+            return None;
+        }
+        self.register_param_for_write(output)
+    }
+
     /// The materialized name of the nearest write of `output` that dominates
     /// the op at `block_idx`/`op_idx`.
     ///

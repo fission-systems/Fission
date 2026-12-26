@@ -4784,6 +4784,129 @@ fn same_block_cmov_entry_register_keeps_selected_value_for_later_read() {
     );
 }
 
+#[test]
+fn merge_sibling_cmov_shares_entry_register_carrier() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r8 = reg(0x80, 8);
+    let cond_a = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond_b = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x108,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1, 2],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x1000,
+                    output: None,
+                    inputs: vec![Varnode::constant(0x1020, 8), cond_a],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                successors: vec![3],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x1018, 8), cond_b],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 2,
+                        opcode: PcodeOpcode::IntAdd,
+                        address: 0x1014,
+                        output: Some(r8.clone()),
+                        inputs: vec![r8.clone(), Varnode::constant(5, 8)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1018,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x1030, 8)],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                successors: vec![3],
+                ops: vec![PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1020,
+                    output: Some(r8.clone()),
+                    inputs: vec![Varnode::constant(33, 8)],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1030,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 5,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1030,
+                    output: None,
+                    inputs: vec![r8],
+                    asm_mnemonic: None,
+                }],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower sibling unconditional write");
+    let lhs = stmts.iter().find_map(|stmt| match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        } => Some(name.as_str()),
+        _ => None,
+    });
+    assert_eq!(
+        lhs,
+        Some("param_3"),
+        "sibling arm of guarded cmov must share the entry parameter carrier: {stmts:?}"
+    );
+}
+
 /// A successor can be lowered before the block containing a same-block cmov.
 /// The successor's register read must still refer to the cmov's entry-owned
 /// carrier; re-expanding the cmov RHS would select the source register's ABI
