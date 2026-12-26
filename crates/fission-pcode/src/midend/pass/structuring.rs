@@ -375,6 +375,16 @@ fn try_alternative_structurings(
         return baseline;
     }
 
+    if !ir.builder.irreducible_edges.is_empty() {
+        if diag {
+            eprintln!(
+                "[DIAG] alternatives not asked: {} irreducible edge(s) pruned from successors",
+                ir.builder.irreducible_edges.len()
+            );
+        }
+        return baseline;
+    }
+
     let baseline_quality = measure(&baseline);
     // Nothing to win: the existing path already left no jumps.
     //
@@ -931,7 +941,7 @@ impl NirPass for SeseStructuringPass {
             );
         }
 
-        if force_linear {
+        if force_linear || !ir.builder.irreducible_edges.is_empty() {
             return Ok(PassResult::NoChange);
         }
 

@@ -1603,6 +1603,35 @@ fn arm32_big_endian_pair_return_composes_r0_high_r1_low() {
     assert!(code.contains("return 1234605616436508552;"), "{code}");
 }
 
+#[test]
+fn arm32_declared_32bit_return_does_not_compose_pair() {
+    let pcode = arm32_pair_return_fixture(0x1122_3344, 0x5566_7788);
+    let mut ctx = crate::midend::PreviewTypeContext::default();
+    ctx.function_hints = Some(crate::midend::NirFunctionHints {
+        return_type_name: Some("unsigned int".to_string()),
+        ..Default::default()
+    });
+    for is_big_endian in [false, true] {
+        let options = arm32_pair_return_options(is_big_endian);
+        let code = crate::midend::render_mlil_preview_with_context(
+            &pcode,
+            "u32_ret",
+            0x2000,
+            &options,
+            Some(&ctx),
+        )
+        .expect("preview render");
+        assert!(
+            !code.contains("<< 32") && !code.contains("1234605616436508552"),
+            "declared 32-bit return must not compose r0:r1 pair (be={is_big_endian}):\n{code}"
+        );
+        assert!(
+            code.contains("return 287454020;") || code.contains("return 0x11223344;"),
+            "expected r0 return value (be={is_big_endian}):\n{code}"
+        );
+    }
+}
+
 /// A shared x64 return block can copy a non-primary register into RAX. The
 /// edge-specific return recovery must inspect that copy itself; skipping the
 /// current primary-return definition makes the recovery fall back to a
@@ -3969,4 +3998,260 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
             copy(&rcx, rax.clone()),
         ],
     ));
+}
+
+#[test]
+fn drop_return_values_keeps_return_when_caller_observes_return() {
+    let rax = reg(0x0, 8);
+    let rdi = reg(0x38, 8);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+    let cond = uniq(0x100, 1);
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![
+                    pop(
+                        0,
+                        0x1000,
+                        PcodeOpcode::IntEqual,
+                        Some(cond.clone()),
+                        vec![rdi, Varnode::constant(0, 8)],
+                    ),
+                    pop(
+                        1,
+                        0x1004,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1010, 8), cond],
+                    ),
+                ],
+                successors: vec![1, 2],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1008,
+                ops: vec![pop(
+                    2,
+                    0x1008,
+                    PcodeOpcode::Copy,
+                    Some(rax),
+                    vec![Varnode::constant(42, 8)],
+                )],
+                successors: vec![2],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1010,
+                ops: vec![
+                    pop(
+                        3,
+                        0x1010,
+                        PcodeOpcode::Load,
+                        Some(rip.clone()),
+                        vec![Varnode::constant(0, 4), rsp],
+                    ),
+                    pop(4, 0x1010, PcodeOpcode::Return, None, vec![rip]),
+                ],
+                successors: vec![],
+            },
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let sample_body = || {
+        vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("v1".to_string())),
+            fission_midend_core::ir::StmtOrigin::default(),
+        )]
+    };
+
+    let without_observer = PreviewBuilder::new(&pcode, &options, None);
+    assert!(without_observer.return_register_unwritten_on_a_return_path());
+    let mut dropped = sample_body();
+    without_observer.drop_return_values(&mut dropped);
+    assert!(matches!(dropped.as_slice(), [PreHirStmt::Return(None, _)]));
+
+    let observer_ctx = crate::midend::PreviewTypeContext {
+        caller_observes_return: true,
+        ..Default::default()
+    };
+    let with_observer = PreviewBuilder::new(&pcode, &options, Some(&observer_ctx));
+    let mut kept = sample_body();
+    with_observer.drop_return_values(&mut kept);
+    assert!(matches!(
+        kept.as_slice(),
+        [PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)] if name == "v1"
+    ));
+}
+
+#[test]
+fn narrow_primary_return_write_splices_into_covering_wide_def() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let eax = reg(0x0, 4);
+    let rax = reg(0x0, 8);
+    let ax = reg(0x0, 2);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![eax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSRight,
+                    address: 0x1002,
+                    output: Some(ax.clone()),
+                    inputs: vec![ax, constant(15, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![constant(0, 8), constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = builder
+        .lower_primary_return_expr_from_block(0, &pcode.blocks[0], 3)
+        .expect("return lowering")
+        .expect("return expr");
+    let rendered = format!("{expr:?}");
+    assert!(
+        rendered.contains("Or") && rendered.contains("And") && rendered.contains("Sar"),
+        "expected spliced wide return preserving upper 16 bits, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("-65536") || rendered.contains("4294901760"),
+        "expected upper-half keep mask (~0xffff), got: {rendered}"
+    );
+}
+
+#[test]
+fn x64_partial_return_write_splices_into_covering_return_register() {
+    let rax = reg(0x0, 8);
+    let eax = reg(0x0, 4);
+    let ax = reg(0x0, 2);
+    let ah = reg(0x1, 1);
+    let edi = reg(0x38, 4);
+    let dl = reg(0x10, 1);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+
+    let make_fn = |partial_op: PcodeOp| PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![
+                pop(
+                    0,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![edi.clone()],
+                ),
+                pop(
+                    1,
+                    0x1000,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                partial_op,
+                pop(
+                    3,
+                    0x1008,
+                    PcodeOpcode::Load,
+                    Some(rip.clone()),
+                    vec![Varnode::constant(0, 4), rsp.clone()],
+                ),
+                pop(4, 0x1008, PcodeOpcode::Return, None, vec![rip.clone()]),
+            ],
+            successors: vec![],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+
+    // `mov eax, edi; mov ah, dl; ret` must preserve both the untouched bytes of
+    // `eax` and the updated byte in `ah`.
+    let ah_pcode = make_fn(pop(2, 0x1004, PcodeOpcode::Copy, Some(ah), vec![dl]));
+    let ah_code =
+        render_mlil_preview(&ah_pcode, "splice_ah", 0x1000, &options).expect("render splice_ah");
+    assert!(
+        ah_code.contains("-65281") || ah_code.contains("ff00ff"),
+        "expected ah splice mask in:\n{ah_code}"
+    );
+    assert!(
+        ah_code.contains("<< 8"),
+        "expected ah shifted by 8 in:\n{ah_code}"
+    );
+
+    // `mov eax, edi; mov ax, 0x1234; ret` must keep the upper half of `eax`.
+    let ax_pcode = make_fn(pop(
+        2,
+        0x1004,
+        PcodeOpcode::Copy,
+        Some(ax),
+        vec![Varnode::constant(0x1234, 2)],
+    ));
+    let ax_code =
+        render_mlil_preview(&ax_pcode, "splice_ax", 0x1000, &options).expect("render splice_ax");
+    assert!(
+        ax_code.contains("-65536") || ax_code.contains("ffff0000"),
+        "expected ax splice mask in:\n{ax_code}"
+    );
 }

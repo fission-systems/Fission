@@ -535,6 +535,26 @@ fn a_sequence_of_nothing_is_refused() {
     }
 }
 
+#[test]
+fn a_short_sequence_is_not_printed() {
+    let cfg = whole(&[Term::Ret]);
+    let refused = |items| {
+        let cert = [Rc::new(Region::Sequence(items))];
+        materialize(&cfg, &cert, &tables(&cfg)).expect_err("a short sequence")
+    };
+    assert_eq!(refused(vec![returns(0)]), EmitError::SequenceOfOne);
+    assert_eq!(refused(vec![]), EmitError::EmptySequence);
+}
+
+#[test]
+fn a_loop_that_goes_on_nowhere_is_not_printed() {
+    let (cfg, cert) = endless(After::Goto(9));
+    let refused = materialize(&cfg, from_ref(&cert), &tables(&cfg));
+    assert_eq!(refused, Err(EmitError::MissingBlock(9)));
+    let e = check(&cfg, &tables(&cfg), from_ref(&cert), &[]).expect_err("nowhere");
+    assert_eq!(e.clause, Clause::Malformed, "{e:?}");
+}
+
 /// A certificate without a test, and a loop that asks one.
 #[test]
 fn a_test_the_certificate_does_not_have_is_rejected() {

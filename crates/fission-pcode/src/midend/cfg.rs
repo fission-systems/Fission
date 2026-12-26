@@ -11,6 +11,7 @@ pub use fission_pcode_ir::block_cfg::{
     same_block_backward_branch_target_op_idx, same_block_forward_branch_target_op_idx,
     structuring_cfg_edges,
 };
+use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
 
 /// Extra `(from_block_idx, to_block_idx)` edges for C++ exception-handling
 /// landing pads (see `fission_loader::loader::gcc_lsda`) that
@@ -923,6 +924,91 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
 /// when the function ends in a block that does not fall through (the appended
 /// block must not become some block's fallthrough). Anything else returns
 /// `None` with no allocation.
+/// Read a jump to one of the compiler's return thunks as the `ret` it stands
+/// for, with the body the cspec `x86_return_thunk` callfixup gives it: load
+/// the program counter from the stack and return through it. Left as a jump it
+/// is a tail call, which drops the value the function computed.
+pub(super) fn with_return_thunk_jumps(
+    pcode: &PcodeFunction,
+    entry: u64,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    if options.cspec_return_thunk_targets.is_empty() {
+        return None;
+    }
+    let jumps_to_thunk = |op: &PcodeOp| {
+        if op.opcode != PcodeOpcode::Branch || op.inputs.len() != 1 {
+            return false;
+        }
+        let address = op.inputs[0].offset;
+        if address == entry
+            || type_context.is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&address))
+        {
+            return false;
+        }
+        // The cspec lists its fixup targets without leading underscores, and
+        // the thunk is often a local symbol the call-target tables lack.
+        let is_thunk = |name: &str| {
+            let name = name.trim_start_matches('_');
+            options.cspec_return_thunk_targets.iter().any(|t| t == name)
+        };
+        super::support::resolve_call_target_address(address, type_context)
+            .is_some_and(|name| is_thunk(&name))
+            || binary
+                .and_then(|binary| binary.function_at_exact(address))
+                .is_some_and(|function| is_thunk(&function.name))
+    };
+    let mut ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+    if !ops.any(jumps_to_thunk) {
+        return None;
+    }
+    let register = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (pc_offset, pc_size) = {
+        let pc = options.pspec_programcounter.as_deref()?;
+        options
+            .sla_register_map
+            .as_deref()?
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(pc))
+            .map(|(&storage, _)| storage)
+            .max_by_key(|&(_, size)| size)?
+    };
+    let program_counter = register(pc_offset, pc_size);
+    let stack_pointer = register(options.cspec_stack_pointer_offset?, pc_size);
+
+    let mut rewritten = pcode.clone();
+    for block in &mut rewritten.blocks {
+        let Some(index) = block.ops.iter().position(|op| jumps_to_thunk(op)) else {
+            continue;
+        };
+        let jump = &mut block.ops[index];
+        jump.opcode = PcodeOpcode::Return;
+        jump.inputs = vec![program_counter.clone()];
+        let load = PcodeOp {
+            seq_num: jump.seq_num,
+            opcode: PcodeOpcode::Load,
+            address: jump.address,
+            output: Some(program_counter.clone()),
+            inputs: vec![
+                // The space id of `ram` in lifted p-code.
+                Varnode::constant(3, 8),
+                stack_pointer.clone(),
+            ],
+            asm_mnemonic: jump.asm_mnemonic.clone(),
+        };
+        block.ops.insert(index, load);
+    }
+    Some(rewritten)
+}
+
 pub(super) fn split_external_conditional_branches(
     pcode: &PcodeFunction,
     binary: Option<&LoadedBinary>,
@@ -1954,6 +2040,89 @@ mod abi_register_state_fold_tests {
         assert_eq!(
             block.ops[target].seq_num, 4,
             "the op after the removed userop"
+        );
+    }
+}
+
+#[cfg(test)]
+mod return_thunk_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const ENTRY: u64 = 0x1000;
+    const THUNK: u64 = 0x2000;
+
+    fn jump_to(target: u64) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: ENTRY,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Branch,
+                    address: ENTRY,
+                    output: None,
+                    inputs: vec![Varnode {
+                        space_id: 3,
+                        offset: target,
+                        size: 8,
+                        is_constant: false,
+                        constant_val: 0,
+                    }],
+                    asm_mnemonic: None,
+                }],
+            }],
+        }
+    }
+
+    fn context_naming(name: &str) -> PreviewTypeContext {
+        let mut context = PreviewTypeContext::default();
+        context.call_targets.insert(THUNK, name.to_string());
+        context
+    }
+
+    fn x86_64_options() -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions::default();
+        options.cspec_return_thunk_targets = vec!["x86_return_thunk".to_string()];
+        options.cspec_stack_pointer_offset = Some(0x20);
+        options.pspec_programcounter = Some("RIP".to_string());
+        options.sla_register_map =
+            Some(std::collections::HashMap::from([((0x288, 8), "RIP".to_string())]).into());
+        options
+    }
+
+    #[test]
+    fn a_jump_to_a_return_thunk_returns_through_the_stack() {
+        let context = context_naming("__x86_return_thunk");
+        let rewritten = with_return_thunk_jumps(
+            &jump_to(THUNK),
+            ENTRY,
+            None,
+            Some(&context),
+            &x86_64_options(),
+        )
+        .expect("the jump is rewritten");
+        let ops = &rewritten.blocks[0].ops;
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].opcode, PcodeOpcode::Load);
+        assert_eq!(ops[1].opcode, PcodeOpcode::Return);
+        assert_eq!(ops[0].output.as_ref(), ops[1].inputs.first());
+        assert_eq!(ops[0].inputs[1].offset, 0x20);
+    }
+
+    #[test]
+    fn a_jump_to_another_function_stays_a_jump() {
+        let context = context_naming("helper");
+        assert!(
+            with_return_thunk_jumps(
+                &jump_to(THUNK),
+                ENTRY,
+                None,
+                Some(&context),
+                &x86_64_options(),
+            )
+            .is_none()
         );
     }
 }
