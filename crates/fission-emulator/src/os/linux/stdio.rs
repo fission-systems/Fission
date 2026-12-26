@@ -143,7 +143,10 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     let file = emu.read_arg(arg)?;
     match LinuxStdio::file_fd(emu, file) {
         Some(fd) => Ok(Ok(fd)),
-        None => Ok(Err(fail(emu, EBADF)?)),
+        None => {
+            tracing::warn!("stdio: unknown FILE * 0x{file:X} (returning EBADF)");
+            Ok(Err(fail(emu, EBADF)?))
+        }
     }
 }
 
@@ -317,6 +320,27 @@ impl SimProcedure for Fwrite {
     }
 }
 
+/// `int fputs(const char *s, FILE *stream)`: writes `s` without its NUL
+/// terminator and returns a non-negative count (or `EOF`).
+pub struct Fputs;
+impl SimProcedure for Fputs {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s_addr = emu.read_arg(0)?;
+        let fd = match stream_fd(emu, 1)? {
+            Ok(fd) => fd,
+            Err(done) => return Ok(done),
+        };
+        let s = read_string(emu, s_addr)?;
+        match write_stream(emu, fd, s.as_bytes()) {
+            Some(n) => {
+                emu.write_return_val(n as u64)?;
+                Ok(HleResult::Continue)
+            }
+            None => fail(emu, EBADF),
+        }
+    }
+}
+
 /// `int putc(int c, FILE *stream)` and `int fputc(int c, FILE *stream)`:
 /// write `c` converted to `unsigned char`, return it (or `EOF`).
 pub struct Fputc;
@@ -466,6 +490,56 @@ mod tests {
     }
 
     #[test]
+    fn fprintf_chk_and_vfprintf_chk_skip_flag_and_format_to_stream() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let stdout = stream(&mut emu, 1);
+
+        // __fprintf_chk(stdout, 1, "%s=%d\n", "k", 42)
+        let fmt = base;
+        let s = base + 0x40;
+        emu.state.write_ram_unwatched(fmt, b"%s=%d\n\0").unwrap();
+        emu.state.write_ram_unwatched(s, b"k\0").unwrap();
+        emu.write_register_u64("RDI", stdout).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", fmt).unwrap();
+        emu.write_register_u64("RCX", s).unwrap();
+        emu.write_register_u64("R8", 42).unwrap();
+        FprintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 5);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n");
+
+        // __vfprintf_chk(stdout, 1, "%d,%d", &va) with first arg in reg_save_area
+        // (gp_offset = 40 -> last GP slot) and second arg in overflow_arg_area.
+        let fmt2 = base + 0x80;
+        let ap = base + 0x100;
+        let reg_save = base + 0x140;
+        let overflow = base + 0x1a0;
+        emu.state.write_ram_unwatched(fmt2, b"%d,%d\0").unwrap();
+        emu.state
+            .write_ram_unwatched(reg_save + 40, &7u64.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(overflow, &9u64.to_le_bytes())
+            .unwrap();
+        let mut va = [0u8; 24];
+        va[0..4].copy_from_slice(&40u32.to_le_bytes());
+        va[8..16].copy_from_slice(&overflow.to_le_bytes());
+        va[16..24].copy_from_slice(&reg_save.to_le_bytes());
+        emu.state.write_ram_unwatched(ap, &va).unwrap();
+        emu.write_register_u64("RDI", stdout).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", fmt2).unwrap();
+        emu.write_register_u64("RCX", ap).unwrap();
+        VfprintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n7,9");
+    }
+
+    #[test]
     fn fwrite_counts_items_written() {
         let mut emu = tiny_emu();
         let file = stream(&mut emu, 2);
@@ -585,52 +659,32 @@ mod tests {
     }
 
     #[test]
-    fn fprintf_chk_and_vfprintf_chk_skip_flag_and_format_to_stream() {
+    fn fputs_writes_to_stdout_and_stderr_and_rejects_unknown_stream() {
         let mut emu = tiny_emu();
         let base = 0x402000u64;
         emu.state
             .page_map
-            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"via fputs\n\0")
+            .unwrap();
+
         let stdout = stream(&mut emu, 1);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stdout).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 10);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"via fputs\n");
 
-        // __fprintf_chk(stdout, 1, "%s=%d\n", "k", 42)
-        let fmt = base;
-        let s = base + 0x40;
-        emu.state.write_ram_unwatched(fmt, b"%s=%d\n\0").unwrap();
-        emu.state.write_ram_unwatched(s, b"k\0").unwrap();
-        emu.write_register_u64("RDI", stdout).unwrap();
-        emu.write_register_u64("RSI", 1).unwrap();
-        emu.write_register_u64("RDX", fmt).unwrap();
-        emu.write_register_u64("RCX", s).unwrap();
-        emu.write_register_u64("R8", 42).unwrap();
-        FprintfChk.run(&mut emu).unwrap();
-        assert_eq!(emu.read_register_u64("RAX").unwrap(), 5);
-        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n");
+        let stderr = stream(&mut emu, 2);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stderr).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.guest_stderr_bytes(), b"via fputs\n");
 
-        // __vfprintf_chk(stdout, 1, "%d,%d", &va) with first arg in reg_save_area
-        // (gp_offset = 40 -> last GP slot) and second arg in overflow_arg_area.
-        let fmt2 = base + 0x80;
-        let ap = base + 0x100;
-        let reg_save = base + 0x140;
-        let overflow = base + 0x1a0;
-        emu.state.write_ram_unwatched(fmt2, b"%d,%d\0").unwrap();
-        emu.state
-            .write_ram_unwatched(reg_save + 40, &7u64.to_le_bytes())
-            .unwrap();
-        emu.state
-            .write_ram_unwatched(overflow, &9u64.to_le_bytes())
-            .unwrap();
-        let mut va = [0u8; 24];
-        va[0..4].copy_from_slice(&40u32.to_le_bytes());
-        va[8..16].copy_from_slice(&overflow.to_le_bytes());
-        va[16..24].copy_from_slice(&reg_save.to_le_bytes());
-        emu.state.write_ram_unwatched(ap, &va).unwrap();
-        emu.write_register_u64("RDI", stdout).unwrap();
-        emu.write_register_u64("RSI", 1).unwrap();
-        emu.write_register_u64("RDX", fmt2).unwrap();
-        emu.write_register_u64("RCX", ap).unwrap();
-        VfprintfChk.run(&mut emu).unwrap();
-        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
-        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n7,9");
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
     }
 }
