@@ -1475,6 +1475,20 @@ impl<'a> PreviewBuilder<'a> {
         self.x86_branch_recovery_attempts = 0;
     }
 
+    fn temp_hardware_name(&self, output: &Varnode) -> Option<String> {
+        let namer = self.register_namer();
+        let is_param_reg = namer
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, idx)| idx.is_some());
+
+        let is_ret_reg = namer.is_primary_return_register(output);
+
+        if is_param_reg || is_ret_reg {
+            return None;
+        }
+        self.sla_hw_name(output.offset, output.size)
+    }
+
     pub(super) fn ensure_temp_binding_for_output(
         &mut self,
         op: &PcodeOp,
@@ -1511,17 +1525,7 @@ impl<'a> PreviewBuilder<'a> {
         // name (`merged_read_name_claim`).
         let mut name = self.merged_read_name_claims.get(&key).cloned();
         if name.is_none() && is_register_space_id(output.space_id) {
-            let namer = self.register_namer();
-            let is_param_reg = namer
-                .register_name_with_param_owned(output.offset, output.size)
-                .is_some_and(|(_, idx)| idx.is_some());
-
-            let is_ret_reg = namer.is_primary_return_register(output);
-
-            if !is_param_reg
-                && !is_ret_reg
-                && let Some(candidate) = self.sla_hw_name(output.offset, output.size)
-            {
+            if let Some(candidate) = self.temp_hardware_name(output) {
                 let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
                     && (is_flag
