@@ -117,8 +117,24 @@ impl<'a> PreviewBuilder<'a> {
                     .iter()
                     .any(|(start, end)| start <= coordinate && coordinate < end)
             });
+        // A wide store at offset A followed by a load/store at a different
+        // overlapping offset B (e.g. `vmovups [rsp], ymm1; cmp [rsp+8], 5`)
+        // cannot be split into independent scalar locals without dropping the
+        // bytes written to B; back the frame with byte-addressable storage.
+        let has_overlapping_partial_frame_access = fixed_frame_access_ranges
+            .iter()
+            .enumerate()
+            .any(|(i, &(a_start, a_end))| {
+                fixed_frame_access_ranges[i + 1..]
+                    .iter()
+                    .any(|&(b_start, b_end)| {
+                        a_start != b_start && a_start < b_end && b_start < a_end
+                    })
+            });
 
-        if (has_unresolved_fixed_frame_memory_access || has_uncovered_escaped_frame_address)
+        if (has_unresolved_fixed_frame_memory_access
+            || has_uncovered_escaped_frame_address
+            || has_overlapping_partial_frame_access)
             && let Ok(size) = u32::try_from(self.stack_frame_size)
             && size > 0
         {
