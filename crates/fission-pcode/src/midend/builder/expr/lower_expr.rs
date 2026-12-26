@@ -935,9 +935,12 @@ impl<'a> PreviewBuilder<'a> {
             if block.ops[segment_start.min(site.op_idx)..site.op_idx]
                 .iter()
                 .any(|between| {
-                    between.output.is_none()
+                    (between.output.is_none()
                         && (between.opcode == PcodeOpcode::CallOther
-                            || self.call_clobbers_register_varnode(carried, between))
+                            || self.call_clobbers_register_varnode(carried, between)))
+                        || between.output.as_ref().is_some_and(|written| {
+                            Self::register_storages_overlap(written, carried)
+                        })
                 })
             {
                 break;

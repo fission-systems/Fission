@@ -9384,3 +9384,81 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+#[test]
+fn guarded_write_does_not_skip_intervening_subregister_write() {
+    let rax = register(0x00, 8);
+    let al = register(0x00, 1);
+    let cf = register(0x200, 1);
+    let init_zero = op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(0)]);
+    let setb_al = op(1, PcodeOpcode::Copy, Some(al.clone()), vec![cf]);
+    let guard_skip = PcodeOp {
+        address: 0x1004,
+        ..op(
+            2,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(2, 8), register(0x206, 1)],
+        )
+    };
+    let cmov_write = PcodeOp {
+        address: 0x1004,
+        ..op(
+            3,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0xff)],
+        )
+    };
+    let ret = PcodeOp {
+        address: 0x1008,
+        ..op(4, PcodeOpcode::Return, None, vec![rax.clone()])
+    };
+
+    // With an intervening sub-register write (`setb al`), `guarded_write_carried_name`
+    // must NOT walk past it to reuse `mov eax, 0`'s binding.
+    let pcode_with_setb = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            init_zero.clone(),
+            setb_al,
+            guard_skip.clone(),
+            cmov_write.clone(),
+            ret.clone(),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode_with_setb, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert!(
+        builder.op_is_inside_same_block_forward_cmov_body(&pcode_with_setb.blocks[0], 3),
+        "test setup must place cmov_write inside a same-block forward cmov body"
+    );
+    assert_eq!(
+        builder.guarded_write_carried_name(0, 3),
+        Err(Vec::new()),
+        "must not bypass intervening sub-register write `al`"
+    );
+
+    // Negative control: without the intervening sub-register write, the guarded
+    // write reuses `zero_init`.
+    let pcode_direct = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![init_zero.clone(), guard_skip, cmov_write, ret],
+    )]);
+    let mut clean_builder = PreviewBuilder::new(&pcode_direct, &options, None);
+    clean_builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert_eq!(
+        clean_builder.guarded_write_carried_name(0, 2),
+        Ok(("zero_init".to_string(), None))
+    );
+}
