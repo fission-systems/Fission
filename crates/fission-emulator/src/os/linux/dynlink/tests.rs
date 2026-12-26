@@ -1284,12 +1284,14 @@ fn x86_64_copy_relocation_copies_bytes_from_dependency_and_defers_for_hle() {
     );
     assert_eq!(copied, expected);
 
-    // Case 2: without a loaded dependency in HLE mode, COPY is deferred instead of bailing.
+    // Case 2: without a loaded dependency, a required COPY relocation fails
+    // strict closure even if `allow_hle_slot` matches (data copies have no GOT
+    // trampoline), letting callers fall back cleanly to HleGot.
     let mut hle_state = MachineState::new();
     hle_state
         .page_map
         .map_region(0x404000, 0x1000, prot::RW, true);
-    let hle_stats = apply_rela_x86_64_strict_with_copy_scope(
+    let err = apply_rela_x86_64_strict_with_copy_scope(
         &mut hle_state,
         &elf,
         0,
@@ -1298,6 +1300,6 @@ fn x86_64_copy_relocation_copies_bytes_from_dependency_and_defers_for_hle() {
         |name| (name == "stdout").then_some(0x404000),
         |_| None,
     )
-    .expect("HLE-allowed R_X86_64_COPY should defer cleanly");
-    assert_eq!(hle_stats.unresolved, 1);
+    .expect_err("unresolved required R_X86_64_COPY must fail strict closure");
+    assert!(err.to_string().contains("R_X86_64_COPY"));
 }

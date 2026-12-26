@@ -481,9 +481,13 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
                         };
                         copy_writes.push((slot, copied));
                         stats.absolute += 1;
-                    } else if bind == STB_WEAK || allow_hle_slot(slot) {
+                    } else if bind == STB_WEAK {
                         stats.unresolved += 1;
                     } else {
+                        // Unlike JUMP_SLOT/GLOB_DAT, a COPY relocation populates
+                        // data bytes in `<main>` and cannot be intercepted via an
+                        // HLE GOT trampoline; fail strict closure so callers can
+                        // fall back to HleGot while keeping main RELATIVE fixups.
                         anyhow::bail!(
                             "unresolved required symbol `{bare}` in `{module_name}` R_X86_64_COPY relocation (slot=0x{slot:X})"
                         );
