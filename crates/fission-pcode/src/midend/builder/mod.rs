@@ -1891,6 +1891,7 @@ pub(crate) fn abi_register_names(
         stack_pointer: finish(stack_pointer),
         frame_pointer: finish(frame_pointer),
         return_values: finish(return_values),
+        thread_pointer: finish(names(namer.thread_pointer_base_names())),
     }
 }
 

@@ -144,6 +144,10 @@ fn rescue_undeclared_bindings_declares_a_thread_pointer_only_an_initializer_read
     let mut func = PreHirFunction {
         name: "f".to_string(),
         is_64bit: true,
+        abi_register_names: AbiRegisterNames {
+            thread_pointer: vec!["fs_offset".to_string(), "gs_offset".to_string()],
+            ..AbiRegisterNames::default()
+        },
         locals: vec![slot],
         body: vec![PreHirStmt::Return(
             Some(PreHirExpr::Load {
@@ -161,6 +165,94 @@ fn rescue_undeclared_bindings_declares_a_thread_pointer_only_an_initializer_read
         .find(|binding| binding.name == "fs_offset")
         .unwrap_or_else(|| panic!("fs_offset must be declared: {:?}", func.locals));
     assert_eq!(declared.ty, ulong(), "an address is pointer-sized");
+}
+
+#[test]
+fn rescue_undeclared_bindings_thread_pointer_variants_and_non_candidate() {
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let abi_tp = |names: &[&str]| AbiRegisterNames {
+        thread_pointer: names.iter().map(|s| (*s).to_string()).collect(),
+        ..AbiRegisterNames::default()
+    };
+
+    // `gs_offset` on 32-bit gets a 32-bit unsigned pointer-width type.
+    let mut f32_gs = PreHirFunction {
+        name: "f32_gs".to_string(),
+        is_64bit: false,
+        abi_register_names: abi_tp(&["fs_offset", "gs_offset"]),
+        locals: vec![PreHirBinding {
+            name: "slot_14".to_string(),
+            ty: NirType::Ptr(Box::new(u32_ty.clone())),
+            surface_type_name: None,
+            origin: None,
+            initializer: Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("gs_offset".to_string())),
+                rhs: Box::new(PreHirExpr::Const(20, u32_ty.clone())),
+                ty: u32_ty.clone(),
+            }),
+        }],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("slot_14".to_string())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    assert!(rescue_undeclared_bindings(&mut f32_gs));
+    let gs = f32_gs
+        .locals
+        .iter()
+        .find(|b| b.name == "gs_offset")
+        .expect("gs_offset must be declared");
+    assert_eq!(gs.ty, u32_ty);
+
+    // Parameter initializer referencing a thread pointer (`tpidr_el0` on AArch64)
+    // is scanned and declared at 64-bit width.
+    let mut param_init = PreHirFunction {
+        name: "param_tp".to_string(),
+        is_64bit: true,
+        abi_register_names: abi_tp(&["tpidr_el0"]),
+        params: vec![PreHirBinding {
+            name: "p0".to_string(),
+            ty: u64_ty.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: Some(PreHirExpr::Var("tpidr_el0".to_string())),
+        }],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("p0".to_string())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    assert!(rescue_undeclared_bindings(&mut param_init));
+    let tp = param_init
+        .locals
+        .iter()
+        .find(|b| b.name == "tpidr_el0")
+        .expect("tpidr_el0 from param initializer must be declared");
+    assert_eq!(tp.ty, u64_ty);
+
+    // A non-candidate name must remain undeclared.
+    let mut non_cand = PreHirFunction {
+        name: "non_cand".to_string(),
+        is_64bit: true,
+        abi_register_names: abi_tp(&["fs_offset"]),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("not_a_reg_name".to_string())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    assert!(!rescue_undeclared_bindings(&mut non_cand));
+    assert!(non_cand.locals.iter().all(|b| b.name != "not_a_reg_name"));
 }
 
 /// `rl_point` is a global and `rbx` a register. The register test admits

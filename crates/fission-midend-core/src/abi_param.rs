@@ -25,6 +25,9 @@ pub struct AbiRegisterNames {
     pub stack_pointer: Vec<String>,
     pub frame_pointer: Vec<String>,
     pub return_values: Vec<String>,
+    /// Thread-pointer / segment base pseudo-registers (e.g. `fs_offset`,
+    /// `gs_offset`, `tpidr_el0`) that a body may read without assigning.
+    pub thread_pointer: Vec<String>,
 }
 
 impl AbiRegisterNames {
@@ -37,6 +40,12 @@ impl AbiRegisterNames {
     /// without case.
     pub fn is_stack_or_frame_pointer(&self, name: &str) -> bool {
         contains_name(&self.stack_pointer, name) || contains_name(&self.frame_pointer, name)
+    }
+
+    /// Whether `name` is a thread-pointer or segment base register, compared
+    /// without case.
+    pub fn is_thread_pointer(&self, name: &str) -> bool {
+        contains_name(&self.thread_pointer, name)
     }
 }
 
