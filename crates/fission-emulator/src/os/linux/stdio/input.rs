@@ -220,6 +220,10 @@ impl ScanInteger {
             self.leading_zero = false;
             return true;
         }
+        self.consume_digit(byte)
+    }
+
+    fn consume_digit(&mut self, byte: u8) -> bool {
         let Some(digit) = char::from(byte).to_digit(self.radix) else {
             return false;
         };
@@ -248,6 +252,37 @@ impl ScanInteger {
 }
 
 impl ScanSpec {
+    fn read_text(
+        &self,
+        reader: &mut StdinReader,
+        emu: &mut Emulator,
+    ) -> std::result::Result<Vec<u8>, ()> {
+        let string = self.conv == b's';
+        let width = if !string && self.width == usize::MAX {
+            1
+        } else {
+            self.width
+        };
+        let mut token = Vec::new();
+        while token.len() < width {
+            let Some(b) = reader.next(emu) else {
+                break;
+            };
+            if string && b.is_ascii_whitespace() {
+                reader.unread(b);
+                break;
+            }
+            token.push(b);
+        }
+        if token.is_empty() {
+            return Err(());
+        }
+        if string {
+            token.push(0);
+        }
+        Ok(token)
+    }
+
     fn read(
         &self,
         reader: &mut StdinReader,
@@ -261,32 +296,7 @@ impl ScanSpec {
                 let value = reader.integer(emu, self.conv, self.width)?;
                 Ok(value.map(|v| v.to_le_bytes()[..self.int_width].to_vec()))
             }
-            b'c' | b's' => {
-                let string = self.conv == b's';
-                let width = if !string && self.width == usize::MAX {
-                    1
-                } else {
-                    self.width
-                };
-                let mut token = Vec::new();
-                while token.len() < width {
-                    let Some(b) = reader.next(emu) else {
-                        break;
-                    };
-                    if string && b.is_ascii_whitespace() {
-                        reader.unread(b);
-                        break;
-                    }
-                    token.push(b);
-                }
-                if token.is_empty() {
-                    return Err(());
-                }
-                if string {
-                    token.push(0);
-                }
-                Ok(Some(token))
-            }
+            b'c' | b's' => self.read_text(reader, emu).map(Some),
             _ => Ok(None),
         }
     }
@@ -336,6 +346,10 @@ impl StdinReader {
         if spec.conv == b'%' {
             return Ok(self.match_literal(emu, b'%'));
         }
+        self.assign(emu, &spec, arg)
+    }
+
+    fn assign(&mut self, emu: &mut Emulator, spec: &ScanSpec, arg: usize) -> Result<ScanStep> {
         let value = match spec.read(self, emu) {
             Ok(Some(value)) => value,
             Ok(None) => return Ok(ScanStep::Mismatch),
