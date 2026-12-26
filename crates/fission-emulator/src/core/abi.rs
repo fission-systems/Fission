@@ -346,6 +346,22 @@ impl Emulator {
         }
     }
 
+    /// Put unconsumed bytes back at the front of standard input so the next
+    /// reader (e.g. a subsequent `vfscanf` or `fgets`) sees them in order.
+    pub fn unread_guest_stdin(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match self.stdin_buffer.as_mut() {
+            Some(buffer) => {
+                buffer.splice(0..0, bytes.iter().copied());
+            }
+            None => {
+                self.stdin_buffer = Some(bytes.to_vec());
+            }
+        }
+    }
+
     /// The live calls, outermost first ([`crate::call_stack`]).
     pub fn call_stack(&self) -> &[crate::call_stack::CallFrame] {
         self.call_stack.frames()
