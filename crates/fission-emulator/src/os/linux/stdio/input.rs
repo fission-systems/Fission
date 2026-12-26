@@ -44,6 +44,18 @@ impl SimProcedure for Getchar {
     }
 }
 
+fn read_line_bytes(limit: usize, mut next: impl FnMut() -> Option<u8>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(limit.min(256));
+    while bytes.len() < limit {
+        let Some(byte) = next() else { break };
+        bytes.push(byte);
+        if byte == b'\n' {
+            break;
+        }
+    }
+    bytes
+}
+
 /// `char *fgets(char *s, int size, FILE *stream)`
 pub struct Fgets;
 impl SimProcedure for Fgets {
@@ -61,21 +73,13 @@ impl SimProcedure for Fgets {
             return Ok(HleResult::Continue);
         }
         let max_bytes = (size - 1) as usize;
-        let mut out = Vec::with_capacity(max_bytes.min(256));
-        while out.len() < max_bytes {
-            let next = if fd == 0 {
+        let mut out = read_line_bytes(max_bytes, || {
+            if fd == 0 {
                 emu.guest_stdin(1).into_iter().next()
             } else {
-                emu.vfs.read(fd, 1).ok().and_then(|v| v.into_iter().next())
-            };
-            let Some(b) = next else {
-                break;
-            };
-            out.push(b);
-            if b == b'\n' {
-                break;
+                emu.vfs.read(fd, 1).ok()?.into_iter().next()
             }
-        }
+        });
         if out.is_empty() && size > 1 {
             emu.write_return_val(0)?;
             return Ok(HleResult::Continue);
