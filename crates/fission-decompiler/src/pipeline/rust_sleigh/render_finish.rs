@@ -281,6 +281,9 @@ pub(crate) fn finish_rust_sleigh_render(
     options.userops = userops.into();
     apply_spec_overrides(binary, &mut options);
 
+    let folded_pcode = fold_return_address_thunk_calls(binary, pcode, &options);
+    let pcode = folded_pcode.as_ref().unwrap_or(pcode);
+
     let (selection, learned_facts) =
         select_nir_output_from_prebuilt_pcode_with_learned_facts_and_isolation(
             pcode,
@@ -434,4 +437,317 @@ fn select_nir_output_from_prebuilt_pcode_with_learned_facts_and_isolation(
         options,
         subprocess_isolation,
     )
+}
+
+/// Fold direct calls whose callee does nothing but load its return address
+/// from `[sp]` into a register and return (for example GCC's i386
+/// `__x86.get_pc_thunk.*` helpers, recognized purely by lifted p-code shape
+/// so stripped thunks fold too).
+///
+/// Replaces the caller's `sp -= ptr_size; *[sp] = ret_addr; call target`
+/// sequence with `dst_reg = ret_addr`. Returns `None` when no call folded.
+fn fold_return_address_thunk_calls(
+    binary: &LoadedBinary,
+    pcode: &PcodeFunction,
+    options: &NirRenderOptions,
+) -> Option<PcodeFunction> {
+    use fission_pcode::{PcodeOp, PcodeOpcode};
+    let sp_offset = options.cspec_stack_pointer_offset?;
+    let ptr_size = options.pointer_size;
+    if ptr_size == 0 {
+        return None;
+    }
+
+    let has_call = pcode
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .any(|op| op.opcode == PcodeOpcode::Call);
+    if !has_call {
+        return None;
+    }
+
+    let mut cache: std::collections::HashMap<u64, Option<fission_pcode::Varnode>> =
+        std::collections::HashMap::new();
+    let mut folded: Option<PcodeFunction> = None;
+
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let mut i = 2;
+        let mut replacements: Vec<(usize, PcodeOp)> = Vec::new();
+        while i < block.ops.len() {
+            let call = &block.ops[i];
+            if call.opcode != PcodeOpcode::Call {
+                i += 1;
+                continue;
+            }
+            let Some(target_vn) = call.inputs.first() else {
+                i += 1;
+                continue;
+            };
+            if target_vn.is_constant || target_vn.space_id != 3 || target_vn.offset == 0 {
+                i += 1;
+                continue;
+            }
+            let store = &block.ops[i - 1];
+            let sub = &block.ops[i - 2];
+            let Some(ret_addr) =
+                match_return_address_push_before_call(sub, store, call, sp_offset, ptr_size)
+            else {
+                i += 1;
+                continue;
+            };
+            let target = target_vn.offset;
+            let dst_reg = cache
+                .entry(target)
+                .or_insert_with(|| {
+                    if binary
+                        .function_at_exact(target)
+                        .is_some_and(|f| f.size > 16)
+                    {
+                        return None;
+                    }
+                    let (callee, _) = super::decode::decode_rust_sleigh_pcode_without_userops(
+                        binary,
+                        "thunk_probe",
+                        target,
+                        16,
+                        4,
+                        false,
+                        false,
+                        None,
+                    )
+                    .ok()?;
+                    match_return_address_thunk_dest(&callee, sp_offset, ptr_size)
+                })
+                .clone();
+            let Some(dst_reg) = dst_reg else {
+                i += 1;
+                continue;
+            };
+            replacements.push((
+                i - 2,
+                PcodeOp {
+                    seq_num: call.seq_num,
+                    address: call.address,
+                    opcode: PcodeOpcode::Copy,
+                    output: Some(dst_reg),
+                    inputs: vec![fission_pcode::Varnode::constant(ret_addr as i64, ptr_size)],
+                    asm_mnemonic: None,
+                },
+            ));
+            i += 1;
+        }
+        if !replacements.is_empty() {
+            let out = folded.get_or_insert_with(|| pcode.clone());
+            let ops = &mut out.blocks[block_idx].ops;
+            for (start, copy_op) in replacements.into_iter().rev() {
+                ops.splice(start..start + 3, std::iter::once(copy_op));
+            }
+        }
+    }
+
+    folded
+}
+
+fn match_return_address_push_before_call(
+    sub: &fission_pcode::PcodeOp,
+    store: &fission_pcode::PcodeOp,
+    call: &fission_pcode::PcodeOp,
+    sp_offset: u64,
+    ptr_size: u32,
+) -> Option<u64> {
+    use fission_pcode::PcodeOpcode;
+    use fission_pcode::space::is_register_space_id;
+    if sub.address != call.address || store.address != call.address {
+        return None;
+    }
+    let is_sp = |vn: &fission_pcode::Varnode| {
+        !vn.is_constant
+            && is_register_space_id(vn.space_id)
+            && vn.offset == sp_offset
+            && vn.size == ptr_size
+    };
+    if sub.opcode != PcodeOpcode::IntSub
+        || !sub.output.as_ref().is_some_and(is_sp)
+        || !sub.inputs.first().is_some_and(is_sp)
+        || !sub
+            .inputs
+            .get(1)
+            .is_some_and(|c| c.is_constant && c.constant_val as u64 == u64::from(ptr_size))
+    {
+        return None;
+    }
+    if store.opcode != PcodeOpcode::Store
+        || !store.inputs.get(1).is_some_and(is_sp)
+        || !store.inputs.get(2).is_some_and(|c| c.is_constant)
+    {
+        return None;
+    }
+    let ret_addr = store.inputs[2].constant_val as u64;
+    (ret_addr > call.address && ret_addr - call.address <= 16).then_some(ret_addr)
+}
+
+fn match_return_address_thunk_dest(
+    callee: &PcodeFunction,
+    sp_offset: u64,
+    ptr_size: u32,
+) -> Option<fission_pcode::Varnode> {
+    use fission_pcode::PcodeOpcode;
+    use fission_pcode::space::{is_register_space_id, is_unique_space_id};
+    if callee.blocks.len() != 1 {
+        return None;
+    }
+    let ops = &callee.blocks[0].ops;
+    let is_sp = |vn: &fission_pcode::Varnode| {
+        !vn.is_constant
+            && is_register_space_id(vn.space_id)
+            && vn.offset == sp_offset
+            && vn.size == ptr_size
+    };
+    let (dst, rest) = match ops.as_slice() {
+        [load, copy, rest @ ..]
+            if load.opcode == PcodeOpcode::Load
+                && load.inputs.get(1).is_some_and(is_sp)
+                && copy.opcode == PcodeOpcode::Copy
+                && load.output.as_ref().is_some_and(|t| {
+                    is_unique_space_id(t.space_id)
+                        && t.size == ptr_size
+                        && copy.inputs.first() == Some(t)
+                }) =>
+        {
+            (copy.output.clone()?, rest)
+        }
+        [load, rest @ ..]
+            if load.opcode == PcodeOpcode::Load && load.inputs.get(1).is_some_and(is_sp) =>
+        {
+            (load.output.clone()?, rest)
+        }
+        _ => return None,
+    };
+    if dst.is_constant
+        || !is_register_space_id(dst.space_id)
+        || dst.size != ptr_size
+        || dst.offset == sp_offset
+    {
+        return None;
+    }
+    let [ret_load, sp_add, ret_op] = rest else {
+        return None;
+    };
+    if ret_load.opcode != PcodeOpcode::Load || !ret_load.inputs.get(1).is_some_and(is_sp) {
+        return None;
+    }
+    let ret_val = ret_load.output.as_ref()?;
+    if sp_add.opcode != PcodeOpcode::IntAdd
+        || !sp_add.output.as_ref().is_some_and(is_sp)
+        || !sp_add.inputs.first().is_some_and(is_sp)
+        || !sp_add
+            .inputs
+            .get(1)
+            .is_some_and(|c| c.is_constant && c.constant_val as u64 == u64::from(ptr_size))
+    {
+        return None;
+    }
+    if ret_op.opcode != PcodeOpcode::Return || ret_op.inputs.first() != Some(ret_val) {
+        return None;
+    }
+    Some(dst)
+}
+
+#[cfg(test)]
+mod return_address_thunk_tests {
+    use super::match_return_address_thunk_dest;
+    use fission_pcode::space::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
+    use fission_pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+
+    #[test]
+    fn recognizes_return_address_thunk_pcode_shape() {
+        let sp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x10,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let eax = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x0,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let tmp = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pc = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x284,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let thunk = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1158,
+                successors: vec![],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        address: 0x1158,
+                        opcode: PcodeOpcode::Load,
+                        output: Some(tmp.clone()),
+                        inputs: vec![Varnode::constant(3, 4), sp.clone()],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        address: 0x1158,
+                        opcode: PcodeOpcode::Copy,
+                        output: Some(eax.clone()),
+                        inputs: vec![tmp],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 2,
+                        address: 0x115b,
+                        opcode: PcodeOpcode::Load,
+                        output: Some(pc.clone()),
+                        inputs: vec![Varnode::constant(3, 8), sp.clone()],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 3,
+                        address: 0x115b,
+                        opcode: PcodeOpcode::IntAdd,
+                        output: Some(sp),
+                        inputs: vec![
+                            Varnode {
+                                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                                offset: 0x10,
+                                size: 4,
+                                is_constant: false,
+                                constant_val: 0,
+                            },
+                            Varnode::constant(4, 4),
+                        ],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 4,
+                        address: 0x115b,
+                        opcode: PcodeOpcode::Return,
+                        output: None,
+                        inputs: vec![pc],
+                        asm_mnemonic: None,
+                    },
+                ],
+            }],
+        };
+        assert_eq!(match_return_address_thunk_dest(&thunk, 0x10, 4), Some(eax));
+    }
 }
