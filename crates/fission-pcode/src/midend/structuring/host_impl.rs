@@ -1,6 +1,7 @@
 //! `StructuringHost` implementation for `PreviewBuilder`.
 
 use super::*;
+use crate::midend::builder::surface_scalar_type;
 use fission_midend_structuring::StructuringHost;
 use fission_midend_structuring::cfg_analysis::{CfgFactCache, DomTree};
 use fission_midend_structuring::loop_analysis::LoopBody;
@@ -529,17 +530,33 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             .get(pcode_idx)
             .is_some_and(|block| block.ops.iter().all(|op| op.output.is_none()))
     }
-    /// The width of the temporary or parameter `name`, asked by FCS for a
-    /// name compared with a constant.
+    /// The declared width of the temporary or parameter `name`. A stack slot is
+    /// not answered for: accesses of several sizes can share it. Neither is a
+    /// name with two declarations, a type that is no integer or pointer (a
+    /// `bool` does not keep the low bits of what it is assigned), or an integer
+    /// printed by a type name that is not known to be as wide.
     fn variable_bits(&self, name: &str) -> Option<u32> {
+        if self.locals.values().any(|slot| slot.name == name) {
+            return None;
+        }
         let temp = self.temps.get(name);
-        let bytes = temp
-            .and_then(|temp| self.nir_type_byte_size(&temp.ty))
-            .or_else(|| {
-                let param = self.params.values().find(|param| param.name == name)?;
-                self.nir_type_byte_size(&param.ty)
-            })?;
-        u32::try_from(bytes).ok().map(|bytes| 8 * bytes)
+        let mut params = self.params.values().filter(|param| param.name == name);
+        let (binding, None) = (temp.or_else(|| params.next())?, params.next()) else {
+            return None;
+        };
+        let bits = |ty: &NirType| match ty {
+            NirType::Int { bits, .. } => Some(*bits),
+            NirType::Ptr(_) => Some(8 * self.options.pointer_size),
+            _ => None,
+        };
+        let own = bits(&binding.ty)?;
+        let surface = binding.surface_type_name.as_deref();
+        let printed = surface.map(|surface| surface_scalar_type(surface).map(|ty| bits(&ty)));
+        match (printed, &binding.ty) {
+            (None, _) | (Some(None), NirType::Ptr(_)) => Some(own),
+            (Some(Some(printed)), _) if printed == Some(own) => Some(own),
+            _ => None,
+        }
     }
     fn block_only_computes(&self, block_idx: usize) -> bool {
         let pcode_idx = PreviewBuilder::pcode_block_idx(self, block_idx);

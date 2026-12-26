@@ -95,6 +95,10 @@ pub struct CompiledSlaConstructorTemplate {
     /// Deferred global context commits (Ghidra `globalset` / `ELEM_COMMIT` elements).
     pub context_commits: Vec<CompiledContextCommit>,
     pub flowthru_operand_index: Option<usize>,
+    /// The constructor's body is `unimpl`: the `.sla` carries no main
+    /// ConstructTpl, so the instruction has no p-code semantics. A `{}` body
+    /// is a ConstructTpl with no ops and is not this.
+    pub unimplemented: bool,
     pub constructor_template: CompiledConstructTpl,
     /// Named p-code sections from Ghidra's `namedtempl` (ATTR_SECTION >= 0).
     /// Index corresponds to the section number. Used by CROSSBUILD and

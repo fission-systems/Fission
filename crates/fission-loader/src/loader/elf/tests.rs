@@ -1356,6 +1356,7 @@ fn symbol_value_resolves_shn_abs_and_relocatable_symtab_synthesizes_imports() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_X86_64,
     );
@@ -1561,6 +1562,7 @@ fn parse_symbols_64_maps_ppc64_elfv2_local_entry_and_toc_symbols() {
         &mut Vec::new(),
         &HashMap::new(),
         &ExternalSlots::default(),
+        &mut Vec::new(),
         Endian::Little,
         EM_PPC64,
     );
@@ -1737,4 +1739,161 @@ fn parse_with_language_allows_explicit_language_on_unsupported_elf_machine() {
     .expect("explicit --language should bypass ELF opinion rejection");
     assert_eq!(loaded.sleigh_language_id(), Some("Hexagon:LE:32:default"));
     assert_eq!(loaded.entry_point, 0x10080);
+}
+
+#[test]
+fn abs_zero_size_object_symbols_are_not_recorded_as_globals() {
+    // 64-bit: sym 0 null, sym 1 version-def (SHN_ABS, value 0, size 0),
+    // sym 2 real data object in section 1, sym 3 sized SHN_ABS object.
+    let mut data64 = vec![0u8; 256];
+    let strtab64 = b"\0VL_1.0\0real_var\0mmio_reg\0";
+    let strtab64_off = 120usize;
+    data64[strtab64_off..strtab64_off + strtab64.len()].copy_from_slice(strtab64);
+    // sym 1: VL_1.0 @ 0, size 0, SHN_ABS, STT_OBJECT
+    data64[24..28].copy_from_slice(&1u32.to_le_bytes());
+    data64[28] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[30..32].copy_from_slice(&SHN_ABS.to_le_bytes());
+    // sym 2: real_var @ 0x4040, size 4, shndx 1, STT_OBJECT
+    data64[48..52].copy_from_slice(&8u32.to_le_bytes());
+    data64[52] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[54..56].copy_from_slice(&1u16.to_le_bytes());
+    data64[56..64].copy_from_slice(&0x4040u64.to_le_bytes());
+    data64[64..72].copy_from_slice(&4u64.to_le_bytes());
+    // sym 3: mmio_reg @ 0x1000, size 4, SHN_ABS, STT_OBJECT
+    data64[72..76].copy_from_slice(&17u32.to_le_bytes());
+    data64[76] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[78..80].copy_from_slice(&SHN_ABS.to_le_bytes());
+    data64[80..88].copy_from_slice(&0x1000u64.to_le_bytes());
+    data64[88..96].copy_from_slice(&4u64.to_le_bytes());
+
+    let shdrs64 = vec![
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: SHT_SYMTAB,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 96,
+            sh_link: 1,
+            sh_info: 0,
+            sh_addralign: 8,
+            sh_entsize: 24,
+        },
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: 3,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: strtab64_off as u64,
+            sh_size: strtab64.len() as u64,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        },
+    ];
+    let mut globals64 = HashMap::new();
+    let mut global_sizes64 = HashMap::new();
+    ElfLoader::parse_symbols_64(
+        &data64,
+        0,
+        96,
+        24,
+        1,
+        &shdrs64,
+        &[0, 0],
+        &[".dynsym".into(), ".dynstr".into()],
+        false,
+        true,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+        &mut globals64,
+        &mut global_sizes64,
+        &mut Vec::new(),
+        &HashMap::new(),
+        &ExternalSlots::default(),
+        &mut Vec::new(),
+        Endian::Little,
+        EM_X86_64,
+    );
+    assert!(
+        !globals64.contains_key(&0),
+        "ELF64 SHN_ABS version symbol must not be a global: {globals64:?}"
+    );
+    assert_eq!(globals64.get(&0x4040).map(String::as_str), Some("real_var"));
+    assert_eq!(globals64.get(&0x1000).map(String::as_str), Some("mmio_reg"));
+
+    // 32-bit: sym 0 null, sym 1 version-def (SHN_ABS, value 0, size 0),
+    // sym 2 real data object in section 1.
+    let mut data32 = vec![0u8; 128];
+    let strtab32 = b"\0VL_1.0\0real_var\0";
+    let strtab32_off = 64usize;
+    data32[strtab32_off..strtab32_off + strtab32.len()].copy_from_slice(strtab32);
+    // sym 1: VL_1.0 @ 0, size 0, SHN_ABS, STT_OBJECT
+    data32[16..20].copy_from_slice(&1u32.to_le_bytes());
+    data32[28] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data32[30..32].copy_from_slice(&SHN_ABS.to_le_bytes());
+    // sym 2: real_var @ 0x8040, size 4, shndx 1, STT_OBJECT
+    data32[32..36].copy_from_slice(&8u32.to_le_bytes());
+    data32[36..40].copy_from_slice(&0x8040u32.to_le_bytes());
+    data32[40..44].copy_from_slice(&4u32.to_le_bytes());
+    data32[44] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data32[46..48].copy_from_slice(&1u16.to_le_bytes());
+
+    let shdrs32 = vec![
+        Elf32Shdr {
+            sh_name: 0,
+            sh_type: SHT_SYMTAB,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 48,
+            sh_link: 1,
+            sh_info: 0,
+            sh_addralign: 4,
+            sh_entsize: 16,
+        },
+        Elf32Shdr {
+            sh_name: 0,
+            sh_type: 3,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: strtab32_off as u32,
+            sh_size: strtab32.len() as u32,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        },
+    ];
+    let mut globals32 = HashMap::new();
+    let mut global_sizes32 = HashMap::new();
+    ElfLoader::parse_symbols_32(
+        &data32,
+        0,
+        48,
+        16,
+        1,
+        &shdrs32,
+        &[0, 0],
+        &[".dynsym".into(), ".dynstr".into()],
+        false,
+        true,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+        &mut globals32,
+        &mut global_sizes32,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        Endian::Little,
+        false,
+    );
+    assert!(
+        !globals32.contains_key(&0),
+        "ELF32 SHN_ABS version symbol must not be a global: {globals32:?}"
+    );
+    assert_eq!(globals32.get(&0x8040).map(String::as_str), Some("real_var"));
 }

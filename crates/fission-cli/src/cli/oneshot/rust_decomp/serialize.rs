@@ -58,6 +58,7 @@ impl Serialize for StreamingRecordJson<'_> {
                 frame,
                 declared_callees,
                 code_language,
+                incomplete_lift,
             } => {
                 map.serialize_entry("address", &addr_args)?;
                 if let Some(canonical) = canonical_address.as_deref() {
@@ -84,6 +85,9 @@ impl Serialize for StreamingRecordJson<'_> {
                 map.serialize_entry("fell_back", fell_back)?;
                 map.serialize_entry("frame", frame)?;
                 map.serialize_entry("globals", globals)?;
+                if let Some(incomplete) = incomplete_lift {
+                    map.serialize_entry("incomplete_lift", incomplete)?;
+                }
                 map.serialize_entry("line_mapping_source", "fission_statement_origin")?;
                 map.serialize_entry("line_mappings", line_mappings)?;
                 map.serialize_entry("name", &entry.func.name)?;
@@ -338,6 +342,7 @@ pub(crate) fn record_to_json(
             frame,
             declared_callees,
             code_language,
+            incomplete_lift,
         } => {
             let mut obj = serde_json::json!({
                 "address": addr_str,
@@ -365,6 +370,9 @@ pub(crate) fn record_to_json(
             }
             if *code_language != fission_decompiler::OutputLanguage::C {
                 obj["code_language"] = serde_json::json!(code_language.as_str());
+            }
+            if let Some(incomplete) = incomplete_lift {
+                obj["incomplete_lift"] = serde_json::json!(incomplete);
             }
             // Only present when `decomp --prehir` was passed -- absence means
             // "not requested", not "structuring produced nothing".
@@ -653,6 +661,7 @@ mod tests {
             frame: Vec::new(),
             declared_callees: Vec::new(),
             code_language: OutputLanguage::Python,
+            incomplete_lift: None,
         });
         assert_eq!(
             record_plain_output_in(&with_prehir, OutputLanguage::Python),
@@ -704,6 +713,7 @@ mod tests {
             frame: Vec::new(),
             declared_callees: Vec::new(),
             code_language: OutputLanguage::LlvmIr,
+            incomplete_lift: None,
         });
         assert_eq!(
             record_plain_output_in(&with_prehir, OutputLanguage::LlvmIr),
@@ -733,6 +743,7 @@ mod tests {
                     frame: Vec::new(),
                     declared_callees: vec!["puts".to_string()],
                     code_language: fission_decompiler::OutputLanguage::Rust,
+                    incomplete_lift: None,
                 },
             },
             CliRustDecompileRecord {
@@ -830,6 +841,7 @@ mod tests {
                 frame: Vec::new(),
                 declared_callees: Vec::new(),
                 code_language: fission_decompiler::OutputLanguage::C,
+                incomplete_lift: None,
             },
         });
         for count in [0, 1, 2, records.len()] {
@@ -950,6 +962,7 @@ mod tests {
                 declared_callees: Vec::new(),
                 return_type: None,
                 code_language: fission_decompiler::OutputLanguage::C,
+                incomplete_lift: None,
             },
         };
         let success_json = record_to_json(&success, false, false);

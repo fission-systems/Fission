@@ -137,6 +137,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: fission-debug-cli-${{ runner.os }}
@@ -197,6 +200,10 @@ jobs:
         if: env.SHARED_DEBUG_CLI != 'true'
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        if: env.SHARED_DEBUG_CLI != 'true'
+        uses: ./.github/actions/setup-sccache
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_DEBUG_CLI != 'true'
@@ -269,6 +276,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -577,6 +587,12 @@ jobs:
       os: macos-latest
       crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
+      # Split by package: part 1 runs fission-pcode alone (and saves the macOS
+      # rust-cache, since it depends on all three others); part 2 runs the
+      # other three in parallel instead of waiting behind fission-pcode.
+      parallel_lanes: true
+      partitions: 2
+      partition_by_package: true
       evidence_name: macos
 
   platform-debugger:

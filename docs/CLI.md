@@ -326,6 +326,14 @@ has fails with `function_not_found`; a name that stands for several addresses
 fails with `function_ambiguous` and lists them, and you pass one with `--addr`.
 Stripped binaries have no names to select by; use `list` and `--addr`.
 
+A function that only partly lifts (an instruction does not decode or has no
+p-code semantics, or a decode limit ran out) still prints what was lifted, and
+says so everywhere: a `WARNING: incomplete function` comment heads the code, a
+warning goes to stderr, the `--json` row carries `incomplete_lift` (`cause`,
+`address` when one instruction is to blame, `message`), and `--contract v1`
+adds a `lift_incomplete` warning, which `--fail-on-partial` turns into
+`partial_failure`. `verify` reports no tier of such a function as equivalent.
+
 Common variants:
 
 ```bash
@@ -766,12 +774,12 @@ Windows), or the path of a manifest (a value with `/` or `\`, or ending in
 }
 ```
 
-Set `limits.request_timeout_ms` above the longest wait the provider makes on its
-own. A request that runs past it is cancelled, and a provider that does not
+A request that runs past its deadline is cancelled, and a provider that does not
 answer the cancel is killed, with every process it started. **Killing a
 debugger can end the process it is debugging** (Windows does). The default is
-10 seconds; the WinDbg provider waits up to 30 seconds in `attach`, `step` and
-`detach`, hence 40 above.
+40 seconds for a `debug/1` request, above the 30 seconds the WinDbg provider
+waits in `attach`, `step` and `detach`. `limits.request_timeout_ms` overrides it;
+keep it above the longest wait the provider makes on its own.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported
@@ -2748,7 +2756,7 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 | 1 | failed | No usable result (for example every batch item failed: `all_items_failed`). |
 | 2 | usage | Invalid arguments or `--contract` value. |
 | 3 | input | Input missing, unreadable or unsupported. |
-| 4 | partial | Some batch items failed and `--fail-on-partial` was given. |
+| 4 | partial | Some batch items failed, or a function was only partly lifted, and `--fail-on-partial` was given. |
 | 5 | timeout | A time limit was reached. |
 | 6 | environment | Required resources unavailable. |
 | 70 | internal | The command crashed or panicked. |
