@@ -1495,24 +1495,17 @@ fn parse_printf_spec(
 fn push_padded(out: &mut String, prefix: &str, body: &str, spec: &PrintfSpec, allow_zero: bool) {
     let total = prefix.len() + body.len();
     let pad = spec.width.saturating_sub(total).min(4096);
+    let zero_pad = !spec.left && allow_zero && spec.zero;
+    if !spec.left && !zero_pad {
+        out.extend(std::iter::repeat_n(' ', pad));
+    }
+    out.push_str(prefix);
+    if zero_pad {
+        out.extend(std::iter::repeat_n('0', pad));
+    }
+    out.push_str(body);
     if spec.left {
-        out.push_str(prefix);
-        out.push_str(body);
-        for _ in 0..pad {
-            out.push(' ');
-        }
-    } else if allow_zero && spec.zero {
-        out.push_str(prefix);
-        for _ in 0..pad {
-            out.push('0');
-        }
-        out.push_str(body);
-    } else {
-        for _ in 0..pad {
-            out.push(' ');
-        }
-        out.push_str(prefix);
-        out.push_str(body);
+        out.extend(std::iter::repeat_n(' ', pad));
     }
 }
 
