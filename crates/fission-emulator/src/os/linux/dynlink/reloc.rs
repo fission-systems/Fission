@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 const R_X86_64_NONE: u32 = 0;
 pub(super) const R_X86_64_64: u32 = 1;
+pub(super) const R_X86_64_COPY: u32 = 5;
 pub(super) const R_X86_64_GLOB_DAT: u32 = 6;
 const R_X86_64_JUMP_SLOT: u32 = 7;
 pub(super) const R_X86_64_RELATIVE: u32 = 8;
@@ -327,14 +328,17 @@ pub fn apply_rela_x86_64(
 /// dynamic relocation record against the complete symbol scope, rejects
 /// unsupported relocation types/IFUNC and propagates missing required symbols
 /// before the first write. `state` must be a staging copy: a write that fails
-/// midway (an unmapped slot) leaves it partially updated.
-pub(super) fn apply_rela_x86_64_strict(
+/// midway (an unmapped slot) leaves it partially updated. `resolve_copy_source`
+/// supplies the defining dependency object for `R_X86_64_COPY`, excluding the
+/// main executable's own BSS slot.
+pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
     state: &mut MachineState,
     elf_bytes: &[u8],
     load_bias: u64,
     module_name: &str,
     allow_hle_slot: impl Fn(u64) -> bool,
     mut resolve: impl FnMut(&str) -> Option<u64>,
+    resolve_copy_source: impl Fn(&str) -> Option<u64>,
 ) -> Result<RelaApplyStats> {
     let machine = elf64_machine(elf_bytes)?;
     if machine != EM_X86_64 {
@@ -359,8 +363,9 @@ pub(super) fn apply_rela_x86_64_strict(
     let elf = Elf(elf_bytes);
     let mut stats = RelaApplyStats::default();
     let mut writes: Vec<(u64, u64)> = Vec::new();
+    let mut copy_writes: Vec<(u64, Vec<u8>)> = Vec::new();
 
-    let inspect_sym = |r_sym: usize| -> Result<(String, Option<u64>, u8, u8)> {
+    let inspect_sym = |r_sym: usize| -> Result<(String, Option<u64>, u64, u8, u8)> {
         let Some(so) = sym_off else {
             anyhow::bail!("module `{module_name}` relocation references symbol without DT_SYMTAB");
         };
@@ -401,6 +406,8 @@ pub(super) fn apply_rela_x86_64_strict(
             .with_context(|| format!("module `{module_name}` truncated symbol shndx"))?;
         let val = super::elf_read::le_u64(sym, 8)
             .with_context(|| format!("module `{module_name}` truncated symbol value"))?;
+        let size = super::elf_read::le_u64(sym, 16)
+            .with_context(|| format!("module `{module_name}` truncated symbol size"))?;
         let defined = if shndx == SHN_UNDEF {
             None
         } else if shndx == SHN_ABS {
@@ -408,7 +415,7 @@ pub(super) fn apply_rela_x86_64_strict(
         } else {
             Some(effective_bias.wrapping_add(val))
         };
-        Ok((name, defined, bind, ty))
+        Ok((name, defined, size, bind, ty))
     };
 
     for &(range_offset, range_size) in &tables.rela_ranges {
@@ -442,13 +449,57 @@ pub(super) fn apply_rela_x86_64_strict(
                     writes.push((slot, (effective_bias as i64).wrapping_add(r_addend) as u64));
                     stats.relative += 1;
                 }
+                R_X86_64_COPY => {
+                    const MAX_COPY_RELOC_BYTES: u64 = 64 * 1024 * 1024;
+                    let (name, _defined_value, sym_size, bind, _ty) = inspect_sym(r_sym)?;
+                    let bare = name.split('@').next().unwrap_or(&name);
+                    if sym_size > MAX_COPY_RELOC_BYTES {
+                        anyhow::bail!(
+                            "R_X86_64_COPY symbol `{bare}` in `{module_name}` exceeds size limit ({sym_size} bytes)"
+                        );
+                    }
+                    // For a COPY relocation the defining object lives in a
+                    // dependency rather than at the destination slot itself.
+                    let src = (!bare.is_empty())
+                        .then(|| resolve_copy_source(bare).or_else(|| resolve(bare)))
+                        .flatten()
+                        .filter(|&addr| addr != slot);
+                    if let Some(src) = src {
+                        let copied = if sym_size == 0 {
+                            Vec::new()
+                        } else {
+                            let len = usize::try_from(sym_size).with_context(|| {
+                                format!("R_X86_64_COPY size overflow for `{bare}`")
+                            })?;
+                            state
+                                .read_space_readonly(state.ram_space(), src, len)
+                                .with_context(|| {
+                                    format!(
+                                        "read {len} bytes for R_X86_64_COPY `{bare}` from 0x{src:X} in `{module_name}`"
+                                    )
+                                })?
+                        };
+                        copy_writes.push((slot, copied));
+                        stats.absolute += 1;
+                    } else if bind == STB_WEAK {
+                        stats.unresolved += 1;
+                    } else {
+                        // Unlike JUMP_SLOT/GLOB_DAT, a COPY relocation populates
+                        // data bytes in `<main>` and cannot be intercepted via an
+                        // HLE GOT trampoline; fail strict closure so callers can
+                        // fall back to HleGot while keeping main RELATIVE fixups.
+                        anyhow::bail!(
+                            "unresolved required symbol `{bare}` in `{module_name}` R_X86_64_COPY relocation (slot=0x{slot:X})"
+                        );
+                    }
+                }
                 R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT | R_X86_64_64 => {
                     if r_type == R_X86_64_64 && r_sym == 0 {
                         writes.push((slot, effective_bias.wrapping_add(r_addend as u64)));
                         stats.absolute += 1;
                         continue;
                     }
-                    let (name, defined_value, bind, _ty) = inspect_sym(r_sym)?;
+                    let (name, defined_value, _sym_size, bind, _ty) = inspect_sym(r_sym)?;
                     let bare = name.split('@').next().unwrap_or(&name);
                     let target = if !bare.is_empty() {
                         resolve(bare).or(defined_value)
@@ -501,6 +552,13 @@ pub(super) fn apply_rela_x86_64_strict(
         state
             .write_ram_unwatched(slot, &val.to_le_bytes())
             .with_context(|| format!("write relocation slot 0x{slot:X} for `{module_name}`"))?;
+    }
+    for (slot, data) in copy_writes {
+        if !data.is_empty() {
+            state.write_ram_unwatched(slot, &data).with_context(|| {
+                format!("write R_X86_64_COPY slot 0x{slot:X} for `{module_name}`")
+            })?;
+        }
     }
     Ok(stats)
 }
