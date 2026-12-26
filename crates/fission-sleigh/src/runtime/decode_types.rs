@@ -151,6 +151,18 @@ pub struct DecodedPcodeFunction {
     pub indirect_targets: BTreeSet<u64>,
 }
 
+/// Supervisor-call numbers that never return on the binary's target OS
+/// (for example Linux x86-64 `exit` = 60 and `exit_group` = 231).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NoreturnSyscallSpec {
+    /// Register-space offset of the syscall-number register.
+    pub nr_reg_offset: u64,
+    /// Size in bytes of the syscall-number register.
+    pub nr_reg_size: u32,
+    /// Sorted syscall numbers that never return.
+    pub numbers: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DecodeMemoryContext {
     pub relative_address_bases: Vec<u64>,
@@ -167,6 +179,9 @@ pub struct DecodeMemoryContext {
     /// failure reached only by falling through a call to one is not a failure
     /// of the lift.
     pub noreturn_targets: std::sync::Arc<Vec<u64>>,
+    /// OS-supplied supervisor-call numbers that never return when the syscall
+    /// number register is statically known to hold a listed constant.
+    pub noreturn_syscall: Option<NoreturnSyscallSpec>,
     /// `[start, end)` ranges the object file marks as data. A decode failure
     /// inside one is not a failure of the lift.
     pub mapped_data: Vec<(u64, u64)>,

@@ -294,6 +294,28 @@ impl RuntimeSleighFrontend {
         let mut decode_counts = HashMap::<u64, usize>::new();
         let mut inferred_indirect_edges = BTreeMap::<u64, Vec<u64>>::new();
         let mut template_source_counts = BTreeMap::<String, usize>::new();
+        let syscall_userop_ids: BTreeSet<u32> = memory_context
+            .noreturn_syscall
+            .as_ref()
+            .and_then(|_| self.compiled_frontend())
+            .map(|compiled| {
+                compiled
+                    .userops
+                    .iter()
+                    .filter(|(_, name)| is_supervisor_call_userop(name))
+                    .map(|(&id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut known_branch_targets = BTreeSet::<u64>::new();
+        known_branch_targets.insert(entry_address);
+        known_branch_targets.extend(memory_context.additional_decode_entries.iter().copied());
+        known_branch_targets.extend(memory_context.jump_table_targets.iter().copied());
+        known_branch_targets.extend(memory_context.flow_leaders.iter().copied());
+        known_branch_targets.extend(memory_context.block_entry_hints.iter().copied());
+        // Maps syscall instruction address -> interior addresses that must not
+        // become branch targets for the straight-line constant proof to hold.
+        let mut proven_noreturn_syscalls = BTreeMap::<u64, (u64, Vec<u64>)>::new();
         let base_context_override = initial_context_override;
         let flow_masks = self.flowing_context_masks();
         let mut context_overrides = BTreeMap::<u64, PackedContextOverride>::new();
@@ -460,9 +482,55 @@ impl RuntimeSleighFrontend {
                 enqueue_internal_target(queue, entry_address, bytes.len(), target);
             };
 
+            let noreturn_syscall_chain =
+                memory_context.noreturn_syscall.as_ref().and_then(|spec| {
+                    flow::is_noreturn_syscall_site(
+                        current,
+                        &ins_ops,
+                        &decoded,
+                        &instruction_lengths,
+                        &known_branch_targets,
+                        &syscall_userop_ids,
+                        spec,
+                    )
+                });
+
+            let mut record_branch_target =
+                |target: u64,
+                 known_branch_targets: &mut BTreeSet<u64>,
+                 proven_noreturn_syscalls: &mut BTreeMap<u64, (u64, Vec<u64>)>,
+                 queue: &mut VecDeque<u64>| {
+                    known_branch_targets.insert(target);
+                    // If a newly discovered branch lands inside a previously
+                    // assumed straight-line syscall-number sequence, drop that
+                    // proof and resume decoding past the syscall.
+                    let invalidated: Vec<u64> = proven_noreturn_syscalls
+                        .iter()
+                        .filter(|(_, (_, chain))| chain.contains(&target))
+                        .map(|(&site, _)| site)
+                        .collect();
+                    for site in invalidated {
+                        if let Some((site_fallthrough, _)) = proven_noreturn_syscalls.remove(&site)
+                        {
+                            enqueue_internal_target(
+                                queue,
+                                entry_address,
+                                bytes.len(),
+                                site_fallthrough,
+                            );
+                        }
+                    }
+                };
+
             match last_opcode {
                 Some(PcodeOpcode::Branch) => {
                     if let Some(target) = direct_target {
+                        record_branch_target(
+                            target,
+                            &mut known_branch_targets,
+                            &mut proven_noreturn_syscalls,
+                            &mut queue,
+                        );
                         propagate_edge(target, &mut queue);
                     }
                     if cbranch_exits_to_fallthrough {
@@ -471,6 +539,12 @@ impl RuntimeSleighFrontend {
                 }
                 Some(PcodeOpcode::CBranch) => {
                     if let Some(target) = direct_target {
+                        record_branch_target(
+                            target,
+                            &mut known_branch_targets,
+                            &mut proven_noreturn_syscalls,
+                            &mut queue,
+                        );
                         propagate_edge(target, &mut queue);
                     }
                     propagate_edge(fallthrough, &mut queue);
@@ -507,12 +581,25 @@ impl RuntimeSleighFrontend {
                             inferred_indirect_edges.insert(current, inferred_targets.clone());
                         }
                         for target in inferred_targets {
+                            record_branch_target(
+                                target,
+                                &mut known_branch_targets,
+                                &mut proven_noreturn_syscalls,
+                                &mut queue,
+                            );
                             propagate_edge(target, &mut queue);
                         }
                     }
                 }
                 _ if !terminal => {
-                    propagate_edge(fallthrough, &mut queue);
+                    if let Some(chain) = noreturn_syscall_chain {
+                        proven_noreturn_syscalls.insert(current, (fallthrough, chain));
+                        if stop_reason != DecodeStopReason::IndirectBranchHalt {
+                            stop_reason = DecodeStopReason::TerminalControlFlow;
+                        }
+                    } else {
+                        propagate_edge(fallthrough, &mut queue);
+                    }
                 }
                 _ => {}
             }
@@ -552,8 +639,9 @@ impl RuntimeSleighFrontend {
                 .chain(memory_context.additional_decode_entries.iter().copied())
                 .collect(),
         };
-        // A lift that met no failure keeps every fall-through.
-        let mut noreturn_sites = BTreeSet::new();
+        // A lift that met no failure keeps every fall-through except proven
+        // noreturn syscalls.
+        let mut noreturn_sites: BTreeSet<u64> = proven_noreturn_syscalls.keys().copied().collect();
         let reachable = if failures.is_empty() {
             graph.reach(&noreturn_sites)?.reachable
         } else {
@@ -561,7 +649,7 @@ impl RuntimeSleighFrontend {
             if let Some(index) = lost {
                 return Err(failures.swap_remove(index).into());
             }
-            noreturn_sites = cut;
+            noreturn_sites.extend(cut);
             reach.reachable
         };
 

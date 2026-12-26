@@ -78,8 +78,8 @@ use decode_types::{checked_instruction_fallthrough, DEFAULT_FUNCTION_INSTRUCTION
 pub use decode_types::{
     is_terminal_control_flow, DecodeContract, DecodeMemoryContext, DecodeStopReason,
     DecodedFlowKind, DecodedInstruction, DecodedPcodeFunction, DecodedReference,
-    DecodedReferenceKind, InstructionCfgHints, RuntimeExecutionDetails, RuntimeFrontendStatus,
-    RuntimeSleighError, UNIQUE_SPACE_ID,
+    DecodedReferenceKind, InstructionCfgHints, NoreturnSyscallSpec, RuntimeExecutionDetails,
+    RuntimeFrontendStatus, RuntimeSleighError, UNIQUE_SPACE_ID,
 };
 use function::build_cfg_blocks_with_hosts;
 pub use function::{
