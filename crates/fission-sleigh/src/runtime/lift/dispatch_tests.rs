@@ -318,7 +318,11 @@ fn index_mask_and_int2comp_low_bit_clear_recover_absolute_table() {
             vec![cst(3, 8), tmp.clone()],
         ),
         op(PcodeOpcode::Int2Comp, Some(mask.clone()), vec![cst(2, 4)]),
-        op(PcodeOpcode::IntAnd, Some(mask.clone()), vec![mask.clone(), tmp]),
+        op(
+            PcodeOpcode::IntAnd,
+            Some(mask.clone()),
+            vec![mask.clone(), tmp],
+        ),
         op(PcodeOpcode::Copy, Some(target.clone()), vec![mask]),
         op(PcodeOpcode::BranchInd, None, vec![target]),
     ];
