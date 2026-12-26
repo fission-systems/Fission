@@ -699,6 +699,32 @@ impl<'a> PreviewBuilder<'a> {
             }
             return Ok(Some(expr));
         }
+        // Whole-vector return (e.g. x86-64 `pxor xmm1, xmm0; ret` or AArch64
+        // `fmla v0.4s, v1.4s, v2.4s; ret`): scalar `is_float_return_register`
+        // excludes >8-byte writes to avoid epilogue zeroing, so when no scalar
+        // return register is defined anywhere in the function, recover a live
+        // non-zeroing vector definition that does not flow into a later store.
+        if self.uses_primary_return_registers()
+            && !self.function_has_primary_return_def()
+            && let Some((ret_op_idx, ret_vn)) =
+                self.last_vector_return_def_after_barrier(block, term_idx)
+            && !self.primary_return_value_flows_to_later_store(block, ret_op_idx, term_idx, &ret_vn)
+        {
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+                |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
+            )?;
+            if preview_builder_diag_enabled() {
+                eprintln!(
+                    "[DIAG] return recovery: block={} path=vector_return_def op_idx={} source={:?} expr={:?}",
+                    idx, ret_op_idx, ret_vn, expr
+                );
+            }
+            return Ok(Some(expr));
+        }
         if self.uses_primary_return_registers()
             && self
                 .telemetry

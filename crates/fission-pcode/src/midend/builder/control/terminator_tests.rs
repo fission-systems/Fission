@@ -4080,3 +4080,244 @@ fn narrow_primary_return_write_splices_into_covering_wide_def() {
         "expected upper-half keep mask (~0xffff), got: {rendered}"
     );
 }
+
+#[test]
+fn recovers_whole_vector_return_and_rejects_zeroing_store_or_scalar() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let sysv_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let xmm0 = reg(0x1200, 16);
+    let xmm1 = reg(0x1240, 16);
+    let rsi = reg(0x30, 8);
+    let rdi = reg(0x38, 8);
+    let rax = reg(0x0, 8);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+    let load_ret_addr = PcodeOp {
+        seq_num: 8,
+        opcode: PcodeOpcode::Load,
+        address: 0x1008,
+        output: Some(rip.clone()),
+        inputs: vec![constant(3, 8), rsp],
+        asm_mnemonic: None,
+    };
+    let ret_op = PcodeOp {
+        seq_num: 9,
+        opcode: PcodeOpcode::Return,
+        address: 0x1008,
+        output: None,
+        inputs: vec![rip],
+        asm_mnemonic: None,
+    };
+
+    // 1. x86-64 `pxor xmm1, xmm0; ret` recovers the vector return expression.
+    let pcode_xor = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm1.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_xor, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_xor.blocks[0], 2)
+        .expect("vector xor return");
+    assert!(got.is_some(), "expected vector return for pxor xmm1, xmm0");
+    let rendered = format!("{got:?}");
+    assert!(
+        rendered.contains("xmm") || rendered.contains("Xor"),
+        "expected vector xor expression, got: {rendered}"
+    );
+
+    // 2. Negative control: self-clearing `pxor xmm0, xmm0; ret` stays void.
+    let pcode_zero = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm0.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_zero, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_zero.blocks[0], 2)
+        .expect("zeroing return");
+    assert!(
+        got.is_none(),
+        "self-clearing pxor must stay void, got: {got:?}"
+    );
+
+    // 3. Negative control: `Load xmm0 <- [rsi]; Store [rdi] <- xmm0; ret` stays void.
+    let pcode_copy = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![constant(3, 8), rsi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![constant(3, 8), rdi, xmm0.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_copy, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_copy.blocks[0], 3)
+        .expect("store-consumed vector return");
+    assert!(
+        got.is_none(),
+        "vector flowing to later store must stay void, got: {got:?}"
+    );
+
+    // 4. Negative control: scalar primary return (`rax`) takes precedence.
+    let pcode_scalar = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm1],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(rax),
+                    inputs: vec![constant(7, 8)],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr,
+                ret_op,
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_scalar, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_scalar.blocks[0], 3)
+        .expect("scalar return precedence")
+        .expect("expected scalar return");
+    assert_eq!(
+        format!("{got:?}"),
+        "Const(7, Int { bits: 64, signed: false })"
+    );
+
+    // 5. AArch64 `CallOther` writing `v0:16` (e.g. `NEON_fpmuladd`) recovers return.
+    let a64_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    });
+    let v0 = reg(0x5000, 16);
+    let v1 = reg(0x5020, 16);
+    let v2 = reg(0x5040, 16);
+    let pcode_fma = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::CallOther,
+                    address: 0x1000,
+                    output: Some(v0.clone()),
+                    inputs: vec![constant(0xb3, 4), v0, v2, v1, constant(4, 1)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(reg(0x5010, 8)),
+                    inputs: vec![constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![reg(0x40f0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_fma, &a64_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_fma.blocks[0], 2)
+        .expect("aarch64 vector CallOther return");
+    assert!(
+        got.is_some(),
+        "expected vector return for AArch64 CallOther writing v0:16"
+    );
+    let rendered = format!("{got:?}");
+    assert!(
+        !rendered.contains("x30") && !rendered.contains("Const(0"),
+        "expected real vector CallOther return, got: {rendered}"
+    );
+}

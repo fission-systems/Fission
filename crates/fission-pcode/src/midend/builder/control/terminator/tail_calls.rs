@@ -587,6 +587,55 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
+    /// Last non-zeroing whole-vector write at the ABI's floating-point return
+    /// slot after the last barrier. A `CallOther` whose own output is that
+    /// vector register (e.g. `NEON_fpmuladd`) counts as the definition rather
+    /// than hiding itself behind the barrier.
+    pub(super) fn last_vector_return_def_after_barrier(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<(usize, Varnode)> {
+        let start = match self.last_register_barrier(block, term_idx) {
+            Some(idx)
+                if block.ops[idx].opcode == PcodeOpcode::CallOther
+                    && block.ops[idx].output.as_ref().is_some_and(|output| {
+                        self.register_namer().is_vector_return_register(output)
+                    }) =>
+            {
+                idx
+            }
+            Some(idx) => idx + 1,
+            None => 0,
+        };
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .take(term_idx)
+            .skip(start)
+            .rev()
+            .find_map(|(op_idx, op)| {
+                if Self::is_self_clearing_vector_op(op) {
+                    return None;
+                }
+                op.output
+                    .as_ref()
+                    .filter(|output| self.register_namer().is_vector_return_register(output))
+                    .map(|output| (op_idx, output.clone()))
+            })
+    }
+
+    /// Exclude register-zeroing epilogues (`pxor xmm0, xmm0`, `Copy 0`) so
+    /// `-fzero-call-used-regs`-style clears are not mistaken for vector returns.
+    fn is_self_clearing_vector_op(op: &PcodeOp) -> bool {
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::IntXor | PcodeOpcode::IntSub, [left, right]) => left == right,
+            (PcodeOpcode::Copy, [src]) => src.is_constant && src.constant_val == 0,
+            _ => false,
+        }
+    }
+
     /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
     /// the function gives any such register a value of its own.
     ///
