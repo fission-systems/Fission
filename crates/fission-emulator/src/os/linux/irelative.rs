@@ -20,24 +20,7 @@ const SENTINEL: u64 = 0x0000_7FF0_F155_0000;
 /// was. A dynamically linked program is left alone: its slots belong to the
 /// dynamic linker.
 pub fn fill_irelative_slots(emu: &mut Emulator) -> Result<()> {
-    if !emu.binary.format.starts_with("ELF")
-        || emu.binary.sections.iter().any(|s| s.name == ".interp")
-    {
-        return Ok(());
-    }
-    let irelative = match emu.arch.name {
-        name if name.starts_with("x86:LE:64") => R_X86_64_IRELATIVE,
-        name if name.starts_with("AARCH64") => R_AARCH64_IRELATIVE,
-        _ => return Ok(()),
-    };
-    let slots: Vec<(u64, u64)> = emu
-        .binary
-        .inner()
-        .relocations
-        .iter()
-        .filter(|reloc| reloc.r_type == irelative)
-        .map(|reloc| (reloc.address, reloc.addend as u64))
-        .collect();
+    let slots = static_irelative_slots(emu);
     if slots.is_empty() {
         return Ok(());
     }
@@ -69,6 +52,26 @@ pub fn fill_irelative_slots(emu: &mut Emulator) -> Result<()> {
         emu.state.write_space(ram, slot, &target.to_le_bytes())?;
     }
     Ok(())
+}
+
+fn static_irelative_slots(emu: &Emulator) -> Vec<(u64, u64)> {
+    if !emu.binary.format.starts_with("ELF")
+        || emu.binary.sections.iter().any(|s| s.name == ".interp")
+    {
+        return Vec::new();
+    }
+    let irelative = match emu.arch.name {
+        name if name.starts_with("x86:LE:64") => R_X86_64_IRELATIVE,
+        name if name.starts_with("AARCH64") => R_AARCH64_IRELATIVE,
+        _ => return Vec::new(),
+    };
+    emu.binary
+        .inner()
+        .relocations
+        .iter()
+        .filter(|reloc| reloc.r_type == irelative)
+        .map(|reloc| (reloc.address, reloc.addend as u64))
+        .collect()
 }
 
 /// Stop at `address`'s first instruction as if it had just been called.
