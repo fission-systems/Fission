@@ -80,6 +80,17 @@ pub(crate) fn run(args: &SastArgs) -> Result<()> {
         let leads =
             analyze_call_leads(&binary, &leads_query).map_err(|error| anyhow!("sast: {error}"))?;
         let mut report = analyze_binary_leads(&binary, &leads, &query, source_units.as_deref());
+        if args.verify_equiv {
+            let (Some(units), Some(matches)) = (source_units.as_deref(), &report.function_matches)
+            else {
+                return Err(anyhow!(
+                    "--verify-equiv requires --source-dir DIR alongside a binary input"
+                ));
+            };
+            report.equivalence = Some(super::sast_equiv::verify_equivalence(
+                &binary, units, matches,
+            )?);
+        }
         if let Some(store_path) = &args.evidence {
             let applied = apply_evidence_to_report(&mut report, &binary, store_path)?;
             tracing::info!("evidence: {applied} result(s) upgraded to observed");
@@ -89,6 +100,11 @@ pub(crate) fn run(args: &SastArgs) -> Result<()> {
         if args.evidence.is_some() {
             return Err(anyhow!(
                 "--evidence needs a binary input; source results have no emulator run to match"
+            ));
+        }
+        if args.verify_equiv {
+            return Err(anyhow!(
+                "--verify-equiv needs a binary input and --source-dir DIR"
             ));
         }
         let report =
@@ -290,6 +306,104 @@ fn write_text(out: &mut String, report: &SastReport) -> Result<()> {
     }
     for result in &report.results {
         write_result(out, result)?;
+    }
+    if let Some(matches) = &report.function_matches {
+        writeln!(
+            out,
+            "\nfunction_matches: matched={} (symbol={}, structural={}, changed={}) source_only={} binary_only={}",
+            matches.summary.matched,
+            matches.summary.symbol_matched,
+            matches.summary.structural_matched,
+            matches.summary.changed,
+            matches.summary.source_only,
+            matches.summary.binary_only
+        )?;
+        for m in &matches.matched {
+            if matches!(
+                m.status,
+                fission_static::analysis::sast::matcher::MatchStatus::Changed
+            ) || matches!(
+                m.match_kind,
+                fission_static::analysis::sast::matcher::MatchKind::Structural
+            ) {
+                writeln!(
+                    out,
+                    "  {}:{} <-> {} ({:?}, {:?}, score={}bps{})",
+                    m.source_file,
+                    m.source_name,
+                    m.binary_address,
+                    m.match_kind,
+                    m.status,
+                    m.score_bps,
+                    if m.ambiguous { ", ambiguous" } else { "" }
+                )?;
+            }
+        }
+    }
+    if let Some(diff) = &report.diff {
+        writeln!(
+            out,
+            "\ndiff: findings(matched={}, source_only={}, binary_only={}) calls(matched={}, source_only={}, binary_only={}, count_changed={})",
+            diff.findings_summary.matched,
+            diff.findings_summary.source_only,
+            diff.findings_summary.binary_only,
+            diff.calls_summary.matched,
+            diff.calls_summary.source_only,
+            diff.calls_summary.binary_only,
+            diff.calls_summary.count_changed
+        )?;
+        for f in &diff.findings_source_only {
+            writeln!(
+                out,
+                "  source_only: {} {} [{}] ({})",
+                f.check,
+                f.sink,
+                f.function.as_deref().unwrap_or("?"),
+                f.reason
+            )?;
+        }
+        for f in &diff.findings_binary_only {
+            writeln!(
+                out,
+                "  binary_only: {} {} [{}] ({})",
+                f.check,
+                f.sink,
+                f.function.as_deref().unwrap_or("?"),
+                f.reason
+            )?;
+        }
+    }
+    if let Some(equiv) = &report.equivalence {
+        writeln!(
+            out,
+            "\nequivalence ({}): equivalent={} diverged={} unknown={} checked_runs={}",
+            equiv.method,
+            equiv.summary.equivalent,
+            equiv.summary.diverged,
+            equiv.summary.unknown,
+            equiv.summary.total_checked_runs
+        )?;
+        for r in &equiv.results {
+            writeln!(
+                out,
+                "  {} <-> {}: {:?} ({}/{} runs{})",
+                r.source_name,
+                r.binary_address,
+                r.verdict,
+                r.checked_runs,
+                r.total_vectors,
+                r.reason
+                    .as_deref()
+                    .map_or_else(String::new, |reason| format!(", reason={reason}"))
+            )?;
+            if let Some(cex) = &r.counterexample {
+                writeln!(
+                    out,
+                    "    counterexample inputs={:?} source={:?} binary={:?}",
+                    cex.inputs, cex.source, cex.binary
+                )?;
+            }
+        }
     }
     Ok(())
 }

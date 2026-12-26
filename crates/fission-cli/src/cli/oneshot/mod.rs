@@ -37,6 +37,7 @@ mod pcode_topology;
 mod raw_pcode;
 mod rust_decomp;
 mod sast;
+mod sast_equiv;
 #[cfg(feature = "script")]
 mod script;
 mod search;

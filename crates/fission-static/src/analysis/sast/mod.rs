@@ -8,9 +8,12 @@
 pub mod binary;
 pub mod catalog;
 pub mod checks;
+pub mod diff;
 pub mod engine;
+pub mod equiv;
 pub mod frontends;
 pub mod ir;
+pub mod matcher;
 pub mod model;
 pub mod sarif;
 
@@ -26,7 +29,22 @@ use self::model::SastReport;
 
 pub use self::binary::analyze_binary_leads;
 pub use self::catalog::{CHECKS, CheckSpec, check_spec};
+pub use self::diff::{
+    CallDiffEntry, CallDiffStatus, CallDiffSummary, FindingDiffSummary, MatchedFinding,
+    SourceBinaryDiff, UnmatchedFinding, diff_source_and_binary,
+};
 pub use self::engine::SastQuery as SastAnalyzeQuery;
+pub use self::equiv::{
+    DEFAULT_SOURCE_STEP_BUDGET, EquivCounterexample, EquivVerdict, EquivalenceReport,
+    EquivalenceSummary, EvalOutcome, FunctionEquivalenceResult, eval_source_function,
+    generate_test_vectors, judge_runs,
+};
+pub use self::matcher::{
+    BinaryFunctionRecord, FeatureDelta, FunctionFeatureSummary, FunctionMatch, FunctionMatchReport,
+    FunctionMatchSummary, MatchCandidate, MatchKind, MatchStatus, SourceFunctionRecord,
+    UnmatchedBinaryFunction, UnmatchedSourceFunction, extract_binary_functions,
+    extract_source_functions, match_functions,
+};
 pub use self::model::{
     ArgumentReport, CheckResult, FindingOrigin, OriginFact, ResultLocation, ResultTier,
     SAST_SCHEMA, SastBudgets, SastCoverage, SastMode, SastReport as SastResultReport,

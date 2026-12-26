@@ -1650,6 +1650,11 @@ pub struct SastArgs {
     #[arg(long, value_name = "FILE")]
     pub evidence: Option<PathBuf>,
 
+    /// Run bounded concrete differential equivalence checks (L3) between
+    /// matched source and binary functions using the emulator
+    #[arg(long = "verify-equiv")]
+    pub verify_equiv: bool,
+
     /// Output the JSON contract (same as --format json)
     #[arg(short, long)]
     pub json: bool,

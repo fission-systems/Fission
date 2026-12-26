@@ -2152,6 +2152,15 @@ fission_cli sast app.py --sink run_cmd:0 --source recv:out1 --json
 fission_cli sast httpd --source-dir src/ --json
 ```
 
+`sast <binary> --source-dir DIR` additionally emits L2 structural function
+matches (`function_matches`, matching by normalized symbol first and by
+callees/strings/CFG features for stripped functions) and L1 finding/call-site
+diffs (`diff`: `matched`, `source_only`, `binary_only`). Pass `--verify-equiv`
+with `--source-dir DIR` to run L3 bounded concrete differential checks between
+matched source functions and emulator execution (`equivalence`: `equivalent`,
+`diverged` with counterexample, or `unknown` with exact reason and checked-run
+counts; never claims an unbounded formal proof).
+
 `sast <binary> --evidence STORE` reads an evidence ledger written by
 `sandbox --taint-evidence` and upgrades matching binary results to tier
 `observed` (with the evidence id and labels attached).

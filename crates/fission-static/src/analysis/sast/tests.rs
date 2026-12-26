@@ -298,3 +298,281 @@ fn sarif_binary_location_uses_integer_absolute_address() {
     assert_eq!(location["address"]["absoluteAddress"], 0x401234u64);
     assert_eq!(location["address"]["fullyQualifiedName"], "0x401234");
 }
+
+#[test]
+fn l2_matcher_pairs_stripped_functions_and_flags_changed_symbol_bodies() {
+    use super::frontends::parse_unit;
+    use super::matcher::{
+        BinaryFunctionRecord, FunctionFeatureSummary, MatchKind, MatchStatus,
+        extract_source_functions, match_functions,
+    };
+
+    let source = r#"
+void handle_login(char *buf) {
+    printf("login_prompt_token");
+    fgets(buf, 64, stdin);
+    system(buf);
+}
+void helper_only_in_source(void) {
+    puts("only_in_source_text");
+}
+void patched_fn(char *dst, char *src) {
+    strcpy(dst, src);
+}
+"#;
+    let unit = parse_unit("app.c", source, Language::C);
+    let src_funcs = extract_source_functions(&[unit]);
+
+    let bin_funcs = vec![
+        // Stripped copy of handle_login with identical callees and string literal.
+        BinaryFunctionRecord {
+            address: 0x401100,
+            name: Some("sub_401100".to_string()),
+            is_stripped: true,
+            features: FunctionFeatureSummary {
+                callees: vec!["fgets".into(), "printf".into(), "system".into()],
+                strings: vec!["login_prompt_token".into()],
+                constants: vec![],
+                branches: 0,
+                loops: 0,
+                calls: 3,
+                param_count: None,
+            },
+            call_counts: [
+                ("fgets".into(), 1),
+                ("printf".into(), 1),
+                ("system".into(), 1),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        // Named symbol patched_fn whose body gained an extra call (snprintf).
+        BinaryFunctionRecord {
+            address: 0x401200,
+            name: Some("patched_fn".to_string()),
+            is_stripped: false,
+            features: FunctionFeatureSummary {
+                callees: vec!["snprintf".into()],
+                strings: vec![],
+                constants: vec![],
+                branches: 0,
+                loops: 0,
+                calls: 1,
+                param_count: None,
+            },
+            call_counts: [("snprintf".into(), 1)].into_iter().collect(),
+        },
+        // Extra binary-only function with no counterpart in source.
+        BinaryFunctionRecord {
+            address: 0x401300,
+            name: Some("sub_401300".to_string()),
+            is_stripped: true,
+            features: FunctionFeatureSummary {
+                callees: vec!["popen".into()],
+                strings: vec!["unexpected_backdoor".into()],
+                constants: vec![],
+                branches: 1,
+                loops: 0,
+                calls: 1,
+                param_count: None,
+            },
+            call_counts: [("popen".into(), 1)].into_iter().collect(),
+        },
+    ];
+
+    let report = match_functions(&src_funcs, &bin_funcs);
+    assert_eq!(report.summary.matched, 2);
+    assert_eq!(report.summary.symbol_matched, 1);
+    assert_eq!(report.summary.structural_matched, 1);
+    assert_eq!(report.summary.changed, 1);
+    assert_eq!(report.summary.source_only, 1);
+    assert_eq!(report.summary.binary_only, 1);
+
+    let login = report
+        .matched
+        .iter()
+        .find(|m| m.source_name == "handle_login")
+        .expect("handle_login structural match");
+    assert_eq!(login.match_kind, MatchKind::Structural);
+    assert_eq!(login.binary_address, "0x401100");
+    assert_eq!(login.status, MatchStatus::ExactFeatures);
+
+    let patched = report
+        .matched
+        .iter()
+        .find(|m| m.source_name == "patched_fn")
+        .expect("patched_fn symbol match");
+    assert_eq!(patched.match_kind, MatchKind::Symbol);
+    assert_eq!(patched.status, MatchStatus::Changed);
+    assert_eq!(patched.delta.removed_callees, vec!["strcpy".to_string()]);
+    assert_eq!(patched.delta.added_callees, vec!["snprintf".to_string()]);
+
+    assert_eq!(report.source_only[0].name, "helper_only_in_source");
+    assert_eq!(report.binary_only[0].address, "0x401300");
+}
+
+#[test]
+fn l1_diff_classifies_matched_source_only_and_binary_only_across_stripped_match() {
+    use super::diff::{CallDiffStatus, diff_source_and_binary};
+    use super::frontends::parse_unit;
+    use super::matcher::{
+        BinaryFunctionRecord, FunctionFeatureSummary, extract_source_functions, match_functions,
+    };
+    use super::model::{FindingOrigin, ResultLocation};
+
+    let source = r#"
+void dispatch(char *cmd) {
+    fgets(cmd, 64, stdin);
+    system(cmd);
+}
+"#;
+    let unit = parse_unit("d.c", source, Language::C);
+    let src_report = analyze_source_text("d.c", source, Language::C, &SastQuery::default());
+    let src_funcs = extract_source_functions(&[unit]);
+
+    let bin_funcs = vec![BinaryFunctionRecord {
+        address: 0x402000,
+        name: Some("sub_402000".to_string()),
+        is_stripped: true,
+        features: FunctionFeatureSummary {
+            callees: vec!["fgets".into(), "popen".into(), "system".into()],
+            strings: vec![],
+            constants: vec![],
+            branches: 0,
+            loops: 0,
+            calls: 3,
+            param_count: None,
+        },
+        call_counts: [
+            ("fgets".into(), 1),
+            ("popen".into(), 1),
+            ("system".into(), 1),
+        ]
+        .into_iter()
+        .collect(),
+    }];
+    let matches = match_functions(&src_funcs, &bin_funcs);
+    assert_eq!(matches.summary.structural_matched, 1);
+
+    // Clone one source result as a matched binary result at 0x402000, and add
+    // one extra binary-only finding (popen).
+    let mut matched_bin = src_report
+        .results
+        .iter()
+        .find(|r| r.check == "command-from-input")
+        .expect("command-from-input")
+        .clone();
+    matched_bin.origin = FindingOrigin::Binary;
+    matched_bin.language = Language::Binary;
+    matched_bin.function = Some("sub_402000".to_string());
+    matched_bin.location = ResultLocation::from_binary(0x402040, Some(0x402000));
+
+    let mut extra_bin = matched_bin.clone();
+    extra_bin.sink = "popen".to_string();
+    extra_bin.location = ResultLocation::from_binary(0x402080, Some(0x402000));
+
+    let diff = diff_source_and_binary(
+        &src_report.results,
+        &[matched_bin, extra_bin],
+        &matches,
+        &src_funcs,
+        &bin_funcs,
+    );
+    assert_eq!(diff.findings_summary.matched, 1);
+    assert_eq!(diff.findings_summary.binary_only, 1);
+    assert!(diff.findings_summary.source_only >= 1);
+    assert_eq!(diff.findings_binary_only[0].sink, "popen");
+    assert_eq!(diff.findings_binary_only[0].reason, "call_not_in_source");
+
+    let popen_call = diff
+        .calls
+        .iter()
+        .find(|c| c.callee == "popen")
+        .expect("popen call diff");
+    assert_eq!(popen_call.status, CallDiffStatus::BinaryOnly);
+    let system_call = diff
+        .calls
+        .iter()
+        .find(|c| c.callee == "system")
+        .expect("system call diff");
+    assert_eq!(system_call.status, CallDiffStatus::Matched);
+}
+
+#[test]
+fn l3_equiv_distinguishes_equivalent_diverged_and_unknown() {
+    use super::equiv::{
+        DEFAULT_SOURCE_STEP_BUDGET, EquivVerdict, EvalOutcome, eval_source_function,
+        generate_test_vectors, judge_runs,
+    };
+    use super::frontends::parse_unit;
+
+    let source = r#"
+int clamp_add(int a, int b) {
+    int s = a + b;
+    if (s > 10) {
+        return 10;
+    }
+    return s;
+}
+int impure(int x) {
+    return printf("%d", x);
+}
+"#;
+    let unit = parse_unit("eq.c", source, Language::C);
+    let clamp = unit
+        .functions
+        .iter()
+        .find(|f| f.name == "clamp_add")
+        .expect("clamp_add");
+    let impure = unit
+        .functions
+        .iter()
+        .find(|f| f.name == "impure")
+        .expect("impure");
+
+    let vectors = generate_test_vectors(clamp.params.len());
+    assert!(!vectors.is_empty());
+
+    // Equivalent when binary outcomes match on all checked vectors.
+    let ok_runs: Vec<_> = vectors
+        .iter()
+        .map(|args| {
+            let s = eval_source_function(clamp, args, DEFAULT_SOURCE_STEP_BUDGET);
+            (args.clone(), s.clone(), s)
+        })
+        .collect();
+    let ok = judge_runs("eq.c".into(), "clamp_add".into(), "0x1000".into(), &ok_runs);
+    assert_eq!(ok.verdict, EquivVerdict::Equivalent);
+    assert_eq!(ok.checked_runs, vectors.len());
+
+    // Diverged with explicit counterexample when one input differs.
+    let mut bad_runs = ok_runs.clone();
+    bad_runs[1].2 = EvalOutcome::Value { value: 999 };
+    let bad = judge_runs(
+        "eq.c".into(),
+        "clamp_add".into(),
+        "0x1000".into(),
+        &bad_runs,
+    );
+    assert_eq!(bad.verdict, EquivVerdict::Diverged);
+    assert_eq!(bad.counterexample.expect("cex").inputs, vectors[1]);
+
+    // Unknown (never false-equivalent) when source calls an external routine.
+    let imp_args = vec![1];
+    let imp_src = eval_source_function(impure, &imp_args, DEFAULT_SOURCE_STEP_BUDGET);
+    assert!(matches!(imp_src, EvalOutcome::Unsupported { .. }));
+    let unk = judge_runs(
+        "eq.c".into(),
+        "impure".into(),
+        "0x2000".into(),
+        &[(
+            imp_args,
+            imp_src,
+            EvalOutcome::Unsupported {
+                reason: "skipped".into(),
+            },
+        )],
+    );
+    assert_eq!(unk.verdict, EquivVerdict::Unknown);
+    assert_eq!(unk.checked_runs, 0);
+}

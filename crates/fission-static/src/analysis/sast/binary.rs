@@ -12,15 +12,18 @@ use crate::analysis::call_leads::{
 
 use super::catalog::CHECKS;
 use super::checks::{ArgumentFacts, SiteFacts, evaluate_site, hex};
+use super::diff::diff_source_and_binary;
 use super::engine::{SastQuery, analyze_source_units};
 use super::ir::{Expr, ExprKind, Function, Language, Span, Stmt, Unit};
+use super::matcher::{extract_binary_functions, extract_source_functions, match_functions};
 use super::model::{
     CheckCoverage, CheckResult, FileReport, FindingOrigin, OriginFact, ResultLocation, ResultTier,
     SAST_SCHEMA, SastCoverage, SastMode, SastReport,
 };
 
 /// Convert a `leads` report into a SAST report. `source_units`, when given,
-/// supplies source locations and source-only findings (binary + source mode).
+/// supplies source locations, source-only findings, L2 function matches, and
+/// L1 source↔binary diffs (binary + source mode).
 pub fn analyze_binary_leads(
     binary: &LoadedBinary,
     leads: &LeadsReport,
@@ -29,6 +32,18 @@ pub fn analyze_binary_leads(
 ) -> SastReport {
     let source_report = source_units.map(|units| analyze_source_units(units, query));
     let index = source_units.map(SourceIndex::build);
+    let source_funcs = source_units.map(extract_source_functions);
+    let binary_funcs = source_units.map(|_| extract_binary_functions(binary));
+    let function_matches = match (&source_funcs, &binary_funcs) {
+        (Some(sf), Some(bf)) => Some(match_functions(sf, bf)),
+        _ => None,
+    };
+    let mut matched_name_by_addr: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(matches) = &function_matches {
+        for m in &matches.matched {
+            matched_name_by_addr.insert(m.binary_address.clone(), m.source_name.clone());
+        }
+    }
     let mut results = Vec::new();
     let mut source_spans = BTreeMap::new();
     let mut source_languages: BTreeMap<String, Language> = BTreeMap::new();
@@ -48,17 +63,28 @@ pub fn analyze_binary_leads(
             .name
             .clone()
             .unwrap_or_else(|| format!("sub_{:x}", function.address));
+        let addr_key = format!("0x{:x}", function.address);
+        let match_lookup_name = matched_name_by_addr
+            .get(&addr_key)
+            .map(String::as_str)
+            .unwrap_or(function_name.as_str());
         let source_span = index.as_ref().and_then(|index| {
             let counter = source_spans
-                .entry((function_name.clone(), site.sink.clone()))
+                .entry((match_lookup_name.to_string(), site.sink.clone()))
                 .or_insert(0usize);
-            let span = index.lookup_span(&function_name, &site.sink, *counter);
+            let span = index
+                .lookup_span(&function_name, &site.sink, *counter)
+                .or_else(|| index.lookup_span(match_lookup_name, &site.sink, *counter));
             *counter += 1;
             span
         });
         let language = index
             .as_ref()
-            .and_then(|index| index.language_for(&function_name))
+            .and_then(|index| {
+                index
+                    .language_for(&function_name)
+                    .or_else(|| index.language_for(match_lookup_name))
+            })
             .unwrap_or(Language::Binary);
         let facts = site_facts(
             binary,
@@ -70,6 +96,18 @@ pub fn analyze_binary_leads(
         );
         results.extend(evaluate_site(&facts));
     }
+
+    let diff = match (
+        &source_report,
+        &function_matches,
+        &source_funcs,
+        &binary_funcs,
+    ) {
+        (Some(sr), Some(fm), Some(sf), Some(bf)) => {
+            Some(diff_source_and_binary(&sr.results, &results, fm, sf, bf))
+        }
+        _ => None,
+    };
 
     let mut source_files = Vec::new();
     if let Some(source_report) = &source_report {
@@ -186,6 +224,9 @@ pub fn analyze_binary_leads(
         coverage,
         budgets: query.budgets,
         files: source_files,
+        function_matches,
+        diff,
+        equivalence: None,
     }
 }
 

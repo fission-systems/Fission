@@ -312,4 +312,13 @@ pub struct SastReport {
     pub coverage: SastCoverage,
     pub budgets: SastBudgets,
     pub files: Vec<FileReport>,
+    /// L2: source ↔ binary function matches (binary + source mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function_matches: Option<super::matcher::FunctionMatchReport>,
+    /// L1: source ↔ binary finding and call-site diff (binary + source mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<super::diff::SourceBinaryDiff>,
+    /// L3: bounded concrete differential equivalence (when `--verify-equiv`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<super::equiv::EquivalenceReport>,
 }

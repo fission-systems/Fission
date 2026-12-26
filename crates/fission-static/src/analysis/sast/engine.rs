@@ -472,6 +472,9 @@ pub fn analyze_source_units(units: &[Unit], query: &SastQuery) -> SastReport {
         coverage,
         budgets: query.budgets,
         files,
+        function_matches: None,
+        diff: None,
+        equivalence: None,
     }
 }
 
