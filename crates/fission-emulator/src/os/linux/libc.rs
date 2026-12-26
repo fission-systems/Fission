@@ -1556,6 +1556,50 @@ fn format_int_field(out: &mut String, prefix: &str, mut digits: String, spec: &P
     push_padded(out, prefix, &digits, spec, allow_zero);
 }
 
+fn format_signed_field(out: &mut String, raw: u64, spec: &PrintfSpec) {
+    let signed = match spec.signed_mod {
+        SignedMod::Char => (raw as i8) as i64,
+        SignedMod::Short => (raw as i16) as i64,
+        SignedMod::Wide => raw as i64,
+        SignedMod::Default => (raw as i32) as i64,
+    };
+    let prefix = if signed < 0 {
+        "-"
+    } else if spec.plus {
+        "+"
+    } else if spec.space {
+        " "
+    } else {
+        ""
+    };
+    format_int_field(out, prefix, signed.unsigned_abs().to_string(), spec);
+}
+
+fn format_unsigned_field(out: &mut String, raw: u64, spec: &PrintfSpec, conv: u8) {
+    let val = match spec.signed_mod {
+        SignedMod::Char => u64::from(raw as u8),
+        SignedMod::Short => u64::from(raw as u16),
+        SignedMod::Wide => raw,
+        SignedMod::Default => u64::from(raw as u32),
+    };
+    let (prefix, digits) = match conv {
+        b'u' => ("", format!("{val}")),
+        b'x' => (
+            if spec.alt && val != 0 { "0x" } else { "" },
+            format!("{val:x}"),
+        ),
+        b'X' => (
+            if spec.alt && val != 0 { "0X" } else { "" },
+            format!("{val:X}"),
+        ),
+        _ => (
+            if spec.alt && val != 0 { "0" } else { "" },
+            format!("{val:o}"),
+        ),
+    };
+    format_int_field(out, prefix, digits, spec);
+}
+
 /// `printf(fmt, ...)` where arg0 is the format string).
 pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<String> {
     let mut out = String::new();
@@ -1603,48 +1647,12 @@ pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<
             b'd' | b'i' => {
                 let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                let signed = match spec.signed_mod {
-                    SignedMod::Char => (raw as i8) as i64,
-                    SignedMod::Short => (raw as i16) as i64,
-                    SignedMod::Wide => raw as i64,
-                    SignedMod::Default => (raw as i32) as i64,
-                };
-                let prefix = if signed < 0 {
-                    "-"
-                } else if spec.plus {
-                    "+"
-                } else if spec.space {
-                    " "
-                } else {
-                    ""
-                };
-                format_int_field(&mut out, prefix, signed.unsigned_abs().to_string(), &spec);
+                format_signed_field(&mut out, raw, &spec);
             }
             b'u' | b'x' | b'X' | b'o' => {
                 let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                let val = match spec.signed_mod {
-                    SignedMod::Char => u64::from(raw as u8),
-                    SignedMod::Short => u64::from(raw as u16),
-                    SignedMod::Wide => raw,
-                    SignedMod::Default => u64::from(raw as u32),
-                };
-                let (prefix, digits) = match conv {
-                    b'u' => ("", format!("{val}")),
-                    b'x' => (
-                        if spec.alt && val != 0 { "0x" } else { "" },
-                        format!("{val:x}"),
-                    ),
-                    b'X' => (
-                        if spec.alt && val != 0 { "0X" } else { "" },
-                        format!("{val:X}"),
-                    ),
-                    _ => (
-                        if spec.alt && val != 0 { "0" } else { "" },
-                        format!("{val:o}"),
-                    ),
-                };
-                format_int_field(&mut out, prefix, digits, &spec);
+                format_unsigned_field(&mut out, raw, &spec, conv);
             }
             b'p' => {
                 let v = emu.read_arg(arg_i).unwrap_or(0);
