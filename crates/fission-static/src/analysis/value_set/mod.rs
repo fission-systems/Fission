@@ -623,9 +623,33 @@ impl ValueSetAnalyzer {
             visited.len(),
             local_rpo.len(),
         );
+        self.emit_converged_facts(function);
         let status = VsaAnalysisStatus::Converged;
         self.last_status = Some(status);
         status
+    }
+
+    /// Emit VSA facts once per reachable block from the converged entry state.
+    ///
+    /// Emitting inside the fixed-point loop produces order-dependent,
+    /// speculative pre-widening facts (for example a transient `target_addr = 0`
+    /// store when a pointer register starts at 0 and widens to `Top` along a
+    /// backedge). Evaluating each converged block once in block-index order
+    /// keeps facts sound, deterministic, and independent of worklist order.
+    fn emit_converged_facts(&mut self, function: &PcodeFunction) {
+        let mut block_ids: Vec<usize> = self.block_states.keys().copied().collect();
+        block_ids.sort_unstable();
+        for block_idx in block_ids {
+            let Some(block) = function.blocks.get(block_idx) else {
+                continue;
+            };
+            let Some(mut state) = self.block_states.get(&block_idx).cloned() else {
+                continue;
+            };
+            for op in &block.ops {
+                self.evaluate_op_with_facts(&mut state, op, true);
+            }
+        }
     }
 
     fn finish_incomplete(
@@ -665,7 +689,7 @@ impl ValueSetAnalyzer {
 
         self.work_stats.ops_evaluated += block.ops.len() as u64;
         for op in &block.ops {
-            self.evaluate_op(&mut state, op);
+            self.evaluate_op_with_facts(&mut state, op, false);
         }
 
         for &succ_idx in &adj[block_idx] {
@@ -691,6 +715,15 @@ impl ValueSetAnalyzer {
 
     /// Evaluate a single P-code operation against `state`, recording any discovered VSA facts.
     pub fn evaluate_op(&mut self, state: &mut ValueState, op: &fission_pcode_ir::PcodeOp) {
+        self.evaluate_op_with_facts(state, op, true);
+    }
+
+    fn evaluate_op_with_facts(
+        &mut self,
+        state: &mut ValueState,
+        op: &fission_pcode_ir::PcodeOp,
+        emit_facts: bool,
+    ) {
         match op.opcode {
             PcodeOpcode::Copy => {
                 if let (Some(out), Some(in0)) = (&op.output, op.inputs.first()) {
@@ -873,7 +906,7 @@ impl ValueSetAnalyzer {
                 }
             }
             PcodeOpcode::Load => {
-                if let Some(addr_in) = op.inputs.get(1) {
+                if emit_facts && let Some(addr_in) = op.inputs.get(1) {
                     // inputs[0] is space ID, inputs[1] is pointer
                     match state.get_value(addr_in) {
                         AbstractValue::Constant(addr) => {
@@ -900,7 +933,7 @@ impl ValueSetAnalyzer {
                 }
             }
             PcodeOpcode::Store => {
-                if let Some(addr_in) = op.inputs.get(1) {
+                if emit_facts && let Some(addr_in) = op.inputs.get(1) {
                     // inputs[0] is space ID, inputs[1] is pointer
                     match state.get_value(addr_in) {
                         AbstractValue::Constant(addr) => {
@@ -924,7 +957,7 @@ impl ValueSetAnalyzer {
                 }
             }
             PcodeOpcode::BranchInd | PcodeOpcode::CallInd => {
-                if let Some(target_in) = op.inputs.get(0) {
+                if emit_facts && let Some(target_in) = op.inputs.get(0) {
                     match state.get_value(target_in) {
                         AbstractValue::Constant(target) => {
                             self.emit_fact(VsaFact::JumpTableTarget {
@@ -1174,18 +1207,188 @@ mod tests {
     }
 
     #[test]
-    fn a_block_revisited_during_convergence_emits_each_fact_once() {
+    fn widening_loop_does_not_emit_pre_widening_facts() {
         let mut analyzer = ValueSetAnalyzer::new();
         assert!(analyzer.analyze(&looping_read()));
+        assert!(
+            analyzer.facts().is_empty(),
+            "loop pointer widened to Top must not emit speculative pre-widening facts: {:?}",
+            analyzer.facts()
+        );
+        assert!(analyzer.into_xrefs().is_empty());
+    }
+
+    #[test]
+    fn cyclic_scc_does_not_emit_transient_zero_store_xref() {
+        let r = Varnode {
+            space_id: 1,
+            offset: 0x10,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let src = Varnode {
+            space_id: 1,
+            offset: 0x20,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |seq, opcode, address, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        // Entry sets r = 0 and can enter the cycle at either block 1 (store [r])
+        // or block 3 (loads Top into r). At the fixed point r is Top everywhere
+        // in the cycle, so emitting a transient DataWrite to address 0 on the
+        // first RPO visit is unsound and depends on traversal order.
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1, 3],
+                    ops: vec![op(
+                        0,
+                        PcodeOpcode::Copy,
+                        0x1000,
+                        Some(r.clone()),
+                        vec![Varnode::constant(0, 8)],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![2],
+                    ops: vec![],
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x1020,
+                    successors: vec![3],
+                    ops: vec![op(
+                        1,
+                        PcodeOpcode::Store,
+                        0x1020,
+                        None,
+                        vec![Varnode::constant(0, 4), r.clone(), r.clone()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 3,
+                    start_address: 0x1030,
+                    successors: vec![1],
+                    ops: vec![op(
+                        2,
+                        PcodeOpcode::Load,
+                        0x1030,
+                        Some(r.clone()),
+                        vec![Varnode::constant(0, 4), src],
+                    )],
+                },
+            ],
+        };
+
+        let mut analyzer = ValueSetAnalyzer::new();
+        assert!(analyzer.analyze(&func));
+        assert_eq!(analyzer.block_states[&2].get_value(&r), AbstractValue::Top);
+        assert!(
+            analyzer.facts().is_empty(),
+            "transient target_addr=0 store must not be emitted: {:?}",
+            analyzer.facts()
+        );
+    }
+
+    #[test]
+    fn a_block_revisited_during_convergence_emits_each_fact_once() {
+        let r = Varnode {
+            space_id: 1,
+            offset: 0x10,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let i = Varnode {
+            space_id: 1,
+            offset: 0x18,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let loaded = Varnode {
+            space_id: 1,
+            offset: 0x40,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |seq, opcode, address, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        // `i` increments and forces multiple visits of block 1, while `r`
+        // remains constant `0x2000` at the fixed point.
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1],
+                    ops: vec![
+                        op(
+                            0,
+                            PcodeOpcode::Copy,
+                            0x1000,
+                            Some(r.clone()),
+                            vec![Varnode::constant(0x2000, 8)],
+                        ),
+                        op(
+                            1,
+                            PcodeOpcode::Copy,
+                            0x1004,
+                            Some(i.clone()),
+                            vec![Varnode::constant(0, 8)],
+                        ),
+                    ],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![1],
+                    ops: vec![
+                        op(
+                            2,
+                            PcodeOpcode::Load,
+                            0x1010,
+                            Some(loaded),
+                            vec![Varnode::constant(0, 4), r],
+                        ),
+                        op(
+                            3,
+                            PcodeOpcode::IntAdd,
+                            0x1014,
+                            Some(i.clone()),
+                            vec![i, Varnode::constant(1, 8)],
+                        ),
+                    ],
+                },
+            ],
+        };
+        let mut analyzer = ValueSetAnalyzer::new();
+        assert!(analyzer.analyze(&func));
+        assert!(analyzer.work_stats().repeat_transfers > 0);
         let xrefs = analyzer.into_xrefs();
-        let mut seen = std::collections::HashSet::new();
-        for x in &xrefs {
-            assert!(
-                seen.insert((x.from_addr, x.to_addr, format!("{:?}", x.xref_type))),
-                "duplicate xref {x:?} in {xrefs:?}"
-            );
-        }
-        assert!(!xrefs.is_empty(), "the loop's read should be reported");
+        assert_eq!(xrefs.len(), 1, "expected exactly one xref, got {xrefs:?}");
+        assert_eq!(xrefs[0].from_addr, 0x1010);
+        assert_eq!(xrefs[0].to_addr, 0x2000);
     }
 
     #[test]

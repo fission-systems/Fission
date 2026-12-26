@@ -33,7 +33,7 @@ __all__ = [
     "u8", "u16", "u32", "u64", "u128",
     "s8", "s16", "s32", "s64", "s128",
     "ptr", "f32", "f64", "f80",
-    "sdiv", "smod", "shl", "shr", "sar",
+    "sdiv", "smod", "shl", "shr", "sar", "carry", "scarry", "sborrow",
     "fdiv", "fmod", "ftoi",
     "f32_bits", "f32_from_bits", "f64_bits", "f64_from_bits",
     "Unmapped", "Memory", "mem", "frame",
@@ -95,6 +95,25 @@ def sar(x, n, bits):
     """Arithmetic right shift of the signed value; sign fill past the width."""
     x = _signed(x, bits)
     return x >> n if 0 <= n < bits else (-1 if x < 0 else 0)
+
+
+def carry(a, b, bits):
+    """Unsigned addition carry (p-code INT_CARRY)."""
+    return (_unsigned(a, bits) + _unsigned(b, bits)) >= (1 << bits)
+
+
+def scarry(a, b, bits):
+    """Signed addition overflow (p-code INT_SCARRY)."""
+    s = _signed(a, bits) + _signed(b, bits)
+    limit = 1 << (bits - 1)
+    return s < -limit or s >= limit
+
+
+def sborrow(a, b, bits):
+    """Signed subtraction overflow (p-code INT_SBORROW)."""
+    d = _signed(a, bits) - _signed(b, bits)
+    limit = 1 << (bits - 1)
+    return d < -limit or d >= limit
 
 
 # --- floats -----------------------------------------------------------------
