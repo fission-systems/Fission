@@ -594,6 +594,19 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 return Ok(Some(expr));
             }
+            if let Some(wide_vn) = self.partial_return_splice_target(block, term_idx, &ret_vn)
+                && let Some(spliced) = self.with_lowering_site(
+                    LoweringSite {
+                        block_idx: idx,
+                        op_idx: term_idx,
+                    },
+                    |this| {
+                        this.try_lower_spliced_partial_register(&wide_vn, &mut HashSet::default())
+                    },
+                )?
+            {
+                return Ok(Some(spliced));
+            }
             let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
             let expr = self.with_lowering_site(
                 LoweringSite {

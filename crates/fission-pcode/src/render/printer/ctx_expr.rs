@@ -229,7 +229,7 @@ pub(super) fn print_expr_prec_ctx(
                 (format!("{symbol}{inner}"), 110)
             }
         }
-        HirExpr::Binary { op, lhs, rhs, .. } => {
+        HirExpr::Binary { op, lhs, rhs, ty } => {
             let prec = binary_precedence(*op);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
             let operand_ty = |operand: &HirExpr| {
@@ -295,7 +295,7 @@ pub(super) fn print_expr_prec_ctx(
             }
 
             if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
-                if let Some(count) = width_minus_shift_count(rhs) {
+                let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
                         format!(
@@ -309,6 +309,11 @@ pub(super) fn print_expr_prec_ctx(
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                         prec,
                     )
+                };
+                if *op == HirBinaryOp::Shl {
+                    wrap_narrow_shift_left(rendered, ty, precedence)
+                } else {
+                    (rendered, precedence)
                 }
             } else {
                 (
