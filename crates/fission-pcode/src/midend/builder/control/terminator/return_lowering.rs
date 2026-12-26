@@ -1074,6 +1074,16 @@ impl<'a> PreviewBuilder<'a> {
             && !self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx)
             && let Some((covering_idx, covering_vn)) =
                 self.wider_covering_primary_return_def_after_barrier(block, ret_op_idx, ret_vn)
+            // Splicing is redundant only if the last covering write cleared
+            // every upper byte and no later write could have restored one.
+            && !(if self.options.is_big_endian {
+                covering_vn.offset + u64::from(covering_vn.size) == ret_vn.offset + u64::from(ret_vn.size)
+            } else { covering_vn.offset == ret_vn.offset }
+            && self.writes_zero_above(&block.ops[covering_idx], LoweringSite {
+                block_idx: self.pcode_block_idx(block_idx), op_idx: covering_idx
+            }, ret_vn.size, 8)
+            && block.ops[covering_idx+1..ret_op_idx].iter().all(|op| op.output.as_ref().is_none_or(|out|
+                !predicate_matching::varnodes_overlap(out, &covering_vn) || Self::varnode_covers(ret_vn, out))))
         {
             let spliced = self.with_lowering_site(
                 LoweringSite {

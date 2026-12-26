@@ -4178,8 +4178,14 @@ fn single_block_narrow_return_write_preserves_upper_shift_bits() {
     };
     let code = crate::midend::render_mechanical_preview(&pcode, "shl_or_al", 0x1000, &options)
         .expect("render shl_or_al");
+    // The low 32 bits of -256 are 0xffffff00.
+    let has_upper_mask = |text: &str| {
+        ["& 4294967040", "& 0xffffff00", "& -256"]
+            .iter()
+            .any(|mask| text.contains(mask))
+    };
     assert!(
-        code.contains("4294967040") || code.contains("0xffffff00"),
+        has_upper_mask(&code),
         "expected upper bytes of shifted eax to be preserved:\n{code}"
     );
     assert!(
@@ -4243,7 +4249,7 @@ fn single_block_narrow_return_write_preserves_upper_shift_bits() {
         crate::midend::render_mechanical_preview(&zero_pcode, "zext_or_al", 0x1000, &options)
             .expect("render zext_or_al");
     assert!(
-        !zero_code.contains("4294967040") && !zero_code.contains("0xffffff00"),
+        !has_upper_mask(&zero_code),
         "zero-extended upper bytes should not be masked:\n{zero_code}"
     );
 }
