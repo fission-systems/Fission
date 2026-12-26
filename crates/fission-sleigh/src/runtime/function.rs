@@ -753,10 +753,24 @@ fn cbranch_shares_instruction_with_control_exit(
     let Some(cbranch_idx) = ops_at.iter().position(|op| std::ptr::eq(*op, cbranch_op)) else {
         return false;
     };
+    let fallthrough = instruction_fallthrough(cbranch_op.address, instruction_lengths);
     ops_at[cbranch_idx + 1..].iter().any(|op| match op.opcode {
         PcodeOpcode::Return | PcodeOpcode::BranchInd => true,
         PcodeOpcode::Branch => {
             control_op_splits_instruction_cfg(op, ops, ops_at, op_seq_to_idx, instruction_lengths)
+        }
+        // Conditional-repeat prefixes (`repz`/`repnz` with `cmps`/`scas`) end
+        // in a `CBranch` back to `inst_start` rather than an unconditional
+        // `Branch`. Only check non-fallthrough targets here so two `CBranch`
+        // ops targeting `fallthrough` cannot recurse through
+        // `cbranch_equal_target_is_cfg_split`.
+        PcodeOpcode::CBranch => {
+            !targets_own_instruction_internally(op, ops, op_seq_to_idx, instruction_lengths)
+                && fallthrough.is_none_or(|ft| {
+                    control_op_branch_target_address(op, ops, op_seq_to_idx)
+                        .or_else(|| direct_control_target_with_symbolic_internal_label(op))
+                        .is_some_and(|target| target != ft)
+                })
         }
         _ => false,
     })
@@ -1874,5 +1888,75 @@ mod instruction_cfg_tests {
         );
         assert_eq!(snapshot.block_starts, vec![entry]);
         assert!(snapshot.edges.is_empty());
+    }
+
+    #[test]
+    fn repz_style_conditional_back_edge_splits_leading_exit_branch() {
+        let entry = 0x1000u64;
+        let rep = 0x1004u64;
+        let after = 0x1006u64;
+        let ram = |offset| Varnode {
+            space_id: 3,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let flag = |offset| Varnode {
+            space_id: 4,
+            offset,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let reg = |offset| Varnode {
+            space_id: 4,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ops = vec![
+            op_at(0, PcodeOpcode::Copy, entry, vec![const_vn(6)]),
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::CBranch,
+                address: rep,
+                output: None,
+                inputs: vec![ram(after), flag(0x20)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 2,
+                opcode: PcodeOpcode::IntSub,
+                address: rep,
+                output: Some(reg(0x8)),
+                inputs: vec![reg(0x8), const_vn(1)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 3,
+                opcode: PcodeOpcode::CBranch,
+                address: rep,
+                output: None,
+                inputs: vec![ram(rep), flag(0x206)],
+                asm_mnemonic: None,
+            },
+            op_at(4, PcodeOpcode::Return, after, vec![]),
+        ];
+
+        let blocks = build_cfg_blocks_from_ops(entry, ops, &BTreeSet::new());
+        // entry, rep exit-test, rep body+back-edge, after
+        assert_eq!(
+            blocks.len(),
+            4,
+            "expected split at leading CBranch: {blocks:#?}"
+        );
+        assert_eq!(blocks[1].start_address, rep);
+        assert_eq!(blocks[1].ops.last().map(|o| o.seq_num), Some(1));
+        assert_eq!(blocks[1].successors, vec![2, 3]);
+        assert_eq!(blocks[2].start_address, rep);
+        assert_eq!(blocks[2].ops.last().map(|o| o.seq_num), Some(3));
+        assert_eq!(blocks[2].successors, vec![1, 3]);
     }
 }

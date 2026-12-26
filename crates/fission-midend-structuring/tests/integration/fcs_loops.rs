@@ -47,7 +47,7 @@ fn jumps(block: usize) -> Rc<Region> {
 }
 
 /// Any graph with every block reachable: jumps go anywhere, mostly forward.
-fn random_graph(rng: &mut Rng, n: usize) -> Cfg {
+pub fn random_graph(rng: &mut Rng, n: usize) -> Cfg {
     let target = |rng: &mut Rng, b: usize| match rng.below(3) {
         0 => rng.below(n),
         _ => (b + 1 + rng.below(3)).min(n - 1),
@@ -533,6 +533,26 @@ fn a_sequence_of_nothing_is_refused() {
         let error = check(&cfg, &tables(&cfg), &cert, &[]).expect_err("nothing");
         assert_eq!(error.clause, Clause::Malformed, "{error:?}");
     }
+}
+
+#[test]
+fn a_short_sequence_is_not_printed() {
+    let cfg = whole(&[Term::Ret]);
+    let refused = |items| {
+        let cert = [Rc::new(Region::Sequence(items))];
+        materialize(&cfg, &cert, &tables(&cfg)).expect_err("a short sequence")
+    };
+    assert_eq!(refused(vec![returns(0)]), EmitError::SequenceOfOne);
+    assert_eq!(refused(vec![]), EmitError::EmptySequence);
+}
+
+#[test]
+fn a_loop_that_goes_on_nowhere_is_not_printed() {
+    let (cfg, cert) = endless(After::Goto(9));
+    let refused = materialize(&cfg, from_ref(&cert), &tables(&cfg));
+    assert_eq!(refused, Err(EmitError::MissingBlock(9)));
+    let e = check(&cfg, &tables(&cfg), from_ref(&cert), &[]).expect_err("nowhere");
+    assert_eq!(e.clause, Clause::Malformed, "{e:?}");
 }
 
 /// A certificate without a test, and a loop that asks one.

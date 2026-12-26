@@ -53,7 +53,9 @@ pub const MAGIC_SPAN: u64 = 0x1_0000;
 const MAGIC_RANGE_64: (u64, u64) = (0xFFFF_FFF0_0000_0000, u64::MAX);
 const MAGIC_RANGE_32: (u64, u64) = (MAGIC_BASE_32, MAGIC_BASE_32 + MAGIC_SPAN);
 /// Synthetic return target after `__libc_start_main` → main; HLE as `exit(RAX)`.
-pub const POST_MAIN_EXIT_STUB: u64 = 0xFFFFFFF1000000F8;
+/// Mirrors `POST_MAIN_EXIT_STUB_32` right above `PLT_RESOLVER_STUB`, outside
+/// the import trampoline range (`MAGIC_BASE + i * 8`).
+pub const POST_MAIN_EXIT_STUB: u64 = 0xFFFFFFF1_FFFF_FFF8;
 pub const POST_MAIN_EXIT_STUB_32: u64 = 0x7FFF_FFF8;
 
 /// Linux ELF execution environment.
@@ -136,7 +138,7 @@ impl LinuxEnv {
         simos.register_procedure("__printf_chk", Box::new(libc::PrintfChk));
         simos.register_procedure("__sprintf_chk", Box::new(libc::SprintfChk));
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
-        simos.register_procedure("__snprintf_chk", Box::new(libc::Snprintf));
+        simos.register_procedure("__snprintf_chk", Box::new(libc::SnprintfChk));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
         simos.register_procedure("open", Box::new(libc::Open));
         simos.register_procedure("open64", Box::new(libc::Open));
@@ -1150,5 +1152,28 @@ mod tests {
             env.resolve_stub(&bin_64, dynlink::PLT_RESOLVER_STUB),
             Some("__plt_resolver".into())
         );
+    }
+
+    #[test]
+    fn elf64_import_slot_31_does_not_collide_with_post_main_exit_stub() {
+        let env = LinuxEnv::new();
+        let mut builder =
+            LoadedBinaryBuilder::new("many_imports".into(), DataBuffer::Heap(vec![0; 0x1000]))
+                .format("ELF64")
+                .is_64bit(true);
+        for i in 0..40u64 {
+            builder = builder.add_iat_symbol(0x4000 + i * 8, format!("imp_{i}"));
+        }
+        let bin = builder.build().unwrap();
+        assert_eq!(
+            env.resolve_stub(&bin, MAGIC_BASE + 31 * 8),
+            Some("imp_31".into())
+        );
+        assert_eq!(
+            env.resolve_stub(&bin, POST_MAIN_EXIT_STUB),
+            Some("__fission_post_main_exit".into())
+        );
+        assert_eq!(dynlink::lazy_mark_index(POST_MAIN_EXIT_STUB), None);
+        assert_eq!(dynlink::lazy_mark_index(POST_MAIN_EXIT_STUB_32), None);
     }
 }
