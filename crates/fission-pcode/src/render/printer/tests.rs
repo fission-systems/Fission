@@ -1799,6 +1799,44 @@ fn a_shifted_wide_constant_keeps_its_width() {
 }
 
 #[test]
+fn narrow_left_shift_is_cast_back_to_its_width() {
+    let u16_ty = NirType::Int {
+        bits: 16,
+        signed: false,
+    };
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift16 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Cast {
+            ty: u16_ty.clone(),
+            expr: Box::new(HirExpr::Var("a1".to_string())),
+        }),
+        rhs: Box::new(HirExpr::Const(8, u8_ty.clone())),
+        ty: u16_ty,
+    };
+    assert_eq!(print_expr(&shift16), "(ushort)((ushort)a1 << 8)");
+
+    let shift8 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Var("b".to_string())),
+        rhs: Box::new(HirExpr::Const(4, u8_ty.clone())),
+        ty: u8_ty.clone(),
+    };
+    assert_eq!(print_expr(&shift8), "(uchar)(b << 4)");
+
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    assert_eq!(
+        print_expr_prec_ctx(&shift16, 0, 0, &ctx),
+        "(ushort)((ushort)a1 << 8)"
+    );
+    assert_eq!(print_expr_prec_ctx(&shift8, 0, 0, &ctx), "(uchar)(b << 4)");
+}
+
+#[test]
 fn wide_left_shift_casts_literal_and_guards_width_minus_count() {
     let u64_ty = NirType::Int {
         bits: 64,
