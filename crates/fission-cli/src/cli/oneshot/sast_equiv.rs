@@ -127,6 +127,19 @@ fn run_binary_call(
         RETURN_SENTINEL_64
     };
     let raw_args: Vec<u64> = args.iter().map(|v| *v as u64).collect();
+    // Reserve writable headroom below the initial top-of-stack address
+    // (`load_elf_with_args` leaves SP at the exclusive end of the mapped stack
+    // region) and keep the return-address slot inside the mapped page.
+    let ptr_size = u64::from(emu.arch.pointer_size).clamp(1, 8);
+    if let Ok(sp) = emu.read_register_u64(emu.arch.sp_reg) {
+        let reserved = sp.wrapping_sub(0x100) & !0xfu64;
+        let entry_sp = if emu.arch.cc.return_addr_reg().is_none() {
+            reserved.wrapping_sub(ptr_size)
+        } else {
+            reserved
+        };
+        let _ = emu.write_register_u64(emu.arch.sp_reg, entry_sp);
+    }
     if let Err(error) = emu.set_call_frame(&raw_args, return_to) {
         return EvalOutcome::Unsupported {
             reason: format!("call_frame:{error}"),

@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
+use fission_sleigh::runtime::DecodedFlowKind;
 use serde::Serialize;
 
 use crate::analysis::call_leads::canonical_import_name;
@@ -255,18 +256,32 @@ pub fn extract_binary_functions(binary: &LoadedBinary) -> Vec<BinaryFunctionReco
     let named = NamedCallGraphView::from_binary(&callgraph, binary, None);
     let string_xrefs = analyze_string_xrefs(binary, MIN_MATCH_STRING_LEN);
 
-    let mut sorted_funcs: Vec<FunctionInfo> = binary
-        .functions
-        .iter()
-        .filter(|func| !func.is_import)
-        .cloned()
-        .collect();
-    sorted_funcs.sort_by_key(|func| func.address);
+    let mut dedup_by_addr: BTreeMap<u64, FunctionInfo> = BTreeMap::new();
+    for func in binary.functions.iter().filter(|func| !func.is_import) {
+        dedup_by_addr
+            .entry(func.address)
+            .and_modify(|existing| {
+                let existing_stripped =
+                    existing.name.is_empty() || is_synthetic_binary_name(&existing.name);
+                let new_stripped = func.name.is_empty() || is_synthetic_binary_name(&func.name);
+                if (existing_stripped && !new_stripped)
+                    || (existing_stripped == new_stripped && func.size > existing.size)
+                {
+                    *existing = func.clone();
+                }
+            })
+            .or_insert_with(|| func.clone());
+    }
+    let sorted_funcs: Vec<FunctionInfo> = dedup_by_addr.into_values().collect();
 
     // Map string literals to enclosing functions using string xref sources.
     let mut strings_by_func: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
     for entry in &string_xrefs.strings {
         if entry.xrefs.is_empty() {
+            continue;
+        }
+        let normalized = normalize_match_string(&entry.string.content);
+        if normalized.len() < MIN_MATCH_STRING_LEN {
             continue;
         }
         for xref in &entry.xrefs {
@@ -276,19 +291,38 @@ pub fn extract_binary_functions(binary: &LoadedBinary) -> Vec<BinaryFunctionReco
                 strings_by_func
                     .entry(func_addr)
                     .or_default()
-                    .insert(entry.string.content.clone());
+                    .insert(normalized.clone());
             }
         }
     }
 
-    // Batch CFG facts for branch/loop summaries (skip silently on error).
+    // Count conditional branch xrefs per function directly (ControlFlowFacts
+    // omits fallthrough edges, so out-degree >= 2 misses standard `jcc` nodes).
+    let mut cond_branches_by_func: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for xref in xref_db.iter() {
+        if xref.flow_kind == Some(DecodedFlowKind::ConditionalJump)
+            && let Some(func_addr) =
+                resolve_enclosing_function(&sorted_funcs, xref.from_addr, ENCLOSING_FALLBACK_RANGE)
+        {
+            cond_branches_by_func
+                .entry(func_addr)
+                .or_default()
+                .insert(xref.from_addr);
+        }
+    }
+
+    // Batch CFG facts for loop summaries (and fallback branch counts).
     let func_addrs: Vec<u64> = sorted_funcs.iter().map(|func| func.address).collect();
     let cfg_by_func: BTreeMap<u64, (usize, usize)> =
         function_control_flow_facts_batch(binary, &func_addrs, 0x1000)
             .into_iter()
             .map(|facts| {
-                let (branches, loops) =
+                let (edge_branches, loops) =
                     summarize_cfg_edges(facts.function_address, &facts.flow_edges);
+                let cond_branches = cond_branches_by_func
+                    .get(&facts.function_address)
+                    .map_or(0, BTreeSet::len);
+                let branches = cond_branches.max(edge_branches);
                 (facts.function_address, (branches, loops))
             })
             .collect();
@@ -563,6 +597,12 @@ pub fn match_functions(
         binary_only,
         summary,
     }
+}
+
+/// Normalize a string literal for cross-matching (compilers rewrite
+/// `printf("msg\n")` to `puts("msg")`, dropping trailing line terminators).
+pub fn normalize_match_string(text: &str) -> String {
+    text.trim_end_matches(['\r', '\n']).to_string()
 }
 
 /// Normalize a symbol or source function name for cross-matching.
@@ -1014,8 +1054,9 @@ fn walk_expr(
 ) {
     match &expr.kind {
         ExprKind::StringLiteral(text) => {
-            if text.len() >= MIN_MATCH_STRING_LEN {
-                strings.insert(text.clone());
+            let normalized = normalize_match_string(text);
+            if normalized.len() >= MIN_MATCH_STRING_LEN {
+                strings.insert(normalized);
             }
         }
         ExprKind::Number(value) => {

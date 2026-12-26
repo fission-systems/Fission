@@ -576,3 +576,55 @@ int impure(int x) {
     assert_eq!(unk.verdict, EquivVerdict::Unknown);
     assert_eq!(unk.checked_runs, 0);
 }
+
+#[test]
+fn l2_matcher_normalizes_trailing_newline_for_printf_to_puts_rewrite() {
+    use super::frontends::parse_unit;
+    use super::matcher::{
+        BinaryFunctionRecord, FunctionFeatureSummary, MatchKind, extract_source_functions,
+        match_functions,
+    };
+
+    let source = r#"
+void dispatch_cmd(char *buf) {
+    printf("dispatch_prompt_marker\n");
+    if (fgets(buf, 64, stdin) != NULL) {
+        system(buf);
+    }
+}
+"#;
+    let unit = parse_unit("d.c", source, Language::C);
+    let src_funcs = extract_source_functions(&[unit]);
+    assert_eq!(
+        src_funcs[0].features.strings,
+        vec!["dispatch_prompt_marker"]
+    );
+
+    let bin_funcs = vec![BinaryFunctionRecord {
+        address: 0x4011ae,
+        name: None,
+        is_stripped: true,
+        features: FunctionFeatureSummary {
+            callees: vec!["fgets".into(), "puts".into(), "system".into()],
+            strings: vec!["dispatch_prompt_marker".into()],
+            constants: vec![],
+            branches: 1,
+            loops: 0,
+            calls: 3,
+            param_count: None,
+        },
+        call_counts: [
+            ("fgets".into(), 1),
+            ("puts".into(), 1),
+            ("system".into(), 1),
+        ]
+        .into_iter()
+        .collect(),
+    }];
+    let report = match_functions(&src_funcs, &bin_funcs);
+    assert_eq!(report.summary.structural_matched, 1);
+    assert_eq!(report.matched[0].match_kind, MatchKind::Structural);
+    assert_eq!(report.matched[0].binary_address, "0x4011ae");
+    assert!(report.matched[0].delta.added_strings.is_empty());
+    assert!(report.matched[0].delta.removed_strings.is_empty());
+}

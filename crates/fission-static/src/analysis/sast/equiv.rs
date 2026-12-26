@@ -131,6 +131,8 @@ pub fn generate_test_vectors(arity: usize) -> Vec<Vec<i64>> {
             vec![10],
             vec![-7],
             vec![42],
+            vec![100],
+            vec![-100],
         ],
         2 => vec![
             vec![0, 0],
@@ -141,6 +143,10 @@ pub fn generate_test_vectors(arity: usize) -> Vec<Vec<i64>> {
             vec![0, 5],
             vec![5, 0],
             vec![-1, -1],
+            vec![12, 15],
+            vec![-12, -15],
+            vec![100, 1],
+            vec![-100, -1],
         ],
         3 => vec![
             vec![0, 0, 0],
