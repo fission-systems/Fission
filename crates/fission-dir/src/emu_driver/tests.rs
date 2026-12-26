@@ -1,3 +1,5 @@
+mod return_thunk;
+
 use super::{
     CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
     FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, SENTINEL_RET, call_frame_sp,

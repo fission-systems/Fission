@@ -175,6 +175,7 @@ pub fn apply_cspec_for_pair(
         return false;
     };
     options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+    options.cspec_return_thunk_targets = resolved.callfixup_targets("x86_return_thunk");
     let Some(proto) = resolved.default_proto.as_ref() else {
         return false;
     };

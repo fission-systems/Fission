@@ -1442,7 +1442,10 @@ impl EmulatorHarness {
     ) -> Result<(T, BTreeSet<u64>, BTreeSet<u64>)> {
         let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
         anyhow::ensure!(
-            flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
+            flow.calls.is_empty()
+                && flow.tail_jumps.is_empty()
+                && flow.return_jumps.is_empty()
+                && !flow.instructions.is_empty(),
             "typed memory observation requires a decoded leaf function"
         );
         self.harness_observer().run = Some(ActiveRunObservers {
@@ -1926,8 +1929,13 @@ impl EmulatorHarness {
         );
         self.emu.set_prefix_call_sites(flow.prefix_calls.clone());
 
-        let desired_breakpoints: BTreeSet<u64> =
-            flow.calls.keys().chain(&flow.tail_jumps).copied().collect();
+        let desired_breakpoints: BTreeSet<u64> = flow
+            .calls
+            .keys()
+            .chain(&flow.tail_jumps)
+            .chain(&flow.return_jumps)
+            .copied()
+            .collect();
         let breakpoints_match = self
             .emu
             .breakpoints()
@@ -1950,6 +1958,10 @@ impl EmulatorHarness {
             }
             if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
                 break StubbedEnd::LeftDecodedCode(pc);
+            }
+            if flow.return_jumps.contains(&pc) {
+                self.emu.simulate_return_for("")?;
+                continue;
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {

@@ -55,6 +55,7 @@ pub use pipeline::{
     lift_function_pcode,
 };
 pub(crate) use render_finish::apply_spec_overrides;
+pub use render_finish::return_thunk_targets;
 pub use render_finish::{
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
