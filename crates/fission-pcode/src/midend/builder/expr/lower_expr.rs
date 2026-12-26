@@ -882,6 +882,29 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    fn carried_register_overwritten(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        carrier: LoweringSite,
+        site: LoweringSite,
+        carried: &Varnode,
+    ) -> bool {
+        let start = if carrier.block_idx == site.block_idx {
+            carrier.op_idx + 1
+        } else {
+            0
+        };
+        block.ops[start.min(site.op_idx)..site.op_idx]
+            .iter()
+            .any(|op| match &op.output {
+                Some(written) => Self::register_storages_overlap(written, carried),
+                None => {
+                    op.opcode == PcodeOpcode::CallOther
+                        || self.call_clobbers_register_varnode(carried, op)
+                }
+            })
+    }
+
     /// The name of the value a merged read's unnamed dominating write
     /// carries on, or the writes that will carry it (`Err`), nearest first.
     ///
@@ -935,24 +958,7 @@ impl<'a> PreviewBuilder<'a> {
             let Some((carrier_site, carrier_op)) = dominating else {
                 break;
             };
-            // A call or user op that leaves its result in the register ends
-            // the value: what reaches `site` is its result, not the write.
-            let segment_start = if carrier_site.block_idx == site.block_idx {
-                carrier_site.op_idx + 1
-            } else {
-                0
-            };
-            if block.ops[segment_start.min(site.op_idx)..site.op_idx]
-                .iter()
-                .any(|between| {
-                    (between.output.is_none()
-                        && (between.opcode == PcodeOpcode::CallOther
-                            || self.call_clobbers_register_varnode(carried, between)))
-                        || between.output.as_ref().is_some_and(|written| {
-                            Self::register_storages_overlap(written, carried)
-                        })
-                })
-            {
+            if self.carried_register_overwritten(block, carrier_site, site, carried) {
                 break;
             }
             if visited.contains(&carrier_site) {
