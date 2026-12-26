@@ -225,7 +225,7 @@ fn parse_surface_array_type(surface: &str, pointer_size: u32) -> Option<SurfaceA
     })
 }
 
-fn surface_scalar_type(surface: &str) -> Option<NirType> {
+pub(in crate::midend) fn surface_scalar_type(surface: &str) -> Option<NirType> {
     let words = surface
         .split_whitespace()
         .filter(|word| !matches!(*word, "const" | "volatile" | "restrict"))
@@ -3073,7 +3073,7 @@ pub(super) fn struct_base_name_for_single_pointer(type_name: &str) -> Option<&st
     if inner.is_empty() { None } else { Some(inner) }
 }
 
-fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
+pub(super) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
     let normalized = type_name
         .trim()
         .trim_start_matches("const ")

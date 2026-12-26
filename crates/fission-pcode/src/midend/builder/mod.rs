@@ -39,6 +39,7 @@ mod stats;
 pub(super) mod switch_table;
 mod telemetry;
 mod type_hints;
+pub(in crate::midend) use type_hints::surface_scalar_type;
 
 use self::debug::{
     preview_builder_diag_enabled, preview_debug_enabled, preview_debug_regdump_enabled,
