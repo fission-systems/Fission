@@ -10386,6 +10386,39 @@ fn supervisor_call_result_replaces_the_syscall_number_it_overwrites() {
     );
 }
 
+#[test]
+fn supervisor_call_recovers_sysv_x64_syscall_args() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(rax), vec![constant(1)]),
+        op(1, PcodeOpcode::Copy, Some(rdi), vec![constant(1)]),
+        op(2, PcodeOpcode::Copy, Some(rsi), vec![constant(0x4000de)]),
+        op(3, PcodeOpcode::Copy, Some(rdx), vec![constant(14)]),
+        op(
+            4,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(5, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_write", 0x1000, &options)
+        .expect("render syscall write");
+
+    assert!(
+        rendered.contains("syscall(1, 1, 4194526, 14)"),
+        "expected write syscall with recovered sysno/fd/buf/len args:\n{rendered}"
+    );
+}
+
 /// The kernel preserves the float return register, so a value kept in `xmm0`
 /// across a syscall is not that syscall's result.
 #[test]
