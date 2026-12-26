@@ -227,6 +227,15 @@ pub(super) fn parse_pdata(
         });
     }
 
+    extend_contiguous_fragments(&mut functions, &index_by_begin_rva, chained_fragments);
+    Ok(functions)
+}
+
+fn extend_contiguous_fragments(
+    functions: &mut [crate::loader::types::FunctionInfo],
+    index_by_begin_rva: &std::collections::HashMap<u32, usize>,
+    mut chained_fragments: Vec<(u32, u32, u32)>,
+) {
     // Increasing start addresses let each extension expose the next fragment
     // in the same pass. A gap never becomes part of the root.
     chained_fragments.sort_unstable();
@@ -240,8 +249,6 @@ pub(super) fn parse_pdata(
             func.size = u64::from(frag_end - root_begin);
         }
     }
-
-    Ok(functions)
 }
 
 #[cfg(test)]
