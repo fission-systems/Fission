@@ -9320,6 +9320,45 @@ fn ppc64_entry_registers_resolve_toc_setup_operands() {
 }
 
 #[test]
+fn distinct_unnamed_registers_do_not_collide_on_reg() {
+    let pcode = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![],
+            successors: vec![],
+        }],
+    };
+    let options = MlilPreviewOptions {
+        is_64bit: false,
+        pointer_size: 2,
+        calling_convention: CallingConvention::Generic,
+        ..Default::default()
+    };
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let r24 = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x18,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let z = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x1e,
+        size: 2,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let n1 = builder.register_fallback_binding_name(&r24);
+    let n2 = builder.register_fallback_binding_name(&z);
+    assert_ne!(
+        n1, n2,
+        "unnamed registers at different offsets must not alias"
+    );
+}
+
+#[test]
 fn pspec_tracked_register_resolves_as_constant() {
     let mut options = test_options();
     crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
@@ -9442,44 +9481,5 @@ fn a_byte_load_inside_a_stack_store_reads_the_stored_value() {
     assert!(
         code.contains("return 34;"),
         "expected the second byte of the stored dword:\n{code}"
-    );
-}
-
-#[test]
-fn distinct_unnamed_registers_do_not_collide_on_reg() {
-    let pcode = PcodeFunction {
-        blocks: vec![crate::pcode::PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            ops: vec![],
-            successors: vec![],
-        }],
-    };
-    let options = MlilPreviewOptions {
-        is_64bit: false,
-        pointer_size: 2,
-        calling_convention: CallingConvention::Generic,
-        ..Default::default()
-    };
-    let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    let r24 = Varnode {
-        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
-        offset: 0x18,
-        size: 1,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let z = Varnode {
-        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
-        offset: 0x1e,
-        size: 2,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let n1 = builder.register_fallback_binding_name(&r24);
-    let n2 = builder.register_fallback_binding_name(&z);
-    assert_ne!(
-        n1, n2,
-        "unnamed registers at different offsets must not alias"
     );
 }
