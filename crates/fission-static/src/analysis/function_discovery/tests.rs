@@ -2131,3 +2131,52 @@ fn a_pattern_hit_after_a_no_return_call_and_a_literal_pool_is_kept() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn resolve_pc_rel_pair_target_pairs_riscv_auipc_jalr_and_jr() {
+    use super::control_flow_scan::resolve_pc_rel_pair_target;
+
+    let make_inst = |addr: u64, mnemonic: &str, word: u32| DecodedInstruction {
+        address: addr,
+        bytes: word.to_le_bytes().to_vec(),
+        length: 4,
+        mnemonic: mnemonic.to_string(),
+        operands_text: String::new(),
+        flow_kind: fission_sleigh::runtime::DecodedFlowKind::Call,
+        direct_target: None,
+        references: Vec::new(),
+        pending_context_commits: Vec::new(),
+        deferred_call_prefix: false,
+    };
+
+    // `0x11e10: auipc ra, 0x0; 0x11e14: jalr ra, ra, -0xc8` -> call 0x11d48
+    let mut state = None;
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11e10, "auipc", 0x0000_0097), &mut state),
+        None
+    );
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11e14, "jalr", 0xf380_80e7), &mut state),
+        Some((0x11d48, true))
+    );
+
+    // `0x11d40: auipc t1, 0x0; 0x11d44: jr 0x2a6(t1)` -> jump 0x11fe6
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11d40, "auipc", 0x0000_0317), &mut state),
+        None
+    );
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11d44, "jr", 0x2a63_0067), &mut state),
+        Some((0x11fe6, false))
+    );
+
+    // Mismatched register clears the pair without producing a target.
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11e10, "auipc", 0x0000_0097), &mut state),
+        None
+    );
+    assert_eq!(
+        resolve_pc_rel_pair_target(&make_inst(0x11e14, "jalr", 0x0003_00e7), &mut state),
+        None
+    );
+}
