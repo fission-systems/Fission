@@ -13,16 +13,17 @@ use std::fmt;
 /// Does this `CALLOTHER` enter the kernel?
 ///
 /// Every architecture's SLEIGH spec names its own: x86 has `syscall` and
-/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, and ARM32's to
-/// `software_interrupt`. A supervisor call reads its arguments from registers
-/// the p-code never names as inputs, so anything that asks which registers an
-/// op consumes -- the emulator's syscall router, the decompiler's parameter
-/// count -- must read this one list.
+/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, ARM32's to
+/// `software_interrupt`, and RISC-V's to `ecall`. A supervisor call reads its
+/// arguments from registers the p-code never names as inputs, so anything that
+/// asks which registers an op consumes -- the emulator's syscall router, the
+/// decompiler's parameter count -- must read this one list.
 #[must_use]
 pub fn is_supervisor_call_userop(name: &str) -> bool {
     name == "sysenter"
         || name == "CallSupervisor"
         || name == "software_interrupt"
+        || name == "ecall"
         || name.eq_ignore_ascii_case("syscall")
         || name.contains("syscall")
 }
@@ -1271,4 +1272,20 @@ fn extract_userop_id(op: &PcodeOp) -> Option<u32> {
 /// Architecture family of a Ghidra language id (`x86:LE:64:default` -> `x86`).
 pub fn language_family(language_id: &str) -> &str {
     language_id.split(':').next().unwrap_or(language_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_supervisor_call_userop;
+
+    #[test]
+    fn recognizes_riscv_ecall_as_supervisor_call() {
+        assert!(is_supervisor_call_userop("ecall"));
+        assert!(is_supervisor_call_userop("syscall"));
+        assert!(is_supervisor_call_userop("sysenter"));
+        assert!(is_supervisor_call_userop("CallSupervisor"));
+        assert!(is_supervisor_call_userop("software_interrupt"));
+        assert!(!is_supervisor_call_userop("ebreak"));
+        assert!(!is_supervisor_call_userop("cpuid"));
+    }
 }

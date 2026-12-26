@@ -18,18 +18,20 @@
 //! [`check_view`](super::check_view::check_view) compares the result with the original
 //! graph edge by edge.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFamily};
 use fission_midend_prehir::util::expr_has_side_effecting_call;
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
+use super::cert::Edge;
 use super::cfg::{Cfg, Term};
-use super::dispatch::{Dispatch, Original, Widths, compared_untyped, computed, find};
+use super::dispatch::{Dispatch, Original, Widths, computed, find};
 use super::emit::{CaseTable, Tables};
 use super::host::HostDecline;
 use crate::collapse_driver::is_register_moves;
+use crate::guarded_tail_pure::for_each_expr_var_name;
 use crate::helpers::recovered_switch_case_values;
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
@@ -198,6 +200,8 @@ impl Rewrite<'_> {
 /// costs the planner nothing: a leaf with one way in can always stand in the arm
 /// that enters it without adding a `goto`, and leaving it out makes the graph
 /// smaller instead of larger. A join nobody enters any more is gone.
+///
+/// The graph may have cycles; its one entry is block 0.
 pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     let Original { cfg, own, .. } = from;
     let found = find(from, &capture_order(cfg, CaptureOrder::Topological));
@@ -236,7 +240,7 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     }
     Ok(View {
         blocks,
-        cfg: Cfg::new(terms).map_err(HostDecline::Admission)?,
+        cfg: Cfg::whole(terms, vec![0]).map_err(HostDecline::Admission)?,
         tables,
     })
 }
@@ -279,7 +283,8 @@ pub(super) fn edges_with_own_return(
 /// byte for byte with the SSA plan accepted and declined, and lowering the
 /// `Return` before its predecessor reads `rcx` where the other orders read
 /// `rax` (equal values, different statements). So the order is observable,
-/// and every block is captured after all of its predecessors. (An earlier
+/// and every block is captured after all of its predecessors, but for those
+/// that a loop leads back from ([`edges_back`]). (An earlier
 /// probe on a bare `PreviewBuilder::new` showed a different difference; that
 /// state is not the one structuring runs in and is not evidence.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -293,17 +298,53 @@ pub enum CaptureOrder {
     AntiTopological,
 }
 
+/// The edges to a block that is still open in a depth-first walk from block 0,
+/// which follows the slots in order. Without them no cycle is left, and in a
+/// loop with one way in they are the edges back to its head.
+fn edges_back(cfg: &Cfg) -> HashSet<(usize, usize)> {
+    let mut seen = vec![false; cfg.n()];
+    let mut is_open = vec![false; cfg.n()];
+    let mut back = HashSet::new();
+    // The way down from block 0: each block with the next slot to follow.
+    let mut path = vec![(0, 0)];
+    (seen[0], is_open[0]) = (true, true);
+    while let Some((b, slot)) = path.last_mut() {
+        let edge = Edge {
+            src: *b,
+            slot: *slot,
+        };
+        *slot += 1;
+        match cfg.edge_target(edge) {
+            Some(x) if is_open[x] => {
+                back.insert((edge.src, x));
+            }
+            Some(x) if !seen[x] => {
+                (seen[x], is_open[x]) = (true, true);
+                path.push((x, 0));
+            }
+            Some(_) => {}
+            None => {
+                is_open[edge.src] = false;
+                path.pop();
+            }
+        }
+    }
+    back
+}
+
 pub(super) fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
     let n = cfg.n();
     if order == CaptureOrder::AntiTopological {
         return (0..n).rev().collect();
     }
+    let back = edges_back(cfg);
     let mut indegree: Vec<usize> = (0..n).map(|b| cfg.pred(b).len()).collect();
+    back.iter().for_each(|&(_, head)| indegree[head] -= 1);
     let mut ready: BTreeSet<usize> = (0..n).filter(|&b| indegree[b] == 0).collect();
     let mut out = Vec::with_capacity(n);
     while let Some(b) = take_ready(&mut ready, order) {
         out.push(b);
-        for &s in cfg.succ(b) {
+        for &s in cfg.succ(b).iter().filter(|&&s| !back.contains(&(b, s))) {
             indegree[s] -= 1;
             if indegree[s] == 0 {
                 ready.insert(s);
@@ -509,7 +550,7 @@ pub(super) fn capture<H: StructuringHost>(
     }
     let bodies: Vec<HostBody> = bodies.into_iter().flatten().collect();
     Ok(Capture {
-        widths: widths_compared(host, &bodies, &terms),
+        widths: declared_widths(host, &bodies, &terms),
         tables: Tables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
@@ -522,20 +563,26 @@ pub(super) fn capture<H: StructuringHost>(
     })
 }
 
-/// What the host knows of the names compared with a constant without a type.
-fn widths_compared<H: StructuringHost>(
+/// How wide the host declares every variable that a comparison, a table or an
+/// assignment reads or writes.
+fn declared_widths<H: StructuringHost>(
     host: &H,
     bodies: &[HostBody],
     terms: &[Option<HostTerm>],
 ) -> Widths {
-    let assigned = bodies.iter().flatten().filter_map(computed);
-    let tested = terms.iter().flatten().filter_map(|term| match term {
-        HostTerm::Cond(cond, _) => Some(cond),
-        _ => None,
-    });
-    let mut names = Vec::new();
-    for expr in assigned.map(|(_, value)| value).chain(tested) {
-        compared_untyped(expr, &mut names);
+    let mut names = HashSet::new();
+    for (name, value) in bodies.iter().flatten().filter_map(computed) {
+        names.insert(name);
+        for_each_expr_var_name(value, &mut |name| {
+            names.insert(name);
+        });
+    }
+    for term in terms.iter().flatten() {
+        if let HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) = term {
+            for_each_expr_var_name(expr, &mut |name| {
+                names.insert(name);
+            });
+        }
     }
     let known = |name: &str| Some((name.to_string(), host.variable_bits(name)?));
     names.into_iter().filter_map(known).collect()
@@ -589,5 +636,137 @@ pub(super) fn drop_jump_targets(captured: &mut Capture, cfg: &Cfg, own: &EdgeRet
         let tables = &mut captured.tables;
         tables.bodies[b].truncate(keep.unwrap_or(usize::MAX));
         tables.empty[b] = tables.bodies[b].is_empty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_midend_prehir::PreHirLValue;
+
+    const FORWARD: [CaptureOrder; 2] = [
+        CaptureOrder::Topological,
+        CaptureOrder::TopologicalLargestFirst,
+    ];
+
+    #[test]
+    fn a_loop_is_captured_after_what_enters_it() {
+        let terms = vec![Term::Br(2), Term::Ret, Term::Cond(3, 1), Term::Br(2)];
+        let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+        assert_eq!(
+            FORWARD.map(|o| capture_order(&cfg, o)),
+            [vec![0, 2, 1, 3], vec![0, 2, 3, 1]]
+        );
+        // The loop reaches the first block of the function.
+        let terms = vec![Term::Cond(1, 2), Term::Br(0), Term::Ret];
+        let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+        assert_eq!(capture_order(&cfg, FORWARD[0]), [0, 1, 2]);
+    }
+
+    /// Kahn's algorithm with every edge a way in.
+    fn plain_kahn(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        loop {
+            let is_ready =
+                |b: &usize| !out.contains(b) && cfg.pred(*b).iter().all(|p| out.contains(p));
+            let mut ready = (0..cfg.n()).filter(is_ready);
+            let next = match order {
+                CaptureOrder::TopologicalLargestFirst => ready.next_back(),
+                _ => ready.next(),
+            };
+            match next {
+                Some(b) => out.push(b),
+                None => return out,
+            }
+        }
+    }
+
+    #[test]
+    fn the_order_of_a_loop_free_graph_is_plain_kahn() {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005);
+            state = state.wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let mut graphs = 0;
+        while graphs < 500 {
+            let n = 2 + below(11);
+            // What the block at each place is called; the first one is block 0.
+            let mut name: Vec<usize> = (0..n).collect();
+            (2..n).for_each(|i| name.swap(i, 1 + below(i)));
+            let mut terms = vec![Term::Ret; n];
+            for at in 0..n - 1 {
+                let [x, y] = [0; 2].map(|_| name[at + 1 + below((n - 1 - at).min(4))]);
+                terms[name[at]] = match below(6) {
+                    0 => Term::Ret,
+                    _ if x == y => Term::Br(x),
+                    _ => Term::Cond(x, y),
+                };
+            }
+            let Ok(cfg) = Cfg::new(terms) else { continue };
+            graphs += 1;
+            for order in FORWARD {
+                let want = plain_kahn(&cfg, order);
+                assert_eq!(want.len(), n);
+                assert_eq!(capture_order(&cfg, order), want, "{order:?} {cfg:?}");
+            }
+        }
+    }
+
+    /// A table's block computes `i` and `to` from `x`, and jumps back to itself
+    /// or on. `check_view` never sees what is dropped here.
+    #[test]
+    fn a_jump_target_read_in_the_next_round_is_kept() {
+        let var = |name: &str| PreHirExpr::Var(name.into());
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let terms = vec![Term::Br(1), Term::switch([2, 3]), Term::Br(1), Term::Ret];
+        let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
+        // How many statements of block 1 stay when it starts with `first` and
+        // block 2, the rest of the loop, does `rest`.
+        let kept = |first: Option<PreHirStmt>, rest: Vec<PreHirStmt>| {
+            let targets = [assign("i", var("x")), assign("to", var("i"))];
+            let bodies = vec![
+                vec![],
+                first.into_iter().chain(targets).collect(),
+                rest,
+                vec![],
+            ];
+            let table = CaseTable::new(vec![(0, 2), (1, 3)], None);
+            let mut captured = Capture {
+                tables: Tables {
+                    empty: bodies.iter().map(Vec::is_empty).collect(),
+                    bodies,
+                    terms: vec![
+                        None,
+                        Some(HostTerm::Switch(var("x"), StmtOrigin::NONE)),
+                        None,
+                        Some(HostTerm::Ret(None, StmtOrigin::NONE)),
+                    ],
+                    cases: vec![None, Some(table), None, None],
+                },
+                lowered: Vec::new(),
+                computes_only: vec![true; 4],
+                widths: Widths::new(),
+                values: Vec::new(),
+            };
+            drop_jump_targets(&mut captured, &cfg, &EdgeReturns::new());
+            let left = captured.tables.bodies[1].len();
+            assert_eq!(captured.tables.empty[1], left == 0);
+            left
+        };
+        assert_eq!(kept(None, vec![]), 0);
+        // By the rest of the loop, and by the block itself.
+        assert_eq!(kept(None, vec![assign("y", var("to"))]), 2);
+        assert_eq!(kept(None, vec![assign("y", var("i"))]), 1);
+        assert_eq!(kept(Some(assign("y", var("to"))), vec![]), 3);
+        // Written first, it is another value.
+        let one = PreHirExpr::Const(1, fission_midend_core::ir::NirType::Unknown);
+        let rewritten = vec![assign("to", one), assign("y", var("to"))];
+        assert_eq!(kept(Some(assign("z", var("to"))), rewritten), 0);
     }
 }

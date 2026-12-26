@@ -1308,3 +1308,89 @@ fn a_callee_spelled_like_a_local_is_still_called_by_name() {
     .expect("print");
     assert!(code.contains("v1 = r12(r12);"), "{code}");
 }
+
+#[test]
+fn surface_typedef_does_not_clash_with_called_function_or_own_name() {
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let agg = NirType::Aggregate {
+        size: 8,
+        fields: vec![StructField {
+            offset: 0,
+            ty: i32_ty.clone(),
+            name: "st_mode".into(),
+        }],
+    };
+    // Case 1: local has surface type `stat *` in a function that calls `stat(...)`.
+    let caller = HirFunction {
+        name: "check_file".into(),
+        params: vec![NirBinding {
+            name: "path".into(),
+            ty: NirType::Ptr(Box::new(NirType::Int {
+                bits: 8,
+                signed: true,
+            })),
+            surface_type_name: Some("char *".into()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "st".into(),
+            ty: NirType::Ptr(Box::new(agg.clone())),
+            surface_type_name: Some("stat *".into()),
+            origin: Some(NirBindingOrigin::StackOffset(-16)),
+            initializer: None,
+        }],
+        return_type: i32_ty.clone(),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Call {
+                origin: None,
+                target: "stat".into(),
+                args: vec![HirExpr::Var("path".into()), HirExpr::Var("st".into())],
+                ty: i32_ty.clone(),
+            }),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let rendered = render_hir_function_with_global_decls(&caller, &MlilPreviewOptions::default());
+    assert!(
+        !rendered.contains("typedef ") || !rendered.contains(" stat;"),
+        "typedef must not clash with callee `stat`:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("stat * st") && !rendered.contains("stat* st"),
+        "binding must not use omitted typedef name `stat`:\n{rendered}"
+    );
+
+    // Case 2: parameter has surface type matching the function's own name.
+    let self_named = HirFunction {
+        name: "mk_http_parser".into(),
+        params: vec![NirBinding {
+            name: "p".into(),
+            ty: NirType::Ptr(Box::new(agg)),
+            surface_type_name: Some("mk_http_parser *".into()),
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: i32_ty.clone(),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0, i32_ty)),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let rendered_self =
+        render_hir_function_with_global_decls(&self_named, &MlilPreviewOptions::default());
+    assert!(
+        !rendered_self.contains(" mk_http_parser;"),
+        "typedef must not clash with enclosing function name:\n{rendered_self}"
+    );
+    assert!(
+        !rendered_self.contains("mk_http_parser * p")
+            && !rendered_self.contains("mk_http_parser* p"),
+        "binding must not use omitted typedef name `mk_http_parser`:\n{rendered_self}"
+    );
+}

@@ -51,7 +51,6 @@ fn an_unimpl_constructor_is_a_lift_error_not_an_empty_instruction() {
 fn riscv_vector_unimpl_constructors_are_lift_errors() {
     let frontend = frontend("RISCV:LE:64:default");
     for bytes in [
-        [0xd7, 0xf2, 0x05, 0x0d], // vsetvli t0,a1,e32,m1,ta,ma
         [0x07, 0x64, 0x05, 0x02], // vle32.v v8,(a0)
         [0xd7, 0x34, 0x00, 0x5e], // vmv.v.i v9,0
         [0xd7, 0xa4, 0x84, 0x02], // vredsum.vs v9,v8,v9
@@ -59,11 +58,15 @@ fn riscv_vector_unimpl_constructors_are_lift_errors() {
     ] {
         assert_unimpl_error(frontend.decode_and_lift(&bytes, 0x1000), 0x1000);
     }
-    // addw a2,a2,t1, a scalar neighbour, still lifts.
-    let ops = frontend
-        .decode_and_lift(&[0x3b, 0x06, 0x66, 0x00], 0x1000)
-        .expect("addw lifts");
-    assert!(!ops.is_empty());
+    // The vector configuration has a body, so it lifts, as does addw a2,a2,t1,
+    // a scalar neighbour.
+    for bytes in [
+        [0xd7, 0xf2, 0x05, 0x0d], // vsetvli t0,a1,e32,m1,ta,ma
+        [0x3b, 0x06, 0x66, 0x00], // addw a2,a2,t1
+    ] {
+        let ops = frontend.decode_and_lift(&bytes, 0x1000).expect("lifts");
+        assert!(!ops.is_empty());
+    }
 }
 
 #[test]

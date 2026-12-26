@@ -147,6 +147,12 @@ impl ElfLoader {
             };
 
             if sym_type == STT_OBJECT {
+                // `SHN_ABS` symbols with size 0 (e.g. ELF version-definition
+                // symbols such as `VL_1.0` / `ZLIB_1.2.2` at value 0) are
+                // absolute constants, not section-backed data objects.
+                if sym.st_shndx == SHN_ABS && sym.st_size == 0 {
+                    continue;
+                }
                 out_globals.entry(raw_address).or_insert(name);
                 if sym.st_size != 0 {
                     out_global_sizes.entry(raw_address).or_insert(sym.st_size);
@@ -392,6 +398,11 @@ impl ElfLoader {
             }
 
             if sym_type == STT_OBJECT {
+                // `SHN_ABS` symbols with size 0 (e.g. ELF version-definition
+                // symbols at value 0) are absolute constants, not data objects.
+                if sym.st_shndx == SHN_ABS && sym.st_size == 0 {
+                    continue;
+                }
                 out_globals.entry(address).or_insert(name);
                 if sym.st_size != 0 {
                     out_global_sizes

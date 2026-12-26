@@ -31,8 +31,6 @@ riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fclass.s r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
-riscv64 fclass.d r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
 
 # loongarch64
 loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
