@@ -1,0 +1,194 @@
+name: M2 Go PR merge samples (measurement only)
+
+# Temporary measurement workflow on a remote/* branch; never merged.
+# Builds fission_cli before and after a change with the release profile and
+# runs FreshBench's `sweep run` on the m2-go sample set with each, then
+# `sweep diff`. FreshBench is used as published: nothing in it is patched.
+
+on:
+  push:
+    branches: ["remote/build-timing-sweep-m2go-review-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-timing-sweep-m2go-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "10"
+  FRESHBENCH_SHA: 000cff9a002d4be7f7861cae51d823887d15044b
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: fission_cli ${{ matrix.side }} (release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - side: main
+            sha: 1ff1d164276a86b33dcbffe38e89a8efc1bfa53c
+          - side: pr-3022
+            sha: f71c4a50f9acc86dbeef2d728d15287ee80ba3d6
+          - side: pr-3030
+            sha: 8f43834dd15258b9dcb7d52cb70fbef4d997a20f
+          - side: pr-3034
+            sha: ccd90bec11605e5481ea5fd4b73950528e33f1f3
+          - side: pr-3039
+            sha: 9e8f1c1ce9ace00c11633ec1ac45c6f389a7689b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Build fission_cli
+        env:
+          SHA: ${{ matrix.sha }}
+          SIDE: ${{ matrix.side }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          rustc --version
+          cargo build -p fission-cli --release --locked
+          mkdir -p "$RUNNER_TEMP/out"
+          cp target/release/fission_cli "$RUNNER_TEMP/out/fission_cli"
+          (cd "$RUNNER_TEMP/out" && sha256sum fission_cli | tee "fission_cli.$SIDE.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cli-${{ matrix.side }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+
+# main 1ff1d164276a86b33dcbffe38e89a8efc1bfa53c
+# pr-3022 f71c4a50f9acc86dbeef2d728d15287ee80ba3d6
+# pr-3030 8f43834dd15258b9dcb7d52cb70fbef4d997a20f
+# pr-3034 ccd90bec11605e5481ea5fd4b73950528e33f1f3
+# pr-3039 9e8f1c1ce9ace00c11633ec1ac45c6f389a7689b
+
+  sweep:
+    name: M2 Go sample and consecutive diffs
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Refuse telemetry
+        run: |
+          set -euo pipefail
+          for v in FRESHBENCH_SENTRY FISSION_SENTRY SENTRY_DSN; do
+            if [ -n "${!v+x}" ]; then echo "$v is set" >&2; exit 1; fi
+          done
+          echo "telemetry variables are unset"
+          nproc; free -h; df -h "$RUNNER_TEMP"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-main
+          path: ${{ runner.temp }}/cli/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-pr-3022
+          path: ${{ runner.temp }}/cli/pr-3022
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-pr-3030
+          path: ${{ runner.temp }}/cli/pr-3030
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-pr-3034
+          path: ${{ runner.temp }}/cli/pr-3034
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-pr-3039
+          path: ${{ runner.temp }}/cli/pr-3039
+      - name: Build FreshBench at the pinned commit
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/freshbench"
+          git -C "$RUNNER_TEMP/freshbench" fetch -q --depth 1 https://github.com/fission-systems/freshbench "$FRESHBENCH_SHA"
+          git -C "$RUNNER_TEMP/freshbench" checkout -q FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/freshbench" rev-parse HEAD)" = "$FRESHBENCH_SHA"
+          (cd "$RUNNER_TEMP/freshbench" && cargo build --release --locked -p freshbench)
+      - name: Fetch the sample's files from the pinned revision and check them
+        run: |
+          set -euo pipefail
+          FBSRC="$RUNNER_TEMP/freshbench"
+          FB="$FBSRC/target/release/freshbench"
+          C="$FBSRC/corpus/m2-go"
+          DATA="$RUNNER_TEMP/m2-go-data"
+          WORK="$RUNNER_TEMP/fetch-work"
+          mkdir -p "$DATA" "$WORK"
+          REV=$(jq -r .revision "$C/corpus.json")
+          DATASET=$(jq -r .dataset "$C/corpus.json")
+          SUBTREE=$(jq -r .subtree "$C/corpus.json")
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]]
+          head -1 "$C/sample.jsonl" | jq -e --arg rev "$REV" '.sample_set.corpus_revision == $rev' >/dev/null
+          have=$(gzip -dc "$C/manifest.jsonl.gz" | sha256sum | cut -d' ' -f1)
+          test "$have" = "$(head -1 "$C/sample.jsonl" | jq -r .sample_set.manifest_sha256)"
+          test "$have" = "$(jq -r .manifest_sha256 "$C/corpus.json")"
+          echo "revision $REV, manifest sha256 $have"
+          gzip -dc "$C/manifest.jsonl.gz" | jq -r 'select(.path != null) | "\(.path) \(.sha256)"' | LC_ALL=C sort > "$WORK/manifest.txt"
+          fetch() {
+            while read -r p; do
+              case "$p" in /*|*..*) echo "refusing path $p" >&2; exit 1;; esac
+              curl -fsSL --globoff --retry 8 --retry-delay 30 --retry-all-errors --create-dirs \
+                -o "$DATA/$p" "https://huggingface.co/datasets/$DATASET/resolve/$REV/$SUBTREE/$p"
+              echo "$p"
+            done
+          }
+          verify() {
+            LC_ALL=C sort -u "$1" > "$1.sorted"
+            LC_ALL=C join "$1.sorted" "$WORK/manifest.txt" > "$1.checked"
+            test "$(wc -l < "$1.checked")" = "$(wc -l < "$1.sorted")"
+            awk '{print $2"  "$1}' "$1.checked" | (cd "$DATA" && sha256sum -c --quiet -)
+          }
+          "$FB" sample files "$C/sample.jsonl" > "$WORK/want-first.txt"
+          fetch < "$WORK/want-first.txt" > "$WORK/first.txt"
+          verify "$WORK/first.txt"
+          "$FB" sample files "$C/sample.jsonl" --corpus "$DATA" > "$WORK/want-all.txt"
+          LC_ALL=C comm -13 <(LC_ALL=C sort -u "$WORK/want-first.txt") <(LC_ALL=C sort -u "$WORK/want-all.txt") > "$WORK/want-second.txt"
+          fetch < "$WORK/want-second.txt" > "$WORK/second.txt"
+          verify "$WORK/second.txt"
+          echo "sample corpus: $(cat "$WORK/first.txt" "$WORK/second.txt" | sort -u | wc -l) files checked against the pinned manifest"
+          du -sh "$DATA"
+          "$FB" sample prepare "$DATA" --sample "$C/sample.jsonl" --out "$RUNNER_TEMP/m2-go-sample"
+          cat "$RUNNER_TEMP/m2-go-sample/SAMPLE.json" | jq -r .label
+      - name: Run each pinned sample and compare adjacent commits
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out/logs"
+          cd "$RUNNER_TEMP/out"
+          FB="$RUNNER_TEMP/freshbench/target/release/freshbench"
+          previous=
+          for side in main pr-3022 pr-3030 pr-3034 pr-3039; do
+            binary="$RUNNER_TEMP/cli/$side/fission_cli"
+            (cd "$(dirname "$binary")" && sha256sum -c "fission_cli.$side.sha256")
+            chmod +x "$binary"
+            "$FB" sweep run "$RUNNER_TEMP/m2-go-sample" --cli "$binary" --label "$side" 2>&1 | tee "logs/sweep-$side.log"
+            "$FB" sweep report "runs/$side" --json > "logs/report-$side.json"
+            if [ -n "$previous" ]; then
+              "$FB" sweep diff "runs/$previous" "runs/$side" | tee "logs/diff-$side.md"
+              "$FB" sweep diff "runs/$previous" "runs/$side" --json > "logs/diff-$side.json"
+            fi
+            previous="$side"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: m2go-sample-sweep
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: warn
+          retention-days: 14
