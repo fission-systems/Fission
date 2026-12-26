@@ -226,6 +226,11 @@ pub struct NirRenderOptions {
     /// Used to replace `DAT_<addr>` with the actual symbol name in decompiled output.
     #[serde(default)]
     pub global_names: SharedMap<u64, String>,
+    /// Address → referenced symbol name for indirect pointer slots (ELF GOT
+    /// `GLOB_DAT`/`JUMP_SLOT` and PE IAT entries). Reading the slot yields
+    /// `&symbol`, not `symbol`.
+    #[serde(default)]
+    pub indirect_global_names: SharedMap<u64, String>,
     /// Address → global data object byte size when loader metadata provides it.
     #[serde(default)]
     pub global_sizes: SharedMap<u64, u64>,
@@ -919,11 +924,12 @@ impl NirRenderOptions {
         // gcc reads `&ZLIB_1.2.2` as a malformed number. Only the symbol
         // entries are rewritten; the string-literal entries added below are
         // spelled with quotes on purpose.
-        let mut global_names: HashMap<u64, String> = inner
+        let indirect_global_names: HashMap<u64, String> = inner
             .iat_symbols
             .iter()
             .map(|(addr, name)| (*addr, sanitize_c_identifier(name)))
             .collect();
+        let mut global_names: HashMap<u64, String> = indirect_global_names.clone();
         for (addr, name) in &inner.global_symbols {
             global_names
                 .entry(*addr)
@@ -1037,6 +1043,7 @@ impl NirRenderOptions {
             structuring_engine: StructuringEngineKind::GraphCollapseV1,
             conservative_irreducible_fallback: false,
             global_names: global_names.into(),
+            indirect_global_names: indirect_global_names.into(),
             global_sizes: inner.global_symbol_sizes.clone().into(),
             relocation_names: inner.relocation_symbols.clone().into(),
             declared_signatures: declared_signatures.into(),

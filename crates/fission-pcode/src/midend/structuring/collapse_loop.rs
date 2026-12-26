@@ -141,6 +141,7 @@ mod tests {
             shared_translation_unit: false,
             resource_limits: Default::default(),
             global_names: Default::default(),
+            indirect_global_names: Default::default(),
             global_sizes: Default::default(),
             relocation_names: Default::default(),
             declared_signatures: Default::default(),

@@ -9394,3 +9394,99 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+/// Reading a GOT/IAT slot (`indirect_global_names`) yields `&symbol`, not
+/// `symbol`, while a direct global (`global_names` only) still yields the
+/// object itself.
+#[test]
+fn indirect_global_slot_read_yields_address_of_global() {
+    let got_slot = Varnode {
+        space_id: 3,
+        offset: 0x2470,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let direct_global = Varnode {
+        space_id: 3,
+        offset: 0x3478,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax = register(0, 8);
+    let eax = register(0, 4);
+    let tmp = Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = pcode_function(vec![block_at(
+        0x1390,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![got_slot.clone()],
+            ),
+            op(
+                1,
+                PcodeOpcode::Load,
+                Some(tmp.clone()),
+                vec![constant_sized(3, 4), rax.clone()],
+            ),
+            op(2, PcodeOpcode::Copy, Some(eax), vec![tmp]),
+            op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(0x18, 4)),
+                vec![direct_global.clone()],
+            ),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.global_names.insert(0x2470, "g".to_string());
+    options.global_names.insert(0x3478, "g".to_string());
+    options.global_names.insert(0x347c, "h".to_string());
+    options
+        .indirect_global_names
+        .insert(0x2470, "g".to_string());
+    options.sections = vec![(0x1000, 0x4000)];
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    assert_eq!(
+        builder
+            .lower_varnode(&got_slot, &mut HashSet::default())
+            .expect("lower GOT slot"),
+        PreHirExpr::AddressOfGlobal("g".to_string())
+    );
+    let direct_h = Varnode {
+        offset: 0x347c,
+        ..direct_global
+    };
+    assert_eq!(
+        builder
+            .lower_varnode(&direct_h, &mut HashSet::default())
+            .expect("lower direct global"),
+        PreHirExpr::Var("h".to_string())
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    let resolved = builder
+        .resolve_relocated_pointer(&rax, 8)
+        .expect("resolve GOT pointer for stores");
+    assert_eq!(resolved.name, "g");
+    assert_eq!(resolved.byte_offset, 0);
+}
