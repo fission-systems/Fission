@@ -1110,6 +1110,22 @@ impl<'a> PreviewBuilder<'a> {
                 return Ok(expr);
             }
         }
+        if !scratch_wide
+            && self
+                .wider_covering_primary_return_def_after_barrier(block, ret_op_idx, ret_vn)
+                .is_none()
+            && !self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx)
+            && let Some(wide_vn) = self.partial_return_splice_target(block, term_idx, ret_vn)
+            && let Some(spliced) = self.with_lowering_site(
+                LoweringSite {
+                    block_idx,
+                    op_idx: term_idx,
+                },
+                |this| this.try_lower_spliced_partial_register(&wide_vn, &mut HashSet::default()),
+            )?
+        {
+            return Ok(spliced);
+        }
         let partial = !scratch_wide
             && !is_extension
             && ret_vn.size < self.options.pointer_size
