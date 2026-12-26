@@ -262,73 +262,91 @@ impl ScanSpec {
     }
 }
 
+enum ScanStep {
+    Continue,
+    Assigned,
+    Mismatch,
+    EndOfInput,
+}
+
+impl StdinReader {
+    fn match_literal(&mut self, emu: &mut Emulator, literal: u8) -> ScanStep {
+        match self.next(emu) {
+            None => ScanStep::EndOfInput,
+            Some(b) if b == literal => ScanStep::Continue,
+            Some(b) => {
+                self.unread(b);
+                ScanStep::Mismatch
+            }
+        }
+    }
+
+    fn scan_step(
+        &mut self,
+        emu: &mut Emulator,
+        bytes: &[u8],
+        fi: &mut usize,
+        arg: usize,
+    ) -> Result<ScanStep> {
+        let literal = bytes[*fi];
+        *fi += 1;
+        if literal.is_ascii_whitespace() {
+            while bytes.get(*fi).is_some_and(u8::is_ascii_whitespace) {
+                *fi += 1;
+            }
+            self.skip_space(emu);
+            return Ok(ScanStep::Continue);
+        }
+        if literal != b'%' {
+            return Ok(self.match_literal(emu, literal));
+        }
+        let Some(spec) = scan_spec(bytes, fi, usize::from(emu.arch.pointer_size)) else {
+            return Ok(ScanStep::Mismatch);
+        };
+        if spec.conv == b'%' {
+            return Ok(self.match_literal(emu, b'%'));
+        }
+        let value = match spec.read(self, emu) {
+            Ok(Some(value)) => value,
+            Ok(None) => return Ok(ScanStep::Mismatch),
+            Err(()) => return Ok(ScanStep::EndOfInput),
+        };
+        if spec.suppress {
+            return Ok(ScanStep::Continue);
+        }
+        let dst = emu.read_arg(arg)?;
+        if dst == 0 {
+            return Ok(ScanStep::Mismatch);
+        }
+        emu.hle_write(dst, &value)?;
+        Ok(ScanStep::Assigned)
+    }
+
+    fn scan(&mut self, emu: &mut Emulator, bytes: &[u8]) -> Result<u64> {
+        let mut fi = 0;
+        let mut assigned = 0;
+        while fi < bytes.len() {
+            match self.scan_step(emu, bytes, &mut fi, assigned + 1)? {
+                ScanStep::Continue => {}
+                ScanStep::Assigned => assigned += 1,
+                ScanStep::EndOfInput if assigned == 0 => return Ok(u64::MAX),
+                ScanStep::EndOfInput | ScanStep::Mismatch => break,
+            }
+        }
+        Ok(assigned as u64)
+    }
+}
+
 /// `int scanf(const char *fmt, ...)` (and `__isoc99_scanf`, `__isoc23_scanf`).
 pub struct Scanf;
 impl SimProcedure for Scanf {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let fmt_addr = emu.read_arg(0)?;
         let fmt = read_string(emu, fmt_addr)?;
-        let bytes = fmt.as_bytes();
         let mut reader = StdinReader::new();
-        let mut fi = 0usize;
-        let mut arg_idx = 1usize;
-        let mut assigned = 0u64;
-        let mut hit_eof_before_match = false;
-        let ptr_size = usize::from(emu.arch.pointer_size);
-
-        while fi < bytes.len() {
-            if bytes[fi].is_ascii_whitespace() {
-                while fi < bytes.len() && bytes[fi].is_ascii_whitespace() {
-                    fi += 1;
-                }
-                reader.skip_space(emu);
-                continue;
-            }
-            let literal = bytes[fi];
-            fi += 1;
-            if literal == b'%' {
-                let Some(spec) = scan_spec(bytes, &mut fi, ptr_size) else {
-                    break;
-                };
-                if spec.conv != b'%' {
-                    let value = match spec.read(&mut reader, emu) {
-                        Ok(Some(value)) => value,
-                        Ok(None) => break,
-                        Err(()) => {
-                            hit_eof_before_match = assigned == 0;
-                            break;
-                        }
-                    };
-                    if spec.suppress {
-                        continue;
-                    }
-                    let dst = emu.read_arg(arg_idx)?;
-                    if dst == 0 {
-                        break;
-                    }
-                    emu.hle_write(dst, &value)?;
-                    arg_idx += 1;
-                    assigned += 1;
-                    continue;
-                }
-            }
-            let Some(b) = reader.next(emu) else {
-                hit_eof_before_match = assigned == 0;
-                break;
-            };
-            if b != literal {
-                reader.unread(b);
-                break;
-            }
-        }
-
+        let result = reader.scan(emu, fmt.as_bytes());
         reader.finish(emu);
-        let ret = if hit_eof_before_match {
-            (-1i64) as u64
-        } else {
-            assigned
-        };
-        emu.write_return_val(ret)?;
+        emu.write_return_val(result?)?;
         Ok(HleResult::Continue)
     }
 }
