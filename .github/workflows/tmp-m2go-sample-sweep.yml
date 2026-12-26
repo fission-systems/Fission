@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: build-timing-sweep-m2go-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: never
@@ -172,12 +172,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out/logs"
           cd "$RUNNER_TEMP/out"
           FB="$RUNNER_TEMP/freshbench/target/release/freshbench"
+          repo="$RUNNER_TEMP/fission-src"
+          git init -q "$repo"
+          git -C "$repo" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           previous=
           for side in main pr-3022 pr-3030 pr-3034 pr-3039; do
+            case "$side" in
+              main) sha=1ff1d164276a86b33dcbffe38e89a8efc1bfa53c ;;
+              pr-3022) sha=f71c4a50f9acc86dbeef2d728d15287ee80ba3d6 ;;
+              pr-3030) sha=8f43834dd15258b9dcb7d52cb70fbef4d997a20f ;;
+              pr-3034) sha=ccd90bec11605e5481ea5fd4b73950528e33f1f3 ;;
+              pr-3039) sha=9e8f1c1ce9ace00c11633ec1ac45c6f389a7689b ;;
+            esac
+            git -C "$repo" fetch -q --depth 1 origin "$sha"
+            git -C "$repo" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$repo" rev-parse HEAD)" = "$sha"
             binary="$RUNNER_TEMP/cli/$side/fission_cli"
             (cd "$(dirname "$binary")" && sha256sum -c "fission_cli.$side.sha256")
             chmod +x "$binary"
-            "$FB" sweep run "$RUNNER_TEMP/m2-go-sample" --cli "$binary" --label "$side" 2>&1 | tee "logs/sweep-$side.log"
+            "$FB" sweep run "$RUNNER_TEMP/m2-go-sample" --cli "$binary" --repo "$repo" --label "$side" 2>&1 | tee "logs/sweep-$side.log"
             "$FB" sweep report "runs/$side" --json > "logs/report-$side.json"
             if [ -n "$previous" ]; then
               "$FB" sweep diff "runs/$previous" "runs/$side" | tee "logs/diff-$side.md"
