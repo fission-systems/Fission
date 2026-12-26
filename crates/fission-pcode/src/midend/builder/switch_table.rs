@@ -343,37 +343,64 @@ fn is_low_bits_mask(expr: &PreHirExpr) -> bool {
 /// zero byte (`44 20 00 01` reads as `"D "`). Only an address with one
 /// unambiguous literal is restored, and only inside the arithmetic of a load's
 /// address, which is where a table base lives.
+/// Restore unambiguous global symbol / string-literal table bases inside a
+/// load's address arithmetic so jump-table recovery can inspect the target
+/// table bytes.
 pub(super) fn restore_literal_table_bases<S: std::hash::BuildHasher>(
     expr: PreHirExpr,
     known: &std::collections::HashMap<String, Option<u64>, S>,
     in_address: bool,
 ) -> PreHirExpr {
+    restore_table_bases(expr, known, None, in_address)
+}
+
+pub(super) fn restore_table_bases<S: std::hash::BuildHasher>(
+    expr: PreHirExpr,
+    known: &std::collections::HashMap<String, Option<u64>, S>,
+    global_names: Option<&fission_midend_core::ir::SharedMap<u64, String>>,
+    in_address: bool,
+) -> PreHirExpr {
     match expr {
-        PreHirExpr::AddressOfGlobal(name) if in_address => match known.get(&name) {
-            Some(Some(address)) => PreHirExpr::Const(
-                *address as i64,
-                NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            ),
-            _ => PreHirExpr::AddressOfGlobal(name),
-        },
+        PreHirExpr::AddressOfGlobal(name) if in_address => {
+            let resolved = known.get(&name).copied().unwrap_or_else(|| {
+                let globals = global_names?;
+                let mut found: Option<u64> = None;
+                for (&addr, sym) in globals.iter() {
+                    if sym == &name {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(addr);
+                    }
+                }
+                found
+            });
+            match resolved {
+                Some(address) => PreHirExpr::Const(
+                    address as i64,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                ),
+                None => PreHirExpr::AddressOfGlobal(name),
+            }
+        }
         PreHirExpr::Load { ptr, ty } => PreHirExpr::Load {
-            ptr: Box::new(restore_literal_table_bases(*ptr, known, true)),
+            ptr: Box::new(restore_table_bases(*ptr, known, global_names, true)),
             ty,
         },
         PreHirExpr::Cast { ty, expr } => PreHirExpr::Cast {
             ty,
-            expr: Box::new(restore_literal_table_bases(*expr, known, in_address)),
+            expr: Box::new(restore_table_bases(*expr, known, global_names, in_address)),
         },
         PreHirExpr::Binary { op, lhs, rhs, ty }
             if in_address && matches!(op, PreHirBinaryOp::Add | PreHirBinaryOp::Mul) =>
         {
             PreHirExpr::Binary {
                 op,
-                lhs: Box::new(restore_literal_table_bases(*lhs, known, true)),
-                rhs: Box::new(restore_literal_table_bases(*rhs, known, true)),
+                lhs: Box::new(restore_table_bases(*lhs, known, global_names, true)),
+                rhs: Box::new(restore_table_bases(*rhs, known, global_names, true)),
                 ty,
             }
         }
@@ -1143,5 +1170,36 @@ mod tests {
         let ambiguous = std::collections::HashMap::from([("\"D \"".to_string(), None)]);
         let kept = restore_literal_table_bases(entry(table()), &ambiguous, false);
         assert!(recover_switch_discriminant(&kept, &opts).is_none());
+
+        // Named global symbol tables (e.g. computed-goto `static const void *t[]`)
+        // resolve unambiguously inside a load's address, not outside it.
+        let sym = || PreHirExpr::AddressOfGlobal("fission_symbol_run_x2E_t".to_string());
+        let mut sym_opts = options_with_section(0x1000000, 0x1001000);
+        sym_opts
+            .global_names
+            .insert(0x1000160, "fission_symbol_run_x2E_t".to_string());
+        let empty_literals: std::collections::HashMap<String, Option<u64>> = Default::default();
+        let sym_restored = restore_table_bases(
+            entry(sym()),
+            &empty_literals,
+            Some(&sym_opts.global_names),
+            false,
+        );
+        let sym_sel = recover_switch_discriminant(&sym_restored, &sym_opts).expect("sym table");
+        assert_eq!(sym_sel.table_base, 0x1000160);
+        let bare_sym =
+            restore_table_bases(sym(), &empty_literals, Some(&sym_opts.global_names), false);
+        assert!(matches!(bare_sym, PreHirExpr::AddressOfGlobal(_)));
+        // Negative control: ambiguous symbol name shared by two addresses stays unresolved.
+        sym_opts
+            .global_names
+            .insert(0x1000260, "fission_symbol_run_x2E_t".to_string());
+        let dup_sym = restore_table_bases(
+            entry(sym()),
+            &empty_literals,
+            Some(&sym_opts.global_names),
+            false,
+        );
+        assert!(recover_switch_discriminant(&dup_sym, &sym_opts).is_none());
     }
 }

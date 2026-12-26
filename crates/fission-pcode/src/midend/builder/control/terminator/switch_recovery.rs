@@ -352,11 +352,12 @@ impl<'a> PreviewBuilder<'a> {
         canonical_block_index_for_address(self.pcode, &self.address_to_index, load_addr)
     }
 
-    /// See [`restore_literal_table_bases`].
+    /// See [`restore_table_bases`].
     pub(super) fn restore_table_base_literals(&self, expr: PreHirExpr) -> PreHirExpr {
-        super::super::switch_table::restore_literal_table_bases(
+        super::super::switch_table::restore_table_bases(
             expr,
             &self.string_literal_addresses,
+            Some(&self.options.global_names),
             false,
         )
     }
@@ -804,6 +805,118 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    /// Checks whether `selector_alias` comes from a `Load` whose address
+    /// register (or memory) is modified before the `BranchInd` terminator.
+    ///
+    /// When true, re-evaluating the load expression at the `switch` statement
+    /// would read the wrong value (e.g. `op = *pc; pc++; goto *t[op];`
+    /// becoming `pc++; switch (*pc)`). Returns `(mutated, binding)` where
+    /// `binding` is the variable already holding the loaded selector when one
+    /// has been emitted for this block.
+    pub(super) fn selector_alias_binding_if_load_mutated(
+        &self,
+        idx: usize,
+        term_idx: usize,
+        selector_alias: &Varnode,
+    ) -> (bool, Option<PreHirExpr>) {
+        let pcode_idx = self.pcode_block_idx(idx);
+        let Some(block) = self.pcode.blocks.get(pcode_idx) else {
+            return (false, None);
+        };
+        let mut cursor = selector_alias.clone();
+        let mut chain_defs: Vec<usize> = Vec::new();
+        let mut load_addr_vn = None;
+        let mut load_idx = None;
+        let mut search_end = term_idx;
+        for _ in 0..8 {
+            let Some(found) = block.ops[..search_end].iter().rposition(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|out| varnodes_overlap(out, &cursor))
+            }) else {
+                return (false, None);
+            };
+            let op = &block.ops[found];
+            if op.output.as_ref() == Some(&cursor) {
+                chain_defs.push(found);
+            }
+            match op.opcode {
+                PcodeOpcode::Load if op.inputs.len() >= 2 => {
+                    load_idx = Some(found);
+                    load_addr_vn = op.inputs.last().cloned();
+                    break;
+                }
+                PcodeOpcode::Copy
+                | PcodeOpcode::Cast
+                | PcodeOpcode::IntZExt
+                | PcodeOpcode::IntSExt
+                    if op.inputs.len() == 1 && !op.inputs[0].is_constant =>
+                {
+                    cursor = op.inputs[0].clone();
+                    search_end = found;
+                }
+                _ => return (false, None),
+            }
+        }
+        let (Some(load_idx), Some(load_addr_vn)) = (load_idx, load_addr_vn) else {
+            return (false, None);
+        };
+        let mutated = block.ops[load_idx + 1..term_idx].iter().any(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Store
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+            ) || op
+                .output
+                .as_ref()
+                .is_some_and(|out| varnodes_overlap(out, &load_addr_vn))
+        });
+        if !mutated {
+            return (false, None);
+        }
+        for def_idx in chain_defs {
+            let def_op = &block.ops[def_idx];
+            let Some(output) = def_op.output.as_ref() else {
+                continue;
+            };
+            let Some(name) = self.ssa_emitted_definition(pcode_idx, def_idx).or_else(|| {
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, def_op))
+                    .cloned()
+            }) else {
+                continue;
+            };
+            // Reject if a later write in the block overwrites the same binding.
+            let overwritten =
+                block.ops[def_idx + 1..term_idx]
+                    .iter()
+                    .enumerate()
+                    .any(|(off, later)| {
+                        let later_idx = def_idx + 1 + off;
+                        later
+                            .output
+                            .as_ref()
+                            .is_some_and(|out| varnodes_overlap(out, output))
+                            && self
+                                .ssa_emitted_definition(pcode_idx, later_idx)
+                                .or_else(|| {
+                                    let out = later.output.as_ref()?;
+                                    self.materialized_vns
+                                        .get(&MaterializedVarnodeKey::new(out, later))
+                                        .cloned()
+                                })
+                                .as_ref()
+                                == Some(&name)
+                    });
+            if !overwritten {
+                return (true, Some(PreHirExpr::Var(name)));
+            }
+        }
+        (true, None)
+    }
+
     pub(super) fn recover_branchind_render_selector_expr(
         &mut self,
         idx: usize,
@@ -1063,24 +1176,49 @@ impl<'a> PreviewBuilder<'a> {
                 selector.min_val,
             )
         });
-        let max_selector = match (direct_bound, alias_family_bound) {
-            (Some(direct), Some(alias_family)) => direct.max(alias_family),
-            (Some(bound), None) | (None, Some(bound)) => bound,
+        let successor_targets: HashSet<u64> = self
+            .pcode
+            .blocks
+            .get(idx)
+            .map(|block| {
+                block
+                    .successors
+                    .iter()
+                    .copied()
+                    .filter_map(|succ| {
+                        let succ_idx = succ as usize;
+                        (succ_idx < self.pcode.blocks.len())
+                            .then(|| self.block_target_key(succ_idx))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (proven_case_count, successor_bounded) = match (direct_bound, alias_family_bound) {
+            (Some(direct), Some(alias_family)) => (
+                direct
+                    .max(alias_family)
+                    .saturating_add(1)
+                    .min(MAX_PROVEN_JUMP_TABLE_CASES),
+                false,
+            ),
+            (Some(bound), None) | (None, Some(bound)) => (
+                bound.saturating_add(1).min(MAX_PROVEN_JUMP_TABLE_CASES),
+                false,
+            ),
+            (None, None) if successor_targets.len() >= 2 => (0, true),
             (None, None) => return None,
         };
         if preview_builder_diag_enabled() {
             eprintln!(
-                "[DIAG] branchind_switch_bound block=0x{:x} normalized_selector={} max_selector={} min={}",
+                "[DIAG] branchind_switch_bound block=0x{:x} normalized_selector={} proven_case_count={} successor_bounded={} min={}",
                 self.block_start_address(idx),
                 print_prehir_expr(&normalized_selector),
-                max_selector,
+                proven_case_count,
+                successor_bounded,
                 selector.min_val
             );
         }
-        let proven_case_count = max_selector
-            .saturating_add(1)
-            .min(MAX_PROVEN_JUMP_TABLE_CASES);
-        if proven_case_count < 2 || selector.entry_size == 0 {
+        if (!successor_bounded && proven_case_count < 2) || selector.entry_size == 0 {
             return None;
         }
 
@@ -1108,7 +1246,10 @@ impl<'a> PreviewBuilder<'a> {
                 else {
                     break;
                 };
-                if ordinal >= proven_case_count && self.address_to_index.contains_key(&entry_addr) {
+                if !successor_bounded
+                    && ordinal >= proven_case_count
+                    && self.address_to_index.contains_key(&entry_addr)
+                {
                     break;
                 }
                 let Some(raw) = binary.get_bytes(entry_addr, entry_width) else {
@@ -1117,7 +1258,7 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(target_addr) =
                     decode_jump_table_target(&raw, little_endian, relative_entries, relative_base)
                 else {
-                    if ordinal >= proven_case_count {
+                    if successor_bounded || ordinal >= proven_case_count {
                         break;
                     }
                     continue;
@@ -1127,18 +1268,24 @@ impl<'a> PreviewBuilder<'a> {
                     &self.address_to_index,
                     target_addr,
                 ) else {
-                    if ordinal >= proven_case_count {
+                    if successor_bounded || ordinal >= proven_case_count {
                         break;
                     }
                     continue;
                 };
                 let target = self.block_target_key(target_idx);
+                if successor_bounded && !successor_targets.contains(&target) {
+                    break;
+                }
                 recovered_cases.push((selector.min_val + ordinal as i64, target));
                 if !unique_targets.contains(&target) {
                     unique_targets.push(target);
                 }
             }
             if unique_targets.len() < 2 || recovered_cases.len() < 2 {
+                continue;
+            }
+            if successor_bounded && unique_targets.len() != successor_targets.len() {
                 continue;
             }
             let selector_cardinality = (proven_case_count as usize).max(recovered_cases.len());
@@ -2239,6 +2386,92 @@ mod tests {
         assert_eq!(
             builder.eval_one_step_address_expr(PcodeOpcode::IntSub, &base, &negative),
             Some(0x0040_142c)
+        );
+    }
+
+    #[test]
+    fn selector_alias_detects_mutated_load_base_before_branchind() {
+        use super::{MaterializedVarnodeKey, PreHirExpr, RUST_SLEIGH_REGISTER_SPACE_ID};
+        let mk_vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mk_op = |seq_num, opcode, output, inputs| PcodeOp {
+            address: 0x1000 + u64::from(seq_num),
+            seq_num,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let rdi = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+        let tmp_byte = mk_vn(2, 0x23b00, 1);
+        let edx = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+        let rdx = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+        let target = mk_vn(2, 0x23e00, 8);
+        let load_op = mk_op(
+            0,
+            PcodeOpcode::Load,
+            Some(tmp_byte.clone()),
+            vec![Varnode::constant(3, 4), rdi.clone()],
+        );
+        let zext_lo = mk_op(1, PcodeOpcode::IntZExt, Some(edx.clone()), vec![tmp_byte]);
+        let zext_hi = mk_op(2, PcodeOpcode::IntZExt, Some(rdx.clone()), vec![edx]);
+        let inc_rdi = mk_op(
+            3,
+            PcodeOpcode::IntAdd,
+            Some(rdi.clone()),
+            vec![rdi.clone(), Varnode::constant(1, 8)],
+        );
+        let branch_ind = mk_op(4, PcodeOpcode::BranchInd, None, vec![target]);
+
+        let mutated_pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    load_op.clone(),
+                    zext_lo.clone(),
+                    zext_hi.clone(),
+                    inc_rdi,
+                    branch_ind.clone(),
+                ],
+            }],
+        };
+        let options = crate::midend::builder::MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&mutated_pcode, &options, None);
+        assert_eq!(
+            builder.selector_alias_binding_if_load_mutated(0, 4, &rdx),
+            (true, None),
+            "must flag mutated load before binding exists"
+        );
+        builder.materialized_vns.insert(
+            MaterializedVarnodeKey::new(&rdx, &zext_hi),
+            "opcode_var".to_string(),
+        );
+        assert_eq!(
+            builder.selector_alias_binding_if_load_mutated(0, 4, &rdx),
+            (true, Some(PreHirExpr::Var("opcode_var".to_string()))),
+            "must return materialized selector binding when load base changes"
+        );
+
+        // Negative control: no mutation of load base or memory before BranchInd.
+        let clean_pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![load_op, zext_lo, zext_hi, branch_ind],
+            }],
+        };
+        let clean_builder = PreviewBuilder::new(&clean_pcode, &options, None);
+        assert_eq!(
+            clean_builder.selector_alias_binding_if_load_mutated(0, 3, &rdx),
+            (false, None)
         );
     }
 }
