@@ -10,7 +10,7 @@ use super::options::{
     SHARED_LIB_BASE_START, SymbolConflict, lazy_bind_enabled, make_lazy_mark_for_arch,
 };
 use super::prepare::{STB_GLOBAL, elf64_machine};
-use super::reloc::{ET_DYN, apply_rela_x86_64, apply_rela_x86_64_strict};
+use super::reloc::{ET_DYN, apply_rela_x86_64, apply_rela_x86_64_strict_with_copy_scope};
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
 use fission_loader::loader::LoadedBinary;
@@ -332,13 +332,21 @@ fn build_global_symbol_scope(
     main_data: &[u8],
     main_bias: u64,
     mapped_modules: &[MappedModule],
-) -> Result<(std::collections::HashMap<String, u64>, Vec<SymbolConflict>)> {
+) -> Result<(
+    std::collections::HashMap<String, u64>,
+    std::collections::HashMap<String, u64>,
+    Vec<SymbolConflict>,
+)> {
     let mut chosen: std::collections::HashMap<String, (u64, u8, String)> =
         std::collections::HashMap::new();
+    let mut dep_globals: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     let mut conflicts: Vec<SymbolConflict> = Vec::new();
 
-    let mut ingest = |module: &str, bytes: &[u8], bias: u64| -> Result<()> {
+    let mut ingest = |module: &str, bytes: &[u8], bias: u64, is_dep: bool| -> Result<()> {
         for (name, addr, bind) in collect_module_exports(bytes, bias, module, true)? {
+            if is_dep {
+                dep_globals.entry(name.clone()).or_insert(addr);
+            }
             match chosen.get(&name) {
                 None => {
                     chosen.insert(name, (addr, bind, module.to_string()));
@@ -362,16 +370,16 @@ fn build_global_symbol_scope(
         Ok(())
     };
 
-    ingest("<main>", main_data, main_bias)?;
+    ingest("<main>", main_data, main_bias, false)?;
     for module in mapped_modules {
-        ingest(&module.soname, &module.bytes, module.bias)?;
+        ingest(&module.soname, &module.bytes, module.bias, true)?;
     }
 
     let globals = chosen
         .into_iter()
         .map(|(name, (addr, _, _))| (name, addr))
         .collect();
-    Ok((globals, conflicts))
+    Ok((globals, dep_globals, conflicts))
 }
 
 /// What the HLE GOT path keeps from the main image when the strict closure
@@ -454,20 +462,21 @@ pub(super) fn load_shared_libraries_with_paths(
     let mapped_modules = map_discovered_libraries(&mut staged_state, binary, discovered)?;
 
     // Phase 3: Build global symbol scope across main and all mapped modules.
-    let (globals, symbol_conflicts) =
+    let (globals, dep_globals, symbol_conflicts) =
         build_global_symbol_scope(main_data, main_bias, &mapped_modules)?;
 
     // Phase 4: Strict relocation across libraries and main against complete scope.
     let mut loaded_libs = Vec::with_capacity(mapped_modules.len());
     let mut identities = Vec::with_capacity(mapped_modules.len());
     for module in mapped_modules {
-        let _lib_stats = apply_rela_x86_64_strict(
+        let _lib_stats = apply_rela_x86_64_strict_with_copy_scope(
             &mut staged_state,
             &module.bytes,
             module.bias,
             &module.soname,
             |_| false,
             |name| globals.get(name).copied(),
+            |name| dep_globals.get(name).copied(),
         )
         .with_context(|| format!("relocate shared library `{}`", module.soname))?;
         loaded_libs.push((module.soname.clone(), module.base));
@@ -493,24 +502,26 @@ pub(super) fn load_shared_libraries_with_paths(
     if eager {
         // Eager BIND_NOW: RELATIVE + symbols found in loaded modules.
         // Main imports belonging to HLE-modeled runtime libs remain for patch_imports.
-        let stats = apply_rela_x86_64_strict(
+        let stats = apply_rela_x86_64_strict_with_copy_scope(
             &mut staged_state,
             main_data,
             main_bias,
             "<main>",
             main_allows_hle_slot,
             |name| globals.get(name).copied(),
+            |name| dep_globals.get(name).copied(),
         )
         .context("relocate main ELF dynamic entries")?;
         bind_now_applied = stats.jump_slot > 0 || stats.relative > 0 || stats.glob_dat > 0;
     } else {
-        let stats = apply_rela_x86_64_strict(
+        let stats = apply_rela_x86_64_strict_with_copy_scope(
             &mut staged_state,
             main_data,
             main_bias,
             "<main>",
             |_| true,
             |_name| None,
+            |name| dep_globals.get(name).copied(),
         )
         .context("apply RELATIVE fixups for lazy PLT mode")?;
         tracing::info!(
