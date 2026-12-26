@@ -46,6 +46,10 @@ pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
     /// The guarded write is narrower than the variable it joins; the byte
     /// width it must be zero-extended to so the variable holds a clean value.
     widen_to_bytes: Option<u32>,
+    /// The guarded write updates only a sub-register slice of a wider prior
+    /// variable without zero-extending it (e.g. x86 `cmovg dx, ax` preserving
+    /// bits 16..63 of `rdx`): splice into `(wide_bytes, shift_bits)`.
+    preserve_upper: Option<(u32, u32)>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -1556,6 +1560,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
+        let mut guarded_join_preserve_upper: Option<(u32, u32)> = None;
         let mut lhs_name = if let Some(name) = self
             .materialized_vns
             .get(&MaterializedVarnodeKey::new(output, op))
@@ -1683,6 +1688,7 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
             let name = proof.binding_name;
             guarded_join_widen_to = proof.widen_to_bytes;
+            guarded_join_preserve_upper = proof.preserve_upper;
             // Reuse the prior same-block binding for register redefs (cmov default
             // + overrides on EAX/RAX). Without this, each write to the primary
             // return register gets a fresh temp and the cmov chain cannot compose.
@@ -1824,8 +1830,49 @@ impl<'a> PreviewBuilder<'a> {
         // but the variable is declared wider and a bare signed source would
         // sign-extend into it where the machine zero-extends, changing the
         // value of the variable itself.
-        let rhs = match guarded_join_widen_to {
-            Some(bytes) if bytes > output.size => {
+        let rhs = match (guarded_join_preserve_upper, guarded_join_widen_to) {
+            (Some((wide_bytes, shift)), _) => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                let wide_ty = unsigned(wide_bytes);
+                let lane_mask = ((1u128 << (output.size * 8)) - 1) as u64;
+                let keep_mask = !(lane_mask << shift);
+                let cleared = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::And,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: wide_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var(lhs_name.clone())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(keep_mask as i64, wide_ty.clone())),
+                    ty: wide_ty.clone(),
+                };
+                let widened = PreHirExpr::Cast {
+                    ty: wide_ty.clone(),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                };
+                let inserted = if shift == 0 {
+                    widened
+                } else {
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shl,
+                        lhs: Box::new(widened),
+                        rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide_ty.clone())),
+                        ty: wide_ty.clone(),
+                    }
+                };
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    lhs: Box::new(cleared),
+                    rhs: Box::new(inserted),
+                    ty: wide_ty,
+                }
+            }
+            (None, Some(bytes)) if bytes > output.size => {
                 let unsigned = |bytes: u32| NirType::Int {
                     bits: bytes * 8,
                     signed: false,

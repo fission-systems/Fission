@@ -675,6 +675,7 @@ impl<'a> PreviewBuilder<'a> {
                 None => return None,
             };
             let mut widen_to_bytes = None;
+            let mut preserve_upper = None;
             if require_same_width {
                 // The width that matters is the one the variable is declared
                 // at as well as the writing varnode's: a 64-bit write into a
@@ -718,11 +719,30 @@ impl<'a> PreviewBuilder<'a> {
                 } else if prior_width != output.size {
                     return None;
                 }
+            } else if guarded_write
+                && prior_out.size > output.size
+                && Self::varnode_covers(prior_out, output)
+                && !self.register_key_zero_extends(&output_key, &prior_key)
+            {
+                let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
+                    Some(NirType::Int { bits, .. }) => Some(bits / 8),
+                    _ => None,
+                };
+                let wide_bytes = binding_width.unwrap_or(prior_out.size).max(prior_out.size);
+                if matches!(wide_bytes, 2 | 4 | 8)
+                    && matches!(output.size, 1 | 2 | 4)
+                    && wide_bytes > output.size
+                {
+                    let rel = (output.offset - prior_out.offset) as u32;
+                    let shift = self.ssa_piece_shift(wide_bytes, rel, output.size);
+                    preserve_upper = Some((wide_bytes, shift));
+                }
             }
             return Some(SameBlockRegisterJoinProof {
                 binding_name: name,
                 prior_op_idx: prior_idx,
                 widen_to_bytes,
+                preserve_upper,
             });
         }
         None

@@ -4784,6 +4784,119 @@ fn same_block_cmov_entry_register_keeps_selected_value_for_later_read() {
     );
 }
 
+#[test]
+fn guarded_narrow_cmov_preserves_upper_bits_of_wider_prior_binding() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rdx = reg(0x10, 8);
+    let dx = reg(0x10, 2);
+    let ax = reg(0x00, 2);
+    let cond = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x108,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let selected = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x110,
+        size: 2,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cmov_target = Varnode {
+        space_id: 3,
+        offset: 0x1008,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rdx.clone()),
+                    inputs: vec![Varnode::constant(0x12345, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(selected.clone()),
+                    inputs: vec![ax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![cmov_target, cond],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(dx),
+                    inputs: vec![selected],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1008,
+                    output: Some(reg(0x00, 4)),
+                    inputs: vec![reg(0x10, 4)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower guarded narrow cmov");
+    let guarded_rhs = stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            PreHirStmt::If { then_body, .. } => then_body.iter().find_map(|inner| match inner {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(_),
+                    rhs,
+                    ..
+                } => Some(format!("{rhs:?}")),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("expected guarded assignment in cmov body");
+    assert!(
+        guarded_rhs.contains("Or") && guarded_rhs.contains("And") && guarded_rhs.contains("-65536"),
+        "guarded 16-bit cmov must preserve upper bits of covering rdx binding: {guarded_rhs}"
+    );
+}
+
 /// A successor can be lowered before the block containing a same-block cmov.
 /// The successor's register read must still refer to the cmov's entry-owned
 /// carrier; re-expanding the cmov RHS would select the source register's ABI
