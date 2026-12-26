@@ -171,6 +171,47 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
     assert_eq!(linux.targets[0].data_model, "LP64");
     assert_eq!(linux.targets[0].abi_ref, "abi:sysv-amd64");
 
+    // AArch64 Linux ELF uses the AAPCS64 target published for names images.
+    for (processor, arch_spec, bitness, endian, abi) in [
+        (
+            Some("AARCH64"),
+            "AARCH64:LE:64:v8A",
+            Some(64),
+            Some("LE"),
+            "default",
+        ),
+        (Some("aarch64"), "AARCH64:LE:64:v8A", Some(64), None, "gcc"),
+        (None, "AARCH64:LE:64:v8A", None, Some("little"), "clang"),
+    ] {
+        let aarch64 = consumer_context_from_binary_facts(&BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec,
+            processor,
+            bitness,
+            endian,
+            abi: Some(abi),
+            os: Some("linux"),
+            language: Some("c"),
+        })
+        .unwrap_or_else(|| panic!("linux aarch64 context for {abi}"));
+        assert_eq!(
+            aarch64
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
+        let target = &aarch64.targets[0];
+        assert_eq!(target.architecture, "aarch64");
+        assert_eq!(target.os, "linux");
+        assert_eq!(target.binary_format, "elf");
+        assert_eq!(target.endianness, "little");
+        assert_eq!(target.pointer_width, 64);
+        assert_eq!(target.data_model, "LP64");
+        assert_eq!(target.abi_ref, "abi:aapcs64");
+    }
+
     // No positive language marker still uses C consumer syntax; an explicit
     // non-C marker defers FKB application.
     assert!(
@@ -296,12 +337,52 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
             language: Some("c"),
         },
         BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "AARCH64:LE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: Some("windows"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:BE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("BE"),
+            abi: Some("default"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:LE:32:ilp32",
+            processor: Some("AARCH64"),
+            bitness: Some(32),
+            endian: Some("LE"),
+            abi: Some("default"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
             format: "ELF64",
             arch_spec: "AARCH64:LE:64:v8A",
             processor: Some("AARCH64"),
             bitness: Some(64),
             endian: Some("LE"),
-            abi: Some("gcc"),
+            abi: Some("sysv-amd64"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:LE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: None,
             os: Some("linux"),
             language: Some("c"),
         },
