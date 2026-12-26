@@ -77,6 +77,17 @@ pub(super) fn operand_casts(
     ) {
         return [Some("unsigned __int128"), None];
     }
+    // `1 << 32` would shift a 32-bit literal past its width (UB in C, 0 on x86-64).
+    if let (
+        HirBinaryOp::Shl,
+        HirExpr::Const(_, NirType::Int { bits, .. }),
+        HirExpr::Const(shift, _),
+    ) = (op, operands[0].0, operands[1].0)
+        && *bits <= 64
+        && (32..64).contains(shift)
+    {
+        return [Some("unsigned long long"), None];
+    }
     if !matches!(
         op,
         HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe

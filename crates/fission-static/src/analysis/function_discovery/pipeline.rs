@@ -133,6 +133,11 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
 
     let known_function_addresses: HashSet<u64> =
         binary.functions.iter().map(|f| f.address).collect();
+    // Heuristic scanners (`data_refs`, pattern hits, tail calls) can pick up
+    // switch-case targets of absolute jump tables that lie strictly inside a
+    // known sized function (e.g. Go `pclntab` functions whose indirect dispatch
+    // stops the coverage walk). Exclude those interior addresses up front.
+    let sized_function_ranges = build_sized_function_ranges(&binary.functions);
     let mut coverage_seeds = known_function_addresses.clone();
     coverage_seeds.extend(call_targets.iter().copied());
     if let Some(main_addr) = entry_runtime_main {
@@ -279,7 +284,9 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
     all_references.extend(data_starts.iter().map(|start| start.address));
     let mut data_refs: Vec<u64> = Vec::with_capacity(data_starts.len());
     for start in data_starts {
-        if coverage.covers(start.address) {
+        if coverage.covers(start.address)
+            || is_strictly_inside_sized_function(start.address, &sized_function_ranges)
+        {
             continue;
         }
         if start.low_bit_mode {
@@ -416,6 +423,7 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
         &executable_ranges,
         &decodes,
     ));
+    xml_hits.retain(|&addr| !is_strictly_inside_sized_function(addr, &sized_function_ranges));
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: xml_hits={}", xml_hits.len());
     }
@@ -424,7 +432,7 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
     all_known.extend(xml_hits);
 
     if !jump_edges.is_empty() {
-        let tail_call_targets = scan_tail_call_targets(
+        let mut tail_call_targets = scan_tail_call_targets(
             binary,
             &frontend,
             &jump_edges,
@@ -433,6 +441,8 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
             &all_references,
             &decodes,
         );
+        tail_call_targets
+            .retain(|&addr| !is_strictly_inside_sized_function(addr, &sized_function_ranges));
         if discovery_diag_enabled() {
             eprintln!("SCANNER_STATS: tail_calls={}", tail_call_targets.len());
         }
@@ -741,5 +751,69 @@ fn split_import_identity(name: &str) -> (Option<String>, String) {
             (Some(library.to_string()), symbol.to_string())
         }
         _ => (None, name.to_string()),
+    }
+}
+
+fn build_sized_function_ranges(functions: &[FunctionInfo]) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = functions
+        .iter()
+        .filter(|f| f.size > 0 && !f.is_import && !f.is_thunk_like)
+        .map(|f| (f.address, f.address.saturating_add(f.size)))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start < last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+fn is_strictly_inside_sized_function(address: u64, ranges: &[(u64, u64)]) -> bool {
+    let idx = ranges.partition_point(|&(start, _)| start < address);
+    idx > 0 && address < ranges[idx - 1].1
+}
+
+#[cfg(test)]
+mod sized_range_tests {
+    use super::*;
+
+    #[test]
+    fn interior_addresses_of_sized_functions_are_excluded_but_boundaries_are_kept() {
+        let funcs = vec![
+            FunctionInfo {
+                name: "runtime.typehash".to_string(),
+                address: 0x401000,
+                size: 0x200,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "import_thunk".to_string(),
+                address: 0x402000,
+                size: 0x40,
+                is_import: true,
+                is_thunk_like: true,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "unsized".to_string(),
+                address: 0x403000,
+                size: 0,
+                ..Default::default()
+            },
+        ];
+        let ranges = build_sized_function_ranges(&funcs);
+        assert_eq!(ranges, vec![(0x401000, 0x401200)]);
+        assert!(!is_strictly_inside_sized_function(0x401000, &ranges));
+        assert!(is_strictly_inside_sized_function(0x401050, &ranges));
+        assert!(is_strictly_inside_sized_function(0x4011ff, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x401200, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x402010, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x403010, &ranges));
     }
 }

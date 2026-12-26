@@ -712,6 +712,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     // structural conversion (`prehir_stmts_to_hir_stmts`).
     let hir_body = fission_midend_prehir::ir::prehir_stmts_to_hir_stmts(hir.body.clone());
     let mut hir = hir.into_hir_function(hir_body);
+    let mut protected_labels: Vec<String> = protected.into_iter().collect();
+    protected_labels.sort();
+    hir.protected_labels = protected_labels;
     hir.has_unknown_arity_prototype = binary
         .and_then(|binary| binary.function_at_exact(address))
         .is_some_and(is_unknown_arity_thunk);

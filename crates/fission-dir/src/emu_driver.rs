@@ -355,6 +355,9 @@ pub struct StubbedRun {
     /// Whether the machine read a byte the run seeded in zero-initialized
     /// image memory (see [`EmulatorHarness::begin_run`]).
     pub read_seeded_zero_init: bool,
+    /// Whether the machine read zero-initialized image memory past
+    /// [`MAX_SEEDED_ZERO_INIT_BYTES`], which stayed zero on every run (#3009).
+    pub read_unseeded_zero_init: bool,
     /// The return register pair, for a function that returned on a target
     /// whose ABI returns a two-word value in two registers; `None` elsewhere.
     pub return_pair: Option<ReturnPair>,
@@ -374,8 +377,12 @@ struct ActiveRunObservers {
     typed_return_slot: Option<std::ops::Range<u64>>,
     /// The seeded zero-initialized ranges of this run (empty when unseeded).
     seeded: Vec<std::ops::Range<u64>>,
+    /// Zero-initialized ranges past the seeding cap (empty when unseeded).
+    unseeded: Vec<std::ops::Range<u64>>,
     /// Whether the run read any byte of `seeded`.
     read_seeded: bool,
+    /// Whether the run read any byte of `unseeded`.
+    read_unseeded: bool,
 }
 
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
@@ -416,6 +423,10 @@ impl fission_emulator::observe::Observer for HarnessObserver {
             if !run.read_seeded && !run.seeded.is_empty() {
                 let end = addr.saturating_add(u64::from(size));
                 run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
+            }
+            if !run.read_unseeded && !run.unseeded.is_empty() {
+                let end = addr.saturating_add(u64::from(size));
+                run.read_unseeded = run.unseeded.iter().any(|r| addr < r.end && r.start < end);
             }
             let first_page = addr & !0xfff;
             let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
@@ -629,6 +640,9 @@ pub struct EmulatorHarness {
     /// Writable, zero-initialized parts of the image (`.bss` and the like),
     /// capped at [`MAX_SEEDED_ZERO_INIT_BYTES`] bytes in all.
     zero_init: Vec<std::ops::Range<u64>>,
+    /// Zero-initialized image ranges past [`MAX_SEEDED_ZERO_INIT_BYTES`] that
+    /// stayed zero in every run (#3009).
+    zero_init_unseeded: Vec<std::ops::Range<u64>>,
     /// The state whose bytes the current run put into `zero_init`, when it
     /// did. See [`EmulatorHarness::begin_run`].
     seeded: Option<crate::initial_state::InitialState>,
@@ -646,7 +660,9 @@ const MAX_SEEDED_ZERO_INIT_BYTES: u64 = 256 * 1024;
 /// a range another section with file bytes also covers, which is how an ELF
 /// `.tbss` (a TLS template with no storage of its own) overlaps the data
 /// behind it.
-fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
+fn zero_init_ranges(
+    binary: &LoadedBinary,
+) -> (Vec<std::ops::Range<u64>>, Vec<std::ops::Range<u64>>) {
     let sections = &binary.inner().sections;
     let file_backed: Vec<std::ops::Range<u64>> = sections
         .iter()
@@ -657,27 +673,34 @@ fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
                     .saturating_add(s.file_size.min(s.virtual_size))
         })
         .collect();
-    let mut out: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut seeded: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut unseeded: Vec<std::ops::Range<u64>> = Vec::new();
     let mut budget = MAX_SEEDED_ZERO_INIT_BYTES;
     for s in sections {
         if !s.is_writable || s.virtual_size <= s.file_size || s.name.starts_with(".tbss") {
             continue;
         }
         let start = s.virtual_address.saturating_add(s.file_size);
-        let end = s
-            .virtual_address
-            .saturating_add(s.virtual_size)
-            .min(start.saturating_add(budget));
-        if end <= start {
+        let full_end = s.virtual_address.saturating_add(s.virtual_size);
+        if full_end <= start {
             continue;
         }
-        if file_backed.iter().any(|f| f.start < end && start < f.end) {
+        if file_backed
+            .iter()
+            .any(|f| f.start < full_end && start < f.end)
+        {
             continue;
         }
-        budget -= end - start;
-        out.push(start..end);
+        let seed_end = full_end.min(start.saturating_add(budget));
+        if seed_end > start {
+            budget -= seed_end - start;
+            seeded.push(start..seed_end);
+        }
+        if full_end > seed_end {
+            unseeded.push(seed_end..full_end);
+        }
     }
-    out
+    (seeded, unseeded)
 }
 
 fn collect_memory_access_audit(
@@ -956,7 +979,7 @@ impl EmulatorHarness {
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
-        let zero_init = zero_init_ranges(&binary);
+        let (zero_init, zero_init_unseeded) = zero_init_ranges(&binary);
         let ppc64_toc = binary
             .inner()
             .global_symbols
@@ -1045,6 +1068,7 @@ impl EmulatorHarness {
             last_calls: Vec::new(),
             last_calls_before_unanswered: 0,
             zero_init,
+            zero_init_unseeded,
             seeded: None,
             ppc64_toc,
         })
@@ -1430,7 +1454,9 @@ impl EmulatorHarness {
             typed_reads: Some(Vec::new()),
             typed_return_slot: None,
             seeded: Vec::new(),
+            unseeded: Vec::new(),
             read_seeded: false,
+            read_unseeded: false,
         });
         self.emu
             .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
@@ -1886,7 +1912,13 @@ impl EmulatorHarness {
                 } else {
                     Vec::new()
                 },
+                unseeded: if self.seeded.is_some() {
+                    self.zero_init_unseeded.clone()
+                } else {
+                    Vec::new()
+                },
                 read_seeded: false,
+                read_unseeded: false,
             });
         }
         self.emu.set_allowed_code_pcs(
@@ -2213,6 +2245,7 @@ impl EmulatorHarness {
             memory_audit,
             return_pair,
             read_seeded_zero_init: obs.read_seeded,
+            read_unseeded_zero_init: obs.read_unseeded,
         })
     }
 
