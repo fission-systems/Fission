@@ -126,6 +126,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirExpr, MlilPreviewError> {
         match op.opcode {
             PcodeOpcode::Copy => {
+                if let Some(address) = self.stack_local_address_expr(op) {
+                    return Ok(address);
+                }
                 let input = &op.inputs[0];
                 let expr = self.lower_varnode(input, visiting)?;
                 Ok(self.coerce_varnode_storage_view(expr, input, false))

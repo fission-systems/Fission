@@ -9384,3 +9384,40 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+#[test]
+fn copy_from_rsp_resolves_to_stack_local_address() {
+    let rsp = register(0x20, 8);
+    let rdx = register(0x10, 8);
+    let rdi = register(0x38, 8);
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x28)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), rdi.clone()],
+        ),
+        op(2, PcodeOpcode::Copy, Some(rdx.clone()), vec![rsp.clone()]),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rdi.clone(), rdx.clone()],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = test_options();
+    let code = crate::midend::render_mlil_preview(&pcode, "copy_rsp", 0x1000, &options)
+        .expect("preview render");
+    assert!(
+        code.contains('&') && !code.contains("- 40") && !code.contains("- 0x28"),
+        "mov rdx, rsp must resolve to the stack local's address instead of entry_rsp - 40:\n{code}"
+    );
+}
