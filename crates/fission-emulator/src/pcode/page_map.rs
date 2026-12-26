@@ -256,6 +256,7 @@ impl PageMap {
         inside: impl Fn(&GuestMapping) -> Option<(u8, bool)>,
     ) {
         let range = self.overlapping(start, end);
+        let merge_from = range.start.saturating_sub(1);
         let mut pieces = Vec::with_capacity(range.len() + 2);
         for m in &self.mappings[range.clone()] {
             if m.start < start {
@@ -283,9 +284,10 @@ impl PageMap {
                 });
             }
         }
+        let merge_to = range.start.saturating_add(pieces.len()).saturating_add(1);
         self.new_generation();
         self.mappings.splice(range, pieces);
-        self.coalesce_mappings();
+        self.coalesce_range(merge_from, merge_to);
     }
 
     /// Map `[start, start+len)` with the given protection. Overlapping pages
@@ -317,19 +319,41 @@ impl PageMap {
             page_prot |= prot::WRITE_ORG;
         }
 
-        self.rewrite_range(start, end, |_| None);
-        let at = self.mappings.partition_point(|m| m.start < start);
+        let range = self.overlapping(start, end);
+        let merge_from = range.start.saturating_sub(1);
+        let mut pieces = Vec::with_capacity(3);
+        if !range.is_empty()
+            && let Some(first) = self.mappings.get(range.start)
+            && first.start < start
+        {
+            pieces.push(GuestMapping {
+                start: first.start,
+                end: start,
+                prot: first.prot,
+                anon: first.anon,
+            });
+        }
+        pieces.push(GuestMapping {
+            start,
+            end,
+            prot: page_prot,
+            anon,
+        });
+        if range.end > range.start
+            && let Some(last) = self.mappings.get(range.end - 1)
+            && last.end > end
+        {
+            pieces.push(GuestMapping {
+                start: end,
+                end: last.end,
+                prot: last.prot,
+                anon: last.anon,
+            });
+        }
+        let merge_to = range.start.saturating_add(pieces.len()).saturating_add(1);
         self.new_generation();
-        self.mappings.insert(
-            at,
-            GuestMapping {
-                start,
-                end,
-                prot: page_prot,
-                anon,
-            },
-        );
-        self.coalesce_mappings();
+        self.mappings.splice(range, pieces);
+        self.coalesce_range(merge_from, merge_to);
     }
 
     /// Unmap `[start, start+len)` (page-rounded).
@@ -804,22 +828,37 @@ impl PageMap {
             .is_empty()
     }
 
-    fn coalesce_mappings(&mut self) {
-        if self.mappings.len() < 2 {
+    /// Merge adjacent compatible mappings within `[from, to)` in place without
+    /// rebuilding the entire vector. Callers guarantee everything outside
+    /// `[from, to)` is already coalesced.
+    fn coalesce_range(&mut self, from: usize, to: usize) {
+        let len = self.mappings.len();
+        if len < 2 || from >= len {
             return;
         }
-        self.new_generation();
-        let mut out: Vec<GuestMapping> = Vec::with_capacity(self.mappings.len());
-        for m in self.mappings.drain(..) {
-            if let Some(last) = out.last_mut() {
-                if last.end == m.start && last.prot == m.prot && last.anon == m.anon {
-                    last.end = m.end;
-                    continue;
+        let end = to.min(len);
+        if end.saturating_sub(from) < 2 {
+            return;
+        }
+        let mut write = from;
+        for read in (from + 1)..end {
+            let can_merge = {
+                let prev = &self.mappings[write];
+                let cur = &self.mappings[read];
+                prev.end == cur.start && prev.prot == cur.prot && prev.anon == cur.anon
+            };
+            if can_merge {
+                self.mappings[write].end = self.mappings[read].end;
+            } else {
+                write += 1;
+                if write != read {
+                    self.mappings[write] = self.mappings[read];
                 }
             }
-            out.push(m);
         }
-        self.mappings = out;
+        if write + 1 < end {
+            self.mappings.drain((write + 1)..end);
+        }
     }
 }
 
@@ -840,6 +879,28 @@ mod tests {
         let near_top = PAGE_MASK - PAGE_SIZE; // second-highest page
         pm.map_region(near_top, 0x1800, prot::RW, true);
         assert!(pm.check_access(near_top, AccessKind::Write).is_ok());
+    }
+
+    #[test]
+    fn local_coalesce_merges_adjacent_and_handles_scattered_pages() {
+        let mut pm = PageMap::new();
+        // Scattered pages never merge; local coalesce keeps them sorted and valid.
+        for i in 0..2048u64 {
+            let base = 0x10_0000 + i * 2 * PAGE_SIZE;
+            pm.map_region(base, PAGE_SIZE, prot::RW, true);
+        }
+        assert_eq!(pm.mappings.len(), 2048);
+        // Filling a gap between two pages merges all three into one mapping.
+        pm.map_region(0x10_0000 + PAGE_SIZE, PAGE_SIZE, prot::RW, true);
+        assert_eq!(pm.mappings.len(), 2047);
+        assert_eq!(pm.mappings[0].start, 0x10_0000);
+        assert_eq!(pm.mappings[0].end, 0x10_0000 + 3 * PAGE_SIZE);
+        // Overwriting a middle slice with the same flags keeps a single mapping.
+        pm.map_region(0x10_0000 + PAGE_SIZE, PAGE_SIZE, prot::RW, true);
+        assert_eq!(pm.mappings.len(), 2047);
+        // Overwriting a middle slice with different flags splits into three.
+        pm.map_region(0x10_0000 + PAGE_SIZE, PAGE_SIZE, prot::READ, true);
+        assert_eq!(pm.mappings.len(), 2049);
     }
 
     /// A length no address space can hold is refused rather than mapped page
