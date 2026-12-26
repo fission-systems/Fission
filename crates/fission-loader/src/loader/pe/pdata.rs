@@ -227,25 +227,17 @@ pub(super) fn parse_pdata(
         });
     }
 
-    // Merge contiguous chained fragments into their root function's extent.
-    // Repeat until fixed point so fragments listed out of order (or chained
-    // through multiple hops) extend seamlessly without bridging unrelated code.
-    if !chained_fragments.is_empty() {
-        chained_fragments.sort_unstable_by_key(|&(root, begin, end)| (root, begin, end));
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &(root_begin, frag_begin, frag_end) in &chained_fragments {
-                let Some(&idx) = index_by_begin_rva.get(&root_begin) else {
-                    continue;
-                };
-                let func = &mut functions[idx];
-                let root_end = root_begin.saturating_add(func.size as u32);
-                if frag_begin == root_end && frag_end > root_end {
-                    func.size = (frag_end - root_begin) as u64;
-                    changed = true;
-                }
-            }
+    // Increasing start addresses let each extension expose the next fragment
+    // in the same pass. A gap never becomes part of the root.
+    chained_fragments.sort_unstable();
+    for (root_begin, frag_begin, frag_end) in chained_fragments {
+        let Some(&idx) = index_by_begin_rva.get(&root_begin) else {
+            continue;
+        };
+        let func = &mut functions[idx];
+        let root_end = root_begin.saturating_add(func.size as u32);
+        if frag_begin == root_end && frag_end > root_end {
+            func.size = u64::from(frag_end - root_begin);
         }
     }
 
