@@ -124,7 +124,7 @@ pub fn finalize_post_layout_body_with(
             break;
         }
     }
-    settle_finished_body(body, proven_no_return)
+    settle_finished_body(body, protected, proven_no_return)
 }
 
 /// The rewrites that change where blocks stand, or how often.
@@ -152,9 +152,16 @@ fn rearrange_blocks(
 /// right place to decide it.
 fn settle_finished_body(
     body: Vec<PreHirStmt>,
+    protected: &HashSet<String>,
     proven_no_return: &dyn Fn(&str) -> bool,
 ) -> Vec<PreHirStmt> {
-    let referenced = collect_referenced_label_counts(&body);
+    let mut referenced = collect_referenced_label_counts(&body);
+    // Landing-pad labels are live entries with no textual `Goto` in the body;
+    // treat them as referenced so unreachable-tail trimming preserves them and
+    // the handler body that follows a `return` or diverging call.
+    for label in protected {
+        referenced.entry(label.clone()).or_insert(1);
+    }
     let (body, _) = unreachable_tail::drop_unreachable_tails(body, &referenced);
     // The check `-fstack-protector` inserted is not in the source, but every
     // rewrite in the loop should see the body the compiler actually produced,
@@ -2185,6 +2192,30 @@ mod tests {
                 PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
             ]
         );
+    }
+
+    #[test]
+    fn finalize_post_layout_body_protects_landing_pad_after_return() {
+        let body = vec![
+            PreHirStmt::Expr(PreHirExpr::Var("try_call".to_string()), Default::default()),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
+            PreHirStmt::Label("block_landing_pad".to_string()),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("catch_handler_call".to_string()),
+                Default::default(),
+            ),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("catch_ret".to_string())),
+                Default::default(),
+            ),
+        ];
+        let protected: HashSet<String> = ["block_landing_pad".to_string()].into_iter().collect();
+
+        let finalized = finalize_post_layout_body(&protected, body.clone(), BlockLayout::Open);
+        assert_eq!(finalized, body);
+
+        let unprotected = finalize_post_layout_body(&HashSet::default(), body, BlockLayout::Open);
+        assert_eq!(unprotected.len(), 2);
     }
 
     #[test]
