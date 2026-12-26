@@ -229,14 +229,23 @@ pub(super) fn print_expr_prec_ctx(
                 (format!("{symbol}{inner}"), 110)
             }
         }
-        HirExpr::Binary { op, lhs, rhs, .. } => {
+        HirExpr::Binary { op, lhs, rhs, ty } => {
             let prec = binary_precedence(*op);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-            let operand_ty = |operand: &HirExpr| {
-                compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
+            let binding_ty = |name: &str| ctx.var_types.get(name).copied();
+            let shift_binding_ty = |name: &str| {
+                ctx.decl_int_types
+                    .get(name)
+                    .or_else(|| ctx.var_types.get(name).copied())
+            };
+            let operand_ty = |operand: &HirExpr| compare_operand_type(operand, binding_ty);
+            let lhs_ty = if matches!(*op, HirBinaryOp::Shl | HirBinaryOp::Shr) {
+                shift_operand_type(lhs, shift_binding_ty)
+            } else {
+                operand_ty(lhs)
             };
             let [lhs_cast, rhs_cast] =
-                operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
+                operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
             let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
                 Some(cast) => format!(
                     "({cast}){}",
