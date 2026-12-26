@@ -805,6 +805,7 @@ fn sparc64_to_x86_64(number: u64) -> Option<u64> {
 /// syscall 42", which is a worse report, not a better one.
 fn generic_to_x86_64(number: u64) -> Option<u64> {
     Some(match number {
+        25 => 72,   // fcntl
         29 => 16,   // ioctl
         56 => 257,  // openat
         57 => 3,    // close
@@ -812,17 +813,24 @@ fn generic_to_x86_64(number: u64) -> Option<u64> {
         63 => 0,    // read
         64 => 1,    // write
         66 => 20,   // writev
+        72 => 270,  // pselect6
+        73 => 271,  // ppoll
+        78 => 267,  // readlinkat
         79 => 262,  // newfstatat
         80 => 5,    // fstat
         93 => 60,   // exit
         94 => 231,  // exit_group
         96 => 218,  // set_tid_address
         98 => 202,  // futex
+        101 => 35,  // nanosleep
+        115 => 230, // clock_nanosleep
+        123 => 204, // sched_getaffinity
         113 => 228, // clock_gettime
         124 => 24,  // sched_yield
         129 => 62,  // kill
         130 => 200, // tkill
         131 => 234, // tgkill
+        132 => 131, // sigaltstack
         134 => 13,  // rt_sigaction
         135 => 14,  // rt_sigprocmask
         139 => 15,  // rt_sigreturn
@@ -842,6 +850,7 @@ fn generic_to_x86_64(number: u64) -> Option<u64> {
         215 => 11,  // munmap
         222 => 9,   // mmap
         226 => 10,  // mprotect
+        233 => 28,  // madvise
         261 => 302, // prlimit64
         278 => 318, // getrandom
         _ => return None,
