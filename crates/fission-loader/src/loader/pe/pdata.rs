@@ -159,38 +159,15 @@ pub(super) fn parse_pdata(
             break;
         }
 
-        let begin_rva = u32::from_le_bytes([
-            loader.data[entry_offset as usize],
-            loader.data[(entry_offset + 1) as usize],
-            loader.data[(entry_offset + 2) as usize],
-            loader.data[(entry_offset + 3) as usize],
-        ]);
-
-        let end_rva = u32::from_le_bytes([
-            loader.data[(entry_offset + 4) as usize],
-            loader.data[(entry_offset + 5) as usize],
-            loader.data[(entry_offset + 6) as usize],
-            loader.data[(entry_offset + 7) as usize],
-        ]);
-
-        if begin_rva == 0 || begin_rva >= end_rva {
+        let entry = &loader.data[entry_offset as usize..][..12];
+        let Some((begin_rva, end_rva, unwind_rva)) = decode_runtime_function(entry) else {
             continue;
-        }
-
-        // A RUNTIME_FUNCTION whose unwind info is chained describes a fragment
-        // of another function (a cold or split block), not a function of its
-        // own: registering it plants a phantom entry inside its parent. Record
-        // it so contiguous fragments still extend their root function's extent.
-        let unwind_rva = u32::from_le_bytes([
-            loader.data[(entry_offset + 8) as usize],
-            loader.data[(entry_offset + 9) as usize],
-            loader.data[(entry_offset + 10) as usize],
-            loader.data[(entry_offset + 11) as usize],
-        ]);
+        };
         if unwind_info_is_chained(loader, unwind_rva & !1, image_base) {
-            if let Some(root_begin) = chained_root_begin_rva(loader, unwind_rva, image_base) {
-                chained_fragments.push((root_begin, begin_rva, end_rva));
-            }
+            chained_fragments.extend(
+                chained_root_begin_rva(loader, unwind_rva, image_base)
+                    .map(|root| (root, begin_rva, end_rva)),
+            );
             continue;
         }
 
@@ -229,6 +206,15 @@ pub(super) fn parse_pdata(
 
     extend_contiguous_fragments(&mut functions, &index_by_begin_rva, chained_fragments);
     Ok(functions)
+}
+
+fn decode_runtime_function(entry: &[u8]) -> Option<(u32, u32, u32)> {
+    let mut fields = entry.chunks_exact(4);
+    let mut read = || Some(u32::from_le_bytes(fields.next()?.try_into().ok()?));
+    let begin = read()?;
+    let end = read()?;
+    let unwind = read()?;
+    (begin != 0 && begin < end).then_some((begin, end, unwind))
 }
 
 fn extend_contiguous_fragments(
