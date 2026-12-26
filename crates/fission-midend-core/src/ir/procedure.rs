@@ -817,6 +817,11 @@ pub struct HirFunction {
     /// compare equal without being walked. A writer goes through
     /// [`Arc::make_mut`].
     pub callee_summaries: Arc<IndexMap<String, CallSummary>>,
+    /// Labels reachable via edges with no `HirStmt` representation (e.g. C++
+    /// exception landing pads from `.gcc_except_table` / LSDA). Presentation
+    /// passes must not prune these labels or code placed after a preceding
+    /// `return` / diverging call behind them. Sorted for determinism.
+    pub protected_labels: Vec<String>,
 }
 
 impl Default for HirFunction {
@@ -839,6 +844,7 @@ impl Default for HirFunction {
             suppress_entry_register_params: false,
             callee_observed_max_arity: IndexMap::new(),
             callee_summaries: Arc::default(),
+            protected_labels: Vec::new(),
         }
     }
 }

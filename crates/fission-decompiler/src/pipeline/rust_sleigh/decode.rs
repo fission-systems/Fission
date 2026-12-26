@@ -147,6 +147,23 @@ fn runs_past_window(
         .any(|to| binary.function_at_exact(to).is_none())
 }
 
+/// Record when straight-line flow falls off the decoded window directly into
+/// another known function (so `set_and_add` falling into `add2` is not silently
+/// lifted as an empty body and certified `Equivalent`).
+fn fallthrough_into_function_record(
+    binary: &LoadedBinary,
+    lifted: &DecodedPcodeFunction,
+    entry_address: u64,
+    len: usize,
+    memory_context: &DecodeMemoryContext,
+) -> Option<IncompleteLift> {
+    lifted
+        .fallthrough_past(entry_address.saturating_add(len as u64), memory_context)
+        .into_iter()
+        .find(|&to| binary.function_at_exact(to).is_some())
+        .map(IncompleteLift::fallthrough_into_function)
+}
+
 /// Whether the instruction at `address` decodes, but is longer than what is
 /// left of the window ending at `window_end`: the window cut it, so nothing is
 /// wrong with it.
@@ -570,6 +587,15 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 bytes.len(),
                 &memory_context,
             );
+            let incomplete = incomplete.or_else(|| {
+                fallthrough_into_function_record(
+                    binary,
+                    &lifted,
+                    decode_entry_address,
+                    bytes.len(),
+                    &memory_context,
+                )
+            });
             let lift_end = Some(LiftEnd::of(&lifted, &discovered_edges, window_end));
             Ok((
                 lifted.function,
@@ -679,7 +705,15 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     &discovered_edges,
                                 );
                             }
-                            let incomplete = limit_record(&retry);
+                            let incomplete = limit_record(&retry).or_else(|| {
+                                fallthrough_into_function_record(
+                                    binary,
+                                    &retry,
+                                    variant_decode_entry_address,
+                                    variant_bytes.len(),
+                                    &variant_memory_context,
+                                )
+                            });
                             let runs_past_window = runs_past_window(
                                 binary,
                                 &retry,
@@ -850,6 +884,15 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             bytes.len(),
                             &forced_memory_context,
                         );
+                        let incomplete = incomplete.or_else(|| {
+                            fallthrough_into_function_record(
+                                binary,
+                                &retry,
+                                decode_entry_address,
+                                bytes.len(),
+                                &forced_memory_context,
+                            )
+                        });
                         let template_source_counts = retry.template_source_counts.clone();
                         let lift_end = Some(LiftEnd::of(&retry, &forced_edges, window_end));
                         return Ok((

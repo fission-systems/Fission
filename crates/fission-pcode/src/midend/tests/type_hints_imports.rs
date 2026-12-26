@@ -979,6 +979,168 @@ fn preview_store_resolves_inline_relocation_inside_pcode_op_instruction() {
 }
 
 #[test]
+fn preview_narrow_relocated_load_reads_symbol_value_not_address() {
+    let fs_offset = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x110,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ptr = uniq(0xc900, 8);
+    let loaded = uniq(0x23d00, 4);
+    let eax = reg(0x0, 4);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100002,
+                    output: Some(ptr.clone()),
+                    inputs: vec![fs_offset, cst(0, 8)],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x100002,
+                    output: Some(loaded.clone()),
+                    inputs: vec![cst(3, 4), ptr.clone()],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100002,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi, loaded],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x10000a,
+                    output: None,
+                    inputs: vec![cst(3, 4), ptr, eax.clone()],
+                    asm_mnemonic: Some("mov".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x10001a,
+                    output: None,
+                    inputs: vec![eax],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let mut options = preview_options();
+    options
+        .relocation_names
+        .insert(0x100006, "tls_b".to_string());
+    options
+        .relocation_names
+        .insert(0x10000e, "tls_b".to_string());
+
+    let rendered = render_mlil_preview_with_context(
+        &pcode,
+        "use_tls",
+        0x100000,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    assert!(
+        !rendered.contains("&tls_b"),
+        "4-byte relocated load must read value, not address:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("tls_b ="),
+        "store to tls_b must be preserved:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("return"),
+        "expected return statement:\n{rendered}"
+    );
+}
+
+#[test]
+fn preview_store_does_not_steal_relocation_from_following_call() {
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100001,
+            successors: vec![],
+            ops: vec![
+                // 3-byte `mov qword ptr [rdi], rsi` at 0x100001..0x100004.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x100001,
+                    output: None,
+                    inputs: vec![cst(3, 8), reg(0x38, 8), reg(0x30, 8)],
+                    asm_mnemonic: Some("mov".to_string()),
+                },
+                // 5-byte `call ext_fn` at 0x100004..0x100009; its PLT32 reloc
+                // sits at 0x100005, only 4 bytes after the preceding store.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x100004,
+                    output: None,
+                    inputs: vec![cst(0x101000, 8)],
+                    asm_mnemonic: Some("call".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x100009,
+                    output: None,
+                    inputs: vec![],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let mut options = preview_options();
+    options
+        .relocation_names
+        .insert(0x100005, "ext_fn".to_string());
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x101000,
+        CallTargetRef {
+            symbol: "ext_fn".to_string(),
+            address: Some(0x101000),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 224,
+        },
+    );
+
+    let rendered = render_mlil_preview_with_context(&pcode, "f", 0x100001, &options, Some(&ctx))
+        .expect("preview render should succeed");
+
+    assert!(
+        !rendered.contains("ext_fn ="),
+        "store at 0x100001 stole relocation at 0x100005 from call at 0x100004:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("ext_fn();"),
+        "expected call to ext_fn:\n{rendered}"
+    );
+}
+
+#[test]
 fn preview_call_target_refs_resolve_direct_symbol_call_target() {
     let func = PcodeFunction {
         blocks: vec![PcodeBasicBlock {
