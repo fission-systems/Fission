@@ -75,3 +75,61 @@ pub fn fkb_consumer_context(binary: &LoadedBinary) -> Option<ConsumerContext> {
     };
     consumer_context_from_binary_facts(&facts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_core::architecture::ArchitectureDescriptor;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    fn linux_elf64(arch_spec: &str, processor: &str, abi: &str, osabi: u8) -> LoadedBinary {
+        let mut bytes = vec![0u8; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2; // 64-bit
+        bytes[5] = 1; // little-endian
+        bytes[6] = 1; // EV_CURRENT
+        bytes[7] = osabi;
+        LoadedBinaryBuilder::new("fixture.elf".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF64")
+            .arch_spec(arch_spec)
+            .architecture(ArchitectureDescriptor::new(
+                processor,
+                "little",
+                64,
+                "default",
+                Some(abi.to_string()),
+                processor,
+            ))
+            .is_64bit(true)
+            .build()
+            .expect("synthetic ELF64")
+    }
+
+    #[test]
+    fn aarch64_linux_elf_gets_an_aapcs64_consumer_context() {
+        let binary = linux_elf64("AARCH64:LE:64:v8A", "AARCH64", "default", 3);
+        let context = fkb_consumer_context(&binary).expect("aarch64 Linux context");
+        assert_eq!(
+            context
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
+        let target = &context.targets[0];
+        assert_eq!(target.architecture, "aarch64");
+        assert_eq!(target.os, "linux");
+        assert_eq!(target.binary_format, "elf");
+        assert_eq!(target.endianness, "little");
+        assert_eq!(target.pointer_width, 64);
+        assert_eq!(target.data_model, "LP64");
+        assert_eq!(target.abi_ref, "abi:aapcs64");
+    }
+
+    #[test]
+    fn aarch64_without_linux_evidence_defers() {
+        let binary = linux_elf64("AARCH64:LE:64:v8A", "AARCH64", "default", 0);
+        assert!(fkb_consumer_context(&binary).is_none());
+    }
+}

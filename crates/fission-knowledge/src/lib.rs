@@ -361,11 +361,12 @@ fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
 
 /// Build a fail-closed FKB ConsumerContext from loaded binary facts.
 ///
-/// FKB serves two targets: C on Linux x86-64 ELF, for which `fission-data`
-/// publishes knowledge, and C or C++ on Windows x86-64 PE, for images that
-/// users build from their own libraries (`fpk3 names`). Unknown OS, ABI or
-/// language evidence and other formats and architectures return `None` so
-/// callers defer knowledge application instead of guessing a target.
+/// FKB serves Linux x86-64 and AArch64 ELF and Windows x86-64 PE targets.
+/// Linux C knowledge is published by `fission-data`; images for the other
+/// targets come from libraries that users build themselves (`fpk3 names`).
+/// Unknown OS, ABI or language evidence and other formats and architectures
+/// return `None` so callers defer knowledge application instead of guessing a
+/// target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
@@ -400,12 +401,16 @@ pub fn consumer_context_from_binary_facts(
         "BE" | "BIG" => "big",
         _ => return None,
     };
-    if bitness != 64
-        || endianness != "little"
-        || !(processor.starts_with("x86") || processor == "amd64")
-    {
+    if bitness != 64 || endianness != "little" {
         return None;
     }
+    let architecture = match processor.as_str() {
+        processor if processor.starts_with("x86") || matches!(processor, "amd64" | "x64") => {
+            "x86_64"
+        }
+        "aarch64" | "arm64" => "aarch64",
+        _ => return None,
+    };
     let language = facts
         .language
         .map(str::trim)
@@ -419,15 +424,18 @@ pub fn consumer_context_from_binary_facts(
         Some(_) => return None,
     };
     let abi = facts.abi?.trim().to_ascii_lowercase();
-    let (os, binary_format, data_model, abi_ref) = match (windows, abi.as_str()) {
-        (false, "gcc" | "clang" | "sysv" | "sysv-amd64") => {
+    let (os, binary_format, data_model, abi_ref) = match (windows, architecture, abi.as_str()) {
+        (false, "x86_64", "gcc" | "clang" | "sysv" | "sysv-amd64") => {
             ("linux", "elf", "LP64", "abi:sysv-amd64")
         }
-        (true, "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
+        (false, "aarch64", "default" | "gcc" | "clang" | "aapcs64") => {
+            ("linux", "elf", "LP64", "abi:aapcs64")
+        }
+        (true, "x86_64", "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
         _ => return None,
     };
     let target = TargetContext {
-        architecture: "x86_64".to_owned(),
+        architecture: architecture.to_owned(),
         os: os.to_owned(),
         binary_format: binary_format.to_owned(),
         endianness: "little".to_owned(),
