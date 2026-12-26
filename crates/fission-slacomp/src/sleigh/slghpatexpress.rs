@@ -2161,6 +2161,40 @@ enum Comparison {
     GreaterEqual,
 }
 
+/// OR of the patterns of one comparison, in the order pushed.
+///
+/// `do_or` copies both operands, so folding one pattern at a time into the
+/// total copies the total once per pattern: quadratic in the values a
+/// constraint admits. Combining neighbours of equal size instead yields the
+/// same alternatives in the same order with `n log n` copies.
+#[derive(Default)]
+struct OrAccumulator {
+    /// (patterns combined, their OR), largest and oldest first.
+    runs: Vec<(usize, TokenPattern)>,
+}
+
+impl OrAccumulator {
+    fn push(&mut self, pattern: TokenPattern) -> SlaResult<()> {
+        let (mut size, mut pattern) = (1, pattern);
+        while let Some((_, left)) = self.runs.pop_if(|(left, _)| *left <= size) {
+            pattern = left.do_or(&pattern)?;
+            size *= 2;
+        }
+        self.runs.push((size, pattern));
+        Ok(())
+    }
+
+    fn finish(mut self) -> SlaResult<Option<TokenPattern>> {
+        let Some((_, mut total)) = self.runs.pop() else {
+            return Ok(None);
+        };
+        while let Some((_, left)) = self.runs.pop() {
+            total = left.do_or(&total)?;
+        }
+        Ok(Some(total))
+    }
+}
+
 /// Shared body of the six `ValExpressEquation` subclasses' `genPattern`: for
 /// every combination of rhs leaf values and every lhs value passing the
 /// comparison, OR in `buildPattern(lhs,lhsval,semval,cur)`.
@@ -2179,17 +2213,13 @@ fn gen_comparison(
     rhs.get_min_max(&mut min, &mut max)?;
     let mut cur = min.clone();
 
-    let mut result: Option<TokenPattern> = None;
+    let mut any = OrAccumulator::default();
     loop {
         let val = rhs.get_sub_value_root(&cur)?;
         match cmp {
             Comparison::Equal => {
                 if val >= lhsmin && val <= lhsmax {
-                    let p = build_equation_pattern(lhs, val, &semval, &cur)?;
-                    result = Some(match result {
-                        None => p,
-                        Some(acc) => acc.do_or(&p)?,
-                    });
+                    any.push(build_equation_pattern(lhs, val, &semval, &cur)?)?;
                 }
             }
             _ => {
@@ -2204,11 +2234,7 @@ fn gen_comparison(
                         Comparison::Equal => unreachable!(),
                     };
                     if keep {
-                        let p = build_equation_pattern(lhs, lhsval, &semval, &cur)?;
-                        result = Some(match result {
-                            None => p,
-                            Some(acc) => acc.do_or(&p)?,
-                        });
+                        any.push(build_equation_pattern(lhs, lhsval, &semval, &cur)?)?;
                     }
                     lhsval += 1;
                 }
@@ -2218,7 +2244,7 @@ fn gen_comparison(
             break;
         }
     }
-    match result {
+    match any.finish()? {
         Some(p) => Ok(p),
         None => Err(SlaError::sleigh(match cmp {
             Comparison::Equal => "Equal constraint is impossible to match",
