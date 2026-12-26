@@ -1098,23 +1098,29 @@ impl<'a> PreviewBuilder<'a> {
         // without a p-code write. Prefer the materialize-time call-result binding
         // over a pre-call EAX/RAX write that only staged arguments
         // (apply_binop: `rax = (*(fp))(a,b)` then join must not re-read `a`).
-        if self.register_namer().is_primary_return_register(vn)
-            && let Some(name) =
-                self.live_call_result_binding_in_block_for_return_register(vn, block_idx, end_idx)
-        {
-            return Ok(BlockValue::Known(PreHirExpr::Var(name)));
-        }
-        let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
-        // If a Call/CallInd occurs after the last register write, that call is the
-        // true producer of the return value (p-code does not model ABI out regs),
-        // and the check above found no name for its result.
-        if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
-            .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
-        {
-            return Ok(BlockValue::Clobbered);
-        }
-        let Some(def_idx) = def_idx else {
-            return Ok(BlockValue::Unwritten);
+        // A predicated call (`blgt callee`) still sits behind a same-block
+        // forward skip, so select against what the register held before it.
+        let call = self
+            .register_namer()
+            .is_primary_return_register(vn)
+            .then(|| self.live_call_result_in_block_for_return_register(vn, block_idx, end_idx))
+            .flatten();
+        let def_idx = if let Some((site, _)) = &call {
+            site.op_idx
+        } else {
+            let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
+            // If a Call/CallInd occurs after the last register write, that call is the
+            // true producer of the return value (p-code does not model ABI out regs),
+            // and the check above found no name for its result.
+            if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
+                .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
+            {
+                return Ok(BlockValue::Clobbered);
+            }
+            let Some(def_idx) = def_idx else {
+                return Ok(BlockValue::Unwritten);
+            };
+            def_idx
         };
         // A write behind a same-block forward branch (a cmov's, a predicated
         // instruction's) does not happen on every path through the block: it
@@ -1133,7 +1139,20 @@ impl<'a> PreviewBuilder<'a> {
                 None => skips.push(branch_idx),
             }
         }
+        if let Some((_, name)) = call {
+            return self.wrap_value_with_cmov_skips(
+                block_idx,
+                block,
+                vn,
+                PreHirExpr::Var(name),
+                &skips,
+                visiting,
+            );
+        }
         let op = &block.ops[def_idx];
+        if let Some(value) = self.in_place_skip_value(block_idx, op, &skips, vn, visiting)? {
+            return Ok(BlockValue::Known(value));
+        }
         let written = self.lower_def_op_at(
             LoweringSite {
                 block_idx,
@@ -1142,7 +1161,54 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
-        let mut value = self.project_alias_def_expr(vn, op, written);
+        let value = self.project_alias_def_expr(vn, op, written);
+        self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+    }
+
+    /// When a predicated instruction was already emitted as an in-place
+    /// update to the same variable that holds `vn` on every skipped path
+    /// (e.g. `if (!v3) { a3 += 5; }`), reading that variable gives the
+    /// post-branch value without re-applying the operation a second time.
+    fn in_place_skip_value(
+        &mut self,
+        block_idx: usize,
+        op: &PcodeOp,
+        skips: &[usize],
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if skips.is_empty() {
+            return Ok(None);
+        }
+        let Some(name) = op
+            .output
+            .as_ref()
+            .and_then(|output| {
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        for &idx in skips {
+            match self.lower_value_at_skip(block_idx, idx, vn, visiting)? {
+                BlockValue::Known(PreHirExpr::Var(kept)) if kept == name => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(PreHirExpr::Var(name)))
+    }
+
+    fn wrap_value_with_cmov_skips(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        vn: &Varnode,
+        mut value: PreHirExpr,
+        skips: &[usize],
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<BlockValue, MlilPreviewError> {
         for &branch_idx in skips.iter().rev() {
             let BlockValue::Known(kept) =
                 self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)?
