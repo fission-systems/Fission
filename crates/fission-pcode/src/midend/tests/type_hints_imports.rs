@@ -979,6 +979,74 @@ fn preview_store_resolves_inline_relocation_inside_pcode_op_instruction() {
 }
 
 #[test]
+fn preview_store_does_not_steal_relocation_from_following_call() {
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100001,
+            successors: vec![],
+            ops: vec![
+                // 3-byte `mov qword ptr [rdi], rsi` at 0x100001..0x100004.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x100001,
+                    output: None,
+                    inputs: vec![cst(3, 8), reg(0x38, 8), reg(0x30, 8)],
+                    asm_mnemonic: Some("mov".to_string()),
+                },
+                // 5-byte `call ext_fn` at 0x100004..0x100009; its PLT32 reloc
+                // sits at 0x100005, only 4 bytes after the preceding store.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x100004,
+                    output: None,
+                    inputs: vec![cst(0x101000, 8)],
+                    asm_mnemonic: Some("call".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x100009,
+                    output: None,
+                    inputs: vec![],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let mut options = preview_options();
+    options
+        .relocation_names
+        .insert(0x100005, "ext_fn".to_string());
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x101000,
+        CallTargetRef {
+            symbol: "ext_fn".to_string(),
+            address: Some(0x101000),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 224,
+        },
+    );
+
+    let rendered = render_mlil_preview_with_context(&pcode, "f", 0x100001, &options, Some(&ctx))
+        .expect("preview render should succeed");
+
+    assert!(
+        !rendered.contains("ext_fn ="),
+        "store at 0x100001 stole relocation at 0x100005 from call at 0x100004:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("ext_fn();"),
+        "expected call to ext_fn:\n{rendered}"
+    );
+}
+
+#[test]
 fn preview_call_target_refs_resolve_direct_symbol_call_target() {
     let func = PcodeFunction {
         blocks: vec![PcodeBasicBlock {

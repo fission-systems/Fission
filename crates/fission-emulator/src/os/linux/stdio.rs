@@ -143,7 +143,10 @@ fn stream_fd(emu: &mut Emulator, arg: usize) -> Result<std::result::Result<u64, 
     let file = emu.read_arg(arg)?;
     match LinuxStdio::file_fd(emu, file) {
         Some(fd) => Ok(Ok(fd)),
-        None => Ok(Err(fail(emu, EBADF)?)),
+        None => {
+            tracing::warn!("stdio: unknown FILE * 0x{file:X} (returning EBADF)");
+            Ok(Err(fail(emu, EBADF)?))
+        }
     }
 }
 
@@ -160,21 +163,114 @@ fn write_stream(emu: &mut Emulator, fd: u64, bytes: &[u8]) -> Option<usize> {
 pub struct Fprintf;
 impl SimProcedure for Fprintf {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        run_fprintf(emu, 0, 1, 2, "fprintf")
+    }
+}
+
+/// `int __fprintf_chk(FILE *stream, int flag, const char *format, ...)`
+pub struct FprintfChk;
+impl SimProcedure for FprintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let _flag = emu.read_arg(1)?;
+        run_fprintf(emu, 0, 2, 3, "__fprintf_chk")
+    }
+}
+
+fn run_fprintf(
+    emu: &mut Emulator,
+    stream_arg: usize,
+    fmt_arg: usize,
+    first_val_arg: usize,
+    name: &str,
+) -> Result<HleResult> {
+    let fd = match stream_fd(emu, stream_arg)? {
+        Ok(fd) => fd,
+        Err(done) => return Ok(done),
+    };
+    let fmt_addr = emu.read_arg(fmt_arg)?;
+    let fmt = read_string(emu, fmt_addr)?;
+    let out = format_printf(emu, &fmt, first_val_arg)?;
+    write_formatted_stream(emu, fd, &out, name)
+}
+
+fn write_formatted_stream(emu: &mut Emulator, fd: u64, out: &str, name: &str) -> Result<HleResult> {
+    match write_stream(emu, fd, out.as_bytes()) {
+        Some(n) => {
+            tracing::info!("SimProcedure: {name}(fd {fd}) => {:?}", out);
+            emu.write_return_val(n as u64)?;
+            Ok(HleResult::Continue)
+        }
+        None => fail(emu, EBADF),
+    }
+}
+
+/// SysV x86-64 `va_list` (`struct __va_list_tag[1]`): reads general-purpose
+/// argument slots from `reg_save_area` until `gp_offset >= 48`, then from
+/// `overflow_arg_area`.
+struct SysVVaList {
+    gp_offset: u32,
+    overflow_arg_area: u64,
+    reg_save_area: u64,
+}
+
+impl SysVVaList {
+    fn read(emu: &Emulator, addr: u64) -> Option<Self> {
+        let ram = emu.state.ram_space();
+        let bytes = emu.state.read_space_readonly(ram, addr, 24).ok()?;
+        if bytes.len() < 24 {
+            return None;
+        }
+        Some(Self {
+            gp_offset: u32::from_le_bytes(bytes[0..4].try_into().ok()?),
+            overflow_arg_area: u64::from_le_bytes(bytes[8..16].try_into().ok()?),
+            reg_save_area: u64::from_le_bytes(bytes[16..24].try_into().ok()?),
+        })
+    }
+}
+
+impl crate::os::format::ArgSource for SysVVaList {
+    fn next_word(&mut self, emu: &mut Emulator) -> u64 {
+        let src = if self.gp_offset < 48 {
+            let slot = self.reg_save_area.wrapping_add(u64::from(self.gp_offset));
+            self.gp_offset = self.gp_offset.saturating_add(8);
+            slot
+        } else {
+            let slot = self.overflow_arg_area;
+            self.overflow_arg_area = self.overflow_arg_area.wrapping_add(8);
+            slot
+        };
+        let ram = emu.state.ram_space();
+        match emu.state.read_space(ram, src, 8) {
+            Ok(bytes) if bytes.len() == 8 => u64::from_le_bytes(bytes.try_into().expect("8 bytes")),
+            _ => 0,
+        }
+    }
+}
+
+/// `int __vfprintf_chk(FILE *stream, int flag, const char *format, va_list ap)`
+pub struct VfprintfChk;
+impl SimProcedure for VfprintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let fd = match stream_fd(emu, 0)? {
             Ok(fd) => fd,
             Err(done) => return Ok(done),
         };
-        let fmt_addr = emu.read_arg(1)?;
+        let _flag = emu.read_arg(1)?;
+        let fmt_addr = emu.read_arg(2)?;
+        let ap_addr = emu.read_arg(3)?;
         let fmt = read_string(emu, fmt_addr)?;
-        let out = format_printf(emu, &fmt, 2)?;
-        match write_stream(emu, fd, out.as_bytes()) {
-            Some(n) => {
-                tracing::info!("SimProcedure: fprintf(fd {fd}) => {:?}", out);
-                emu.write_return_val(n as u64)?;
-                Ok(HleResult::Continue)
-            }
-            None => fail(emu, EBADF),
-        }
+        let is_x86_64 =
+            emu.arch.pointer_size == 8 && emu.arch.name.to_ascii_lowercase().contains("x86");
+        let out = if is_x86_64 {
+            let Some(mut va) = SysVVaList::read(emu, ap_addr) else {
+                anyhow::bail!("__vfprintf_chk: unreadable va_list at 0x{ap_addr:X}");
+            };
+            crate::os::format::format_c(emu, &fmt, &mut va)?
+        } else {
+            let mut va = crate::os::format::VaList::new(ap_addr, emu.arch.pointer_size == 8);
+            crate::os::format::format_c(emu, &fmt, &mut va)?
+        };
+        write_formatted_stream(emu, fd, &out, "__vfprintf_chk")
     }
 }
 
@@ -221,6 +317,27 @@ impl SimProcedure for Fwrite {
         tracing::info!("SimProcedure: fwrite(fd {fd}, {size} x {count}) -> {items}");
         emu.write_return_val(items)?;
         Ok(HleResult::Continue)
+    }
+}
+
+/// `int fputs(const char *s, FILE *stream)`: writes `s` without its NUL
+/// terminator and returns a non-negative count (or `EOF`).
+pub struct Fputs;
+impl SimProcedure for Fputs {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s_addr = emu.read_arg(0)?;
+        let fd = match stream_fd(emu, 1)? {
+            Ok(fd) => fd,
+            Err(done) => return Ok(done),
+        };
+        let s = read_string(emu, s_addr)?;
+        match write_stream(emu, fd, s.as_bytes()) {
+            Some(n) => {
+                emu.write_return_val(n as u64)?;
+                Ok(HleResult::Continue)
+            }
+            None => fail(emu, EBADF),
+        }
     }
 }
 
@@ -373,6 +490,56 @@ mod tests {
     }
 
     #[test]
+    fn fprintf_chk_and_vfprintf_chk_skip_flag_and_format_to_stream() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let stdout = stream(&mut emu, 1);
+
+        // __fprintf_chk(stdout, 1, "%s=%d\n", "k", 42)
+        let fmt = base;
+        let s = base + 0x40;
+        emu.state.write_ram_unwatched(fmt, b"%s=%d\n\0").unwrap();
+        emu.state.write_ram_unwatched(s, b"k\0").unwrap();
+        emu.write_register_u64("RDI", stdout).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", fmt).unwrap();
+        emu.write_register_u64("RCX", s).unwrap();
+        emu.write_register_u64("R8", 42).unwrap();
+        FprintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 5);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n");
+
+        // __vfprintf_chk(stdout, 1, "%d,%d", &va) with first arg in reg_save_area
+        // (gp_offset = 40 -> last GP slot) and second arg in overflow_arg_area.
+        let fmt2 = base + 0x80;
+        let ap = base + 0x100;
+        let reg_save = base + 0x140;
+        let overflow = base + 0x1a0;
+        emu.state.write_ram_unwatched(fmt2, b"%d,%d\0").unwrap();
+        emu.state
+            .write_ram_unwatched(reg_save + 40, &7u64.to_le_bytes())
+            .unwrap();
+        emu.state
+            .write_ram_unwatched(overflow, &9u64.to_le_bytes())
+            .unwrap();
+        let mut va = [0u8; 24];
+        va[0..4].copy_from_slice(&40u32.to_le_bytes());
+        va[8..16].copy_from_slice(&overflow.to_le_bytes());
+        va[16..24].copy_from_slice(&reg_save.to_le_bytes());
+        emu.state.write_ram_unwatched(ap, &va).unwrap();
+        emu.write_register_u64("RDI", stdout).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", fmt2).unwrap();
+        emu.write_register_u64("RCX", ap).unwrap();
+        VfprintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"k=42\n7,9");
+    }
+
+    #[test]
     fn fwrite_counts_items_written() {
         let mut emu = tiny_emu();
         let file = stream(&mut emu, 2);
@@ -489,5 +656,35 @@ mod tests {
         assert_eq!(LinuxStdio::file_fd(&emu, one + 8), None);
         let past_end = stream(&mut emu, 2) + FILE_STRIDE;
         assert_eq!(LinuxStdio::file_fd(&emu, past_end), None);
+    }
+
+    #[test]
+    fn fputs_writes_to_stdout_and_stderr_and_rejects_unknown_stream() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"via fputs\n\0")
+            .unwrap();
+
+        let stdout = stream(&mut emu, 1);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stdout).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 10);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"via fputs\n");
+
+        let stderr = stream(&mut emu, 2);
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", stderr).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.guest_stderr_bytes(), b"via fputs\n");
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap();
+        Fputs.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -1);
     }
 }
