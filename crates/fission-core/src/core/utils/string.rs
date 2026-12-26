@@ -183,28 +183,34 @@ fn advance_past_operator(
 /// Find the first `(` at top level (outside `<...>` template arguments),
 /// skipping `operator()`'s own parentheses.
 fn find_signature_open_paren(s: &str) -> Option<usize> {
+    top_level_delimiters(s).find(|&i| s.as_bytes()[i] == b'(')
+}
+
+/// Skip template contents and operator spellings in both signature and name scans.
+fn top_level_delimiters(s: &str) -> impl Iterator<Item = usize> + '_ {
     let bytes = s.as_bytes();
     let mut i = 0;
-    let mut angle_depth = 0usize;
-    let mut prev_is_ident = false;
-
-    while i < bytes.len() {
-        if let Some(next_i) = advance_past_operator(bytes, i, prev_is_ident, angle_depth) {
-            i = next_i;
-            prev_is_ident = false;
-            continue;
+    let mut depth = 0usize;
+    let mut ident = false;
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            if let Some(end) = advance_past_operator(bytes, i, ident, depth) {
+                i = end;
+                ident = false;
+                continue;
+            }
+            let b = bytes[i];
+            i += 1;
+            ident = b.is_ascii_alphanumeric() || b == b'_';
+            match b {
+                b'<' => depth += 1,
+                b'>' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && (b == b'(' || b.is_ascii_whitespace()) => return Some(i - 1),
+                _ => {}
+            }
         }
-        let b = bytes[i];
-        match b {
-            b'<' => angle_depth += 1,
-            b'>' => angle_depth = angle_depth.saturating_sub(1),
-            b'(' if angle_depth == 0 => return Some(i),
-            _ => {}
-        }
-        prev_is_ident = b.is_ascii_alphanumeric() || b == b'_';
-        i += 1;
-    }
-    None
+        None
+    })
 }
 
 fn is_operator_punct_token(tok: &str) -> bool {
@@ -264,40 +270,17 @@ fn trailing_qualified_name(prefix: &str) -> &str {
 }
 
 fn qualified_name_tokens(prefix: &str) -> Vec<(usize, usize)> {
-    let bytes = prefix.as_bytes();
     let mut tokens = Vec::new();
-    let mut i = 0;
-    let mut angle_depth = 0usize;
-    let mut prev_is_ident = false;
-    let mut token_start: Option<usize> = None;
-
-    while i < bytes.len() {
-        if let Some(next_i) = advance_past_operator(bytes, i, prev_is_ident, angle_depth) {
-            token_start.get_or_insert(i);
-            i = next_i;
-            prev_is_ident = false;
-            continue;
+    let mut start = 0;
+    for end in top_level_delimiters(prefix).filter(|&i| prefix.as_bytes()[i].is_ascii_whitespace())
+    {
+        if start < end {
+            tokens.push((start, end));
         }
-        let b = bytes[i];
-        if angle_depth == 0 && b.is_ascii_whitespace() {
-            if let Some(start) = token_start.take() {
-                tokens.push((start, i));
-            }
-            prev_is_ident = false;
-            i += 1;
-            continue;
-        }
-        token_start.get_or_insert(i);
-        match b {
-            b'<' => angle_depth += 1,
-            b'>' => angle_depth = angle_depth.saturating_sub(1),
-            _ => {}
-        }
-        prev_is_ident = b.is_ascii_alphanumeric() || b == b'_';
-        i += 1;
+        start = end + 1;
     }
-    if let Some(start) = token_start {
-        tokens.push((start, bytes.len()));
+    if start < prefix.len() {
+        tokens.push((start, prefix.len()));
     }
     tokens
 }
