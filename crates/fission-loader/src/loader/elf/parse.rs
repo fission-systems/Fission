@@ -192,7 +192,7 @@ impl ElfLoader {
                 let start = eh_frame_sec.file_offset as usize;
                 let end = start.saturating_add(eh_frame_sec.file_size as usize);
                 if let Some(eh_frame_data) = bytes.get(start..end) {
-                    let eh_funcs = eh_frame::parse_eh_frame(
+                    let mut eh_funcs = eh_frame::parse_eh_frame(
                         eh_frame_data,
                         eh_frame_sec.virtual_address,
                         text_addr,
@@ -200,6 +200,7 @@ impl ElfLoader {
                         endian == Endian::Little,
                         true,
                     );
+                    eh_frame::drop_eh_frame_plt_entries(&mut eh_funcs, &sections_info);
                     functions_info.extend(eh_funcs);
                 }
             }
@@ -553,7 +554,7 @@ impl ElfLoader {
                 let start = eh_frame_sec.file_offset as usize;
                 let end = start.saturating_add(eh_frame_sec.file_size as usize);
                 if let Some(eh_frame_data) = bytes.get(start..end) {
-                    let eh_funcs = eh_frame::parse_eh_frame(
+                    let mut eh_funcs = eh_frame::parse_eh_frame(
                         eh_frame_data,
                         eh_frame_sec.virtual_address,
                         text_addr,
@@ -561,6 +562,7 @@ impl ElfLoader {
                         endian == Endian::Little,
                         false,
                     );
+                    eh_frame::drop_eh_frame_plt_entries(&mut eh_funcs, &sections_info);
                     functions_info.extend(eh_funcs);
                 }
             }
