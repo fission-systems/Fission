@@ -313,19 +313,9 @@ impl<'a> PreviewBuilder<'a> {
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
-        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
-        let expr = self.with_lowering_site(
-            LoweringSite {
-                block_idx,
-                op_idx: term_idx,
-            },
-            |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-        )?;
-        Ok(Some(if scratch_wide {
-            self.truncate_wide_primary_return_expr(expr, &ret_vn)
-        } else {
-            expr
-        }))
+        Ok(Some(self.lower_local_primary_return_value(
+            block_idx, block, term_idx, ret_op_idx, &ret_vn,
+        )?))
     }
 
     /// A register pair write (`R1R0`) at the primary return location is only

@@ -3999,3 +3999,84 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
         ],
     ));
 }
+
+#[test]
+fn narrow_primary_return_write_splices_into_covering_wide_def() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let eax = reg(0x0, 4);
+    let rax = reg(0x0, 8);
+    let ax = reg(0x0, 2);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![eax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSRight,
+                    address: 0x1002,
+                    output: Some(ax.clone()),
+                    inputs: vec![ax, constant(15, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![constant(0, 8), constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = builder
+        .lower_primary_return_expr_from_block(0, &pcode.blocks[0], 3)
+        .expect("return lowering")
+        .expect("return expr");
+    let rendered = format!("{expr:?}");
+    assert!(
+        rendered.contains("Or") && rendered.contains("And") && rendered.contains("Sar"),
+        "expected spliced wide return preserving upper 16 bits, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("-65536") || rendered.contains("4294901760"),
+        "expected upper-half keep mask (~0xffff), got: {rendered}"
+    );
+}
