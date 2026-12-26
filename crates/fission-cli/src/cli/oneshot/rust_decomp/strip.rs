@@ -7,6 +7,8 @@ pub(crate) fn kept_warning_free_lines(lines: &[&str]) -> Vec<usize> {
                 && !trimmed.starts_with("NOTICE:")
                 && !trimmed.starts_with("/* WARNING")
                 && !trimmed.starts_with("// WARNING")
+                && !trimmed.starts_with("# WARNING")
+                && !trimmed.starts_with("; WARNING")
         })
         .collect()
 }

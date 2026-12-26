@@ -273,6 +273,14 @@ pub(super) fn print_expr_prec_ctx(
             {
                 rhs_str = format!("(unsigned long long){rhs_str}");
             }
+            // Address arithmetic on a global or local is in bytes, while C
+            // steps `&g` / `&v` by the declared size of the variable (a whole
+            // array can print as one wide scalar). Only a typed pointer
+            // variable is rescaled to elements upstream.
+            if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
+                lhs_str = as_byte_address(lhs, lhs_str);
+                rhs_str = as_byte_address(rhs, rhs_str);
+            }
             if rejects_pointer_operands(*op) {
                 if ctx.operand_prints_as_pointer(lhs)
                     || printed_operand_is_pointer_var(&lhs_str, ctx)
@@ -286,7 +294,7 @@ pub(super) fn print_expr_prec_ctx(
                 }
             }
 
-            if *op == HirBinaryOp::Shr {
+            if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
                 if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
@@ -407,7 +415,8 @@ pub(super) fn print_expr_prec_ctx(
                 match base.as_ref() {
                     HirExpr::Var(name)
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
-                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
+                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty)
+                            && !ctx.float_access_through_integer_pointee(name, elem_ty) =>
                     {
                         format!("{}[{index}]", print_literal_name(name))
                     }
@@ -431,6 +440,18 @@ pub(super) fn print_expr_prec_ctx(
         format!("({text})")
     } else {
         text
+    }
+}
+
+/// `printed`, stepping by bytes when it is the address of a global or local.
+/// A string literal is already a `char` array, and an operand that was turned
+/// into an integer no longer starts with `&`.
+pub(super) fn as_byte_address(expr: &HirExpr, printed: String) -> String {
+    match expr {
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) if printed.starts_with('&') => {
+            format!("(uint8_t *){printed}")
+        }
+        _ => printed,
     }
 }
 
@@ -512,7 +533,8 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
                 match base.as_ref() {
                     HirExpr::Var(name)
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
-                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
+                            && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty)
+                            && !ctx.float_access_through_integer_pointee(name, elem_ty) =>
                     {
                         format!("{}[{index}]", print_literal_name(name))
                     }
@@ -674,13 +696,15 @@ pub(super) fn try_compound_assignment(
 }
 
 pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCtx<'_>) -> String {
-    let rhs_str = print_expr_with_ctx(rhs, ctx);
     let HirLValue::Var(var_name) = lhs else {
-        return rhs_str;
+        return print_expr_with_ctx(rhs, ctx);
     };
     let Some(lhs_ty) = ctx.var_types.get(var_name.as_str()) else {
-        return rhs_str;
+        return print_expr_with_ctx(rhs, ctx);
     };
+    let rhs_str = ctx
+        .bit_preserving_read(rhs, lhs_ty)
+        .unwrap_or_else(|| print_expr_with_ctx(rhs, ctx));
     match lhs_ty {
         NirType::Ptr(_) => {
             if !ctx.expr_has_pointer_like_result(rhs) {
@@ -703,7 +727,9 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
 }
 
 pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
-    let expr_str = print_expr_with_ctx(expr, ctx);
+    let expr_str = ctx
+        .bit_preserving_read(expr, ctx.return_type)
+        .unwrap_or_else(|| print_expr_with_ctx(expr, ctx));
     match ctx.return_type {
         NirType::Ptr(_) if !ctx.expr_has_pointer_like_result(expr) => {
             format!("({})({expr_str})", print_type(ctx.return_type))

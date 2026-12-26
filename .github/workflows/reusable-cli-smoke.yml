@@ -51,12 +51,17 @@ jobs:
         if: ${{ !inputs.shared_debug_cli }}
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        if: ${{ !inputs.shared_debug_cli }}
+        uses: ./.github/actions/setup-sccache
 
       # Saved from main only; pull requests and merge candidates restore main's
       # entry (see ci.yml release-cli for why).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: ${{ !inputs.shared_debug_cli }}
         with:
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install MinGW-w64 (PE smoke fixture)

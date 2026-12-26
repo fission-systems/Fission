@@ -10,8 +10,9 @@
 
 use std::cmp::Ordering;
 
+use super::bitset::{BitCfg, bits, proper_submasks, submasks};
 use super::cert::{Cost, pareto};
-use super::cfg::{Cfg, Decline, Term, bits, proper_submasks, submasks};
+use super::cfg::{Cfg, Decline, Term};
 use super::rules::{ArmIn, Cand, Ctx, Scope, cond, cond_sets_ok, leaves, seq, switch, switch_sets};
 
 /// COND: every test block, every ordered split of the rest into arms.
@@ -166,10 +167,15 @@ fn beats_best(c: &Cand, best: &Option<(Cost, String)>) -> bool {
 }
 
 /// Enumerate every closed derivation of `cfg` with height at most `h_max`.
+/// `Err(Decline::Cyclic)` unless `cfg.is_loop_free()`: the rules have no loop.
 pub fn oracle(cfg: &Cfg, h_max: u32, scope: Scope) -> Result<OracleResult, Decline> {
+    if !cfg.is_loop_free() {
+        return Err(Decline::Cyclic);
+    }
     if h_max == 0 && (0..cfg.n()).any(|b| cfg.term(b).is_decision()) {
         return Err(Decline::HeightCapZero);
     }
+    let cfg = &BitCfg::new(cfg)?;
     let ctx = Ctx { cfg, h_max, scope };
     let mut closed = 0u64;
     let mut total = 0u64;

@@ -14,6 +14,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod aarch64_isa_semantics;
+mod arm_neon_semantics;
 // Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
 // the binary loads it once (clippy::duplicate_mod).
 #[path = "../common/hle_coverage.rs"]
@@ -38,6 +39,7 @@ mod diag_sections;
 mod direct_memory_observation;
 mod elf32_dyn;
 mod emulated_unpack;
+mod evex_masked_store;
 mod float_varnodes;
 mod formal_pcode;
 mod formal_pcode_paths;
@@ -108,6 +110,7 @@ mod unix_syscall_abi;
 mod unmodelled_data_import;
 mod userop_dispatch;
 mod vector_userops;
+mod vex_wide_crypto_ifma;
 mod watchpoints;
 mod wide_integer_semantics;
 mod windows_crt;

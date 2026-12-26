@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,7 +36,8 @@ def matrix(**inputs):
     expression = " ".join(expression.split())
     for old, new in (("&&", " and "), ("||", " or "), ("format(", "text_format("), ("inputs.", "")):
         expression = expression.replace(old, new)
-    values = {"parallel_lanes": True, "partitions": 1, "crates": "fission-pcode",
+    values = {"parallel_lanes": True, "partitions": 1, "partition_by_package": False,
+              "crates": "fission-pcode",
               "run_interactive_runtime_tests": False, "run_script_emulator_tests": False,
               "run_emulator_softfloat_check": False, "run_cli_alt_feature_checks": False,
               "run_sentry_tests": False, **inputs,
@@ -300,6 +302,26 @@ class AffectedPackagesTests(unittest.TestCase):
         self.assertEqual(test_partitions(others - {"crate-0"} | {"fission-cli"}), 2)
         self.assertEqual(test_partitions(others | {"fission-pcode"}), 1)
 
+    def test_tomllib_workspace_metadata_matches_cargo_metadata(self):
+        cargo = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+                cwd=REPO,
+                text=True,
+            )
+        )
+        fast = select_affected_crates.load_workspace_metadata(REPO)
+        names = {pkg["name"] for pkg in cargo["packages"]}
+        def graph(meta):
+            return {
+                pkg["name"]: (
+                    Path(pkg["manifest_path"]).parent.relative_to(REPO).as_posix(),
+                    sorted({d["name"] for d in pkg["dependencies"] if d["name"] in names}),
+                )
+                for pkg in meta["packages"]
+            }
+        self.assertEqual(graph(fast), graph(cargo))
+
     def test_the_workflow_runs_every_part_of_every_split(self):
         # A split the matrix does not know would run one job, and a part
         # missing from the matrix would drop its tests from CI.
@@ -308,6 +330,9 @@ class AffectedPackagesTests(unittest.TestCase):
             self.assertEqual([job.get("part") for job in core], parts)
             # Only large sets are split by package (split_packages.py).
             self.assertEqual({job.get("by") for job in core}, {by})
+        core_pkg = [job for job in matrix(partitions=2, partition_by_package=True) if job["lane"] == "core"]
+        self.assertEqual([job.get("part") for job in core_pkg], [1, 2])
+        self.assertEqual({job.get("by") for job in core_pkg}, {"packages:"})
         self.assertEqual(matrix(parallel_lanes=False), [{"lane": "all"}])
         text = workflow("reusable-run-tests.yml")
         # nextest and the doctests that follow it in the same job run the same part.

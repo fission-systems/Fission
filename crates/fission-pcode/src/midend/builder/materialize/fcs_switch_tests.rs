@@ -187,3 +187,59 @@ fn each_case_into_a_shared_return_returns_its_own_value() {
     let end = vec![(0x8000, vec![], vec![ret()])];
     assert_eq!(labels(&chain(end)), [vec![vec![1], vec![2], vec![4]]]);
 }
+
+/// What FCS is told of a name's width, and for which declarations nothing.
+#[test]
+fn a_width_is_said_only_where_the_declaration_is_certain() {
+    use fission_midend_structuring::StructuringHost;
+    let int = |bits| NirType::Int {
+        bits,
+        signed: false,
+    };
+    let pointer = NirType::Ptr(Box::new(NirType::Unknown));
+    let float = NirType::Float { bits: 32 };
+    let cases = [
+        (int(32), None, Some(32)),
+        (pointer.clone(), None, Some(64)),
+        (pointer, Some("LPRECT"), Some(64)),
+        (int(32), Some("unsigned int"), Some(32)),
+        (int(32), Some("uint8_t"), None),
+        (int(32), Some("float"), None),
+        (int(32), Some("SOME_ENUM"), None),
+        (float, None, None),
+        (NirType::Bool, None, None),
+        (NirType::Unknown, None, None),
+    ];
+    let end = vec![(0x8000, vec![8], vec![]), (0x9000, vec![], vec![ret()])];
+    let (pcode, options) = (chain(end), test_options());
+    let mut builder = prepared_any(&pcode, &options);
+    assert_eq!(StructuringHost::variable_bits(&builder, "named"), None);
+    for (ty, surface, expected) in cases {
+        let binding = PreHirBinding {
+            name: "named".to_string(),
+            ty: ty.clone(),
+            surface_type_name: surface.map(str::to_string),
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        };
+        builder.temps.insert("named".to_string(), binding.clone());
+        let said = StructuringHost::variable_bits(&builder, "named");
+        assert_eq!(said, expected, "{ty:?} {surface:?}");
+        builder.params.insert(77, binding);
+        let said = StructuringHost::variable_bits(&builder, "named");
+        assert_eq!(said, None, "two declarations of {ty:?}");
+        builder.params.remove(&77);
+    }
+    // A stack slot is not answered for, also when a temporary has its name.
+    let slot = StackSlot {
+        id: 0,
+        name: "named".to_string(),
+        ty: int(32),
+        origin: NirBindingOrigin::StackOffset(-8),
+        base: StackBase::Rbp,
+    };
+    builder.temps.get_mut("named").unwrap().ty = int(32);
+    assert_eq!(StructuringHost::variable_bits(&builder, "named"), Some(32));
+    builder.locals.insert(-8, slot);
+    assert_eq!(StructuringHost::variable_bits(&builder, "named"), None);
+}

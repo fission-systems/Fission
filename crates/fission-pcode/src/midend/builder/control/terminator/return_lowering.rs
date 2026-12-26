@@ -212,6 +212,23 @@ impl<'a> PreviewBuilder<'a> {
         let pred_term_idx = self
             .block_terminator_index(pred_block)
             .unwrap_or(pred_block.ops.len());
+        if let Some(whole) =
+            self.return_register_around_last_write(return_pcode_idx, pred_pcode_idx, pred_term_idx)
+        {
+            // Only a read whose every byte names the SSA value that reaches the
+            // edge. The other ways to lower a register may read the older bits
+            // from a variable the last write has replaced, or call them zero.
+            let value = self.with_lowering_site(
+                LoweringSite {
+                    block_idx: pred_pcode_idx,
+                    op_idx: pred_term_idx,
+                },
+                |this| this.ssa_emitted_read(&whole),
+            );
+            if value.is_some() {
+                return Ok(value);
+            }
+        }
         if let Some(expr) =
             self.lower_primary_return_expr_from_block(pred_pcode_idx, pred_block, pred_term_idx)?
         {
@@ -236,6 +253,156 @@ impl<'a> PreviewBuilder<'a> {
             |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
         )
         .map(Some)
+    }
+
+    /// The return register as the other edges into `return_idx` write it, when
+    /// the last write on the edge from `pred_idx` leaves some of it as it was:
+    /// `mov eax, edi; shr al, 2` returns all of `eax`.
+    ///
+    /// The bits around the last write are returned only when this function put
+    /// them there on every path. After `call f; mov al, 9` they are what `f`
+    /// left, which no source `return` can name, so the value is the 9. When they
+    /// are zero on every path the narrow value already is the whole one.
+    fn return_register_around_last_write(
+        &self,
+        return_idx: usize,
+        pred_idx: usize,
+        pred_term_idx: usize,
+    ) -> Option<Varnode> {
+        let pred = self.pcode.blocks.get(pred_idx)?;
+        let (_, own) = self.last_primary_return_def_after_barrier(pred, pred_term_idx)?;
+        if own.size >= self.options.pointer_size {
+            return None;
+        }
+        let whole = self
+            .heritage_predecessors
+            .get(return_idx)?
+            .iter()
+            .filter_map(|&idx| {
+                let block = self.pcode.blocks.get(idx)?;
+                let end = self
+                    .block_terminator_index(block)
+                    .unwrap_or(block.ops.len());
+                let (at, vn) = self.last_primary_return_def_after_barrier(block, end)?;
+                Some(
+                    self.narrow_zero_extended_primary_return_source(block, at, &vn)
+                        .unwrap_or(vn),
+                )
+            })
+            // Wider than one register is a pair, whose other half is not
+            // "around" this write.
+            .filter(|vn| {
+                vn.size > own.size
+                    && vn.size <= self.options.pointer_size
+                    && Self::varnode_covers(vn, &own)
+            })
+            .max_by_key(|vn| vn.size)?;
+        self.function_writes_bits_around(&whole, &own, pred_idx, pred_term_idx)
+            .then_some(whole)
+    }
+
+    /// Whether every path to `end_idx` in `block_idx` writes all of `whole` at
+    /// once with no call after that write, and some path leaves bits outside
+    /// `part` that are not known to be zero.
+    ///
+    /// A write its own block can skip (`cmove eax, esi`) is not on every path,
+    /// and scalar SSA takes it for the only one, so meeting one is a "no".
+    fn function_writes_bits_around(
+        &self,
+        whole: &Varnode,
+        part: &Varnode,
+        block_idx: usize,
+        end_idx: usize,
+    ) -> bool {
+        let is_low_part = |part: &Varnode, of: &Varnode| match self.options.is_big_endian {
+            true => part.offset + u64::from(part.size) == of.offset + u64::from(of.size),
+            false => part.offset == of.offset,
+        };
+        let mut any_bits = !is_low_part(part, whole);
+        let mut seen = HashSet::default();
+        let mut pending = vec![(block_idx, end_idx, whole.clone())];
+        'paths: while let Some((idx, end, mut whole)) = pending.pop() {
+            let Some(block) = self.pcode.blocks.get(idx) else {
+                return false;
+            };
+            let call = self.last_call_barrier(block, end);
+            for at in (call.map_or(0, |at| at + 1)..end).rev() {
+                let op = &block.ops[at];
+                let Some(output) = &op.output else {
+                    continue;
+                };
+                if predicate_matching::varnodes_overlap(output, &whole)
+                    && self.op_is_inside_same_block_forward_cmov_body(block, at)
+                {
+                    return false;
+                }
+                if Self::varnode_covers(output, &whole) {
+                    let from = op.inputs.first();
+                    // `rax = zext(eax)`: an older write made `eax`, and the
+                    // rest is zero.
+                    if op.opcode == PcodeOpcode::IntZExt
+                        && let Some(from) = from
+                        && from.size > part.size
+                        && Self::varnode_covers(output, from)
+                        && is_low_part(from, output)
+                    {
+                        if from.size < whole.size {
+                            whole = from.clone();
+                        }
+                        continue;
+                    }
+                    let site = LoweringSite {
+                        block_idx: idx,
+                        op_idx: at,
+                    };
+                    any_bits |= !self.writes_zero_above(op, site, part.size, 8);
+                    continue 'paths;
+                }
+                any_bits |= predicate_matching::varnodes_overlap(output, &whole)
+                    && !Self::varnode_covers(part, output);
+            }
+            // Block 0 is also entered from the caller.
+            let predecessors = self.heritage_predecessors.get(idx);
+            if call.is_some() || idx == 0 || predecessors.is_none_or(|preds| preds.is_empty()) {
+                return false;
+            }
+            for &pred in predecessors.into_iter().flatten() {
+                if seen.insert((pred, whole.size)) {
+                    let end = self.pcode.blocks.get(pred).map_or(0, |b| b.ops.len());
+                    pending.push((pred, end, whole.clone()));
+                }
+            }
+        }
+        any_bits
+    }
+
+    /// Whether `op`, at `site`, gives its output a value that fits in its low
+    /// `size` bytes: a zero extension from there, a small constant, a register
+    /// cleared by combining it with itself, a mask, or a copy or zero extension
+    /// of such a value, looked for through `depth` definitions.
+    fn writes_zero_above(&self, op: &PcodeOp, site: LoweringSite, size: u32, depth: u32) -> bool {
+        let fits = |vn: &Varnode| {
+            vn.is_constant && size < 8 && (vn.constant_val as u64) >> (size * 8) == 0
+        };
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::IntZExt, [from]) if from.size <= size => true,
+            (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [from]) if from.is_constant => fits(from),
+            (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [from]) => {
+                depth > 0
+                    && self
+                        .lookup_def_site_at(from, Some(site))
+                        .is_some_and(|(at, def)| {
+                            def.output.as_ref().is_some_and(|output| {
+                                output.offset == from.offset && Self::varnode_covers(output, from)
+                            }) && !self.pcode.blocks.get(at.block_idx).is_some_and(|block| {
+                                self.op_is_inside_same_block_forward_cmov_body(block, at.op_idx)
+                            }) && self.writes_zero_above(def, at, size, depth - 1)
+                        })
+            }
+            (PcodeOpcode::IntXor | PcodeOpcode::IntSub, [left, right]) => left == right,
+            (PcodeOpcode::IntAnd, inputs) => inputs.iter().any(fits),
+            _ => false,
+        }
     }
 
     pub(super) fn last_def_of_varnode_before(
@@ -460,7 +627,7 @@ impl<'a> PreviewBuilder<'a> {
         // The predecessors' value of the return register reaches the `ret`
         // only if nothing in this block replaces it; a call does.
         if self.uses_primary_return_registers()
-            && self.last_call_barrier(block, term_idx).is_none()
+            && self.last_register_barrier(block, term_idx).is_none()
             && (!self.side_effect_consumes_primary_return_register_before(block, term_idx)
                 || self.side_effect_consumes_exact_primary_return_register_before(block, term_idx))
             && let Some(expr) = self.predecessor_primary_return_expr(idx)?
@@ -504,6 +671,9 @@ impl<'a> PreviewBuilder<'a> {
                 && !self.return_join_has_primary_return_evidence(idx)
                 && !self.block_has_primary_return_def_before_terminator(idx)
                 && !self.function_has_primary_return_def()
+                && !self
+                    .last_call_barrier(block, term_idx)
+                    .is_some_and(|call| self.function_tail_calls_callee_of(&block.ops[call]))
             {
                 return Ok(None);
             }

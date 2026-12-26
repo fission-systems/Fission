@@ -992,6 +992,91 @@ fn diamond_join_lowers_branch_local_register_defs_as_select() {
     );
 }
 
+/// A diamond select evaluates `branch_idx`'s condition at the join block,
+/// after one of the two arms has already run. When an arm overwrites a
+/// variable read by that condition (for example `test`/`xor` clobbering
+/// `of`/`sf` after a `jge` branch), emitting the select at the join reads
+/// the arm's clobbered flags instead of the branch's.
+#[test]
+fn diamond_select_declines_when_arm_overwrites_branch_condition_var() {
+    let of = register(0x20b, 1);
+    let sf = register(0x207, 1);
+    let cond = Varnode {
+        size: 1,
+        ..varnode(0x80)
+    };
+    let rax = register(0x00, 8);
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![of.clone(), sf.clone()],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(100)]),
+                op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                // Clobber the flags read by block 0's branch condition.
+                op(
+                    4,
+                    PcodeOpcode::Copy,
+                    Some(of.clone()),
+                    vec![constant_sized(0, 1)],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::Copy,
+                    Some(sf.clone()),
+                    vec![constant_sized(1, 1)],
+                ),
+                op(6, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(300)]),
+                op(7, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(0x1030, 3, vec![op(8, PcodeOpcode::Return, None, vec![rax])]),
+    ]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("branch block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("then block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("else block");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+    let result = builder
+        .try_lower_diamond_select_for_varnode(&register(0x00, 8), &mut HashSet::default())
+        .expect("diamond select check");
+    assert_eq!(
+        result, None,
+        "must not emit a join-block select whose condition reads flags overwritten by an arm"
+    );
+}
+
 #[test]
 fn diamond_join_returns_copy_through_join_value_for_each_condition_arm() {
     let cond = varnode(0x80);
@@ -4968,7 +5053,7 @@ fn high_byte_update_pcode() -> (crate::pcode::PcodeFunction, MlilPreviewOptions)
 /// load, AH from the `and`. Materialization binds the load and the `and` to
 /// one variable, so that variable no longer holds the load's bytes by the
 /// time EAX is read; rebuilding EAX from it put the `and` result in every
-/// lane. Lane reassembly must decline when its pieces share a variable.
+/// lane. Each lane must come from its own write.
 #[test]
 fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
     let (pcode, options) = high_byte_update_pcode();
@@ -4976,18 +5061,33 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
         .expect("render high-byte update")
         .code;
 
-    assert!(
-        !code.contains("<< 8 |"),
-        "the stored word must not be rebuilt from the and's result in every lane:\n{code}"
+    let and_result = code
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.trim().split_once(" = ")?;
+            value.contains("& 223").then_some(name)
+        })
+        .unwrap_or_else(|| panic!("no `and` of the high byte:\n{code}"));
+    let store = code
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('*') && line.contains(" = "))
+        .unwrap_or_else(|| panic!("no store:\n{code}"));
+    let lanes_from_and = store
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| *word == and_result)
+        .count();
+    assert_eq!(
+        lanes_from_and, 1,
+        "the and's result is one byte of the stored word, not every lane:\n{code}"
     );
 }
 
 /// What the same function should produce: the loaded word with bit 13
-/// cleared. Fission still stores only the high byte's new value
-/// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
-/// fixing it needs the load's value at the use, not the reused variable.
+/// cleared. The store used to keep only the high byte's new value
+/// (`*rdi = (uchar)(*rdi / 256) & 223`); the other bytes are read from the
+/// load's value, not from the variable the `and` reuses (#2124).
 #[test]
-#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)

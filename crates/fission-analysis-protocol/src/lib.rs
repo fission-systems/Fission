@@ -159,6 +159,10 @@ pub struct IndirectTargetsView {
     pub excluded: Vec<ExcludedEvidence>,
     /// Claims in the ledger about other images.
     pub other_image_claims: usize,
+    /// Why the static lift holds only part of the function, when it does:
+    /// sites in the missing part are not listed as `in_static_lift`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete_lift: Option<String>,
 }
 
 /// Kind of indirect transfer site.

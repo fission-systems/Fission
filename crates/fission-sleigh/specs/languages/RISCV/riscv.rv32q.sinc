@@ -9,18 +9,15 @@
 # fclass.q d,S e6001053 fff0707f SIMPLE (0, 0) 
 :fclass.q rd,frs1 is frs1 & rd & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct3=0x1 & funct7=0x73 & op2024=0x0
 {
-	#TODO
-	# rd = 0;
-	# rd[0, 1] = 0; #TODO  - inf
-	# rd[1, 1] = 0; #TODO  - norm num
-	# rd[2, 1] = 0; #TODO  - subnorm num
-	# rd[3, 1] = 0; #TODO  - 0
-	# rd[4, 1] = 0; #TODO  + 0
-	# rd[5, 1] = 0; #TODO  + norm num
-	# rd[6, 1] = 0; #TODO  + subnorm num
-	# rd[7, 1] = 0; #TODO  + inf
-	# rd[8, 1] = 0; #TODO  snan
-	# rd[9, 1] = 0; #TODO  qnan
+	# Fission: exactly one bit of the class of the operand
+	local high:8 = frs1(8);
+	local low:8 = frs1:8;
+	local negative:1 = high s< 0;
+	local emax:1 = (high & 0x7fff000000000000) == 0x7fff000000000000;
+	local ezero:1 = (high & 0x7fff000000000000) == 0;
+	local frac:1 = ((high & 0x0000ffffffffffff) != 0) || (low != 0);
+	local quiet:1 = (high & 0x0000800000000000) != 0;
+	fclassMask(rd, negative, emax, ezero, frac, quiet);
 }
 
 
@@ -28,7 +25,10 @@
 # fcvt.d.q D,S,m 42300053 fff0007f SIMPLE (0, 0) 
 :fcvt.d.q frd,frs1,FRM is frs1 & frd & FRM & op0001=0x3 & op0204=0x4 & op0506=0x2 & funct7=0x21 & op2024=0x3
 {
-	#TODO double to quad
+	# Fission: the double, NaN-boxed in the quad register
+	local tmp:8 = float2float(frs1);
+	frd[0,64] = tmp;
+	frd[64,64] = 0xffffffffffffffff;
 }
 
 # fcvt.q.d D,S 46100053 fff0707f SIMPLE (0, 0) 

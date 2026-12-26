@@ -572,3 +572,36 @@ fn a_jump_to_a_return_thunk_returns_without_a_call() {
         run.end
     );
 }
+
+#[test]
+fn zero_init_ranges_tracks_bytes_past_seeding_cap_as_unseeded() {
+    use super::{MAX_SEEDED_ZERO_INIT_BYTES, zero_init_ranges};
+    use fission_loader::loader::types::SectionInfo;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    let bss_start = 0x20_0000u64;
+    let bss_size = MAX_SEEDED_ZERO_INIT_BYTES + 0x1000;
+    let binary = LoadedBinaryBuilder::new("large_bss".into(), DataBuffer::Heap(vec![0; 16]))
+        .add_section(SectionInfo {
+            name: ".bss".into(),
+            virtual_address: bss_start,
+            virtual_size: bss_size,
+            file_offset: 0,
+            file_size: 0,
+            is_executable: false,
+            is_readable: true,
+            is_writable: true,
+        })
+        .build()
+        .expect("build binary");
+
+    let (seeded, unseeded) = zero_init_ranges(&binary);
+    assert_eq!(
+        seeded,
+        vec![bss_start..bss_start + MAX_SEEDED_ZERO_INIT_BYTES]
+    );
+    assert_eq!(
+        unseeded,
+        vec![bss_start + MAX_SEEDED_ZERO_INIT_BYTES..bss_start + bss_size]
+    );
+}
