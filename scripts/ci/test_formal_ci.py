@@ -65,9 +65,9 @@ class BaseRevalidationTests(unittest.TestCase):
             with patch.object(subprocess, "check_output", side_effect=outputs):
                 recovery.verify_checkout(self.root, "anchor", "base")
 
-        check("HEAD", "", "Cargo.lock")
-        for args in (("main", "", "Cargo.lock"), ("HEAD", " M Cargo.lock", "Cargo.lock"),
-                     ("HEAD", "", "Cargo.lock\nformal/Tests.lean"), ("HEAD", "", "")):
+        check("HEAD", "", "Cargo.toml")
+        for args in (("main", "", "Cargo.toml"), ("HEAD", " M Cargo.toml", "Cargo.toml"),
+                     ("HEAD", "", "Cargo.lock"), ("HEAD", "", "Cargo.toml\nformal/Tests.lean"), ("HEAD", "", "")):
             with self.assertRaises(ValueError):
                 check(*args)
 
@@ -140,7 +140,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("github.event.merge_group.base_sha", WORKFLOW)
         self.assertIn("if: always()", WORKFLOW)
         self.assertIn("sha256sum -c -", WORKFLOW)
-        self.assertIn("hashFiles(", WORKFLOW)
+        # The key names the pinned archive alone, so a source change does not
+        # save the same bytes again under a new entry.
+        self.assertIn("key: formal-strict-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_ARCHIVE_SHA }}\n",
+                      WORKFLOW)
         release = (ROOT / ".github/workflows/release-tag.yml").read_text()
         observation, publish = release.split("  formal-observation:", 1)[1].split("  publish:", 1)
         self.assertIn("uses: ./.github/workflows/formal.yml", observation)

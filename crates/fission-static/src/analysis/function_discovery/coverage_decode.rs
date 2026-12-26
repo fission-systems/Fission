@@ -12,14 +12,20 @@
 //! reach -- another mode, a start inside a swept instruction, a chunk boundary
 //! -- is decoded again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fission_loader::LoadedBinary;
+use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
     RuntimeSleighFrontend,
 };
+use rustc_hash::FxHashSet;
+
+use super::targets::normalize_target;
+use crate::analysis::control_flow_facts::resolve_call_target_name_direct;
 
 pub(super) const COVERAGE_WINDOW_BYTES: usize = 15;
 
@@ -77,13 +83,172 @@ fn mnemonic_rejected(mnemonic: &str) -> bool {
         || !mnemonic.is_ascii() && mnemonic.to_lowercase() == "invalid"
 }
 
-/// What candidate validation and the coverage walk read from one decoded
-/// instruction.
+/// Mnemonics of instructions that stop execution rather than pass it on.
+/// SLEIGH gives them assorted flow kinds (`hlt` is a jump, `int3` a return),
+/// so the name decides.
+const TRAP_MNEMONICS: [&str; 7] = ["hlt", "ud0", "ud1", "ud2", "int3", "udf", "brk"];
+
+/// The traps execution can go on past: a debugger resumes `int3` and `brk`,
+/// and an interrupt ends `hlt`.
+const RESUMABLE_TRAP_MNEMONICS: [&str; 3] = ["int3", "hlt", "brk"];
+
+/// Condition suffixes a Thumb `udf` takes inside an IT block (`udfeq`).
+const ARM_CONDITIONS: [&str; 16] = [
+    "eq", "ne", "cs", "cc", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le",
+];
+
+/// Mnemonics compilers pad with between functions and between blocks.
+const FILLER_MNEMONICS: [&str; 3] = ["nop", "nop.w", "int3"];
+
+fn is_trap(mnemonic: &str) -> bool {
+    let is = |name: &&str| mnemonic.eq_ignore_ascii_case(name);
+    TRAP_MNEMONICS.iter().any(is)
+        || mnemonic
+            .split_at_checked(3)
+            .is_some_and(|(name, condition)| {
+                name.eq_ignore_ascii_case("udf")
+                    && ARM_CONDITIONS
+                        .iter()
+                        .any(|known| condition.eq_ignore_ascii_case(known))
+            })
+}
+
+pub(super) fn is_resumable_trap(mnemonic: &str) -> bool {
+    RESUMABLE_TRAP_MNEMONICS
+        .iter()
+        .any(|name| mnemonic.eq_ignore_ascii_case(name))
+}
+
+/// The literal-pool words a PC-relative load reads that its reference does not
+/// name: those past the first of a wide literal (`ldrd`, AArch64 `ldr x0` or
+/// `q0`), and all of a `vldr` literal, which has no reference at all. The
+/// extent walk needs every word; start discovery keeps to the slots the
+/// decoder names.
+pub(super) fn literal_words(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    instruction: &DecodedInstruction,
+    bytes: &[u8],
+    context: Option<PackedContextOverride>,
+) -> Vec<u64> {
+    let mnemonic = instruction.mnemonic.as_str();
+    let vldr = mnemonic.starts_with("vldr");
+    if !vldr && !mnemonic.starts_with("ldr") {
+        return Vec::new();
+    }
+    let slot = instruction
+        .references
+        .iter()
+        .find(|reference| reference.kind == DecodedReferenceKind::RipRelativeAddress)
+        .map(|reference| normalize_target(binary, reference.target));
+    if mnemonic.starts_with("ldrd") {
+        return slot.map_or_else(Vec::new, |slot| vec![slot, slot + 4]);
+    }
+    // Otherwise only the p-code says how wide the load is. AArch64 spells
+    // every width `ldr`; elsewhere a plain `ldr` reads the one word.
+    let aarch64 = || {
+        binary
+            .load_spec()
+            .is_some_and(|spec| spec.pair.language_id.as_str().starts_with("AARCH64:"))
+    };
+    if !vldr && !(mnemonic == "ldr" && slot.is_some() && aarch64()) {
+        return Vec::new();
+    }
+    let Ok((_, ops, _, _)) = frontend.decode_instruction_and_lift_with_context_override(
+        bytes,
+        instruction.address,
+        context,
+    ) else {
+        return Vec::new();
+    };
+    constant_reads(&ops)
+        .into_iter()
+        .flat_map(|(address, size)| (address..address.saturating_add(size)).step_by(4))
+        .collect()
+}
+
+/// The `(address, size)` of each load in one instruction's p-code from an
+/// address fixed at decode time, folding the address arithmetic.
+fn constant_reads(ops: &[PcodeOp]) -> Vec<(u64, u64)> {
+    let mut known: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+    let mut reads = Vec::new();
+    for op in ops {
+        let value = |varnode: &Varnode| {
+            if varnode.is_constant {
+                Some(varnode.offset)
+            } else {
+                known.get(&(varnode.space_id, varnode.offset)).copied()
+            }
+        };
+        let input = |index: usize| op.inputs.get(index).and_then(value);
+        let result = match op.opcode {
+            PcodeOpcode::Copy => input(0),
+            PcodeOpcode::IntAdd => input(0).zip(input(1)).map(|(a, b)| a.wrapping_add(b)),
+            PcodeOpcode::IntSub => input(0).zip(input(1)).map(|(a, b)| a.wrapping_sub(b)),
+            PcodeOpcode::IntAnd => input(0).zip(input(1)).map(|(a, b)| a & b),
+            _ => None,
+        };
+        let address = (op.opcode == PcodeOpcode::Load).then(|| input(1)).flatten();
+        let Some(output) = &op.output else {
+            continue;
+        };
+        if let Some(address) = address {
+            reads.push((address, u64::from(output.size)));
+        }
+        let key = (output.space_id, output.offset);
+        match result {
+            // Sums wrap at the output's width.
+            Some(result) if output.size < 8 => {
+                known.insert(key, result & ((1 << (8 * output.size)) - 1));
+            }
+            Some(result) => {
+                known.insert(key, result);
+            }
+            None => {
+                known.remove(&key);
+            }
+        }
+    }
+    reads
+}
+
+fn is_filler(mnemonic: &str) -> bool {
+    FILLER_MNEMONICS
+        .iter()
+        .any(|name| mnemonic.eq_ignore_ascii_case(name))
+}
+
+/// How many following instructions a Thumb `it`, `itt`, `ite`, ... predicates.
+fn it_block_length(mnemonic: &str) -> u8 {
+    match mnemonic.as_bytes() {
+        [i, t, rest @ ..]
+            if i.eq_ignore_ascii_case(&b'i')
+                && t.eq_ignore_ascii_case(&b't')
+                && rest.len() <= 3
+                && rest
+                    .iter()
+                    .all(|then| matches!(then.to_ascii_lowercase(), b't' | b'e')) =>
+        {
+            1 + rest.len() as u8
+        }
+        _ => 0,
+    }
+}
+
+/// What candidate validation, the coverage walk and the extent walk read from
+/// one decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SweptInstruction {
     pub(super) length: u32,
     pub(super) mnemonic_rejected: bool,
     pub(super) flow_kind: DecodedFlowKind,
+    /// Stops execution ([`TRAP_MNEMONICS`]), whatever its flow kind says.
+    pub(super) trap: bool,
+    /// Padding between code ([`FILLER_MNEMONICS`]).
+    pub(super) filler: bool,
+    /// For a Thumb IT instruction, how many following instructions it
+    /// predicates; zero for every other instruction.
+    pub(super) it_block: u8,
     pub(super) direct_target: Option<u64>,
     /// For a call, the first call-target or RIP-relative reference; for a
     /// conditional jump, the first branch-target or RIP-relative reference.
@@ -99,10 +264,19 @@ impl SweptInstruction {
                     .then_some(reference.target)
             })
         };
+        // An IT instruction transfers nowhere; its packed row relies on it.
+        let it_block = if inst.flow_kind == DecodedFlowKind::None && inst.direct_target.is_none() {
+            it_block_length(&inst.mnemonic)
+        } else {
+            0
+        };
         Some(Self {
             length: u32::try_from(inst.length).ok()?,
             mnemonic_rejected: mnemonic_rejected(&inst.mnemonic),
             flow_kind: inst.flow_kind,
+            trap: is_trap(&inst.mnemonic),
+            filler: is_filler(&inst.mnemonic),
+            it_block,
             direct_target: inst.direct_target,
             reference_target: match inst.flow_kind {
                 DecodedFlowKind::Call => reference(DecodedReferenceKind::CallTarget),
@@ -156,9 +330,16 @@ pub(super) const MAX_SWEPT_ROWS: usize = 8 << 20;
 pub(super) const MAX_RUN_BYTES: usize = 1 << 16;
 
 const FLOW_MASK: u8 = 0b0111;
+/// The flow code of an IT instruction, which has no flow of its own, so that a
+/// row needs no extra byte: the [`TRAP`] and [`FILLER`] bits, which it cannot
+/// have, hold its block length less one.
+const IT_BLOCK: u8 = 0b0111;
 const MNEMONIC_REJECTED: u8 = 1 << 3;
 const HAS_DIRECT_TARGET: u8 = 1 << 4;
 const HAS_REFERENCE_TARGET: u8 = 1 << 5;
+const TRAP: u8 = 1 << 6;
+const FILLER: u8 = 1 << 7;
+const IT_LENGTH_SHIFT: u8 = 6;
 
 fn flow_code(kind: DecodedFlowKind) -> u8 {
     match kind {
@@ -253,7 +434,14 @@ impl SweptRun {
         else {
             return;
         };
-        let mut flags = flow_code(instruction.flow_kind);
+        let mut flags = match instruction.it_block {
+            0 => {
+                flow_code(instruction.flow_kind)
+                    | if instruction.trap { TRAP } else { 0 }
+                    | if instruction.filler { FILLER } else { 0 }
+            }
+            length => IT_BLOCK | ((length - 1) << IT_LENGTH_SHIFT),
+        };
         if instruction.mnemonic_rejected {
             flags |= MNEMONIC_REJECTED;
         }
@@ -304,10 +492,19 @@ impl SweptRun {
         } else {
             [0, 0]
         };
+        let it_block = if row.flags & FLOW_MASK == IT_BLOCK {
+            (row.flags >> IT_LENGTH_SHIFT) + 1
+        } else {
+            0
+        };
+        let marks = if it_block == 0 { row.flags } else { 0 };
         Some(SweptInstruction {
             length: u32::from(row.length),
             mnemonic_rejected: row.flags & MNEMONIC_REJECTED != 0,
             flow_kind: flow_kind(row.flags),
+            trap: marks & TRAP != 0,
+            filler: marks & FILLER != 0,
+            it_block,
             direct_target: (row.flags & HAS_DIRECT_TARGET != 0).then_some(direct),
             reference_target: (row.flags & HAS_REFERENCE_TARGET != 0).then_some(reference),
         })
@@ -345,6 +542,8 @@ pub(super) struct DecodeCache {
     /// as data through a PC-relative operand (`ldr r3, [pc, #0x754]`): the
     /// slots of a literal pool. Sorted and deduplicated.
     literal_slots: Vec<u64>,
+    /// [`literal_words`] of the sweep's instructions, sorted and deduplicated.
+    literal_words: Vec<u64>,
     /// Import thunks whose import does not return, sorted: a call to one ends
     /// its block although the thunk has no name of its own yet.
     no_return_thunks: Vec<u64>,
@@ -358,6 +557,8 @@ pub(super) struct DecodeCache {
     /// The direct unconditional jumps the sweep decoded, as
     /// `(end of the jump, destination)`, sorted.
     jumps: Vec<(u64, u64)>,
+    /// Addresses asked about and found to be no import thunk.
+    no_thunks: Mutex<FxHashSet<u64>>,
     decodes: AtomicUsize,
 }
 
@@ -375,12 +576,38 @@ impl DecodeCache {
             context,
             runs,
             literal_slots: Vec::new(),
+            literal_words: Vec::new(),
             no_return_thunks: Vec::new(),
             thunk_probe: None,
             conditional_branches: Vec::new(),
             jumps: Vec::new(),
+            no_thunks: Mutex::new(FxHashSet::default()),
             decodes: AtomicUsize::new(sweep_decodes),
         }
+    }
+
+    /// What `lift` says of the import thunk at `address`. That there is none is
+    /// kept: most of what is asked about is no thunk. Only for an image whose
+    /// code runs in one mode.
+    pub(super) fn thunk_slot(
+        &self,
+        address: u64,
+        lift: impl FnOnce() -> Option<super::targets::ThunkSlot>,
+    ) -> Option<super::targets::ThunkSlot> {
+        let no_thunks = || {
+            self.no_thunks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if no_thunks().contains(&address) {
+            return None;
+        }
+        // Not under the lock: other threads ask meanwhile.
+        let slot = lift();
+        if slot.is_none() {
+            no_thunks().insert(address);
+        }
+        slot
     }
 
     /// This cache, knowing the literal-pool slots the sweep's instructions
@@ -390,6 +617,21 @@ impl DecodeCache {
         slots.dedup();
         self.literal_slots = slots;
         self
+    }
+
+    /// This cache, also knowing the [`literal_words`] of the sweep's
+    /// instructions (any order, duplicates allowed).
+    pub(super) fn with_literal_words(mut self, mut words: Vec<u64>) -> Self {
+        words.sort_unstable();
+        words.dedup();
+        self.literal_words = words;
+        self
+    }
+
+    /// Whether `address` is a word of a literal pool: a slot, or a further
+    /// word a swept load reads.
+    pub(super) fn is_literal_word(&self, address: u64) -> bool {
+        self.is_literal_slot(address) || self.literal_words.binary_search(&address).is_ok()
     }
 
     /// Whether a swept instruction reads `address` as PC-relative data.
@@ -433,6 +675,31 @@ impl DecodeCache {
             .is_some_and(|(slot, _)| super::targets::is_target_no_return(binary, slot));
         probe.lock_verdicts().insert(target, verdict);
         verdict
+    }
+
+    /// Whether a call to `target` reaches a name `wanted` accepts: that of the
+    /// function or import slot there or, when `target` may be a thunk, of the
+    /// slot it jumps through.
+    pub(super) fn call_reaches(
+        &self,
+        binary: &fission_loader::LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
+        target: u64,
+        may_be_thunk: bool,
+        wanted: impl Fn(&str) -> bool,
+    ) -> bool {
+        let named = |address| {
+            resolve_call_target_name_direct(binary, address).is_some_and(|(name, _)| wanted(&name))
+        };
+        named(target)
+            || self
+                .thunk_probe
+                .as_ref()
+                .filter(|_| may_be_thunk)
+                .and_then(|probe| {
+                    super::targets::import_thunk_slot(binary, frontend, &probe.abi, target, self)
+                })
+                .is_some_and(|(slot, _)| named(slot))
     }
 
     /// This cache, able to recognize a no-return import thunk under `abi` at

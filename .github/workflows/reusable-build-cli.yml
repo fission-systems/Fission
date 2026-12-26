@@ -58,6 +58,7 @@ jobs:
         with:
           shared-key: fission-cli-${{ runner.os }}-${{ inputs.profile }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build fission-cli (${{ inputs.profile }})
         shell: bash

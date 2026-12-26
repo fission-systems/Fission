@@ -95,6 +95,10 @@ pub struct CompiledSlaConstructorTemplate {
     /// Deferred global context commits (Ghidra `globalset` / `ELEM_COMMIT` elements).
     pub context_commits: Vec<CompiledContextCommit>,
     pub flowthru_operand_index: Option<usize>,
+    /// The constructor's body is `unimpl`: the `.sla` carries no main
+    /// ConstructTpl, so the instruction has no p-code semantics. A `{}` body
+    /// is a ConstructTpl with no ops and is not this.
+    pub unimplemented: bool,
     pub constructor_template: CompiledConstructTpl,
     /// Named p-code sections from Ghidra's `namedtempl` (ATTR_SECTION >= 0).
     /// Index corresponds to the section number. Used by CROSSBUILD and
@@ -145,7 +149,7 @@ pub(super) struct DecodedContextField {
     pub(super) shift: i32,
 }
 
-pub(super) fn decode_source_files(root: &PackedElement) -> Result<BTreeMap<u64, String>> {
+pub(super) fn decode_source_files(root: &PackedTree<'_>) -> Result<BTreeMap<u64, String>> {
     let mut out = BTreeMap::new();
     for source in root.descendants_with_id(sla_format::ELEM_SOURCEFILE) {
         let index = source
@@ -173,7 +177,7 @@ pub(super) struct SlaSpaceDecodeResult {
 /// `.cspec` calling convention specs reference registers by name; this map is used to
 /// resolve those names to concrete REGISTER-space offsets at runtime.
 pub(super) fn decode_register_map(
-    root: &PackedElement,
+    root: &PackedTree<'_>,
     spaces: &BTreeMap<u64, CompiledSpaceRef>,
     symbol_names: &BTreeMap<u32, String>,
 ) -> BTreeMap<String, CompiledResolvedVarnode> {
@@ -216,7 +220,7 @@ pub(super) fn decode_register_map(
     out
 }
 
-pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult> {
+pub(super) fn decode_spaces(root: &PackedTree<'_>) -> Result<SlaSpaceDecodeResult> {
     let mut spaces = BTreeMap::new();
     spaces.insert(
         0,
@@ -310,7 +314,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
 }
 
 pub(super) fn decode_operand_symbols(
-    root: &PackedElement,
+    root: &PackedTree<'_>,
     display_symbols: &BTreeMap<u32, DecodedDisplaySymbol>,
 ) -> Result<BTreeMap<u32, DecodedOperandSymbol>> {
     let mut out = BTreeMap::new();

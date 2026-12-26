@@ -15,8 +15,7 @@ Reads `fission-x86_64-pc-windows-msvc.zip.sha256` and writes:
 
 Both install the zip as is: Scoop's shim and winget's portable link start
 `bin\\fission_cli.exe` inside the unpacked archive. The binary carries its
-resources (ADR 0022); the archive adds only licences, notices and the
-optional FID installer.
+resources (ADR 0022); the archive adds only licences and notices.
 
 `fission_cli.exe` links the Visual C++ runtime dynamically (it imports
 `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and the `api-ms-win-crt-*` sets), so

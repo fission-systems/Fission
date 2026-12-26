@@ -10,13 +10,16 @@
 #   FEATURES  cargo features, may be empty
 #   RETRIES   nextest --retries (nextest only)
 #   PROFILE   debug or release
-#   PARTITION nextest only: run part K of N; empty runs every test.
+#   PARTITION run part K of N; empty runs everything. The job's `nextest` and
+#             `doc` commands get the same value.
 #             `K/N` builds every package and runs a share of the tests
 #             (nextest `--partition count:K/N`). Only part 1 requires tests
 #             (`--no-tests=fail`): a small package set can leave a later part
-#             empty, which is not a missing suite.
+#             empty, which is not a missing suite. Doctests cannot be shared
+#             out by count: part 1 runs them all.
 #             `packages:K/N` builds and runs a share of the packages
-#             (split_packages.py), so each part must have tests.
+#             (split_packages.py), so each part must have tests. `doc` runs the
+#             same share's doctests.
 #
 # macOS runners use Bash 3.2, where `set -u` rejects direct expansion of an
 # empty array. Keep array expansions in the `${array[@]+...}` form.
@@ -41,6 +44,25 @@ profile_flags=()
 if [ "$PROFILE" = "release" ]; then
   profile_flags+=(--release)
 fi
+case "${PARTITION:-}" in
+  "" | [1-9]/[1-9] | packages:[1-9]/[1-9]) ;;
+  *) echo "PARTITION must be K/N or packages:K/N, got '$PARTITION'" >&2; exit 1 ;;
+esac
+
+# Narrow package_flags to this job's share of a split by package.
+split_by_package() {
+  requested=()
+  for flag in "${package_flags[@]}"; do
+    [ "$flag" = -p ] || requested+=("$flag")
+  done
+  # An assignment, not a pipe: a failed split must stop the job.
+  part="$(python3 "$(dirname "${BASH_SOURCE[0]}")/split_packages.py" \
+    "${PARTITION#packages:}" "${requested[@]}")"
+  package_flags=()
+  while IFS= read -r crate; do
+    package_flags+=(-p "$crate")
+  done <<< "$part"
+}
 
 case "${1:-}" in
   nextest)
@@ -50,31 +72,18 @@ case "${1:-}" in
     fi
     echo "Testing packages: ${package_flags[*]}"
     partition_flags=(--no-tests=fail)
+    case "${PARTITION:-}" in
+      packages:*) split_by_package ;;
+      ?*)
+        partition_flags=(--partition "count:$PARTITION")
+        if [ "${PARTITION%%/*}" = 1 ]; then
+          partition_flags+=(--no-tests=fail)
+        else
+          partition_flags+=(--no-tests=warn)
+        fi
+        ;;
+    esac
     if [ -n "${PARTITION:-}" ]; then
-      case "$PARTITION" in
-        [1-9]/[1-9])
-          partition_flags=(--partition "count:$PARTITION")
-          if [ "${PARTITION%%/*}" = 1 ]; then
-            partition_flags+=(--no-tests=fail)
-          else
-            partition_flags+=(--no-tests=warn)
-          fi
-          ;;
-        packages:[1-9]/[1-9])
-          requested=()
-          for flag in "${package_flags[@]}"; do
-            [ "$flag" = -p ] || requested+=("$flag")
-          done
-          # An assignment, not a pipe: a failed split must stop the job.
-          part="$(python3 "$(dirname "${BASH_SOURCE[0]}")/split_packages.py" \
-            "${PARTITION#packages:}" "${requested[@]}")"
-          package_flags=()
-          while IFS= read -r crate; do
-            package_flags+=(-p "$crate")
-          done <<< "$part"
-          ;;
-        *) echo "PARTITION must be K/N or packages:K/N, got '$PARTITION'" >&2; exit 1 ;;
-      esac
       echo "Partition: $PARTITION"
     fi
     cmd=(cargo nextest run \
@@ -87,6 +96,15 @@ case "${1:-}" in
       "${profile_flags[@]+"${profile_flags[@]}"}")
     ;;
   doc)
+    if [ "${#package_flags[@]}" -gt 0 ]; then
+      case "${PARTITION:-}" in
+        packages:*) split_by_package ;;
+        [2-9]/*)
+          echo "Part 1 of a split by count runs the doctests; this is part $PARTITION."
+          exit 0
+          ;;
+      esac
+    fi
     # Doctests exist only in library targets: `cargo test --doc -p X` errors
     # ("no library targets found") for a binary-only package such as xtask.
     # Keep only the requested packages that have a lib or proc-macro target.
@@ -97,9 +115,8 @@ for p in json.load(sys.stdin)["packages"]:
     if any(k in ("lib", "rlib", "dylib", "proc-macro") for t in p["targets"] for k in t["kind"]):
         print(p["name"])')"
       doc_flags=()
-      for crate in "${CRATE_ARRAY[@]+"${CRATE_ARRAY[@]}"}"; do
-        crate="$(echo "$crate" | tr -d '[:space:]')"
-        [ -z "$crate" ] && continue
+      for crate in "${package_flags[@]}"; do
+        [ "$crate" = -p ] && continue
         if printf '%s\n' "$lib_crates" | grep -qxF "$crate"; then
           doc_flags+=(-p "$crate")
         else

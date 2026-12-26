@@ -54,8 +54,40 @@ pub fn apply_licm_pass(func: &mut PreHirFunction) -> bool {
 ///
 /// Returns `true` if any hoisting occurred (so the caller can re-run cleanup).
 fn hoist_in_stmts(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet<String>) -> bool {
-    let live_after = HashSet::default();
-    hoist_in_stmts_with_live_after(stmts, &live_after, address_taken)
+    hoist_in_stmts_with_live_after(stmts, None, address_taken)
+}
+
+/// The names read after an enclosing statement before they are redefined,
+/// worked out on first use.
+///
+/// Only a `DoWhile` reads this set (`extract_invariants_from_loop`), and most
+/// statement lists hold none at any depth. Folding the suffix of every
+/// statement that has a body, whether or not a loop below it would ever ask,
+/// was most of this pass's time.
+///
+/// The suffix is borrowed, so it cannot change between the moment the
+/// enclosing statement is entered and the moment a loop inside it asks.
+struct LiveAfter<'a> {
+    /// The statements that follow the enclosing statement in its own list.
+    suffix: &'a [PreHirStmt],
+    /// What is live after that list.
+    enclosing: Option<&'a LiveAfter<'a>>,
+    names: std::cell::OnceCell<HashSet<String>>,
+}
+
+impl<'a> LiveAfter<'a> {
+    fn new(suffix: &'a [PreHirStmt], enclosing: Option<&'a LiveAfter<'a>>) -> Self {
+        Self {
+            suffix,
+            enclosing,
+            names: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn names(&self) -> &HashSet<String> {
+        self.names
+            .get_or_init(|| live_after_suffix(self.suffix, self.enclosing))
+    }
 }
 
 /// Process a statement list with names used by the enclosing suffix.  A
@@ -64,7 +96,7 @@ fn hoist_in_stmts(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet<String>) 
 /// preheader temporaries available to later normalization passes.
 fn hoist_in_stmts_with_live_after(
     stmts: &mut Vec<PreHirStmt>,
-    inherited_live_after: &HashSet<String>,
+    inherited_live_after: Option<&LiveAfter<'_>>,
     address_taken: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
@@ -72,19 +104,20 @@ fn hoist_in_stmts_with_live_after(
     // First, recurse into nested bodies (innermost-first / post-order).
     // We do this before extracting loop-level info from *this* level.
     //
-    // `live_after_index` folds the whole suffix, so it is computed only for a
-    // statement that has a body to recurse into: doing it for every statement
-    // made this pass quadratic in the length of a statement list.
+    // What is live after the statement is handed down unevaluated: a
+    // statement list with no `DoWhile` in it never asks.
     for idx in 0..stmts.len() {
         if !has_nested_body(&stmts[idx]) {
             continue;
         }
-        let live_after = live_after_index(stmts, idx, inherited_live_after);
-        match &mut stmts[idx] {
+        let (head, suffix) = stmts.split_at_mut(idx + 1);
+        let live_after = LiveAfter::new(suffix, inherited_live_after);
+        let live_after = Some(&live_after);
+        match &mut head[idx] {
             PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
@@ -98,7 +131,7 @@ fn hoist_in_stmts_with_live_after(
                 }
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
@@ -114,14 +147,14 @@ fn hoist_in_stmts_with_live_after(
             } => {
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
                 }
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
@@ -130,7 +163,7 @@ fn hoist_in_stmts_with_live_after(
             PreHirStmt::Block(body) => {
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
@@ -140,7 +173,7 @@ fn hoist_in_stmts_with_live_after(
                 for case in cases.iter_mut() {
                     if hoist_in_stmts_with_live_after(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                        &live_after,
+                        live_after,
                         address_taken,
                     ) {
                         changed = true;
@@ -148,7 +181,7 @@ fn hoist_in_stmts_with_live_after(
                 }
                 if hoist_in_stmts_with_live_after(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    &live_after,
+                    live_after,
                     address_taken,
                 ) {
                     changed = true;
@@ -166,7 +199,7 @@ fn hoist_in_stmts_with_live_after(
         // liveness.
         let hoisted = match &stmts[i] {
             PreHirStmt::DoWhile { .. } => {
-                let live_after = live_after_index(stmts, i, inherited_live_after);
+                let live_after = live_after_suffix(&stmts[i + 1..], inherited_live_after);
                 extract_invariants_from_loop(&mut stmts[i], &live_after, address_taken)
             }
             _ => vec![],
@@ -200,14 +233,22 @@ fn has_nested_body(stmt: &PreHirStmt) -> bool {
     )
 }
 
-fn live_after_index(
-    stmts: &[PreHirStmt],
-    index: usize,
-    inherited_live_after: &HashSet<String>,
-) -> HashSet<String> {
-    let mut live_after = inherited_live_after.clone();
+#[cfg(test)]
+thread_local! {
+    /// How many suffixes `live_after_suffix` has folded on this thread.
+    static SUFFIX_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The names live after the statement `suffix` follows: those live after its
+/// whole list, and those `suffix` reads before defining.
+fn live_after_suffix(suffix: &[PreHirStmt], enclosing: Option<&LiveAfter<'_>>) -> HashSet<String> {
+    #[cfg(test)]
+    SUFFIX_FOLDS.with(|folds| folds.set(folds.get() + 1));
+    let mut live_after = enclosing
+        .map(|enclosing| enclosing.names().clone())
+        .unwrap_or_default();
     live_after.extend(
-        LivenessTransfer::for_stmts(&stmts[index + 1..])
+        LivenessTransfer::for_stmts(suffix)
             .uses_before_definition()
             .map(str::to_owned),
     );
@@ -1003,5 +1044,243 @@ mod tests {
             };
             assert!(!apply_licm_pass(&mut func), "{:#?}", func.body);
         }
+    }
+
+    /// The pass as it was before the suffix liveness became lazy: the set is
+    /// folded for every statement that has a body, before recursing into it.
+    /// `use_enclosing` off drops what is live after the enclosing list, to
+    /// count how often that part decides anything.
+    fn hoist_eagerly(
+        stmts: &mut Vec<PreHirStmt>,
+        inherited: &HashSet<String>,
+        address_taken: &HashSet<String>,
+        use_enclosing: bool,
+    ) -> bool {
+        let live_after_index = |stmts: &[PreHirStmt], index: usize| {
+            let mut live_after = if use_enclosing {
+                inherited.clone()
+            } else {
+                HashSet::default()
+            };
+            live_after.extend(
+                LivenessTransfer::for_stmts(&stmts[index + 1..])
+                    .uses_before_definition()
+                    .map(str::to_owned),
+            );
+            live_after
+        };
+        let mut changed = false;
+        for idx in 0..stmts.len() {
+            if !has_nested_body(&stmts[idx]) {
+                continue;
+            }
+            let live_after = live_after_index(stmts, idx);
+            let mut recurse = |body: &mut Rc<Vec<PreHirStmt>>| {
+                changed |= hoist_eagerly(
+                    Rc::make_mut(body),
+                    &live_after,
+                    address_taken,
+                    use_enclosing,
+                );
+            };
+            match &mut stmts[idx] {
+                PreHirStmt::While { body, .. }
+                | PreHirStmt::DoWhile { body, .. }
+                | PreHirStmt::For { body, .. }
+                | PreHirStmt::Block(body) => recurse(body),
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    recurse(then_body);
+                    recurse(else_body);
+                }
+                PreHirStmt::Switch { cases, default, .. } => {
+                    for case in cases.iter_mut() {
+                        recurse(&mut case.body);
+                    }
+                    recurse(default);
+                }
+                _ => {}
+            }
+        }
+        let mut i = 0;
+        while i < stmts.len() {
+            let hoisted = match &stmts[i] {
+                PreHirStmt::DoWhile { .. } => {
+                    let live_after = live_after_index(stmts, i);
+                    extract_invariants_from_loop(&mut stmts[i], &live_after, address_taken)
+                }
+                _ => vec![],
+            };
+            if !hoisted.is_empty() {
+                let insert_pos = i;
+                for (offset, stmt) in hoisted.into_iter().enumerate() {
+                    stmts.insert(insert_pos + offset, stmt);
+                    i += 1;
+                }
+                changed = true;
+            }
+            i += 1;
+        }
+        changed
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % bound
+        }
+
+        fn name(&mut self) -> String {
+            ["a", "b", "c", "d", "e"][self.below(5)].to_owned()
+        }
+    }
+
+    fn random_list(rng: &mut Lcg, depth: usize) -> Vec<PreHirStmt> {
+        let len = rng.below(4) + usize::from(depth == 0);
+        (0..len).map(|_| random_stmt(rng, depth)).collect()
+    }
+
+    fn random_stmt(rng: &mut Lcg, depth: usize) -> PreHirStmt {
+        let kind = if depth >= 3 {
+            rng.below(3)
+        } else {
+            rng.below(11)
+        };
+        let var = |rng: &mut Lcg| PreHirExpr::Var(rng.name());
+        match kind {
+            0 => assign(&rng.name(), PreHirExpr::Const(7, u32_ty())),
+            1 => {
+                let target = rng.name();
+                assign(&target, var(rng))
+            }
+            2 => PreHirStmt::Expr(var(rng), Default::default()),
+            3 | 4 | 5 => {
+                // A loop that starts with something hoistable.
+                let mut body = vec![assign(&rng.name(), PreHirExpr::Const(1, u32_ty()))];
+                body.extend(random_list(rng, depth + 1));
+                do_while(body)
+            }
+            6 => PreHirStmt::If {
+                origin: Default::default(),
+                cond: var(rng),
+                then_body: Rc::new(random_list(rng, depth + 1)),
+                else_body: Rc::new(random_list(rng, depth + 1)),
+            },
+            7 => PreHirStmt::While {
+                origin: Default::default(),
+                cond: var(rng),
+                body: Rc::new(random_list(rng, depth + 1)),
+            },
+            8 => PreHirStmt::Block(Rc::new(random_list(rng, depth + 1))),
+            9 => PreHirStmt::Switch {
+                origin: Default::default(),
+                expr: var(rng),
+                cases: vec![
+                    PreHirSwitchCase {
+                        values: vec![0],
+                        body: Rc::new(random_list(rng, depth + 1)),
+                    },
+                    PreHirSwitchCase {
+                        values: vec![1],
+                        body: Rc::new(random_list(rng, depth + 1)),
+                    },
+                ],
+                default: Rc::new(random_list(rng, depth + 1)),
+            },
+            _ => PreHirStmt::For {
+                origin: Default::default(),
+                init: None,
+                cond: Some(var(rng)),
+                update: None,
+                body: Rc::new(random_list(rng, depth + 1)),
+            },
+        }
+    }
+
+    /// Asking for the suffix liveness only when a loop needs it hoists exactly
+    /// what folding it for every statement with a body hoisted.
+    #[test]
+    fn lazy_suffix_liveness_hoists_what_the_eager_fold_hoisted() {
+        let mut rng = Lcg(0x5eed_1e55);
+        let (mut hoisting, mut decided_by_enclosing, mut asked_enclosing) = (0, 0, 0);
+        for case in 0..600 {
+            let body = random_list(&mut rng, 0);
+            let address_taken = HashSet::default();
+
+            let mut eager = body.clone();
+            let eager_changed =
+                hoist_eagerly(&mut eager, &HashSet::default(), &address_taken, true);
+            let mut blind = body.clone();
+            hoist_eagerly(&mut blind, &HashSet::default(), &address_taken, false);
+
+            let mut func = PreHirFunction {
+                body,
+                ..Default::default()
+            };
+            SUFFIX_FOLDS.with(|folds| folds.set(0));
+            let changed = apply_licm_pass(&mut func);
+
+            assert_eq!(changed, eager_changed, "case {case}");
+            assert_eq!(func.body, eager, "case {case}");
+            hoisting += usize::from(changed);
+            decided_by_enclosing += usize::from(blind != eager);
+            asked_enclosing += usize::from(SUFFIX_FOLDS.with(std::cell::Cell::get) > 1);
+        }
+        assert!(hoisting >= 150, "only {hoisting} cases hoist");
+        assert!(
+            decided_by_enclosing >= 40,
+            "what is live after the enclosing list decided only {decided_by_enclosing} cases"
+        );
+        assert!(asked_enclosing >= 150, "only {asked_enclosing} cases asked");
+    }
+
+    fn folds_of(body: Vec<PreHirStmt>) -> usize {
+        let mut func = PreHirFunction {
+            body,
+            ..Default::default()
+        };
+        SUFFIX_FOLDS.with(|folds| folds.set(0));
+        apply_licm_pass(&mut func);
+        SUFFIX_FOLDS.with(std::cell::Cell::get)
+    }
+
+    /// No loop that can give up an invariant, no suffix folded: branches and
+    /// zero-trip loops, however nested, never ask what is live after them.
+    #[test]
+    fn a_body_without_a_do_while_folds_no_suffix() {
+        let leaf = || vec![assign("value", PreHirExpr::Const(1, u32_ty()))];
+        let nested = guarded(vec![
+            guarded(leaf()),
+            PreHirStmt::While {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("loop_cond".to_owned()),
+                body: Rc::new(vec![guarded(leaf()), PreHirStmt::Block(Rc::new(leaf()))]),
+            },
+        ]);
+        let body = vec![nested.clone(), nested.clone(), nested];
+        assert_eq!(folds_of(body), 0);
+    }
+
+    /// One loop two branches deep folds its own suffix and the suffix of each
+    /// enclosing statement once; its sibling branches fold nothing.
+    #[test]
+    fn a_nested_do_while_folds_only_the_suffixes_that_enclose_it() {
+        let leaf = || vec![assign("value", PreHirExpr::Const(1, u32_ty()))];
+        let with_loop = guarded(vec![
+            guarded(leaf()),
+            guarded(vec![do_while(leaf()), guarded(leaf())]),
+            guarded(leaf()),
+        ]);
+        let body = vec![guarded(leaf()), with_loop, guarded(leaf())];
+        // The loop's own suffix, the inner branch's and the outer branch's.
+        assert_eq!(folds_of(body), 3);
     }
 }

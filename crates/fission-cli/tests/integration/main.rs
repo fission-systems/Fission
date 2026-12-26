@@ -15,6 +15,8 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod aarch64_csel_cli;
+mod aarch64_vector_userop_cli;
+mod analysis_cache_cli;
 mod analysis_db_cli;
 mod archive_member_cli;
 mod call_and_reverse_step_cli;
@@ -27,6 +29,7 @@ mod contract_v1_cli;
 mod crypto_search_cli;
 mod debug_capabilities_cli;
 mod debug_oneshot_cli;
+mod debug_provider_cli;
 mod decomp_arm_hard_float_param_cli;
 mod decomp_arm_userop_noop_cli;
 mod decomp_layout_cli;
@@ -46,8 +49,8 @@ mod fuzz_cli;
 mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;
 mod identify_flirt_cli;
-mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
+mod incomplete_lift_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
 mod llvm_ir_cli;
@@ -63,6 +66,7 @@ mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
 mod riscv_float_cast_cli;
+mod riscv_vector_config_cli;
 mod runtime_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;

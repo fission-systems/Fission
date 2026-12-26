@@ -346,7 +346,11 @@ impl<'a> PreviewBuilder<'a> {
         self.explicit_merge_bindings
             .iter()
             .find(|((b_idx, candidate_key), _)| {
-                *b_idx == loop_head && self.merge_binding_answers(loop_head, candidate_key, output)
+                *b_idx == loop_head
+                    && (Self::register_key_covers(candidate_key, &key)
+                        || self.register_key_zero_extends(candidate_key, &key)
+                        || self.register_key_cross_space_covers(candidate_key, &key)
+                        || self.register_key_cross_space_zero_extends(candidate_key, &key))
             })
             .map(|(_, name)| name.clone())
     }

@@ -81,6 +81,125 @@ fn an_address_named_parameter_is_not_declared_at_file_scope() {
     assert!(layered.nir.contains("tmp_2000 = 1;"), "{}", layered.nir);
 }
 
+/// File-scope storage as normalize is told it: a symbol the function does
+/// not bind itself, and a local spelled as a mapped address. A name the
+/// function binds is its own, whatever symbol shares it, and a parameter is
+/// never storage.
+#[test]
+fn file_scope_storage_is_an_unbound_symbol_or_an_address_named_local() {
+    let mut options = preview_options_with_global("counter");
+    options
+        .global_names
+        .insert(0x2008, "bound_as_param".to_string());
+    options
+        .global_names
+        .insert(0x2010, "bound_as_local".to_string());
+    let storage = file_scope_storage_names(
+        ["bound_as_param", "tmp_2020"],
+        [
+            "bound_as_local",
+            "tmp_2020",
+            "tmp_2800",
+            "tmp_9000",
+            "plain",
+        ],
+        &options,
+    );
+    assert!(storage.contains("counter"), "a symbol nothing here binds");
+    assert!(storage.contains("tmp_2800"), "a local at a mapped address");
+    for own in [
+        "bound_as_param",
+        "bound_as_local",
+        // A parameter, although a local of that name is at a mapped address.
+        "tmp_2020",
+        // Not mapped.
+        "tmp_9000",
+        "plain",
+    ] {
+        assert!(!storage.contains(own), "{own} is the function's own");
+    }
+}
+
+/// A global the binary has no symbol for is declared under its address, and
+/// that address is the one reported for it.
+#[test]
+fn an_address_named_global_reports_the_address_in_its_name() {
+    let options = preview_options_with_global("unused");
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let unnamed = |name: &str| NirBinding {
+        name: name.to_string(),
+        ty: int32.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(1, int32.clone()),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![unnamed("tmp_2000"), unnamed("DAT_2800")],
+        body: vec![store("tmp_2000"), store("DAT_2800")],
+        ..HirFunction::default()
+    };
+    let globals = prepare_print(&hir, &options)
+        .globals(&options, &AggregateVariantScope::enter(Default::default()));
+    let address_of = |name: &str| {
+        globals
+            .iter()
+            .find(|global| global.name == name)
+            .unwrap_or_else(|| panic!("{name} is not declared: {globals:?}"))
+            .address
+    };
+    assert_eq!(address_of("tmp_2000"), Some(0x2000));
+    assert_eq!(address_of("DAT_2800"), Some(0x2800));
+}
+
+/// Presentation is told which of the names a function uses are file-scope:
+/// the ones the symbol table carries. A store to one of those is an effect
+/// and stays; a store to a name that is merely not declared is not one for
+/// being undeclared.
+#[test]
+fn only_a_symbol_among_the_undeclared_names_is_file_scope_to_presentation() {
+    let options = preview_options_with_global("counter");
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(1, int32.clone()),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        body: vec![
+            store("scratch"),
+            store("counter"),
+            HirStmt::Return(None, Default::default()),
+        ],
+        ..HirFunction::default()
+    };
+    let printed = printed_hir_tree(&hir, &options);
+    let stored: Vec<&str> = printed
+        .body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored, ["counter"], "{:?}", printed.body);
+}
+
 fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
     let mut global_names = HashMap::new();
     global_names.insert(0x2000, name.to_string());
@@ -96,9 +215,9 @@ fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
         force_linear_structuring: false,
         structuring_engine: StructuringEngineKind::GraphCollapseV1,
         conservative_irreducible_fallback: false,
-        global_names,
-        global_sizes: HashMap::new(),
-        relocation_names: HashMap::new(),
+        global_names: global_names.into(),
+        global_sizes: HashMap::new().into(),
+        relocation_names: HashMap::new().into(),
         calling_convention: CallingConvention::AArch64,
         ..Default::default()
     }
@@ -170,11 +289,8 @@ fn a_global_named_only_in_a_local_initializer_is_declared() {
         )],
         ..HirFunction::default()
     };
-    let globals = printed_globals(
-        &hir,
-        &options,
-        &AggregateVariantScope::enter(Default::default()),
-    );
+    let globals = prepare_print(&hir, &options)
+        .globals(&options, &AggregateVariantScope::enter(Default::default()));
     assert!(
         globals
             .iter()
@@ -1490,7 +1606,7 @@ fn reported_types_use_the_printed_variant_names() {
     let hir = conflicting_layout_function(false);
     let options = preview_options_with_global("unused");
     let code = render_hir_function_with_global_decls(&hir, &options);
-    let variables = with_printed_aggregate_names(&hir, &options, |names| {
+    let variables = prepare_print(&hir, &options).with_aggregate_names(|names| {
         crate::render::recovered_variables_with_instruction_addresses(
             &hir,
             &HashMap::default(),
@@ -2316,10 +2432,10 @@ fn an_enclosing_variant_table_does_not_leak_into_another_print() {
     assert!(rendered.contains("struct s8 {"), "{rendered}");
 }
 
-/// A global typed by a layout that has a variant in its function prints,
-/// and reports, the variant's name.
-#[test]
-fn printed_global_type_name_is_the_printed_variant() {
+/// A function that reads a global through one 32-byte layout and takes a
+/// parameter of another that disagrees with it, and the options that name
+/// the global.
+fn global_read_through_a_layout_with_a_variant() -> (HirFunction, MlilPreviewOptions) {
     let mut options = preview_options_with_global("g_desc");
     options.global_sizes.insert(0x2000, 32);
     let hir = HirFunction {
@@ -2339,10 +2455,180 @@ fn printed_global_type_name_is_the_printed_variant() {
         )],
         ..HirFunction::default()
     };
-    let code = render_hir_function_with_global_decls(&hir, &options);
-    let globals = with_printed_aggregate_names(&hir, &options, |names| {
-        printed_globals(&hir, &options, names)
+    (hir, options)
+}
+
+/// What the readers of one print are handed.
+#[derive(Debug, PartialEq)]
+struct PrintReadings {
+    return_type: String,
+    variables: Vec<crate::render::RecoveredVariable>,
+    globals: Vec<PrintedGlobal>,
+    code: (String, Vec<RecoveredLineMapping>),
+}
+
+/// The readings as the pipeline takes them: one preparation, read by each
+/// reader in turn and then printed.
+fn read_one_preparation(hir: &HirFunction, options: &MlilPreviewOptions) -> PrintReadings {
+    let prepared = prepare_print(hir, options);
+    let return_type =
+        prepared.with_aggregate_names(|names| crate::render::recovered_return_type(hir, names));
+    let variables = prepared.with_aggregate_names(|names| {
+        crate::render::recovered_variables_with_instruction_addresses(
+            hir,
+            &HashMap::default(),
+            names,
+        )
     });
+    let globals = prepared.with_aggregate_names(|names| prepared.globals(options, names));
+    let code = render_prepared_print(prepared, options, None, PrintProfile::Hir, &HashMap::new());
+    PrintReadings {
+        return_type,
+        variables,
+        globals,
+        code,
+    }
+}
+
+/// The readings as they were taken before: every reader prepares the print
+/// for itself, and the globals prepare theirs inside the names of another.
+fn read_a_preparation_each(hir: &HirFunction, options: &MlilPreviewOptions) -> PrintReadings {
+    let return_type = prepare_print(hir, options)
+        .with_aggregate_names(|names| crate::render::recovered_return_type(hir, names));
+    let variables = prepare_print(hir, options).with_aggregate_names(|names| {
+        crate::render::recovered_variables_with_instruction_addresses(
+            hir,
+            &HashMap::default(),
+            names,
+        )
+    });
+    let code =
+        render_hir_function_with_provenance(hir, options, None, PrintProfile::Hir, &HashMap::new());
+    let globals = prepare_print(hir, options).with_aggregate_names(|names| {
+        printed_globals_from_a_preparation_of_its_own(hir, options, names)
+    });
+    PrintReadings {
+        return_type,
+        variables,
+        globals,
+        code,
+    }
+}
+
+/// One preparation of a print hands every reader what a preparation of its
+/// own handed it: for prints with and without layouts that disagree, with
+/// globals that adopt a layout and globals that have none to adopt, and for
+/// a print that is a declaration alone.
+#[test]
+fn one_preparation_gives_every_reader_what_its_own_gave_it() {
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let unnamed = |name: &str| NirBinding {
+        name: name.to_string(),
+        ty: int32.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let store = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(1, int32.clone()),
+    };
+    let address_named = HirFunction {
+        name: "f".to_string(),
+        locals: vec![unnamed("tmp_2000"), unnamed("DAT_2800")],
+        body: vec![store("tmp_2000"), store("DAT_2800")],
+        ..HirFunction::default()
+    };
+    let (variant_global, variant_global_options) = global_read_through_a_layout_with_a_variant();
+    let declaration = HirFunction {
+        has_unknown_arity_prototype: true,
+        params: Vec::new(),
+        ..variant_global.clone()
+    };
+    let plain = HirFunction {
+        name: "plain".to_string(),
+        params: vec![aggregate_test_binding(
+            "n",
+            uint_ty(32),
+            NirBindingOrigin::ParamIndex(0),
+        )],
+        return_type: uint_ty(32),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("n".to_string())),
+            Default::default(),
+        )],
+        ..HirFunction::default()
+    };
+    let cases = [
+        (
+            conflicting_layout_function(false),
+            preview_options_with_global("unused"),
+        ),
+        (
+            conflicting_layout_function(true),
+            preview_options_with_global("unused"),
+        ),
+        (address_named, preview_options_with_global("unused")),
+        (variant_global, variant_global_options.clone()),
+        (declaration, variant_global_options),
+        (plain, MlilPreviewOptions::default()),
+    ];
+    let (mut with_variants, mut with_globals, mut adopting, mut declarations) = (0, 0, 0, 0);
+    let mut variant_names_reported = 0;
+    for (hir, options) in &cases {
+        let shared = read_one_preparation(hir, options);
+        assert_eq!(
+            shared,
+            read_a_preparation_each(hir, options),
+            "{}",
+            hir.name
+        );
+        // Preparing is a function of the tree and the options: no table an
+        // enclosing print installed reaches it.
+        let prepared = prepare_print(hir, options);
+        let inside = prepared.with_aggregate_names(|_| prepare_print(hir, options));
+        assert_eq!(prepared, inside, "{}", hir.name);
+
+        with_variants += usize::from(prepared.aggregate_typedefs.has_conflicting_layouts());
+        with_globals += usize::from(!shared.globals.is_empty());
+        adopting += usize::from(
+            shared
+                .globals
+                .iter()
+                .any(|global| prepared.decls.get(&global.name) != Some(&global.ty)),
+        );
+        declarations += usize::from(prepared.declaration_only);
+        variant_names_reported += usize::from(
+            shared
+                .variables
+                .iter()
+                .any(|variable| variable.type_name.contains("_variant_")),
+        );
+    }
+    assert!(
+        with_variants >= 3
+            && with_globals >= 2
+            && adopting >= 1
+            && declarations == 1
+            && variant_names_reported >= 3,
+        "{with_variants} prints with variants, {with_globals} with globals, {adopting} with a \
+         global that adopts a layout, {declarations} declarations, {variant_names_reported} \
+         that report a variant name"
+    );
+}
+
+/// A global typed by a layout that has a variant in its function prints,
+/// and reports, the variant's name.
+#[test]
+fn printed_global_type_name_is_the_printed_variant() {
+    let (hir, options) = global_read_through_a_layout_with_a_variant();
+    let code = render_hir_function_with_global_decls(&hir, &options);
+    let prepared = prepare_print(&hir, &options);
+    let globals = prepared.with_aggregate_names(|names| prepared.globals(&options, names));
     let global = globals
         .iter()
         .find(|g| g.name == "g_desc")

@@ -14,7 +14,7 @@
 //! ```text
 //! [0..4)    magic "FPK1"
 //! [4..6)    kind          u16
-//! [6..8)    codec         u16   1 = zlib
+//! [6..8)    codec         u16   1 = zlib, 2 = zstd
 //! [8..16)   record_count  u64
 //! [16..24)  block_count   u64
 //! [24..32)  index_offset  u64
@@ -35,29 +35,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 const MAGIC: &[u8; 4] = b"FPK1";
 const HEADER_LEN: usize = 72;
 
-/// The `codec` header field carries two things: compression in the low byte,
-/// block layout in the high byte. The header has no spare space -- magic(4),
-/// kind(2), codec(2), counts and offsets(32), sha256(32) fill all 72 bytes --
-/// and a layout that the reader guessed wrong would decode records into the
-/// wrong fields, so it has to be stated in the file.
-const COMPRESS_ZLIB: u16 = 1;
-const COMPRESS_ZSTD: u16 = 2;
-const LAYOUT_ROW: u16 = 0 << 8;
-const LAYOUT_COLUMNAR: u16 = 1 << 8;
-
-pub const CODEC_ZLIB: u16 = COMPRESS_ZLIB | LAYOUT_ROW;
-/// What the FID tables use: see [`pack_with`] for why.
-pub const CODEC_ZSTD_COLUMNAR: u16 = COMPRESS_ZSTD | LAYOUT_COLUMNAR;
+/// The `codec` header field names how each block is compressed. Records are
+/// stored row by row, byte for byte.
+pub const CODEC_ZLIB: u16 = 1;
 /// zstd over row blocks: the text tables queried by name.
-pub const CODEC_ZSTD_ROW: u16 = COMPRESS_ZSTD | LAYOUT_ROW;
-
-/// Separates one column from the next inside a columnar block.
-const COLUMN_SEPARATOR: u8 = 0x1e;
+pub const CODEC_ZSTD_ROW: u16 = 2;
 
 /// Default block size. Bigger blocks compress better and cost more to decode
-/// for a single lookup, so tables that are always loaded whole use more.
+/// for a single lookup.
 pub const BLOCK_TARGET_DEFAULT: usize = 64 * 1024;
-pub const BLOCK_TARGET_BULK: usize = 1024 * 1024;
 
 #[derive(Debug)]
 pub enum FpkError {
@@ -135,10 +121,6 @@ impl CachedPayloadBlock {
                 .collect()
         })
     }
-
-    fn line_at(&self, row: usize) -> Option<&str> {
-        self.text.get(self.rows().get(row)?.clone())
-    }
 }
 
 /// Where a reader's bytes live. Every check and every lookup sees the same
@@ -177,9 +159,6 @@ pub struct FpkReader {
     /// of them. Without this a lazy database pays a decompress per lookup
     /// instead of per block.
     cache: Mutex<HashMap<usize, Arc<CachedPayloadBlock>>>,
-    /// One immutable success per directory chunk, including chunks consulted
-    /// only by absent keys. Bounded by this archive, not by the query domain.
-    hash_index_cache: OnceLock<Vec<OnceLock<Box<[u8]>>>>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -236,9 +215,7 @@ impl FpkReader {
             return Err(FpkError::Malformed("bad magic"));
         }
         let codec = u16_at(&map, 6);
-        if !matches!(codec & 0xff, COMPRESS_ZLIB | COMPRESS_ZSTD)
-            || !matches!(codec & 0xff00, LAYOUT_ROW | LAYOUT_COLUMNAR)
-        {
+        if !matches!(codec, CODEC_ZLIB | CODEC_ZSTD_ROW) {
             return Err(FpkError::Malformed("unknown codec"));
         }
         let record_count = u64_at(&map, 8);
@@ -305,46 +282,13 @@ impl FpkReader {
         if next_block != index_offset {
             return Err(FpkError::Malformed("blocks do not fill the payload"));
         }
-        let reader = Self {
+        Ok(Self {
             map,
             blocks,
             record_count,
             codec,
             cache: Mutex::new(HashMap::new()),
-            hash_index_cache: OnceLock::new(),
-        };
-        reader.check_hash_directory(index_offset + index_len)?;
-        Ok(reader)
-    }
-
-    /// The hash index's chunks must tile the space between the block index
-    /// and the directory, each within the expansion bound, for the same
-    /// reason the blocks must: a directory whose entries share one chunk
-    /// would decode it once per entry and keep every copy.
-    fn check_hash_directory(&self, chunks_start: usize) -> Result<(), FpkError> {
-        let Some(directory) = self.hash_directory() else {
-            return Ok(());
-        };
-        let mut next_chunk = chunks_start;
-        for entry in directory.chunks_exact(HASH_DIR_LEN) {
-            let offset = u64_at(entry, 8) as usize;
-            let comp_len = u32_at(entry, 16) as usize;
-            let count = u32_at(entry, 20) as usize;
-            if offset != next_chunk {
-                return Err(FpkError::Malformed("index chunks are not contiguous"));
-            }
-            if !within_expansion(comp_len, count.saturating_mul(HASH_ENTRY_LEN)) {
-                return Err(FpkError::Malformed(
-                    "index chunk expands beyond the format's ratio",
-                ));
-            }
-            next_chunk = offset.saturating_add(comp_len);
-        }
-        let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
-        if next_chunk != directory_offset {
-            return Err(FpkError::Malformed("index chunks do not fill their region"));
-        }
-        Ok(())
+        })
     }
 
     /// The header's `kind` field: what the records are (`1` pipe text).
@@ -393,8 +337,8 @@ impl FpkReader {
 
     fn decompress(&self, block: &BlockRef) -> Result<String, FpkError> {
         let raw = &self.map[block.offset..block.offset + block.comp_len];
-        let bytes = match self.codec & 0xff {
-            COMPRESS_ZSTD => {
+        let bytes = match self.codec {
+            CODEC_ZSTD_ROW => {
                 let decoder = zstd::stream::read::Decoder::new(raw)
                     .map_err(|e| FpkError::Corrupt(format!("block at {}: {e}", block.offset)))?;
                 Self::decode_bounded(decoder, block.raw_len, "block", "index says", block.offset)?
@@ -404,12 +348,8 @@ impl FpkReader {
                 Self::decode_bounded(decoder, block.raw_len, "block", "index says", block.offset)?
             }
         };
-        let out = String::from_utf8(bytes)
-            .map_err(|e| FpkError::Corrupt(format!("block at {}: {e}", block.offset)))?;
-        if self.codec & 0xff00 == LAYOUT_COLUMNAR {
-            return rows_from_columns(&out, block.offset);
-        }
-        Ok(out)
+        String::from_utf8(bytes)
+            .map_err(|e| FpkError::Corrupt(format!("block at {}: {e}", block.offset)))
     }
 
     /// Lines of the one block that could hold `key`.
@@ -514,38 +454,13 @@ impl FpkReader {
         Ok(block)
     }
 
-    /// The index directory, or `None` when the file has none.
-    fn hash_directory(&self) -> Option<&[u8]> {
-        let len = self.map.len();
-        if len < HASH_TRAILER_LEN {
-            return None;
-        }
-        let trailer = len - HASH_TRAILER_LEN;
-        if &self.map[trailer..trailer + 4] != HASH_INDEX_MAGIC {
-            return None;
-        }
-        if u16_at(&self.map, trailer + 4) != 2 {
-            return None; // an index this build does not know how to read
-        }
-        let directory_offset = u64_at(&self.map, trailer + 16) as usize;
-        if directory_offset > trailer {
-            return None;
-        }
-        Some(&self.map[directory_offset..trailer])
-    }
-
-    pub fn has_hash_index(&self) -> bool {
-        self.hash_directory().is_some()
-    }
-
-    /// Check the payload against the SHA-256 in the header, and the hash
-    /// index's chunks against the one in its trailer.
+    /// Check the payload against the SHA-256 in the header.
     ///
     /// Not done by [`FpkReader::open`]: it reads the whole file, and opening is
     /// meant to touch only the index. A zlib block carries its own checksum,
-    /// but a zstd frame written by [`pack_with`] does not, so a flipped bit in
-    /// a FID table can decode to the right length with a wrong hash or name.
-    /// The digests are what catch that, and only if something compares them.
+    /// but a zstd frame written by [`pack_with`] does not, so a flipped bit can
+    /// decode to the right length with a wrong record. The digest is what
+    /// catches that, and only if something compares it.
     pub fn verify_digests(&self) -> Result<(), FpkError> {
         let index_offset = u64_at(&self.map, 24) as usize;
         if sha256(&self.map[HEADER_LEN..index_offset]) != self.map[40..HEADER_LEN] {
@@ -553,138 +468,7 @@ impl FpkReader {
                 "payload does not match its sha256".into(),
             ));
         }
-        if let Some(directory) = self.hash_directory() {
-            let chunks_start = index_offset + u64_at(&self.map, 32) as usize;
-            let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
-            let trailer = self.map.len() - HASH_TRAILER_LEN;
-            if chunks_start > directory_offset
-                || sha256(&self.map[chunks_start..directory_offset])
-                    != self.map[trailer + 24..trailer + HASH_TRAILER_LEN]
-            {
-                return Err(FpkError::Corrupt(
-                    "hash index does not match its sha256".into(),
-                ));
-            }
-        }
         Ok(())
-    }
-
-    /// Records whose index key is `key`, decoding only what it takes to find
-    /// them.
-    ///
-    /// The directory is searched in place -- it is one entry per 512 keys, a
-    /// few KB for the largest table -- and then a single index chunk and a
-    /// single payload block are decoded. Decoded index chunks are reused for
-    /// both hits and misses; a new absent key does not grow the cache.
-    pub fn records_by_key(&self, key: u64) -> Result<Vec<String>, FpkError> {
-        let Some(directory) = self.hash_directory() else {
-            return Err(FpkError::Malformed("no hash index"));
-        };
-        let chunks = directory.len() / HASH_DIR_LEN;
-        if chunks == 0 {
-            return Ok(Vec::new());
-        }
-        let cached_chunks = self
-            .hash_index_cache
-            .get_or_init(|| (0..chunks).map(|_| OnceLock::new()).collect());
-        let first_key_at = |i: usize| u64_at(directory, i * HASH_DIR_LEN);
-        if key < first_key_at(0) {
-            return Ok(Vec::new());
-        }
-        // A run of equal keys can span chunks in BOTH directions: the key may
-        // be a chunk's first key while earlier copies sit at the end of the one
-        // before. Find the leftmost chunk that could hold it and scan forward
-        // from there.
-        let mut lo = 0usize;
-        let mut hi = chunks;
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if first_key_at(mid) < key {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        // `lo` is the first chunk whose first key is >= `key`. Anything earlier
-        // in the run is in the preceding chunk, and only there, because a chunk
-        // that started below `key` and does not end on it cannot contain it.
-        let mut chunk = lo.saturating_sub(1);
-
-        let mut out = Vec::new();
-        while chunk < chunks {
-            let base = chunk * HASH_DIR_LEN;
-            let offset = u64_at(directory, base + 8) as usize;
-            let comp_len = u32_at(directory, base + 16) as usize;
-            let count = u32_at(directory, base + 20) as usize;
-            if offset
-                .checked_add(comp_len)
-                .is_none_or(|e| e > self.map.len())
-            {
-                return Err(FpkError::Malformed("index chunk outside file"));
-            }
-            let cached = &cached_chunks[chunk];
-            if cached.get().is_none() {
-                let expected_len = count.checked_mul(HASH_ENTRY_LEN).ok_or_else(|| {
-                    FpkError::Corrupt(format!("index chunk at {offset} entry count overflow"))
-                })?;
-                let decoder =
-                    zstd::stream::read::Decoder::new(&self.map[offset..offset + comp_len])
-                        .map_err(|e| FpkError::Corrupt(format!("index chunk at {offset}: {e}")))?;
-                let raw = Self::decode_bounded(
-                    decoder,
-                    expected_len,
-                    "index chunk",
-                    "directory says",
-                    offset,
-                )?;
-                // A racing successful decoder may have published first. Failed
-                // decoding is never retained; subsequent callers still retry.
-                let _ = cached.set(raw.into_boxed_slice());
-            }
-            let raw = cached.get().expect("successful index decoding published");
-            if count == 0 {
-                // A chunk that holds nothing has no last key to compare; it
-                // can only come from a damaged index, and the next chunk may
-                // still hold the key.
-                chunk += 1;
-                continue;
-            }
-            let mut found_here = false;
-            for i in 0..count {
-                if u64_at(raw, i * HASH_ENTRY_LEN) != key {
-                    continue;
-                }
-                found_here = true;
-                let locator = u32_at(raw, i * HASH_ENTRY_LEN + 8);
-                let block = (locator >> LOCATOR_ROW_BITS) as usize;
-                let row = (locator & LOCATOR_ROW_MASK) as usize;
-                if block >= self.blocks.len() {
-                    return Err(FpkError::Corrupt(format!(
-                        "hash index points at block {block}, file has {}",
-                        self.blocks.len()
-                    )));
-                }
-                let text = self.cached_block_at(block)?;
-                match text.line_at(row) {
-                    Some(line) => out.push(line.to_owned()),
-                    None => {
-                        return Err(FpkError::Corrupt(format!(
-                            "hash index points at row {row} of block {block}"
-                        )));
-                    }
-                }
-            }
-            // Stop once a chunk has moved past the key. A chunk with no match
-            // is only worth passing through when it ends below the key, which
-            // is the "search landed one chunk early" case.
-            let last_key = u64_at(raw, (count - 1) * HASH_ENTRY_LEN);
-            if last_key > key {
-                break;
-            }
-            let _ = found_here;
-            chunk += 1;
-        }
-        Ok(out)
     }
 
     /// Every record, decompressing each block once. For callers that genuinely
@@ -709,173 +493,10 @@ impl FpkReader {
     }
 }
 
-/// Rebuild rows from a columnar block.
-///
-/// A columnar block stores every record's first field, then every record's
-/// second, and so on, each column terminated by [`COLUMN_SEPARATOR`]. Records
-/// sorted so that neighbours are alike make each column nearly homogeneous,
-/// which is what the compressor exploits -- on the FID function table this is
-/// worth 25.47M against 32.96M for the same records stored row by row.
-///
-/// Every column must hold the same number of values. A block that decodes to
-/// ragged columns is corrupt, and saying so here is what keeps a mis-decoded
-/// block from silently producing records with fields shifted between them.
-fn rows_from_columns(block: &str, offset: usize) -> Result<String, FpkError> {
-    let mut columns: Vec<Vec<&str>> = Vec::new();
-    for column in block.split(COLUMN_SEPARATOR as char) {
-        if column.is_empty() {
-            continue;
-        }
-        let values: Vec<&str> = column
-            .strip_suffix('\n')
-            .unwrap_or(column)
-            .split('\n')
-            .collect();
-        columns.push(values);
-    }
-    let Some(rows) = columns.first().map(Vec::len) else {
-        return Ok(String::new());
-    };
-    if let Some(bad) = columns.iter().position(|c| c.len() != rows) {
-        return Err(FpkError::Corrupt(format!(
-            "columnar block at {offset}: column {bad} has {} values, column 0 has {rows}",
-            columns[bad].len()
-        )));
-    }
-    let mut out = String::with_capacity(block.len());
-    for row in 0..rows {
-        for (index, column) in columns.iter().enumerate() {
-            if index > 0 {
-                out.push('|');
-            }
-            out.push_str(column[row]);
-        }
-        out.push('\n');
-    }
-    // `read_all`/`block_for` split on newlines, so drop the trailing one to
-    // match how a row block is stored.
-    out.pop();
-    Ok(out)
-}
-
-/// Lay a group of records out column by column.
-fn columns_from_rows(group: &[&String]) -> Vec<u8> {
-    let columns = group.first().map(|r| r.split('|').count()).unwrap_or(0);
-    let mut out = Vec::new();
-    for column in 0..columns {
-        for record in group {
-            out.extend_from_slice(record.split('|').nth(column).unwrap_or("").as_bytes());
-            out.push(b'\n');
-        }
-        out.push(COLUMN_SEPARATOR);
-    }
-    out
-}
-
-// ── Auxiliary hash index ────────────────────────────────────────────────────
-//
-// Appended after the block index, described by a trailer at EOF. The payload's
-// bytes are untouched: the canonical records stay exactly what `pack_with`
-// wrote, and this is derived data that lives outside them. `.fpk` already
-// carried one index beside the payload -- the sparse per-block one -- so this
-// is that idea extended to the key a caller actually queries by.
-//
-// It exists because payload order and lookup order are different problems. FID
-// records are stored in symbol-name order, which is what compresses; matching
-// asks for a `full_hash`. Without an index the only way to answer is to decode
-// and parse everything, which measured 65ms per process.
-
-const HASH_INDEX_MAGIC: &[u8; 4] = b"FIDX";
-const HASH_TRAILER_LEN: usize = 56;
-/// `u64` key plus a packed `u32` locator.
-///
-/// Block and row share one word because neither is large: across the FID
-/// function tables the widest is 29 blocks and 9,399 rows in a block, 5 and 14
-/// bits. Storing them as two `u32`s cost 28.0M over 1,834,901 entries where 21.0M
-/// does.
-const HASH_ENTRY_LEN: usize = 12;
-
-/// Entries per compressed index chunk.
-///
-/// The index was stored flat and uncompressed so it could be binary-searched in
-/// place, and at 21.0M it was the largest thing in the packed FID corpus after
-/// the payload. Sorted 64-bit hashes compress well despite being random -- the
-/// high bits advance slowly -- so the flat array of the largest table goes 2.48M
-/// to 0.80M under zstd.
-///
-/// Chunking keeps the lookup: a directory of first keys is searched in place,
-/// then one chunk is decoded. 512 entries costs 0.82M against 0.80M for the
-/// whole array in one piece, and decodes 6KB instead of 2.5M to answer a query.
-const HASH_CHUNK_ENTRIES: usize = 512;
-const LOCATOR_ROW_BITS: u32 = 20;
-const LOCATOR_ROW_MASK: u32 = (1 << LOCATOR_ROW_BITS) - 1;
-/// The block number gets the bits the row leaves: 12 of the locator's 32.
-const LOCATOR_BLOCK_MASK: u32 = u32::MAX >> LOCATOR_ROW_BITS;
-
-/// One `key -> record` mapping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HashEntry {
-    pub key: u64,
-    pub block: u32,
-    pub row: u32,
-}
-
-/// Append a sorted `key -> locator` index to a packed image.
-///
-/// Duplicate keys are allowed and kept adjacent, because a full hash can name
-/// several functions and dropping the extras would silently narrow matching.
-pub fn append_hash_index(image: &mut Vec<u8>, mut entries: Vec<HashEntry>) {
-    entries.sort_by_key(|e| (e.key, e.block, e.row));
-    let chunks_offset = image.len() as u64;
-
-    let mut payload: Vec<u8> = Vec::new();
-    let mut directory: Vec<u8> = Vec::new();
-    for chunk in entries.chunks(HASH_CHUNK_ENTRIES) {
-        let mut raw = Vec::with_capacity(chunk.len() * HASH_ENTRY_LEN);
-        for entry in chunk {
-            assert!(
-                entry.row <= LOCATOR_ROW_MASK,
-                "row {} does not fit the locator; lower the block target",
-                entry.row
-            );
-            // The block is shifted into the high bits, where anything past the
-            // top is dropped without a trace and the entry then names some
-            // other block. Fail here, at pack time, as the row check does.
-            assert!(
-                entry.block <= LOCATOR_BLOCK_MASK,
-                "block {} does not fit the locator ({} blocks at most); raise the block target",
-                entry.block,
-                LOCATOR_BLOCK_MASK + 1
-            );
-            raw.extend_from_slice(&entry.key.to_le_bytes());
-            raw.extend_from_slice(&((entry.block << LOCATOR_ROW_BITS) | entry.row).to_le_bytes());
-        }
-        let compressed = zstd::encode_all(&raw[..], 19).expect("zstd encode to Vec cannot fail");
-        // first key | offset | compressed len | entry count
-        directory.extend_from_slice(&chunk[0].key.to_le_bytes());
-        directory
-            .extend_from_slice(&((chunks_offset as usize + payload.len()) as u64).to_le_bytes());
-        directory.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-        directory.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-        payload.extend_from_slice(&compressed);
-    }
-
-    let directory_offset = chunks_offset as usize + payload.len();
-    let digest = sha256(&payload);
-    image.extend_from_slice(&payload);
-    image.extend_from_slice(&directory);
-    image.extend_from_slice(HASH_INDEX_MAGIC);
-    image.extend_from_slice(&2u16.to_le_bytes());
-    image.extend_from_slice(&0u16.to_le_bytes());
-    image.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-    image.extend_from_slice(&(directory_offset as u64).to_le_bytes());
-    image.extend_from_slice(&digest);
-}
-
 /// How many decoded bytes one compressed byte may claim.
 ///
 /// zlib cannot exceed about 1032:1, and the shipped tables peak at 56.5:1 (a
-/// Go typeinfo table); the FID hash-index chunks sit near 3:1. zstd has no
+/// Go typeinfo table). zstd has no
 /// such ceiling -- a megabyte of one repeated byte compresses to a few dozen
 /// bytes -- so the bound is stated here. With blocks required to tile the
 /// payload it caps what a file can decode at this multiple of its own size.
@@ -890,9 +511,6 @@ fn within_expansion(comp_len: usize, raw_len: usize) -> bool {
 /// Largest up-front reservations made from counts stored in the file itself.
 const MAX_RESERVED_RECORDS: usize = 1 << 20;
 const MAX_RESERVED_BLOCK_BYTES: usize = 64 << 20;
-
-/// Directory entry length: first key, offset, compressed length, entry count.
-const HASH_DIR_LEN: usize = 24;
 
 /// Whether two packs carry the same content, whatever bytes encode it.
 ///
@@ -939,7 +557,7 @@ pub fn content_matches(a: &FpkReader, b: &FpkReader) -> Result<(), String> {
 
 /// Pack sorted records into an `.fpk` image.
 ///
-/// The container the text tables and the FID databases share, so a table can
+/// The container the text tables share, so a table can
 /// be produced by whichever step already holds the data. For text input,
 /// [`crate::regen::text_pack::pack_text`] is this with the file filtering.
 ///
@@ -952,16 +570,10 @@ pub fn pack(records: &[String], kind: u16) -> Vec<u8> {
 
 /// Pack with an explicit codec, sort column and block size.
 ///
-/// `sort_field` is which `|`-separated column orders the records, and it is the
-/// single biggest lever on size. The FID function table sorted by its database
-/// key packs to 45.44M; the same records sorted by symbol name pack to 32.96M,
-/// because neighbouring names share prefixes and drag their library and build
-/// path along with them. Add columnar layout and it is 25.47M.
-///
-/// Sorting by a column other than the first means the block index no longer
-/// answers lookups by the leading field. That is the right trade for a table
-/// that is always read whole -- FID builds its own hash index after loading --
-/// and the wrong one for a table queried by key.
+/// `sort_field` is which `|`-separated column orders the records, and it has a
+/// large effect on size: neighbouring names share prefixes. Sorting by a column
+/// other than the first means the block index no longer answers lookups by the
+/// leading field, which is only right for a table that is always read whole.
 pub fn pack_with(
     records: &[String],
     kind: u16,
@@ -969,34 +581,7 @@ pub fn pack_with(
     sort_field: usize,
     block_target: usize,
 ) -> Vec<u8> {
-    pack_with_locators(records, kind, codec, sort_field, block_target).0
-}
-
-/// Where a record ended up, so a caller can build an index into the payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Locator {
-    pub block: u32,
-    pub row: u32,
-}
-
-/// [`pack_with`], also reporting each input record's physical position.
-///
-/// `locators[i]` describes `records[i]`, in the caller's order rather than the
-/// sorted one, so a caller that knows something else about record `i` -- FID
-/// knows its `full_hash` -- can pair the two without redoing the sort.
-///
-/// This is what lets payload order and lookup order come apart. Sorting by name
-/// is worth 25.47M against 32.96M on the FID function table, and hash lookup
-/// wants a different order entirely; with locators the payload can keep the
-/// order that compresses and an index can carry the order that answers queries.
-pub fn pack_with_locators(
-    records: &[String],
-    kind: u16,
-    codec: u16,
-    sort_field: usize,
-    block_target: usize,
-) -> (Vec<u8>, Vec<Locator>) {
-    pack_grouped(
+    pack_keyed(
         records,
         kind,
         codec,
@@ -1004,7 +589,6 @@ pub fn pack_with_locators(
         block_target,
         false,
     )
-    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// [`pack_with`] sorted by the first field, never splitting a run of records
@@ -1074,7 +658,6 @@ pub fn pack_keyed(
 ) -> Vec<u8> {
     pack_grouped(records, kind, codec, key, block_target, keep_key_runs)
         .unwrap_or_else(|e| panic!("{e}"))
-        .0
 }
 
 fn pack_grouped(
@@ -1084,7 +667,7 @@ fn pack_grouped(
     key: RecordKey,
     block_target: usize,
     keep_key_runs: bool,
-) -> Result<(Vec<u8>, Vec<Locator>), FpkError> {
+) -> Result<Vec<u8>, FpkError> {
     use std::io::Write;
 
     // Keys are computed once per record: `JsonName` parses JSON, and the
@@ -1093,12 +676,11 @@ fn pack_grouped(
         .iter()
         .map(|r| key.of(r))
         .collect::<Result<_, _>>()?;
-    // Indices into `records`, so the caller's ordering can be recovered.
+    // Sorted indices, so each record stays paired with its key.
     let mut order: Vec<usize> = (0..records.len()).collect();
     order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
     let sorted: Vec<&String> = order.iter().map(|i| &records[*i]).collect();
 
-    let mut locators = vec![Locator { block: 0, row: 0 }; records.len()];
     let mut groups: Vec<Vec<&String>> = Vec::new();
     // The key of each group's first record, for the block index.
     let mut group_keys: Vec<&str> = Vec::new();
@@ -1114,10 +696,6 @@ fn pack_grouped(
         if current.is_empty() {
             group_keys.push(&keys[order[position]]);
         }
-        locators[order[position]] = Locator {
-            block: groups.len() as u32,
-            row: current.len() as u32,
-        };
         current.push(record);
         size += record.len() + 1;
     }
@@ -1128,17 +706,12 @@ fn pack_grouped(
     let mut payload: Vec<u8> = Vec::new();
     let mut index: Vec<u8> = Vec::new();
     for (group, first_key) in groups.iter().zip(&group_keys) {
-        let raw: Vec<u8> = if codec & 0xff00 == LAYOUT_COLUMNAR {
-            columns_from_rows(group)
-        } else {
-            let mut buf = Vec::new();
-            for record in group {
-                buf.extend_from_slice(record.as_bytes());
-                buf.push(b'\n');
-            }
-            buf
-        };
-        let compressed = if codec & 0xff == COMPRESS_ZSTD {
+        let mut raw = Vec::new();
+        for record in group {
+            raw.extend_from_slice(record.as_bytes());
+            raw.push(b'\n');
+        }
+        let compressed = if codec == CODEC_ZSTD_ROW {
             zstd::encode_all(&raw[..], 19).expect("zstd encode to Vec cannot fail")
         } else {
             let mut encoder =
@@ -1168,7 +741,7 @@ fn pack_grouped(
     debug_assert_eq!(out.len(), HEADER_LEN);
     out.extend_from_slice(&payload);
     out.extend_from_slice(&index);
-    Ok((out, locators))
+    Ok(out)
 }
 
 /// SHA-256 of the payload, stored so a truncated or swapped body is caught.
@@ -1218,33 +791,6 @@ mod tests {
         out
     }
 
-    /// Append a hash index made of the given raw chunks, bypassing the writer's
-    /// own invariants, so a test can hand the reader an index no honest packer
-    /// would produce. `(first_key, entry_count, raw_entries)` per chunk.
-    fn append_raw_index(image: &mut Vec<u8>, chunks: &[(u64, u32, Vec<u8>)]) {
-        let chunks_offset = image.len();
-        let mut payload = Vec::new();
-        let mut directory = Vec::new();
-        for (first_key, count, raw) in chunks {
-            let compressed = zstd::encode_all(&raw[..], 3).unwrap();
-            directory.extend_from_slice(&first_key.to_le_bytes());
-            directory.extend_from_slice(&((chunks_offset + payload.len()) as u64).to_le_bytes());
-            directory.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-            directory.extend_from_slice(&count.to_le_bytes());
-            payload.extend_from_slice(&compressed);
-        }
-        let directory_offset = chunks_offset + payload.len();
-        let digest = sha256(&payload);
-        image.extend_from_slice(&payload);
-        image.extend_from_slice(&directory);
-        image.extend_from_slice(HASH_INDEX_MAGIC);
-        image.extend_from_slice(&2u16.to_le_bytes());
-        image.extend_from_slice(&0u16.to_le_bytes());
-        image.extend_from_slice(&0u64.to_le_bytes());
-        image.extend_from_slice(&(directory_offset as u64).to_le_bytes());
-        image.extend_from_slice(&digest);
-    }
-
     /// A header that claims an absurd record count must be an error when the
     /// records are counted, not an allocation that aborts the process.
     #[test]
@@ -1258,56 +804,6 @@ mod tests {
             }
             other => panic!("expected a Corrupt error, got {other:?}"),
         }
-    }
-
-    /// An index chunk that says it holds nothing used to reach `count - 1`.
-    #[test]
-    fn an_empty_index_chunk_is_passed_over_not_a_panic() {
-        let mut image = pack(&["alpha|1", "beta|2"]);
-        let mut entry = Vec::new();
-        entry.extend_from_slice(&7u64.to_le_bytes());
-        entry.extend_from_slice(&0u32.to_le_bytes()); // locator: block 0, row 0
-        append_raw_index(
-            &mut image,
-            &[
-                (5, 0, Vec::new()), // damaged: no entries
-                (7, 1, entry),      // key 7 -> block 0 row 0
-            ],
-        );
-        let reader = FpkReader::open(&write_temp(&image)).unwrap();
-        // Key 5 sits in the empty chunk: nothing there, and no panic.
-        assert_eq!(reader.records_by_key(5).unwrap(), Vec::<String>::new());
-        // The chunk after it is still searched.
-        assert_eq!(reader.records_by_key(7).unwrap().len(), 1);
-    }
-
-    /// 4,096 blocks is all a locator can name; the 4,097th used to wrap to
-    /// block 0 and the index then pointed at the wrong record.
-    #[test]
-    #[should_panic(expected = "does not fit the locator")]
-    fn a_block_number_that_does_not_fit_the_locator_fails_at_pack_time() {
-        let mut image = pack(&["alpha|1"]);
-        append_hash_index(
-            &mut image,
-            vec![HashEntry {
-                key: 1,
-                block: LOCATOR_BLOCK_MASK + 1,
-                row: 0,
-            }],
-        );
-    }
-
-    #[test]
-    fn the_last_block_the_locator_can_name_still_packs() {
-        let mut image = pack(&["alpha|1"]);
-        append_hash_index(
-            &mut image,
-            vec![HashEntry {
-                key: 1,
-                block: LOCATOR_BLOCK_MASK,
-                row: 0,
-            }],
-        );
     }
 
     /// A path per *call*, not per process.
@@ -1437,7 +933,7 @@ mod tests {
         let mut image = Vec::new();
         image.extend_from_slice(MAGIC);
         image.extend_from_slice(&1u16.to_le_bytes());
-        image.extend_from_slice(&(COMPRESS_ZSTD | LAYOUT_ROW).to_le_bytes());
+        image.extend_from_slice(&CODEC_ZSTD_ROW.to_le_bytes());
         image.extend_from_slice(&1u64.to_le_bytes());
         image.extend_from_slice(&1u64.to_le_bytes());
         image.extend_from_slice(&((HEADER_LEN + compressed.len()) as u64).to_le_bytes());
@@ -1455,80 +951,10 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
-    #[test]
-    fn hash_index_chunks_that_share_bytes_are_rejected() {
-        let records: Vec<String> = (0..1500).map(|i| format!("f{i:05}|{i}")).collect();
-        let (mut image, locators) =
-            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
-        let entries = locators
-            .iter()
-            .enumerate()
-            .map(|(i, l)| HashEntry {
-                key: i as u64 * 7919,
-                block: l.block,
-                row: l.row,
-            })
-            .collect();
-        append_hash_index(&mut image, entries);
-        let path = write_temp(&image);
-        assert!(FpkReader::open(&path).unwrap().has_hash_index());
-        std::fs::remove_file(&path).ok();
-
-        let trailer = image.len() - HASH_TRAILER_LEN;
-        let directory_offset = u64_at(&image, trailer + 16) as usize;
-        let chunks = (trailer - directory_offset) / HASH_DIR_LEN;
-        assert!(chunks >= 3, "need several chunks, have {chunks}");
-        let first = image[directory_offset + 8..directory_offset + 20].to_vec();
-        for chunk in 1..chunks {
-            let at = directory_offset + chunk * HASH_DIR_LEN + 8;
-            image[at..at + 12].copy_from_slice(&first);
-        }
-        let path = write_temp(&image);
-        assert!(matches!(
-            FpkReader::open(&path),
-            Err(FpkError::Malformed("index chunks are not contiguous"))
-        ));
-        std::fs::remove_file(&path).ok();
-    }
-
     /// The layout `open` now insists on is the one both packers have always
     /// written, so every shipped pack must still open.
     #[test]
     fn every_shipped_pack_satisfies_the_layout_checks() {
-        // A signatures tree on disk (a bundle, or the installed per-user one)
-        // when there is one; the packs compiled in are walked below.
-        let root = fission_core::PATHS.signatures_base.clone();
-        // FID is installed rather than checked in (ADR 0022); walk it too.
-        let fid = fission_core::test_inputs::installed_fid_dir();
-        let mut stack: Vec<_> = root.iter().cloned().collect();
-        if let Some(fid) = fid
-            .as_ref()
-            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
-        {
-            stack.push(fid.clone());
-        }
-        let mut opened = 0usize;
-        let mut fid_packs = 0usize;
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "fpk") {
-                    if let Err(e) = FpkReader::open(&path) {
-                        panic!("{}: {e}", path.display());
-                    }
-                    opened += 1;
-                    fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
-                }
-            }
-        }
-        if fid.is_some() {
-            assert!(
-                fid_packs > 200,
-                "only {fid_packs} installed FID packs ({opened} on disk)"
-            );
-        }
         let mut embedded = 0usize;
         for file in fission_core::resources::embedded_files() {
             if file.file_name().ends_with(".fpk") {
@@ -1539,30 +965,6 @@ mod tests {
             }
         }
         assert!(embedded > 10, "only {embedded} embedded packs");
-    }
-
-    #[test]
-    fn a_columnar_block_round_trips_through_zstd() {
-        let records: Vec<String> = (0..500)
-            .map(|i| format!("name{i:04}|{:016x}|lib{}|flag{}", i * 7919, i % 3, i % 2))
-            .collect();
-        let path = write_temp(&super::pack_with(&records, 1, CODEC_ZSTD_COLUMNAR, 0, 4096));
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(reader.block_count() > 1, "test needs several blocks");
-        let mut all = reader.read_all().unwrap();
-        all.sort();
-        let mut expected = records;
-        expected.sort();
-        assert_eq!(all, expected);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn a_ragged_columnar_block_is_rejected() {
-        // Fields shifting between records is the failure this layout could
-        // produce silently, so a column of the wrong length has to be an error.
-        let err = rows_from_columns("a\nb\n\x1ec\n\x1e", 0);
-        assert!(matches!(err, Err(FpkError::Corrupt(_))), "got {err:?}");
     }
 
     #[test]
@@ -1578,102 +980,6 @@ mod tests {
             reader.read_all().unwrap(),
             vec!["1|alpha", "2|bravo", "3|charlie"]
         );
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn a_hash_index_finds_records_without_reading_the_rest() {
-        // Sorted by column 1 so payload order and lookup order differ, which is
-        // the whole point of carrying an index.
-        let records: Vec<String> = (0..2000u64)
-            .map(|i| format!("{:016x}|name{:04}|payload", i * 2654435761, i))
-            .collect();
-        let (mut image, locators) = super::pack_with_locators(&records, 1, CODEC_ZLIB, 1, 4096);
-        let entries: Vec<HashEntry> = records
-            .iter()
-            .zip(&locators)
-            .map(|(r, l)| HashEntry {
-                key: u64::from_str_radix(r.split('|').next().unwrap(), 16).unwrap(),
-                block: l.block,
-                row: l.row,
-            })
-            .collect();
-        super::append_hash_index(&mut image, entries);
-
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(reader.has_hash_index());
-        assert!(reader.block_count() > 1, "test needs several blocks");
-
-        for i in [0u64, 7, 1999] {
-            let key = i * 2654435761;
-            let found = reader.records_by_key(key).unwrap();
-            assert_eq!(found.len(), 1, "key {key:x}");
-            assert!(found[0].contains(&format!("name{i:04}")));
-        }
-        // A key no record holds returns nothing rather than a near miss.
-        assert!(reader.records_by_key(0xdead_beef).unwrap().is_empty());
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn duplicate_keys_all_come_back() {
-        // A full hash can name several functions; keeping only one would
-        // silently narrow matching.
-        let records: Vec<String> = (0..5).map(|i| format!("dup|name{i}|payload")).collect();
-        let (mut image, locators) = super::pack_with_locators(&records, 1, CODEC_ZLIB, 1, 64);
-        let entries: Vec<HashEntry> = locators
-            .iter()
-            .map(|l| HashEntry {
-                key: 42,
-                block: l.block,
-                row: l.row,
-            })
-            .collect();
-        super::append_hash_index(&mut image, entries);
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert_eq!(reader.records_by_key(42).unwrap().len(), 5);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn a_run_of_equal_keys_spanning_chunks_comes_back_whole() {
-        // The index is chunked, and a repeated key can straddle a boundary in
-        // both directions -- the key can be a chunk's first while earlier
-        // copies sit at the end of the one before. Searching forward from the
-        // chunk that starts with the key loses those. Enough entries here to
-        // cross several 512-entry chunks with one key repeated across a
-        // boundary.
-        let records: Vec<String> = (0..1500u64)
-            .map(|i| format!("{i:016x}|record{i:04}"))
-            .collect();
-        let (mut image, locators) = super::pack_with_locators(&records, 1, CODEC_ZLIB, 0, 4096);
-        // Key 7 is carried by 40 records straddling the first chunk boundary.
-        let entries: Vec<HashEntry> = locators
-            .iter()
-            .enumerate()
-            .map(|(i, l)| HashEntry {
-                key: if (492..532).contains(&i) {
-                    7
-                } else {
-                    1000 + i as u64
-                },
-                block: l.block,
-                row: l.row,
-            })
-            .collect();
-        super::append_hash_index(&mut image, entries);
-
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert_eq!(
-            reader.records_by_key(7).unwrap().len(),
-            40,
-            "run split across chunks"
-        );
-        assert_eq!(reader.records_by_key(1000).unwrap().len(), 1);
-        assert!(reader.records_by_key(9_999_999).unwrap().is_empty());
         std::fs::remove_file(&path).ok();
     }
 
@@ -1699,195 +1005,21 @@ mod tests {
             let block = CachedPayloadBlock::new(text.to_owned());
             assert!(block.rows.get().is_none());
             let expected: Vec<_> = text.lines().collect();
-            for row in 0..expected.len() + 3 {
-                assert_eq!(
-                    block.line_at(row),
-                    expected.get(row).copied(),
-                    "{text:?} row={row}"
-                );
-            }
-            assert_eq!(block.line_at(usize::MAX), None);
-        }
-    }
-
-    #[test]
-    fn hash_rows_share_the_existing_payload_and_preserve_order_under_concurrency() {
-        let records: Vec<_> = (0..80).map(|i| format!("key|row{i:04}|payload")).collect();
-        let (mut image, locators) = pack_with_locators(&records, 1, CODEC_ZLIB, 1, 64 * 1024);
-        append_hash_index(
-            &mut image,
-            locators
+            let rows: Vec<_> = block
+                .rows()
                 .iter()
-                .map(|l| HashEntry {
-                    key: 42,
-                    block: l.block,
-                    row: l.row,
-                })
-                .collect(),
-        );
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert_eq!(reader.block_count(), 1);
-        let public = reader.block_at(0).unwrap();
-        let cached = reader.cached_block_at(0).unwrap();
-        assert!(
-            cached.rows.get().is_none(),
-            "ordinary reads must not index lines"
-        );
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        for _ in 0..20 {
-                            assert_eq!(reader.records_by_key(42).unwrap(), records);
-                            assert!(reader.records_by_key(43).unwrap().is_empty());
-                        }
-                    })
-                })
+                .map(|row| &block.text[row.clone()])
                 .collect();
-            for handle in handles {
-                handle.join().unwrap();
-            }
-        });
-        assert_eq!(cached.rows.get().unwrap().len(), records.len());
-        assert!(Arc::ptr_eq(&public, &reader.block_at(0).unwrap()));
-        assert!(Arc::ptr_eq(&cached, &reader.cached_block_at(0).unwrap()));
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn indexed_payload_keeps_invalid_locator_errors() {
-        let records = vec!["key|one".to_owned()];
-        let (mut image, _) = pack_with_locators(&records, 1, CODEC_ZLIB, 1, 4096);
-        append_hash_index(
-            &mut image,
-            vec![HashEntry {
-                key: 7,
-                block: 0,
-                row: 100,
-            }],
-        );
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert_eq!(
-            reader.records_by_key(7).unwrap_err().to_string(),
-            "fpk corrupt: hash index points at row 100 of block 0"
-        );
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn index_chunks_are_lazy_and_reused_for_distinct_absent_keys() {
-        let records: Vec<_> = (0..1500u64).map(|i| format!("record{i}")).collect();
-        let (mut image, locators) = pack_with_locators(&records, 1, CODEC_ZLIB, 0, 4096);
-        append_hash_index(
-            &mut image,
-            locators
-                .iter()
-                .enumerate()
-                .map(|(i, l)| HashEntry {
-                    key: i as u64 * 10,
-                    block: l.block,
-                    row: l.row,
-                })
-                .collect(),
-        );
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(reader.hash_index_cache.get().is_none());
-        assert!(reader.records_by_key(1).unwrap().is_empty());
-        let chunks = reader.hash_index_cache.get().unwrap();
-        assert_eq!(chunks.len(), 3);
-        let first = chunks[0].get().unwrap().as_ptr();
-        assert!(chunks[1].get().is_none());
-        assert!(chunks[2].get().is_none());
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        for i in 0..1500u64 {
-                            assert!(reader.records_by_key(i * 10 + 1).unwrap().is_empty());
-                        }
-                        assert_eq!(reader.records_by_key(14990).unwrap(), ["record1499"]);
-                    })
-                })
-                .collect();
-            for handle in handles {
-                handle.join().unwrap();
-            }
-        });
-        assert!(chunks.iter().all(|slot| slot.get().is_some()));
-        assert_eq!(chunks[0].get().unwrap().as_ptr(), first);
-        assert_eq!(reader.hash_index_cache.get().unwrap().len(), 3);
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn invalid_index_chunks_are_not_cached_and_keep_their_errors() {
-        let records = vec!["record".to_owned()];
-        let (mut image, locators) = pack_with_locators(&records, 1, CODEC_ZLIB, 0, 4096);
-        append_hash_index(
-            &mut image,
-            vec![HashEntry {
-                key: 7,
-                block: locators[0].block,
-                row: locators[0].row,
-            }],
-        );
-        let trailer = image.len() - HASH_TRAILER_LEN;
-        let directory = u64_at(&image, trailer + 16) as usize;
-        // Valid compressed bytes with a mismatched directory length.
-        let mut wrong_count = image.clone();
-        wrong_count[directory + 20..directory + 24].copy_from_slice(&2u32.to_le_bytes());
-        // Invalid compressed bytes with a valid directory and payload table.
-        let offset = u64_at(&image, directory + 8) as usize;
-        image[offset] ^= 0xff;
-        for (image, expected) in [
-            (wrong_count, "directory says 24"),
-            (image, "index chunk at"),
-        ] {
-            let path = write_temp(&image);
-            let reader = FpkReader::open(&path).unwrap();
-            let first = reader.records_by_key(7).unwrap_err().to_string();
-            assert!(first.contains(expected), "{first}");
-            for _ in 0..3 {
-                assert_eq!(reader.records_by_key(7).unwrap_err().to_string(), first);
-                assert!(reader.hash_index_cache.get().unwrap()[0].get().is_none());
-            }
-            std::fs::remove_file(path).ok();
+            assert_eq!(rows, expected, "{text:?}");
         }
-    }
-
-    #[test]
-    fn a_file_without_a_hash_index_says_so() {
-        let path = write_temp(&pack(&["a|1", "b|2"]));
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(!reader.has_hash_index());
-        assert!(matches!(
-            reader.records_by_key(1),
-            Err(FpkError::Malformed(_))
-        ));
-        std::fs::remove_file(&path).ok();
     }
 
     #[test]
     fn verify_digests_catches_a_payload_flip_that_still_decodes() {
-        // zstd frames are written without a checksum. Some single-bit flips in
-        // a FID-shaped table decode cleanly to different records -- 437 of
-        // 1,496 when this was written -- and only the digest notices.
+        // zstd frames are written without a checksum. Some single-bit flips
+        // decode cleanly to different records, and only the digest notices.
         let records: Vec<String> = (0..64).map(|i| format!("name{i:03}|lib|{i}")).collect();
-        let (mut image, locators) =
-            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
-        let entries = locators
-            .iter()
-            .enumerate()
-            .map(|(i, l)| HashEntry {
-                key: i as u64,
-                block: l.block,
-                row: l.row,
-            })
-            .collect();
-        append_hash_index(&mut image, entries);
+        let image = super::pack_with(&records, 1, CODEC_ZSTD_ROW, 0, BLOCK_TARGET_DEFAULT);
         let path = write_temp(&image);
         let intact = FpkReader::open(&path).unwrap();
         intact.verify_digests().unwrap();
@@ -1913,16 +1045,6 @@ mod tests {
             })
             .expect("some flip decodes to different records without an error");
         assert!(matches!(silent, Err(FpkError::Corrupt(_))));
-
-        let chunks_start = index_offset + u64_at(&image, 32) as usize;
-        let mut chunk_flipped = image.clone();
-        chunk_flipped[chunks_start + 8] ^= 0x01;
-        let path = write_temp(&chunk_flipped);
-        assert!(matches!(
-            FpkReader::open(&path).unwrap().verify_digests(),
-            Err(FpkError::Corrupt(_))
-        ));
-        std::fs::remove_file(&path).ok();
     }
 
     /// The `.fpk` packs are committed binaries that nothing else checks: CI's
@@ -1930,48 +1052,6 @@ mod tests {
     /// would load, or quietly answer fewer lookups, until this fails.
     #[test]
     fn every_shipped_pack_matches_its_digests_and_decodes() {
-        // A signatures tree on disk (a bundle, or the installed per-user one)
-        // when there is one; the packs compiled in are walked below.
-        let root = fission_core::PATHS.signatures_base.clone();
-        // FID is installed rather than checked in (ADR 0022); walk it too.
-        let fid = fission_core::test_inputs::installed_fid_dir();
-        let mut stack: Vec<_> = root.iter().cloned().collect();
-        if let Some(fid) = fid
-            .as_ref()
-            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
-        {
-            stack.push(fid.clone());
-        }
-        let mut checked = 0usize;
-        let mut fid_packs = 0usize;
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|e| e != "fpk") {
-                    continue;
-                }
-                let reader =
-                    FpkReader::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                reader
-                    .verify_digests()
-                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                reader
-                    .read_all()
-                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                checked += 1;
-                fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
-            }
-        }
-        if fid.is_some() {
-            assert!(
-                fid_packs > 200,
-                "only {fid_packs} installed FID packs ({checked} on disk)"
-            );
-        }
         let mut embedded = 0usize;
         for file in fission_core::resources::embedded_files() {
             if !file.file_name().ends_with(".fpk") {

@@ -200,9 +200,9 @@ fn a_bind_takes_one_pool_for_all_its_nested_walks() {
 #[test]
 fn a_nested_bind_failure_names_its_parser_path() {
     let compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
-    let bytes = [
-        0xff, 0xff, 0xff, 0xff, 0x25, 0xc2, 0x8f, 0x06, 0x00, 0x68, 0x01, 0x00,
-    ];
+    // `inc dword ptr [rip + disp32]` with the displacement missing: reaches
+    // `subtable(m32)` -> `subtable(Mem)` -> `addr64` and fails inside `addr64`.
+    let bytes = [0xff, 0x05];
     let error =
         crate::runtime::spine::compiled_table::decode_instruction(&compiled, &bytes, 0x40103d)
             .expect_err("addr64 has no match for these bytes");
@@ -216,7 +216,12 @@ fn a_nested_bind_failure_names_its_parser_path() {
         "{text}"
     );
     assert!(
-        text.ends_with("::dword ptr) -> operand(0) -> subtable(Mem): DecodeNoMatch in subtable addr64 at 0x40103e"),
+        text.contains("::dword ptr) -> operand(0) -> subtable(Mem)"),
+        "{text}"
+    );
+    assert!(text.contains("-> subtable(addr64)"), "{text}");
+    assert!(
+        text.ends_with("-> subtable(pcRelSimm32): tokenfield byte 3 out of range"),
         "{text}"
     );
 }

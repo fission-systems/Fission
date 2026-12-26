@@ -39,28 +39,42 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-debugger-${{ runner.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # ci-heavy.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
       - name: Linux live debugger
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test compatibility
+        run: cargo nextest run --locked --no-tests=fail -p fission-debug-native --test compatibility
       - name: Windows live debugger
         if: runner.os == 'Windows'
         # Not the default PowerShell: it goes on past a failing native
         # command, and the step took the last command's status, so a failing
-        # fission-dynamic run was hidden by a passing CLI run after it.
+        # fission-debug-native run was hidden by a passing CLI run after it.
         #
         # `compatibility::windows_live` builds its targets for x86-64 and for
         # x86 (run under WOW64): the 1.0 promise covers both, and a missing
         # i686 target fails the test rather than skipping half of it. The CLI's default
         # features include the Win32 debugger, so it needs no feature flag.
+        #
+        # `debug --provider` is checked against a real third-party provider
+        # (ADR 0041): the WinDbg provider of fission-plugin-api, built at the
+        # revision `Cargo.toml` pins the protocol to. Its CLI test skips when
+        # `FISSION_WINDBG_PROVIDER` is unset.
         shell: bash
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
-          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
+          cargo nextest run --locked --no-tests=fail -p fission-debug-native --features windows_native_debugger -E 'test(windows_native_backend_) | binary(compatibility)'
+          cargo nextest run --locked --no-tests=fail -p fission-provider
+          rev="$(sed -n 's/^fission-plugin-protocol = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)"
+          test -n "$rev"
+          cargo install --locked --git https://github.com/fission-systems/fission-plugin-api \
+            --rev "$rev" --root "$RUNNER_TEMP/windbg" fission-provider-windbg
+          export FISSION_WINDBG_PROVIDER="$RUNNER_TEMP/windbg/bin/fission-provider-windbg.exe"
+          test -x "$FISSION_WINDBG_PROVIDER"
+          export FISSION_REQUIRE_WINDBG_PROVIDER=1
           cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
@@ -92,9 +106,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          shared-key: solver-${{ runner.os }}
+          # PR saves pushed the repo cache past its 10 GB cap; sccache + main seed it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -128,10 +147,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-diff-${{ matrix.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # native-differential.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -175,10 +198,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: decode-diff
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # decode-differential.yml seeds this key on main; PRs restore it only.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -223,10 +250,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: qemu-diff
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # Reuse main's Linux debug test cache (already compiles fission-emulator).
+          # Never save here so qemu-diff cannot race test-linux part 1 on that key.
+          shared-key: fission-test-${{ runner.os }}-debug
+          save-if: false
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -284,7 +316,7 @@ jobs:
       - uses: ./.github/actions/setup-utils
       - name: Download the CLI this run built
         if: env.SHARED_CLI == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.cli_artifact }}
           path: ${{ runner.temp }}/cli
@@ -292,11 +324,16 @@ jobs:
         if: env.SHARED_CLI != 'true'
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        if: env.SHARED_CLI != 'true'
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_CLI != 'true'
         with:
           shared-key: premerge-fixtures-${{ runner.os }}
-          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+          # PR saves wrote 4 duplicate macOS entries (1.20 GB) against the 10 GB cap.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the CLI
         if: env.SHARED_CLI != 'true'
         shell: bash
@@ -348,7 +385,7 @@ jobs:
           echo "::error::the verify suite needs cli_artifact (ci.yml release-cli)"
           exit 1
       - name: Download the CLI this run built
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.cli_artifact }}
           path: ${{ runner.temp }}/cli

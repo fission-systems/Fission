@@ -16,6 +16,8 @@ pub(crate) struct RenderConfig {
     pub prehir: bool,
     /// Syntax the code is printed in (`decomp --lang`).
     pub output_language: fission_decompiler::OutputLanguage,
+    /// The functions are merged into one translation unit (`decomp --project`).
+    pub shared_translation_unit: bool,
 }
 
 pub(crate) struct CliRustDecompileRecord {
@@ -128,6 +130,8 @@ pub(crate) enum CliRustOutcome {
         declared_callees: Vec<String>,
         /// The language `code` is written in.
         code_language: fission_decompiler::OutputLanguage,
+        /// What `code` leaves out of the function, when anything.
+        incomplete_lift: Option<fission_decompiler::IncompleteLift>,
     },
     AssemblyFallback {
         fallback_code: String,

@@ -7,7 +7,7 @@ codebase and its docs assume.
 
 | Symptom | First check |
 |---|---|
-| Missing Sleigh specs | `utils/` is committed — a full checkout has them. Check for a sparse/filtered clone, then check resource status. |
+| Missing Sleigh specs | The specs are compiled into the binary from `crates/fission-sleigh/specs/`. Check `FISSION_SLEIGH_SPEC_DIR` and `--resource-root` for an override, then resource status. |
 | CLI cannot find resources | Check `FISSION_RESOURCE_ROOT`, `--resource-root`, and `PathConfig::detect` behavior. |
 | Raw p-code mismatch | Start in `fission-sleigh` before interpreting NIR output. |
 | NIR is wrong but p-code is right | Investigate NIR materialization, normalization, or type hint application. |
@@ -67,7 +67,6 @@ Candidates:
 | RegionProof | Evidence that a region can be safely promoted during structuring. |
 | NirBuildStats | Canonical NIR telemetry contract. |
 | FactStore | Aggregated facts and provenance consumed by decompilation contexts. |
-| FID | Function identification through signatures. |
 | LFS | Git Large File Storage. |
 | Taint | A label on data indicating it originated from a symbolic (untrusted) source. |
 | Shadow Memory | Parallel memory map tracking symbolic AST node IDs alongside concrete bytes. |

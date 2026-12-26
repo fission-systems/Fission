@@ -259,6 +259,7 @@ pub(super) fn restore_scalar_only_pointer_locals(
     roles: &HashMap<String, BindingUseRole>,
     dependencies: &DefinitionDependencyMap,
     scalar_induction: &type_infer::ScalarInductionEvidence,
+    pointer_param_contributors: &mut type_infer::PointerParamAddressContributors,
 ) -> bool {
     let mut pointer_compare_peers: Option<HashMap<String, NirType>> = None;
     let mut transitive_address_locals: Option<HashMap<String, NirType>> = None;
@@ -287,11 +288,21 @@ pub(super) fn restore_scalar_only_pointer_locals(
                 continue;
             }
             let transitive = transitive_address_locals.get_or_insert_with(|| {
-                type_infer::transitive_address_pointer_locals_with_evidence(
+                let among = type_infer::transitive_address_pointer_locals_among(
                     func,
-                    dependencies,
+                    pointer_param_contributors.of(func, dependencies),
                     scalar_induction,
-                )
+                );
+                debug_assert_eq!(
+                    among,
+                    type_infer::transitive_address_pointer_locals_with_evidence(
+                        func,
+                        dependencies,
+                        scalar_induction,
+                    ),
+                    "the contributors kept for these pointer parameters are not the body's"
+                );
+                among
             });
             if !transitive.contains_key(&binding.name) {
                 to_restore.push(idx);

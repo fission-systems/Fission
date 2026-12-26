@@ -4,7 +4,7 @@ use super::super::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding,
     NirBindingOrigin, NirType,
 };
-use super::render_final_surface;
+use super::render_final_surface_of_tree;
 use super::{OutputLanguage, go};
 use fission_midend_core::ir::HirSwitchCase;
 use std::collections::HashMap;
@@ -91,7 +91,7 @@ fn go(body: Vec<HirStmt>) -> String {
 }
 
 fn c(body: Vec<HirStmt>) -> String {
-    render_final_surface(
+    render_final_surface_of_tree(
         &function(body),
         &MlilPreviewOptions::default(),
         None,
@@ -143,7 +143,8 @@ fn the_go_backend_is_selected_by_the_render_options() {
         ..Default::default()
     };
     let (text, mappings) =
-        render_final_surface(&function(vec![]), &options, None, &HashMap::new()).expect("go");
+        render_final_surface_of_tree(&function(vec![]), &options, None, &HashMap::new())
+            .expect("go");
     assert!(
         text.contains("func f(n int32, p unsafe.Pointer) int32 {"),
         "{text}"

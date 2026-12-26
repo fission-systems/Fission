@@ -1453,7 +1453,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             rule: "merge_consecutive_shifts",
-            statement: "(x >> k1) >> k2 -> x >> (k1+k2), or 0 when k1+k2 >= 64",
+            statement: "(x >> k1) >> k2 -> x >> (k1+k2), or 0 when k1+k2 >= N",
             widths: 1..=64,
             instances: |w| {
                 let ks: Vec<u32> = [0, 1, w / 2, w.saturating_sub(1), w, w + 3, 40, 63]
@@ -1475,27 +1475,19 @@ fn cases() -> Vec<Case> {
         },
         Case {
             rule: "merge_consecutive_shifts (narrower inner shift)",
-            statement: "((x >> 1) : uN) >> 1 : uM -> x >> 2 : uM, N < M (inner type unread)",
+            statement: "((x >> 1) : uN) >> 1 : uM, N < M: declined, the inner result is truncated",
             widths: 2..=64,
             instances: |w| {
                 let narrow = w / 2;
                 let (v, x) = one_var(w, false);
                 let lhs = bin(B::Shr, bin(B::Shr, x, amt(1), ut(narrow)), amt(1), ut(w));
-                vec![Instance::new(
-                    v,
-                    lhs,
-                    format!("inner u{narrow}, outer u{w}"),
-                )]
+                // Merging keeps more than the low `narrow - 1` result bits,
+                // so the rule declines; a merge that came back would have to
+                // prove.
+                vec![Instance::new(v, lhs, format!("inner u{narrow}, outer u{w}")).optional()]
             },
             apply: |i| arith::merge_consecutive_shifts(&i.lhs),
-            // The low `narrow - 1` result bits agree; `x >> 2` has more.
-            expect: |w, _| {
-                if w >= 3 {
-                    Expect::Counterexample
-                } else {
-                    Expect::Proved
-                }
-            },
+            expect: always_proved,
         },
         // ── arith/concat_subpiece.rs ────────────────────────────────────
         Case {

@@ -50,30 +50,24 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn prepare_ssa_lane_webs(&mut self) {
         let mut declined: BTreeSet<LaneUnit> = BTreeSet::new();
         let mut webbed: BTreeSet<LaneUnit> = BTreeSet::new();
-        let seeds: Vec<Vec<SsaAccessPiece>> = self
-            .scalar_ssa
+        let scalar_ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        for seed in scalar_ssa
             .operation_outputs
             .values()
             .filter(|pieces| pieces.len() > 1)
-            .cloned()
-            .collect();
-        for seed in seeds {
-            let units: Vec<LaneUnit> = seed
-                .iter()
-                .map(|piece| self.lane_unit(piece.value))
-                .collect();
-            if units
-                .iter()
-                .any(|unit| declined.contains(unit) || webbed.contains(unit))
-            {
+        {
+            if seed.iter().any(|piece| {
+                let unit = self.lane_unit(piece.value);
+                declined.contains(&unit) || webbed.contains(&unit)
+            }) {
                 continue;
             }
-            match self.close_lane_web(&seed) {
+            match self.close_lane_web(seed) {
                 Some(web) => {
                     webbed.extend(web.values().map(|(storage, high)| (*storage, *high)));
                     self.bind_lane_web(&web);
                 }
-                None => declined.extend(units),
+                None => declined.extend(seed.iter().map(|piece| self.lane_unit(piece.value))),
             }
         }
     }
@@ -132,8 +126,9 @@ impl<'a> PreviewBuilder<'a> {
         for piece in seed {
             admit(piece.value, &mut web, &mut pending)?;
         }
+        let use_index = self.ssa_use_index();
         while let Some((storage, high)) = pending.pop() {
-            for value in &self.scalar_ssa.values {
+            for value in use_index.values_of(&self.scalar_ssa, storage) {
                 if value.storage != storage
                     || self.scalar_ssa.value_high_variables[value.id.0 as usize] != high
                     || !self.ssa_emission.bindings.contains_key(&value.id)
@@ -168,22 +163,60 @@ impl<'a> PreviewBuilder<'a> {
         if web.len() != lanes.len() {
             return None;
         }
-        // A copy into or out of the web would assign one lane alone.
+        let crossed = self.lane_web_is_crossed_by_a_copy(&web);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            crossed,
+            self.lane_web_is_crossed_by_a_copy_by_scan(&web),
+            "a copy across the web's boundary touches one of its lanes"
+        );
+        if crossed {
+            return None;
+        }
+        Some(web)
+    }
+
+    /// Whether an emitted copy moves a value into or out of `web`: it would
+    /// assign one lane alone.
+    fn lane_web_copy_crosses(
+        &self,
+        web: &BTreeMap<SsaStorageKey, LaneUnit>,
+        copy: &SsaOutOfSsaCopy,
+    ) -> bool {
         let in_web = |value: SsaValueId| {
             let unit = self.lane_unit(value);
             web.get(&unit.0) == Some(&unit)
         };
-        if self.scalar_ssa.out_of_ssa_copies.iter().any(|copy| {
-            self.ssa_emission.storages.contains(&copy.storage)
-                && self
-                    .ssa_emission
-                    .transported_phis
-                    .contains(&copy.destination)
-                && in_web(copy.source) != in_web(copy.destination)
-        }) {
-            return None;
-        }
-        Some(web)
+        self.ssa_emission.storages.contains(&copy.storage)
+            && self
+                .ssa_emission
+                .transported_phis
+                .contains(&copy.destination)
+            && in_web(copy.source) != in_web(copy.destination)
+    }
+
+    /// Whether some copy crosses the boundary of `web`. Such a copy moves a
+    /// value of one of the web's lanes, so the copies that touch the lanes
+    /// are all there is to ask.
+    fn lane_web_is_crossed_by_a_copy(&self, web: &BTreeMap<SsaStorageKey, LaneUnit>) -> bool {
+        let use_index = self.ssa_use_index();
+        web.keys().any(|lane| {
+            use_index
+                .copies_at(&self.scalar_ssa, *lane)
+                .any(|copy| self.lane_web_copy_crosses(web, copy))
+        })
+    }
+
+    /// [`Self::lane_web_is_crossed_by_a_copy`], asked of every copy.
+    #[cfg(any(test, debug_assertions))]
+    fn lane_web_is_crossed_by_a_copy_by_scan(
+        &self,
+        web: &BTreeMap<SsaStorageKey, LaneUnit>,
+    ) -> bool {
+        self.scalar_ssa
+            .out_of_ssa_copies
+            .iter()
+            .any(|copy| self.lane_web_copy_crosses(web, copy))
     }
 
     /// Replace the web's per-lane names with one binding as wide as the web.
@@ -191,10 +224,13 @@ impl<'a> PreviewBuilder<'a> {
         let lanes: Vec<SsaStorageKey> = web.keys().copied().collect();
         let low = lanes[0];
         let web_size: u32 = lanes.iter().map(|lane| lane.size).sum();
-        let members: Vec<SsaValueId> = self
-            .scalar_ssa
-            .values
+        // A value belongs to the web only under its own lane's key, so the
+        // lanes' values are all the candidates there are; sorted, they are in
+        // the order `values` lists them (an id is a position there).
+        let use_index = self.ssa_use_index();
+        let mut members: Vec<SsaValueId> = lanes
             .iter()
+            .flat_map(|lane| use_index.values_of(&self.scalar_ssa, *lane))
             .filter(|value| {
                 web.get(&value.storage)
                     == Some(&(
@@ -205,6 +241,7 @@ impl<'a> PreviewBuilder<'a> {
             })
             .map(|value| value.id)
             .collect();
+        members.sort_unstable();
         let preserves_load = members.iter().any(|member| {
             matches!(
                 self.scalar_ssa.values[member.0 as usize].definition,
@@ -325,3 +362,7 @@ impl<'a> PreviewBuilder<'a> {
         ssa_piece_view(shifted, size)
     }
 }
+
+#[cfg(test)]
+#[path = "ssa_lane_webs_tests.rs"]
+mod tests;

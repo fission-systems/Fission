@@ -74,9 +74,8 @@ lone() {
 }
 
 # The reference: the unmodified binary, run from the checkout with the
-# caller's environment, but its own fresh HOME so that optional per-user
-# resources (an installed FID bundle, as CI's setup step installs) and caches
-# apply to neither run.
+# caller's environment, but its own fresh HOME so that per-user resources and
+# caches apply to neither run.
 in_repo() {
   (cd "${REPO}" && env \
     HOME="${WORK}/repo-home" \

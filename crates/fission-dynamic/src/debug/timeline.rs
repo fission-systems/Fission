@@ -1,14 +1,8 @@
 //! Execution timeline façade ([`Timeline`], [`TimelineDriver`] impl).
 //!
 //! Core recorder types and traits come from [`fission_ttd`](::fission_ttd).
-//! Linux replay integrates Mozilla RR via [`crate::debug::rr`].
+//! A replayer such as Mozilla RR plugs in through [`TimeTravelDebugger`].
 
-#[cfg(target_os = "linux")]
-use crate::debug::rr::RRDebugger;
-// The `Backend::RR` arms below call this trait's methods, and those arms only
-// exist on Linux -- so this file has never compiled there, and a macOS or
-// Windows build cannot tell.
-#[cfg(target_os = "linux")]
 use crate::debug::traits::TimeTravelDebugger;
 use fission_ttd::{
     CapabilitySupport, RegisterState, SnapshotStats, TTDRecorder, TimelineDriver,
@@ -25,11 +19,19 @@ pub enum SeekResult {
     Empty,
 }
 
-#[derive(Debug)]
 pub enum Backend {
     Internal(TTDRecorder),
-    #[cfg(target_os = "linux")]
-    RR(RRDebugger),
+    /// A history someone else recorded and can navigate.
+    Replay(Box<dyn TimeTravelDebugger>),
+}
+
+impl std::fmt::Debug for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Backend::Internal(recorder) => f.debug_tuple("Internal").field(recorder).finish(),
+            Backend::Replay(_) => f.write_str("Replay(..)"),
+        }
+    }
 }
 
 impl Default for Backend {
@@ -61,10 +63,10 @@ impl Timeline {
         Self::default()
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn new_rr(rr: RRDebugger) -> Self {
+    /// A timeline over a replayer's history, already in replay mode.
+    pub fn new_replay(replay: Box<dyn TimeTravelDebugger>) -> Self {
         Self {
-            backend: Backend::RR(rr),
+            backend: Backend::Replay(replay),
             current_position: None,
             replay_mode: true,
             current_snapshot: None,
@@ -97,8 +99,7 @@ impl Timeline {
                 self.current_position = None;
                 self.replay_mode = false;
             }
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => {}
+            Backend::Replay(_) => {}
         }
     }
 
@@ -108,40 +109,35 @@ impl Timeline {
                 rec.stop_recording();
                 self.current_position = rec.latest_snapshot().map(|s| s.step_index);
             }
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => {}
+            Backend::Replay(_) => {}
         }
     }
 
     pub fn is_recording(&self) -> bool {
         match &self.backend {
             Backend::Internal(rec) => rec.is_recording(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => false,
+            Backend::Replay(_) => false,
         }
     }
 
     pub fn stats(&self) -> SnapshotStats {
         match &self.backend {
             Backend::Internal(rec) => rec.stats(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => SnapshotStats::default(),
+            Backend::Replay(_) => SnapshotStats::default(),
         }
     }
 
     pub fn duration(&self) -> Option<std::time::Duration> {
         match &self.backend {
             Backend::Internal(rec) => rec.duration(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => None,
+            Backend::Replay(_) => None,
         }
     }
 
     pub fn latest_snapshot(&self) -> Option<&ExecutionSnapshot> {
         match &self.backend {
             Backend::Internal(rec) => rec.latest_snapshot(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => self.current_snapshot.as_deref(),
+            Backend::Replay(_) => self.current_snapshot.as_deref(),
         }
     }
 
@@ -153,8 +149,7 @@ impl Timeline {
                     self.current_position = rec.latest_snapshot().map(|s| s.step_index);
                 }
             }
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => {
+            Backend::Replay(_) => {
                 self.replay_mode = true;
             }
             _ => {}
@@ -175,8 +170,7 @@ impl Timeline {
             Backend::Internal(rec) => {
                 rec.record_step(step, registers, thread_id);
             }
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => {}
+            Backend::Replay(_) => {}
         }
     }
 
@@ -222,8 +216,7 @@ impl Timeline {
                     }
                 }
             }
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => match rr.seek_to(step_index) {
+            Backend::Replay(rr) => match rr.seek_to(step_index) {
                 Ok(snap) => {
                     self.current_position = Some(step_index);
                     self.current_snapshot = Some(Box::new(snap.clone()));
@@ -236,8 +229,7 @@ impl Timeline {
     }
 
     pub fn rewind(&mut self, steps: u64) -> SeekResult {
-        #[cfg(target_os = "linux")]
-        if let Backend::RR(rr) = &mut self.backend {
+        if let Backend::Replay(rr) = &mut self.backend {
             if steps == 1 {
                 return match rr.reverse_step() {
                     Ok(snap) => {
@@ -258,8 +250,7 @@ impl Timeline {
     }
 
     pub fn forward(&mut self, steps: u64) -> SeekResult {
-        #[cfg(target_os = "linux")]
-        if let Backend::RR(rr) = &mut self.backend {
+        if let Backend::Replay(rr) = &mut self.backend {
             if steps == 1 {
                 return match rr.forward_step() {
                     Ok(snap) => {
@@ -279,8 +270,7 @@ impl Timeline {
             // one already held and `forward` would never move.
             let next = match &self.backend {
                 Backend::Internal(rec) => rec.snapshot_at_or_after(target).map(|s| s.step_index),
-                #[cfg(target_os = "linux")]
-                Backend::RR(_) => None,
+                Backend::Replay(_) => None,
             };
             self.seek_to(next.unwrap_or(target))
         } else {
@@ -291,8 +281,7 @@ impl Timeline {
     pub fn seek_start(&mut self) -> SeekResult {
         let target = match &self.backend {
             Backend::Internal(rec) => rec.first_snapshot().map(|s| s.step_index),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => Some(0),
+            Backend::Replay(_) => Some(0),
         };
 
         if let Some(t) = target {
@@ -305,8 +294,7 @@ impl Timeline {
     pub fn seek_end(&mut self) -> SeekResult {
         let target = match &self.backend {
             Backend::Internal(rec) => rec.latest_snapshot().map(|s| s.step_index),
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => Some(rr.step_count() as u64),
+            Backend::Replay(rr) => Some(rr.step_count() as u64),
         };
 
         if let Some(t) = target {
@@ -323,32 +311,28 @@ impl Timeline {
     pub fn current_snapshot(&self) -> Option<&ExecutionSnapshot> {
         match &self.backend {
             Backend::Internal(rec) => self.current_position.and_then(|pos| rec.get_snapshot(pos)),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => self.current_snapshot.as_deref(),
+            Backend::Replay(_) => self.current_snapshot.as_deref(),
         }
     }
 
     pub fn step_range(&self) -> Option<(u64, u64)> {
         match &self.backend {
             Backend::Internal(rec) => rec.step_range(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => rr.timeline_range(),
+            Backend::Replay(rr) => rr.timeline_range(),
         }
     }
 
     pub fn snapshot_count(&self) -> usize {
         match &self.backend {
             Backend::Internal(rec) => rec.snapshot_count(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => rr.step_count(),
+            Backend::Replay(rr) => rr.step_count(),
         }
     }
 
     pub fn clear(&mut self) {
         match &mut self.backend {
             Backend::Internal(rec) => rec.clear(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(_) => {}
+            Backend::Replay(_) => {}
         }
         self.events_recorded = 0;
         self.current_position = None;
@@ -424,16 +408,14 @@ impl TtdBackend for Timeline {
                 shadow_history: CapabilitySupport::Unsupported,
                 external_inputs: CapabilitySupport::Unsupported,
             },
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => rr.ttd_capabilities(),
+            Backend::Replay(rr) => rr.ttd_capabilities(),
         }
     }
 
     fn ttd_completeness(&self) -> TraceCompleteness {
         match &self.backend {
             Backend::Internal(recorder) => recorder.ttd_completeness(),
-            #[cfg(target_os = "linux")]
-            Backend::RR(rr) => rr.ttd_completeness(),
+            Backend::Replay(rr) => rr.ttd_completeness(),
         }
     }
 }
@@ -458,6 +440,97 @@ mod tests {
             SeekResult::Success(snapshot) => snapshot.step_index,
             other => panic!("expected a snapshot, got {other:?}"),
         }
+    }
+
+    /// A replayer over a fixed list of positions, standing in for rr.
+    struct ScriptedReplay {
+        snapshots: Vec<ExecutionSnapshot>,
+        position: usize,
+    }
+
+    impl ScriptedReplay {
+        fn with_steps(steps: &[u64]) -> Self {
+            let snapshots = steps
+                .iter()
+                .map(|&step| ExecutionSnapshot::new(step, RegisterState::at(0x401000 + step), 1))
+                .collect();
+            Self {
+                snapshots,
+                position: 0,
+            }
+        }
+
+        fn at(&mut self, position: usize) -> fission_core::Result<ExecutionSnapshot> {
+            let snapshot = self
+                .snapshots
+                .get(position)
+                .ok_or_else(|| fission_core::FissionError::debug("past the trace"))?;
+            self.position = position;
+            Ok(snapshot.clone())
+        }
+    }
+
+    impl TimeTravelDebugger for ScriptedReplay {
+        fn start_recording(&mut self) -> fission_core::Result<()> {
+            Ok(())
+        }
+        fn stop_recording(&mut self) -> fission_core::Result<()> {
+            Ok(())
+        }
+        fn is_recording(&self) -> bool {
+            false
+        }
+        fn is_replay_mode(&self) -> bool {
+            true
+        }
+        fn seek_to(&mut self, position: u64) -> fission_core::Result<ExecutionSnapshot> {
+            self.at(position as usize)
+        }
+        fn reverse_step(&mut self) -> fission_core::Result<ExecutionSnapshot> {
+            self.at(self.position.wrapping_sub(1))
+        }
+        fn reverse_continue(&mut self) -> fission_core::Result<ExecutionSnapshot> {
+            self.at(0)
+        }
+        fn forward_step(&mut self) -> fission_core::Result<ExecutionSnapshot> {
+            self.at(self.position + 1)
+        }
+        fn forward_continue(&mut self) -> fission_core::Result<ExecutionSnapshot> {
+            self.at(self.snapshots.len() - 1)
+        }
+        fn current_position(&self) -> Option<u64> {
+            Some(self.position as u64)
+        }
+        fn current_snapshot(&self) -> Option<&ExecutionSnapshot> {
+            self.snapshots.get(self.position)
+        }
+        fn timeline_range(&self) -> Option<(u64, u64)> {
+            Some((0, self.snapshots.len() as u64 - 1))
+        }
+        fn step_count(&self) -> usize {
+            self.snapshots.len()
+        }
+        fn clear_timeline(&mut self) {}
+    }
+
+    impl TtdBackend for ScriptedReplay {
+        fn ttd_capabilities(&self) -> TtdCapabilities {
+            TtdCapabilities::unknown()
+        }
+        fn ttd_completeness(&self) -> TraceCompleteness {
+            TraceCompleteness::unknown()
+        }
+    }
+
+    #[test]
+    fn a_replay_timeline_navigates_through_its_replayer() {
+        let mut timeline = Timeline::new_replay(Box::new(ScriptedReplay::with_steps(&[0, 1, 2])));
+        assert!(timeline.is_replay_mode());
+        assert_eq!(timeline.snapshot_count(), 3);
+        assert_eq!(timeline.step_range(), Some((0, 2)));
+        assert_eq!(position(timeline.seek_to(2)), 2);
+        assert_eq!(position(timeline.rewind(1)), 1);
+        assert_eq!(position(timeline.forward(1)), 2);
     }
 
     #[test]

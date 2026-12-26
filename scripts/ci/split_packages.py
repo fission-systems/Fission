@@ -18,17 +18,26 @@ import sys
 # features of the others, and some of their tests exist only with those, so
 # they are built with it. test_split_packages.py compares this with the
 # manifests.
-WITH_CLI = {"fission-analysis-kernel", "fission-cli", "fission-dynamic", "fission-script"}
+WITH_CLI = {
+    "fission-analysis-kernel",
+    "fission-cli",
+    "fission-debug-native",
+    "fission-dynamic",
+    "fission-script",
+}
 
 # CPU seconds to compile a package's own test targets and run them, measured on
 # 4 cores on 2026-12-22 (`cargo test --no-run --timings` and nextest's JUnit
 # report); smaller packages are left out. The values only balance the parts: a
 # stale one makes a part longer and never drops a test.
+# Updated 2026-12-25 after #2975 (.sla loading) cut fission-emulator nearly in
+# half while leaving fission-dir + fission-sleigh stacked in core 3/3 (runs
+# 51767015305: 650/449/782 s, 51774491920: 504/301/584 s).
 SECONDS = {
-    "fission-emulator": 1280,
     "fission-sleigh": 755,
+    "fission-dir": 700,
+    "fission-emulator": 660,
     "fission-cli": 600,
-    "fission-dir": 495,
     "fission-pcode": 250,
     "fission-midend-normalize": 215,
     "fission-solver": 165,

@@ -1,4 +1,20 @@
 use super::*;
+use crate::midend::builder::expr::binary_op_folds_to_constant_zero;
+
+/// The bytes of `register` that `varnode` overlaps, one bit per byte.
+fn register_bytes(varnode: &Varnode, register: &Varnode) -> u128 {
+    if varnode.is_constant || varnode.space_id != register.space_id {
+        return 0;
+    }
+    let start = varnode.offset.max(register.offset);
+    let end = varnode
+        .offset
+        .saturating_add(u64::from(varnode.size))
+        .min(register.offset.saturating_add(u64::from(register.size)));
+    (start..end)
+        .filter_map(|byte| 1u128.checked_shl((byte - register.offset) as u32))
+        .fold(0, |bytes, bit| bytes | bit)
+}
 
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn lower_cbranch_condition_for_block(
@@ -29,6 +45,7 @@ impl<'a> PreviewBuilder<'a> {
             .map(|target_idx| self.block_target_key(target_idx))
             .or_else(|| self.infer_cbranch_true_target_from_successors(idx))?;
         let cond_input = op.inputs[1].clone();
+        self.name_rewritten_condition_inputs(idx);
         let cond = self
             .with_lowering_site(
                 LoweringSite {
@@ -94,10 +111,8 @@ impl<'a> PreviewBuilder<'a> {
         let predicate = self
             .match_test_branch_predicate(&peeled)
             .or_else(|| self.match_cmp_branch_predicate(&peeled))
-            .filter(|predicate| {
-                !self.compare_operand_overwritten_before_branch(predicate)
-                    && !self.tested_value_overwritten_before_branch(predicate, &peeled)
-            });
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate))
+            .filter(|predicate| !self.tested_value_overwritten_before_branch(predicate, &peeled));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
@@ -138,34 +153,64 @@ impl<'a> PreviewBuilder<'a> {
         self.is_written_before_branch(&[&operands.lhs, &operands.rhs], from, branch)
     }
 
-    /// The same for a `test`: `test dl, 1; mov dl, 1; jne` branches on the
-    /// value `dl` had before the `mov`.
+    /// The same for a predicate on one tested value (`test ecx, ecx; mov ecx,
+    /// edx; jz`): `ecx == 0` rebuilt at the branch tests the new `ecx`.
+    ///
+    /// `condition` is the value the branch reads, which the predicate was
+    /// recovered from.
     fn tested_value_overwritten_before_branch(
-        &self,
+        &mut self,
         predicate: &X86BranchPredicate,
         condition: &Varnode,
     ) -> bool {
         use X86BranchPredicate::{
             EqZero, MaskEqZero, MaskNeZero, NeZero, SGeZero, SGtZero, SLeZero, SLtZero,
         };
-        let tested = match predicate {
+        let (value, mask) = match predicate {
             EqZero(value) | NeZero(value) | SLtZero(value) | SLeZero(value) | SGtZero(value)
-            | SGeZero(value) => vec![value],
-            MaskEqZero { value, mask } | MaskNeZero { value, mask } => vec![value, mask],
+            | SGeZero(value) => (value, None),
+            MaskEqZero { value, mask } | MaskNeZero { value, mask } => (value, Some(mask)),
             _ => return false,
         };
         let Some(branch) = self.current_lowering_site else {
             return false;
         };
-        self.flags_read_by_branch(condition, branch)
+        let tested: Vec<&Varnode> = std::iter::once(value).chain(mask).collect();
+        if self
+            .first_flag_read_by_branch(condition, branch)
             .is_some_and(|from| self.is_written_before_branch(&tested, from, branch))
+        {
+            return true;
+        }
+        // A value computed from the register before the flags were: a loop
+        // variable that takes its next value in between is refused too.
+        // A branch inside an instruction reads in sequence.
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        if self.block_terminator_index(block) != Some(branch.op_idx) {
+            return false;
+        }
+        tested
+            .into_iter()
+            .any(|operand| self.condition_operand_rewritten(block, branch.op_idx, operand))
     }
 
     /// The first operation of the branch's block, outside the jump instruction
     /// itself, that computes a flag its `condition` reads.
-    fn flags_read_by_branch(&self, condition: &Varnode, branch: LoweringSite) -> Option<usize> {
-        let ops = &self.pcode.blocks.get(branch.block_idx)?.ops;
-        let jump = ops.get(branch.op_idx)?.address;
+    fn first_flag_read_by_branch(
+        &self,
+        condition: &Varnode,
+        branch: LoweringSite,
+    ) -> Option<usize> {
+        let jump = self
+            .pcode
+            .blocks
+            .get(branch.block_idx)?
+            .ops
+            .get(branch.op_idx)?
+            .address;
         let mut pending = vec![condition.clone()];
         let mut seen = HashSet::default();
         let mut first: Option<usize> = None;
@@ -176,11 +221,10 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != branch.block_idx || !seen.insert(site.op_idx) {
                 continue;
             }
-            match op.address == jump {
-                true => pending.extend(op.inputs.iter().cloned()),
-                false => {
-                    first = Some(first.map_or(site.op_idx, |first| first.min(site.op_idx)));
-                }
+            if op.address == jump {
+                pending.extend(op.inputs.iter().cloned());
+            } else {
+                first = Some(first.map_or(site.op_idx, |first| first.min(site.op_idx)));
             }
         }
         first
@@ -198,17 +242,18 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         let flags_address = block.ops.get(from).map(|op| op.address);
-        let between = (block.ops)
+        block
+            .ops
             .get(from + 1..branch.op_idx.min(block.ops.len()))
-            .unwrap_or_default();
-        between
+            .unwrap_or_default()
             .iter()
             .filter(|op| Some(op.address) != flags_address)
             .filter_map(|op| op.output.as_ref())
-            .any(|out| {
-                (operands.iter())
+            .any(|written| {
+                operands
+                    .iter()
                     .filter(|operand| is_register_varnode(operand))
-                    .any(|operand| predicate_matching::varnodes_overlap(out, operand))
+                    .any(|operand| predicate_matching::varnodes_overlap(written, operand))
             })
     }
 
@@ -382,34 +427,168 @@ impl<'a> PreviewBuilder<'a> {
                 .rev()
                 .find(|&idx| block.ops[idx].output.as_ref().is_some_and(|out| out == vn))?
         };
-        let def_op = &block.ops[def_idx];
-        // Only a copy of a load: a register or constant source is not
-        // rewritten by a store, and keeps its existing lowering.
-        let copies_a_load = def_op.opcode == PcodeOpcode::Copy
-            && def_op.inputs.len() == 1
-            && block.ops[..def_idx].iter().rev().find_map(|op| {
-                (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode)
-            }) == Some(PcodeOpcode::Load);
-        if !copies_a_load {
+        if !Self::copies_a_load(block, def_idx) {
             return None;
         }
-        let writes_memory = block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
+        if !block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
             .iter()
-            .any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Store
-                        | PcodeOpcode::Call
-                        | PcodeOpcode::CallInd
-                        | PcodeOpcode::CallOther
-                )
-            });
-        if !writes_memory {
+            .any(Self::op_writes_memory)
+        {
             return None;
         }
-        // Returns the binding the statement lowering already made, if any.
+        // The binding the statement lowering made, or will make: it assigns
+        // every copy `loaded_register_is_read_after_memory_write` accepts.
+        let def_op = &block.ops[def_idx];
+        // A statement lowered first may have bound the copy to a name that is
+        // not a temporary, such as a parameter's in a loop.
+        if !self.ssa_emission.without_named_loads
+            && let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(vn, def_op))
+        {
+            return Some(PreHirExpr::Var(name.clone()));
+        }
         let binding = self.ensure_temp_binding_for_output(def_op, vn, false);
         Some(PreHirExpr::Var(binding.name))
+    }
+
+    /// Whether any block has a load that `loaded_register_is_read_after_memory_write`
+    /// asks to be assigned.
+    pub(in crate::midend::builder) fn has_a_named_load(&self) -> bool {
+        self.pcode.blocks.iter().any(|block| {
+            (0..block.ops.len())
+                .any(|idx| self.loaded_register_is_read_after_memory_write(block, idx))
+        })
+    }
+
+    /// Whether this lowering assigns the load copied at `block.ops[def_idx]`.
+    pub(in crate::midend::builder) fn named_load_is_required(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        def_idx: usize,
+    ) -> bool {
+        !self.ssa_emission.without_named_loads
+            && self.loaded_register_is_read_after_memory_write(block, def_idx)
+    }
+
+    /// Whether the copy of a load at `block.ops[def_idx]` has to be assigned
+    /// where it is: the loaded bytes of its register are read, explicitly or
+    /// not, and printed after a memory write, where
+    /// `snapshot_name_for_loaded_register` prints such a read as the copy's
+    /// binding. Without the assignment the binding is read and never set, and
+    /// inlining the load into the read would see the new memory.
+    pub(in crate::midend::builder) fn loaded_register_is_read_after_memory_write(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        def_idx: usize,
+    ) -> bool {
+        let Some(register) = block.ops[def_idx]
+            .output
+            .as_ref()
+            .filter(|output| is_register_varnode(output))
+        else {
+            return false;
+        };
+        if !Self::copies_a_load(block, def_idx) {
+            return false;
+        }
+        let rest = &block.ops[def_idx + 1..];
+        // A branch condition or a switch index is printed at its branch, after
+        // every write of the block, however early the machine read the
+        // register (`test rbx, rbx; mov [rdi], 0; je`).
+        let branches = rest
+            .iter()
+            .any(|op| matches!(op.opcode, PcodeOpcode::CBranch | PcodeOpcode::BranchInd));
+        // The bytes of the register that still hold what was loaded.
+        let mut loaded = register_bytes(register, register);
+        let mut memory_written = false;
+        let mut read = false;
+        for op in rest {
+            let reads = self.reads_loaded_bytes(op, register, loaded);
+            if memory_written && reads {
+                return true;
+            }
+            read |= reads;
+            memory_written |= Self::op_writes_memory(op);
+            // A read before the register is rewritten can still meet a later
+            // memory write and then the branch.
+            let printed_at_branch = branches && read;
+            if printed_at_branch && memory_written {
+                return true;
+            }
+            loaded = Self::bytes_still_loaded(op, register, loaded);
+            if loaded == 0 && !printed_at_branch {
+                break;
+            }
+        }
+        false
+    }
+
+    /// Whether `op` reads any of the `loaded` bytes of `register`.
+    fn reads_loaded_bytes(&self, op: &PcodeOp, register: &Varnode, loaded: u128) -> bool {
+        // `x ^ x` names `x` without reading it.
+        let named = !binary_op_folds_to_constant_zero(op)
+            && op
+                .inputs
+                .iter()
+                .any(|input| register_bytes(input, register) & loaded != 0);
+        named || (loaded != 0 && self.op_may_read_register_implicitly(op, register))
+    }
+
+    /// The `loaded` bytes of `register` that `op` leaves in place.
+    fn bytes_still_loaded(op: &PcodeOp, register: &Varnode, loaded: u128) -> u128 {
+        // Widening the register itself (x86-64 writes `RBX = zext(EBX)` after
+        // every 32-bit load) keeps the loaded bytes.
+        let widens = matches!(
+            op.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && op.inputs.as_slice() == std::slice::from_ref(register);
+        match &op.output {
+            Some(output) if !widens => loaded & !register_bytes(output, register),
+            _ => loaded,
+        }
+    }
+
+    /// Only a copy of a load: a register or constant source is not rewritten
+    /// by a store, and keeps its existing lowering.
+    fn copies_a_load(block: &crate::pcode::PcodeBasicBlock, def_idx: usize) -> bool {
+        let def_op = &block.ops[def_idx];
+        def_op.opcode == PcodeOpcode::Copy
+            && def_op.inputs.len() == 1
+            && !def_op.inputs[0].is_constant
+            && block.ops[..def_idx]
+                .iter()
+                .rev()
+                .find_map(|op| (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode))
+                == Some(PcodeOpcode::Load)
+    }
+
+    fn op_writes_memory(op: &PcodeOp) -> bool {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Store | PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        )
+    }
+
+    /// A call reads its argument registers and a return the returned register
+    /// without listing them as inputs.
+    fn op_may_read_register_implicitly(&self, op: &PcodeOp, register: &Varnode) -> bool {
+        let namer = self.register_namer();
+        match op.opcode {
+            PcodeOpcode::Call | PcodeOpcode::CallInd => {
+                namer.integer_param_slot_for_varnode(register).is_some()
+                    || namer.hw_name(register).is_some_and(|name| {
+                        self.options
+                            .cspec_float_param_regs
+                            .iter()
+                            .flatten()
+                            .flatten()
+                            .any(|carrier| carrier.name.eq_ignore_ascii_case(&name))
+                    })
+            }
+            PcodeOpcode::Return => namer.is_primary_return_register(register),
+            _ => false,
+        }
     }
 
     /// Lower a register used as a `test`/`cmp`-class flag input, freezing

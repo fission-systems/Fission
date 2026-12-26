@@ -1298,3 +1298,55 @@ fn value_after_ops_refuses_a_run_with_a_branch_inside() {
         "the control: without the branch the write is unconditional"
     );
 }
+
+/// The answer a run gives is the one the analysis's own transfer function
+/// gives, step by step from a state holding only the seeds.
+#[test]
+fn a_straight_run_agrees_with_the_transfer_function() {
+    let (mut known, mut unknown) = (0u32, 0u32);
+    for order in [ByteOrder::Little, ByteOrder::Big] {
+        let analysis = ConditionalConstantAnalysis::new(ConditionalConstConfig {
+            byte_order: order,
+            ..ConditionalConstConfig::default()
+        });
+        for seed in 1..=20_000u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let count = 1 + rng.below(8);
+            // A call answers nothing, so most runs go without.
+            let calls = rng.below(8) == 0;
+            let ops: Vec<PcodeOp> = std::iter::repeat_with(|| random_op(&mut rng))
+                .filter(|op| calls || op.opcode != PcodeOpcode::Call)
+                .take(count as usize)
+                .collect();
+            let f = func(vec![ops.clone(), vec![ret()]]);
+            let Some(unique_space) = function_unique_space_id(&f) else {
+                continue;
+            };
+            let tracked = TrackedSpaces::for_unique_space(unique_space);
+            let seeds = [reg(0, 4), dest(&mut rng, 2)];
+            let query = operand(&mut rng, 1);
+            let mut run = analysis.straight_run(&f, &ops, &seeds, &query);
+            for _ in 0..4 {
+                let values = [rng.next() & 0xffff_ffff, rng.below(0x1_0000)];
+                let mut env = Env::default();
+                for (vn, value) in seeds.iter().zip(values) {
+                    write_bytes(&mut env, vn, value, order);
+                }
+                for op in &ops {
+                    analysis.transfer(&mut env, op, &tracked);
+                }
+                let expected = read_bytes(&env, &query, order);
+                let actual = run.as_mut().and_then(|run| run.value(&values));
+                assert_eq!(actual, expected, "seed {seed}, {order:?}\n{}", describe(&f));
+                match expected {
+                    Some(_) => known += 1,
+                    None => unknown += 1,
+                }
+            }
+        }
+    }
+    assert!(
+        known > 10_000 && unknown > 10_000,
+        "{known} known, {unknown} unknown"
+    );
+}

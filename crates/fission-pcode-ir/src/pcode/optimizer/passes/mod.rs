@@ -129,7 +129,7 @@ pub(super) fn apply_temp_rewrites(
 
 pub use cond_const::{
     AnalysisOutcome, BranchFact, ByteOrder, ConditionalConstConfig, ConditionalConstFacts,
-    ConditionalConstStats, ConditionalConstantAnalysis,
+    ConditionalConstStats, ConditionalConstantAnalysis, StraightRun,
 };
 pub use copy_propagation::CopyPropagator;
 pub use cse::CommonSubexpressionEliminator;

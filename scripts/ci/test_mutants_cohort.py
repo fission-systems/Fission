@@ -831,6 +831,10 @@ class SamplingDisclosureTests(unittest.TestCase):
         self.assertEqual(summary["coverage_mode"], "sample")
         self.assertFalse(summary["completion_claim_allowed"])
 
+    def test_a_very_large_week_keeps_shards_a_job_can_finish(self) -> None:
+        cohort = self._cohort(33_408)
+        self.assertEqual(cohort["shard_count"], 279)
+
     def test_small_cohort_is_not_marked_sample(self) -> None:
         summary = mc.summarize_cohort(self._cohort(300), now=_t(2026, 12, 6))
         self.assertEqual(summary["coverage_mode"], "full_if_scheduled")

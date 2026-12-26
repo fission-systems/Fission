@@ -361,6 +361,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                     stack_slot_cfa_offsets: Default::default(),
                     declared_callees: Default::default(),
                     printed_hir: None,
+                    surface_names: Default::default(),
                     recovered_variables: None,
                     recovered_return_type: None,
                     build_stats,
@@ -741,6 +742,7 @@ mod worker_abi_tests;
 mod tests {
     use super::*;
 
+    mod neon_tests;
     mod thumb_it_tests;
     use fission_core::architecture::{
         BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
@@ -898,11 +900,12 @@ mod tests {
         for name in ["f", "main"] {
             let code = render(name);
             assert!(
-                code.contains("param_1") && code.contains("param_2"),
+                code.contains(" a1") && code.contains(" a2"),
                 "{name} must read its register arguments as parameters:\n{code}"
             );
+            // An argument register read as a local would be declared as one.
             assert!(
-                !code.contains("rdi") && !code.contains("rsi"),
+                !code.contains(" v1"),
                 "{name} must not read an argument register as a local:\n{code}"
             );
         }

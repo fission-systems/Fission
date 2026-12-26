@@ -743,6 +743,37 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
     max_inst.saturating_mul(2048).max(16_384)
 }
 
+/// Hexagon's circular add (V68 PRM, circular addressing; QEMU `fcircadd`). With the K field
+/// of `modifier` zero the buffer is the `length` bytes from the circular start register;
+/// otherwise it is the pointer's 2^(K+2)-aligned block, as before V4.
+fn hexagon_circular_add(pointer: u32, increment: i32, modifier: u32, start: u32) -> u32 {
+    let k = (modifier >> 24) & 0xf;
+    let length = modifier & 0x1_ffff;
+    let new = pointer.wrapping_add_signed(increment);
+    let (start, end) = if k == 0 && length >= 4 {
+        (start, start.wrapping_add(length))
+    } else {
+        let start = pointer & !((1u32 << (k + 2)) - 1);
+        (start, start | length)
+    };
+    if new >= end {
+        new.wrapping_sub(length)
+    } else if new < start {
+        new.wrapping_add(length)
+    } else {
+        new
+    }
+}
+
+/// SPARC VIS `faligndata`: the eight bytes of `first:second` from byte GSR.align (bits 2:0)
+/// on (UltraSPARC Architecture, FALIGNDATA).
+fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
+    match (gsr & 7) * 8 {
+        0 => first,
+        shift => first << shift | second >> (64 - shift),
+    }
+}
+
 impl Emulator {
     fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
         let Some(out) = &op.output else {
@@ -1570,6 +1601,14 @@ impl Emulator {
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
+        if crate::arch::riscv::answer_vector_configuration(
+            self,
+            &userop_name,
+            input_vals,
+            output_size,
+        )? {
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
@@ -1620,6 +1659,35 @@ impl Emulator {
                 };
                 (a.min(b) as u64) & mask
             };
+            return Ok(());
+        }
+        // Hexagon circular addressing, `circularAdd(Rx, increment, Mu, CSu)`.
+        if userop_name == "circularAdd" {
+            let (&[rx, increment, modifier, start], Some(width)) =
+                (input_vals, op.inputs.get(2).map(|v| v.size))
+            else {
+                bail!("circularAdd takes a pointer, an increment, Mu and CSu");
+            };
+            anyhow::ensure!(
+                (1..=4).contains(&width),
+                "circularAdd: increment of {width} bytes"
+            );
+            let shift = 32 - width * 8;
+            let increment = ((increment as u32) << shift) as i32 >> shift;
+            self.callother_result = u64::from(hexagon_circular_add(
+                rx as u32,
+                increment,
+                modifier as u32,
+                start as u32,
+            ));
+            return Ok(());
+        }
+        // SPARC VIS `faligndata(rs1, rs2, GSR)`.
+        if userop_name == "faligndata" {
+            let &[first, second, gsr] = input_vals else {
+                bail!("faligndata takes two doublewords and GSR");
+            };
+            self.callother_result = sparc_align_data(first, second, gsr);
             return Ok(());
         }
         // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no

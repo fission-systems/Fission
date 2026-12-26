@@ -292,15 +292,33 @@ pub(super) fn call_name_is_shared(
 
 pub(super) fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> BTreeSet<u64> {
     let mut callees = BTreeSet::new();
+    let local_addresses: BTreeSet<u64> = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+        })
+        .collect();
     for block in &pcode.blocks {
         for op in &block.ops {
-            if op.opcode != PcodeOpcode::Call {
-                continue;
-            }
             let Some(target) = op.inputs.first() else {
                 continue;
             };
-            callees.insert(target.offset);
+            match op.opcode {
+                PcodeOpcode::Call => {
+                    callees.insert(target.offset);
+                }
+                // A direct jump leaving the function (`jmp target_fn`) is a
+                // tail call; without collecting it here, the tail caller never
+                // receives the target's prototype summary and drops forwarded
+                // argument registers.
+                PcodeOpcode::Branch
+                    if !target.is_constant && !local_addresses.contains(&target.offset) =>
+                {
+                    callees.insert(target.offset);
+                }
+                _ => {}
+            }
         }
     }
     callees
@@ -311,11 +329,11 @@ type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummar
 #[derive(Clone)]
 pub(super) struct CachedCalleePcode {
     pub(super) pcode: Arc<PcodeFunction>,
+    /// Sized, and every path inside the size was lifted.
     pub(super) complete_decode: bool,
     /// Unsized, but every path was lifted to its end. Enough to count which
-    /// argument registers the body reads; the proofs that need the exact
-    /// window (#832's lock on the callee itself, its register effects) still
-    /// ask for `complete_decode`.
+    /// argument registers the body reads; the callee's stack facts still ask
+    /// for `complete_decode`.
     pub(super) lifted_every_path: bool,
     pub(super) single_pass_instructions: Option<usize>,
     /// Read off the decoded body alone, so cached with it rather than with
@@ -370,7 +388,8 @@ pub(super) fn cached_preview_render_options_and_namer(
     apply_spec_overrides(binary, &mut options);
     options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
         .as_ref()
-        .clone();
+        .clone()
+        .into();
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
     let arc_opts = Arc::new(options);
@@ -525,22 +544,9 @@ pub(super) fn callee_context_key(
     if type_context.call_prototype_summaries.is_empty() {
         return 0;
     }
-    let mut targets: Vec<u64> = Vec::new();
-    for block in &callee_pcode.blocks {
-        for op in &block.ops {
-            if op.opcode == PcodeOpcode::Call
-                && let Some(target) = op.inputs.first()
-            {
-                targets.push(target.offset);
-            }
-        }
-    }
+    let targets = collect_direct_internal_callee_targets(callee_pcode);
     if targets.is_empty() {
         return 0;
-    }
-    if targets.len() > 1 {
-        targets.sort_unstable();
-        targets.dedup();
     }
 
     let mut entries: Vec<(Cow<'_, str>, &NirCallPrototypeSummary)> =
@@ -618,4 +624,63 @@ pub(super) fn decode_direct_callee_cached(
     };
     lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
     Some(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_pcode::{PcodeBasicBlock, PcodeOp, Varnode};
+
+    #[test]
+    fn direct_callee_targets_include_external_tail_jumps_only() {
+        let addr_vn = |offset: u64| Varnode {
+            space_id: 3,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::Call,
+                            address: 0x1000,
+                            output: None,
+                            inputs: vec![addr_vn(0x2000)],
+                            asm_mnemonic: Some("call".to_string()),
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::Branch,
+                            address: 0x1005,
+                            output: None,
+                            inputs: vec![addr_vn(0x1010)],
+                            asm_mnemonic: Some("jmp".to_string()),
+                        },
+                    ],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![],
+                    ops: vec![PcodeOp {
+                        seq_num: 2,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![addr_vn(0x3000)],
+                        asm_mnemonic: Some("jmp".to_string()),
+                    }],
+                },
+            ],
+        };
+        let targets = collect_direct_internal_callee_targets(&pcode);
+        assert_eq!(targets, BTreeSet::from([0x2000, 0x3000]));
+    }
 }

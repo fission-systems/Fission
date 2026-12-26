@@ -11,7 +11,7 @@
 //!   (z3, python3, the Swift demangler). CI installs it where the test runs
 //!   and sets [`REQUIRE_ENV`]; there, absence is a failure. Elsewhere the test
 //!   says why and returns.
-//! - **Checked in** (`utils/`, `testdata/`): absence is a broken checkout, so
+//! - **Checked in** (`fixtures/`, compiled-in data): absence is a broken checkout, so
 //!   the test `expect`s it and never skips.
 //! - **Local data only** (a benchmark corpus, gitignored sources): the test is
 //!   `#[ignore = "..."]`, so nextest reports it as ignored, and panics when an
@@ -46,25 +46,4 @@ pub fn absent(what: &str) {
         "{REQUIRE_ENV}=1 but this test's input is absent: {what}"
     );
     eprintln!("skipping: {what} is absent (set {REQUIRE_ENV}=1 to make this a failure)");
-}
-
-/// The installed FID databases' directory, or `None` after reporting them
-/// absent ([`absent`]).
-///
-/// FID is an external input since it left the repository (ADR 0022): it is
-/// an optional resource installed by `scripts/install-resources.sh fid` /
-/// `.ps1 fid`, which CI runs in `setup-utils` before setting [`REQUIRE_ENV`].
-#[must_use]
-pub fn installed_fid_dir() -> Option<std::path::PathBuf> {
-    let found = crate::PATHS.fid_dir.clone().filter(|dir| {
-        std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(".fn.fpk"))
-        })
-    });
-    if found.is_none() {
-        absent("the FID databases (install them with scripts/install-resources.sh fid)");
-    }
-    found
 }

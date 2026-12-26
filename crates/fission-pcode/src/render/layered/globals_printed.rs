@@ -6,30 +6,29 @@ use super::*;
 /// decides them: a symbol name the function does not also bind as a param
 /// or local, and a local spelled as a mapped address. Normalize needs the
 /// same answer before presentation runs, so both read it here.
+///
+/// The symbol names are read through the binary's shared index: a function
+/// names a handful of them, and the binary has thousands.
 pub(crate) fn file_scope_storage_names<'a>(
     params: impl IntoIterator<Item = &'a str>,
     locals: impl IntoIterator<Item = &'a str>,
     options: &MlilPreviewOptions,
-) -> HashSet<String> {
+) -> fission_midend_core::ir::FileScopeStorageNames {
     let params: HashSet<&str> = params.into_iter().collect();
     let locals: Vec<&str> = locals.into_iter().collect();
-    let mut names: HashSet<String> = options
-        .global_names
-        .values()
-        .filter(|name| {
-            is_c_identifier(name)
-                && !params.contains(name.as_str())
-                && !locals.contains(&name.as_str())
-        })
-        .cloned()
+    let address_named: Vec<String> = locals
+        .iter()
+        .filter(|name| !params.contains(*name) && is_address_named_global(name, options))
+        .map(|name| name.to_string())
         .collect();
-    names.extend(
-        locals
+    fission_midend_core::ir::FileScopeStorageNames::new(
+        fission_midend_core::ir::GlobalNameIndex::of(&options.global_names),
+        params
             .iter()
-            .filter(|name| !params.contains(*name) && is_address_named_global(name, options))
+            .chain(locals.iter())
             .map(|name| name.to_string()),
-    );
-    names
+        address_named,
+    )
 }
 
 /// A name spelled as an address (`tmp_1a004`, `DAT_1a004`) that the loader
@@ -137,8 +136,45 @@ impl PrintedGlobal {
     }
 }
 
-/// The globals `hir` is printed with, as the printer declares them.
-pub(crate) fn printed_globals(
+impl PreparedPrint {
+    /// The globals this print declares, as the printer declares them.
+    pub(crate) fn globals(
+        &self,
+        options: &MlilPreviewOptions,
+        _names: &AggregateVariantScope,
+    ) -> Vec<PrintedGlobal> {
+        if self.declaration_only {
+            return Vec::new();
+        }
+        // The declarations as the printer finally spells them: a field-less
+        // one adopts the layout its function recovered for that size.
+        let mut decls = self.decls.clone();
+        adopt_global_decl_aggregate_layouts(&mut decls, &self.aggregate_typedefs);
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            decls,
+            self.global_decls_adopted_with_the_tree(),
+            "a declaration adopts a layout whatever the tree adopts"
+        );
+        printed_global_list(decls, options)
+    }
+
+    /// The declarations after the whole print has adopted its layouts, tree
+    /// and declarations together: what the printer goes on to print, and what
+    /// [`Self::globals`] must report.
+    #[cfg(any(test, debug_assertions))]
+    fn global_decls_adopted_with_the_tree(&self) -> BTreeMap<String, NirType> {
+        let mut printable = self.printable.clone();
+        let mut decls = self.decls.clone();
+        adopt_function_aggregate_layouts(&mut printable, &mut decls, &self.aggregate_typedefs);
+        decls
+    }
+}
+
+/// [`PreparedPrint::globals`] as it was before one preparation was shared: a
+/// preparation of its own, and the whole print adopting its layouts.
+#[cfg(test)]
+pub(super) fn printed_globals_from_a_preparation_of_its_own(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
     _names: &AggregateVariantScope,
@@ -146,12 +182,6 @@ pub(crate) fn printed_globals(
     if has_unknown_arity_declaration(hir) {
         return Vec::new();
     }
-    let mut addresses: HashMap<&str, Vec<u64>> = HashMap::new();
-    for (address, name) in &options.global_names {
-        addresses.entry(name.as_str()).or_default().push(*address);
-    }
-    // The declarations as the printer finally spells them: a field-less one
-    // adopts the layout its function recovered for that size.
     let PreparedPrint {
         mut printable,
         mut decls,
@@ -159,15 +189,28 @@ pub(crate) fn printed_globals(
         ..
     } = prepare_print(hir, options);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
+    printed_global_list(decls, options)
+}
+
+/// Each declared global with the address its name stands for.
+fn printed_global_list(
+    decls: BTreeMap<String, NirType>,
+    options: &MlilPreviewOptions,
+) -> Vec<PrintedGlobal> {
+    let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
     decls
         .into_iter()
         .map(|(name, ty)| {
-            let address = match addresses.get(name.as_str()).map(Vec::as_slice) {
-                Some([only]) => Some(*only),
+            let address = match symbols.addresses(name.as_str()) {
+                [only] => Some(*only),
+                [] => name
+                    .strip_prefix("tmp_")
+                    .or_else(|| name.strip_prefix("DAT_"))
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
                 // The loader also names a GOT slot or an import stub after
                 // the symbol it serves. In C the name is the object, so the
                 // one candidate that is a sized data definition is meant.
-                Some(candidates) => {
+                candidates => {
                     let mut objects = candidates
                         .iter()
                         .filter(|address| options.global_sizes.contains_key(address));
@@ -176,10 +219,6 @@ pub(crate) fn printed_globals(
                         _ => None,
                     }
                 }
-                None => name
-                    .strip_prefix("tmp_")
-                    .or_else(|| name.strip_prefix("DAT_"))
-                    .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
             };
             PrintedGlobal {
                 name,

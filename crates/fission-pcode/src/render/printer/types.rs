@@ -5,7 +5,7 @@ use super::*;
 use fission_midend_core::ir::StructField;
 use std::borrow::Cow;
 
-pub(super) fn print_binding_type(binding: &NirBinding) -> String {
+pub(crate) fn print_binding_type(binding: &NirBinding) -> String {
     c_surface_type_name(binding.surface_type_name.as_deref(), &binding.ty)
         .filter(|surface| surface_type_is_definable(surface, &binding.ty))
         .map_or_else(|| print_type(&binding.ty), Cow::into_owned)
@@ -19,7 +19,7 @@ pub(super) fn print_binding_declaration(binding: &NirBinding) -> String {
     format!("{} {}", print_binding_type(binding), binding.name)
 }
 
-pub(super) fn surface_array_declarator(surface: Option<&str>) -> Option<(&str, &str)> {
+pub(crate) fn surface_array_declarator(surface: Option<&str>) -> Option<(&str, &str)> {
     let surface = surface?.trim();
     let open = surface.rfind('[')?;
     let suffix = surface[open..].strip_suffix(']')?;

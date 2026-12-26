@@ -74,8 +74,8 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 | argv for PE in `sandbox` | `fission-emulator` `PeProcessArgs` | internal (`debug --emulator` passes it; `sandbox` uses a fixed command line) | **wire later**: small, but touches the sandbox loader path |
 | Solver `eval`/`min`/`max`/`is_true` | `fission-solver` | internal (`min`/`max` via `quotient`) | keep internal: no expression syntax on the command line |
 | SMT-LIB 2 export | `fission-solver` `smtlib` | internal (tests, `validate`) | wire later as `verify --emit-smt DIR` once the symbolic tier exposes its queries |
-| `Timeline`, `rr::RRDebugger`, `enumerate_processes` | `fission-dynamic` | dead from the CLI | keep: rr is untested against a real `rr`; revisit with a test, not delete, because they are platform backends |
-| Windows forensics, process dump, anti-debug | `fission-dynamic` | internal (`windows_native_debugger`, tests) | keep internal: the live debugger ships, these helpers are not wired to a command |
+| `Timeline`, `rr::RRDebugger`, `enumerate_processes` | `fission-dynamic`, `fission-debug-native` | dead from the CLI | keep: rr is untested against a real `rr`; revisit with a test, not delete, because they are platform backends |
+| Windows forensics, process dump, anti-debug | `fission-debug-native` | internal (`windows_native_debugger`, tests) | keep internal: the live debugger ships, these helpers are not wired to a command |
 | `app` module, `runtime_status` | `fission-dynamic` | dead | **delete** candidate |
 | `EvidenceLedger::record`/`history` (claim status) | `fission-evidence` | internal (tests) | keep internal until a review workflow exists |
 | `fission-causal` | whole crate | internal (tests, example) | keep internal: its AGENTS.md forbids production dependents until an ADR adopts it |
@@ -167,5 +167,5 @@ parses against the real command tree, flags included).
 
 Still open: `docs/roadmap/1.0-criteria.md` describes `script` as
 "read-only", and the `debug` help says macOS native process control is not
-implemented while `fission-dynamic/src/debug/platform/macos` exists. Both
+implemented while `fission-debug-native/src/macos` exists. Both
 need a decision on what is promised, not a wording fix.

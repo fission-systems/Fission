@@ -45,6 +45,7 @@ STUDIO_BUILD_JSON = "https://studio.fission-systems.dev/build.json"
 MCP_REGISTRY_VERSION = (
     "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.fission-systems%2Ffission/versions/{version}"
 )
+NPM_VERSION = "https://registry.npmjs.org/@fission-systems%2fcli/{version}"
 HOMEPAGE_PAGES = ("index.html", "ko/index.html", "ja/index.html", "zh-CN/index.html")
 
 
@@ -74,6 +75,8 @@ TARGETS = {
         Target("scoop", "fission-systems/scoop-bucket", "update.yml", True, 30),
         Target("asdf", "fission-systems/asdf-fission", "test.yml", False, 30),
         Target("mcp-registry", "fission-systems/fission-mcp-registry", "publish.yml", True, 20),
+        # Builds, then installs and runs the packages on five runners, then publishes.
+        Target("npm", "fission-systems/npm-fission", "publish.yml", True, 45),
     )
 }
 
@@ -215,6 +218,12 @@ def registry_lists(entry: dict | None, tag: str) -> bool:
     return any(p.get("identifier") == url for p in server.get("packages") or [])
 
 
+def npm_lists(entry: dict | None, tag: str) -> bool:
+    """Whether the registry's version document is this release. The wrapper
+    package is published last, so it stands for the platform packages too."""
+    return (entry or {}).get("version") == tag.removeprefix("v")
+
+
 def already_done(target: Target, tag: str, sha: str) -> bool:
     """Whether the target already shows this release (read-only probes)."""
     if target.name == "homebrew":
@@ -233,6 +242,8 @@ def already_done(target: Target, tag: str, sha: str) -> bool:
         return json_version(repo_file(target.repo, "bucket/fission-cli.json")) == tag.removeprefix("v")
     if target.name == "mcp-registry":
         return registry_lists(http_json(MCP_REGISTRY_VERSION.format(version=tag.removeprefix("v"))), tag)
+    if target.name == "npm":
+        return npm_lists(http_json(NPM_VERSION.format(version=tag.removeprefix("v"))), tag)
     if target.name == "studio":
         build = http_json(STUDIO_BUILD_JSON) or {}
         rel = build.get("release") or {}

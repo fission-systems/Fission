@@ -5,18 +5,19 @@
 //! `detect` must not say it is at the confidence that drives the CLI's
 //! "appears packed/protected" warning (Medium and up).
 //!
-//! The negative fixture is a hand-assembled PE32+ whose `.rdata` holds every
-//! literal of every wrapper signature in the compiled-in DIE corpus, plus the
-//! loader-stub imports (`LoadLibraryA`, `GetProcAddress`, `VirtualProtect`,
-//! ...) that nearly every PE imports anyway. Its code is `xor eax, eax; ret`
-//! and it has no overlay. The positive control is the real UPX fixtures of
-//! `upx_unpack.rs`, which must still be called UPX at Medium or above.
+//! The negative fixture is a hand-assembled PE32+ whose `.rdata` holds the
+//! packer and protector names below, plus the loader-stub imports
+//! (`LoadLibraryA`, `GetProcAddress`, `VirtualProtect`, ...) that nearly every
+//! PE imports anyway. Its code is `xor eax, eax; ret` and it has no overlay.
+//! The positive control is the real UPX fixtures of `upx_unpack.rs`, which
+//! must still be called UPX at Medium or above, and listed once.
 
-use fission_loader::detector::die_engine::{SignatureDatabase, SignatureRule};
 use fission_loader::loader::packers::{PackingVerdict, detect_packing};
+use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
 use fission_loader::{Confidence, Detection, DetectionType, LoadedBinary, detect};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MACHINE_AMD64: u16 = 0x8664;
 const TEXT_RAW: usize = 0x200;
@@ -72,27 +73,25 @@ fn align(value: usize, to: usize) -> usize {
     value.div_ceil(to) * to
 }
 
-/// Every literal of every wrapper-type signature in the compiled-in corpus,
-/// plus the names the built-in string detector looks for.
+/// Names of packers and protectors, as a detector or its documentation holds
+/// them, plus the ones the built-in string detector looks for.
 fn wrapper_literals() -> BTreeSet<String> {
-    let db = SignatureDatabase::default_shared().expect("the DIE corpus is compiled in");
-    let mut names: BTreeSet<String> = db
-        .signatures
-        .iter()
-        .filter(|sig| {
-            matches!(
-                sig.sig_type.as_str(),
-                "packer" | "protector" | "sfx" | "installer"
-            )
-        })
-        .flat_map(|sig| &sig.rules)
-        .filter_map(|rule| match rule {
-            SignatureRule::StringMatch { value } => Some(value.clone()),
-            _ => None,
-        })
-        .collect();
-    names.extend(STRING_DETECTOR_NAMES.iter().map(|s| (*s).to_string()));
-    names
+    [
+        "UPX!",
+        "UPX0",
+        "Themida",
+        "VMProtect",
+        "ASPack",
+        "Enigma protector",
+        "PECompact2",
+        "MPRESS1",
+        "NullsoftInst",
+        "Inno Setup",
+    ]
+    .iter()
+    .chain(STRING_DETECTOR_NAMES)
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 /// A PE32+ console program whose code returns 0 and whose `.rdata` holds an
@@ -183,10 +182,6 @@ fn wrappers_at_or_above(detections: &[Detection], floor: Confidence) -> Vec<Stri
 #[test]
 fn packer_names_as_data_are_not_evidence_of_packing() {
     let names = wrapper_literals();
-    assert!(
-        names.iter().any(|n| n == "UPX!") && names.iter().any(|n| n == "Themida"),
-        "the corpus must contribute packer literals for this test to mean anything"
-    );
     let bytes = pe64_naming(&names);
     let binary = LoadedBinary::from_bytes(bytes, "names.exe".to_string())
         .expect("the hand-built PE32+ loads");
@@ -204,12 +199,10 @@ fn packer_names_as_data_are_not_evidence_of_packing() {
     );
 
     let detections = detect(&binary).detections;
-    // Not vacuous: the strings are seen, and a packer claim is listed...
+    // Not vacuous: the string detector sees the names and lists a claim...
     assert!(
-        detections
-            .iter()
-            .any(|d| d.detection_type == DetectionType::Packer && d.name == "UPX"),
-        "the UPX literal must still be listed as a (weak) UPX detection: {detections:#?}"
+        detections.iter().any(|d| d.detection_type.is_wrapper()),
+        "a weak wrapper claim must still be listed: {detections:#?}"
     );
     // ...but none reaches the confidence the packed warning acts on.
     let claims = wrappers_at_or_above(&detections, Confidence::Medium);
@@ -237,19 +230,57 @@ fn upx_packed_fixtures_are_still_detected_as_packed() {
             };
             let binary = LoadedBinary::from_file(upx_fixture(&name)).unwrap();
             let detections = detect(&binary).detections;
+            let upx: Vec<&Detection> = detections.iter().filter(|d| d.name == "UPX").collect();
             assert!(
-                detections
-                    .iter()
-                    .any(|d| d.detection_type == DetectionType::Packer
-                        && d.name.contains("UPX")
-                        && d.confidence >= Confidence::Medium),
-                "{name}: UPX at Medium+ expected, got {:#?}",
-                detections
+                matches!(
+                    upx.as_slice(),
+                    [d] if d.detection_type == DetectionType::Packer
+                        && d.confidence >= Confidence::Medium
+                ),
+                "{name}: UPX listed once at Medium+ expected, got {detections:#?}"
             );
             checked += 1;
         }
     }
     assert_eq!(checked, 16);
+}
+
+/// The packing analysis matches a section name with or without its leading dot,
+/// the section rules only `.vmp*`. Either way `detect` lists the protector once.
+#[test]
+fn a_suspected_protector_is_listed_once() {
+    for (section, confidence) in [("vmp0", Confidence::Medium), (".vmp0", Confidence::High)] {
+        let mut binary =
+            LoadedBinaryBuilder::new("t".to_string(), DataBuffer::Heap(vec![0; 0x200]))
+                .format("PE32")
+                .entry_point(0x1000)
+                .add_section(SectionInfo {
+                    name: section.to_string(),
+                    virtual_address: 0x1000,
+                    virtual_size: 0x200,
+                    file_offset: 0,
+                    file_size: 0x200,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: true,
+                })
+                .build()
+                .unwrap();
+        let report = detect_packing(&binary);
+        assert_eq!(report.verdict, PackingVerdict::Suspected, "{section}");
+        binary.packing = Some(Arc::new(report));
+
+        let detections = detect(&binary).detections;
+        assert!(
+            matches!(
+                detections.as_slice(),
+                [d] if d.detection_type == DetectionType::Protector
+                    && d.name == "VMProtect"
+                    && d.confidence == confidence
+            ),
+            "{section}: {detections:#?}"
+        );
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@ mod callsite_type_prop;
 mod constraint;
 mod def_scoped;
 mod entry_param_promotion;
+mod integer_viewed_memory;
 mod interproc_sig_prop;
 mod procedure_summary;
 mod type_flow;

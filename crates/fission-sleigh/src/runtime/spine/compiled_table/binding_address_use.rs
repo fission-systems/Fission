@@ -50,6 +50,19 @@ impl Drop for Scope {
         });
     }
 }
+/// Run `work` outside the capture that is active, if one is: what `work`
+/// reads of the address is no part of what that capture witnesses.
+#[cfg(any(debug_assertions, test))]
+pub(super) fn unobserved<T>(work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<AddressUse>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(CURRENT.with(|current| current.replace(None)));
+    work()
+}
 pub(super) fn capture<T>(parse: impl FnOnce() -> T) -> (T, AddressUse) {
     let _scope = Scope {
         previous: CURRENT.with(|current| current.replace(Some(AddressUse::default()))),

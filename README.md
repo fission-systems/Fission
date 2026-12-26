@@ -90,6 +90,7 @@ nothing is uploaded, and only Fission's own emulator runs it.
 All install options, with a picker for your platform:
 <https://fission-systems.dev/install/>
 
+- **npm** (macOS, Linux, Windows; no install needed): `npx -y @fission-systems/cli`
 - **Homebrew** (macOS, Linux): `brew install fission-systems/tap/fission-cli`
 - **Install script** (macOS, Linux, Android/Termux): `curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh`. Installs into `~/.local` and checks the download's SHA-256; `FISSION_PREFIX` changes the prefix and `FISSION_VERSION` pins a release tag.
 - **Release archives** (six targets below): unpack anywhere and run `bin/fission_cli`.

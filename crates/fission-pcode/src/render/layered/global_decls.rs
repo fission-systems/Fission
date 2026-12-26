@@ -35,25 +35,24 @@ pub(super) fn collect_referenced_global_decls(
     if !candidates.is_empty() && !options.global_names.is_empty() {
         // Two file-scope statics in different translation units may share a
         // name, and the emitted C has one declaration for the name -- so the
-        // highest-addressed entry with a valid type wins deterministically,
-        // matching ascending address-order insertion without sorting every
-        // global in the binary.
-        let mut best_type_addr: FxHashMap<&str, u64> = FxHashMap::default();
-        for (&addr, name) in &options.global_names {
-            if !candidates.contains(name.as_str()) {
+        // highest-addressed entry with a valid type wins deterministically.
+        // The function names a few symbols and the binary has thousands, so
+        // each name is looked up instead of every symbol being visited.
+        let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
+        for &name in &candidates {
+            let addresses = symbols.addresses(name);
+            if addresses.is_empty() {
                 continue;
             }
-            if !global_names.contains(name.as_str()) {
-                global_names.insert(name.clone());
-            }
-            if let Some(size) = options.global_sizes.get(&addr)
-                && let Some(ty) = global_decl_type_from_size(*size)
-                && best_type_addr
-                    .get(name.as_str())
-                    .is_none_or(|&prev| addr > prev)
-            {
-                best_type_addr.insert(name.as_str(), addr);
-                global_decl_types.insert(name.clone(), ty);
+            global_names.insert(name.to_string());
+            let typed = addresses.iter().rev().find_map(|addr| {
+                options
+                    .global_sizes
+                    .get(addr)
+                    .and_then(|size| global_decl_type_from_size(*size))
+            });
+            if let Some(ty) = typed {
+                global_decl_types.insert(name.to_string(), ty);
             }
         }
     }

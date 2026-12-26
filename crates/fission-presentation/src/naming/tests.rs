@@ -47,7 +47,7 @@ fn pointer_dereference_renames_generic_param() {
         )],
         ..Default::default()
     };
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.params[0].name, "ptr");
     assert_eq!(
         func.body,
@@ -86,7 +86,7 @@ fn equal_score_pointer_names_use_original_name_as_stable_tie_break() {
         ..Default::default()
     };
 
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.locals[0].name, "p");
     assert_eq!(func.locals[1].name, "ptr");
 }
@@ -129,7 +129,7 @@ fn loop_counter_gets_short_letter_name() {
         }],
         ..Default::default()
     };
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.locals[0].name, "i");
 }
 
@@ -173,7 +173,7 @@ fn semantic_naming_does_not_duplicate_an_existing_binding_name() {
         ..Default::default()
     };
 
-    assert!(!apply_semantic_naming(&mut func));
+    assert!(apply_semantic_naming(&mut func).is_empty());
     assert_eq!(
         func.locals
             .iter()
@@ -211,7 +211,7 @@ fn semantic_naming_does_not_rename_a_pointer_local_to_a_parameter_name() {
         ..Default::default()
     };
 
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.params[0].name, "p");
     assert_eq!(
         func.locals
@@ -267,7 +267,7 @@ fn size_naming_renames_memcpy_length_argument() {
         )],
         ..Default::default()
     };
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.params[2].name, "n");
 }
 
@@ -284,7 +284,7 @@ fn does_not_rename_already_meaningful_names() {
         )],
         ..Default::default()
     };
-    assert!(!apply_semantic_naming(&mut func));
+    assert!(apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.params[0].name, "count");
 }
 
@@ -318,7 +318,10 @@ fn size_naming_strips_module_and_import_prefixes() {
             )],
             ..Default::default()
         };
-        assert!(apply_semantic_naming(&mut func), "target={target}");
+        assert!(
+            !apply_semantic_naming(&mut func).is_empty(),
+            "target={target}"
+        );
         assert_eq!(func.params[2].name, "n", "target={target}");
     }
 }
@@ -359,7 +362,7 @@ fn pointer_rename_rewrites_local_slot_initializers() {
         ..Default::default()
     };
 
-    assert!(apply_semantic_naming(&mut func));
+    assert!(!apply_semantic_naming(&mut func).is_empty());
     assert_eq!(func.params[0].name, "ptr");
     assert_eq!(
         func.locals[0].initializer,

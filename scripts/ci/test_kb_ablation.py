@@ -64,14 +64,14 @@ class Staging(unittest.TestCase):
             (legacy / "databases/other/x.bin").write_bytes(b"no")
             empty = kb.stage_resource_root(d / "empty", None)
             self.assertEqual(empty["files"], 0)
-            for sub in ("databases/functions", "databases/types", "signatures/fid"):
+            for sub in ("databases/functions", "databases/types", "signatures"):
                 self.assertTrue((d / "empty" / sub).is_dir())
             staged = kb.stage_resource_root(d / "staged", legacy)
             self.assertEqual(staged["files"], 2)
             self.assertEqual((d / "staged/databases/functions/a.fpk").read_bytes(), b"fn")
             self.assertEqual((d / "staged/databases/types/t.fpk").read_bytes(), b"ty")
             self.assertFalse((d / "staged/databases/other").exists())
-            self.assertTrue((d / "staged/signatures/fid").is_dir())
+            self.assertTrue((d / "staged/signatures").is_dir())
 
     def test_restaging_clears_old_files_and_fingerprint_follows_content(self):
         with tempfile.TemporaryDirectory() as d:
@@ -96,7 +96,6 @@ class Staging(unittest.TestCase):
             (legacy / "signatures/functions/f.fpk").write_bytes(b"f")
             kb.stage_resource_root(d / "root", legacy)
             self.assertEqual((d / "root/signatures/functions/f.fpk").read_bytes(), b"f")
-            self.assertTrue((d / "root/signatures/fid").is_dir())
 
     def test_legacy_databases_are_staged_where_fission_resolves_them(self):
         # fission_cli takes a resource root's databases/<kind> over its

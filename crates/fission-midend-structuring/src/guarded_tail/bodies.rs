@@ -1,5 +1,6 @@
 //! Free-function owners for guarded-tail canonicalize / execution bodies (ADR 0012).
 
+use super::body_index::GuardedTailBodyIndex;
 use super::pure_hir;
 use super::types::*;
 use crate::HashMap;
@@ -709,6 +710,7 @@ pub fn try_build_guarded_tail_witness(
     body: &[PreHirStmt],
     idx: usize,
     referenced: &HashMap<String, usize>,
+    index: &GuardedTailBodyIndex<'_>,
 ) -> Option<Result<RegionShapeWitness, GuardedTailWitnessRejection>> {
     let PreHirStmt::If {
         then_body,
@@ -810,6 +812,7 @@ pub fn try_build_guarded_tail_witness(
             idx,
             resolved_label_idx,
             referenced,
+            index,
             host.guarded_tail_trace_enabled(),
         )
         .unwrap_or_else(|| (resolved_target_label.clone(), resolved_label_idx));
@@ -941,8 +944,9 @@ pub fn try_build_guarded_tail_trial(
     body: &[PreHirStmt],
     idx: usize,
     referenced: &HashMap<String, usize>,
+    index: &GuardedTailBodyIndex<'_>,
 ) -> Option<Result<GuardedTailTrial, GuardedTailWitnessRejection>> {
-    let witness = try_build_guarded_tail_witness(host, body, idx, referenced)?;
+    let witness = try_build_guarded_tail_witness(host, body, idx, referenced, index)?;
     if crate::guarded_tail::pure_hir::guarded_tail_diag_enabled() {
         match &witness {
             Ok(witness) => eprintln!(
@@ -1339,25 +1343,6 @@ pub fn verify_guarded_tail_trial(
     }
 }
 
-/// Whether a jump still targets the join once the guard at `idx` is promoted.
-fn join_keeps_other_entries(
-    body: &[PreHirStmt],
-    idx: usize,
-    trial: &GuardedTailTrial,
-    rewritten_middle: &[PreHirStmt],
-) -> bool {
-    let join = &trial.witness.target_label;
-    let redirected = (trial.witness.external_redirects.iter())
-        .filter(|(_, to)| to == join)
-        .map(|(from, _)| from);
-    let labels: Vec<&String> = redirected.chain([join]).collect();
-    let after = body.get(trial.witness.label_idx + 1..).unwrap_or_default();
-    (body[..idx].iter().chain(after).chain(rewritten_middle)).any(|stmt| {
-        (labels.iter())
-            .any(|label| crate::guarded_tail::pure_hir::stmt_contains_goto_label(stmt, label) > 0)
-    })
-}
-
 pub fn build_guarded_tail_execution_plan(
     host: &mut impl StructuringHost,
     body: &[PreHirStmt],
@@ -1381,7 +1366,6 @@ pub fn build_guarded_tail_execution_plan(
         exported_bindings.clear();
     }
     let mut obsolete_defs = Vec::new();
-    let is_entered_elsewhere = join_keeps_other_entries(body, idx, trial, &rewritten_middle);
 
     for binding_idx in 0..exported_bindings.len() {
         let binding_name = exported_bindings[binding_idx].binding_name.clone();
@@ -1424,14 +1408,8 @@ pub fn build_guarded_tail_execution_plan(
             return Err(GuardedTailExecutionRejection::ReplacementIncomplete);
         };
 
-        // A jump that still enters at the join brings the value under the
-        // binding's own name, so the reads behind the join keep it.
-        let replacement_target = if is_entered_elsewhere {
-            binding_name.clone()
-        } else {
-            let ty = expr_type(&replacement_source);
-            host.alloc_temp_binding(ty, Some(NirBindingOrigin::TempPreserved))
-        };
+        let ty = expr_type(&replacement_source);
+        let replacement_target = host.alloc_temp_binding(ty, Some(NirBindingOrigin::TempPreserved));
         host.bump_structuring_counter(
             StructuringCounter::guarded_tail_replacement_plan_merge_created_count,
             (1) as usize,
@@ -1474,14 +1452,11 @@ pub fn execute_guarded_tail_plan(
             lhs: PreHirLValue::Var(merge.replacement_target.clone()),
             rhs: merge.then_value.clone(),
         });
-        // Past the guard the binding still has its value.
-        if merge.replacement_target != merge.binding_name {
-            else_body.push(PreHirStmt::Assign {
-                origin: Default::default(),
-                lhs: PreHirLValue::Var(merge.replacement_target.clone()),
-                rhs: merge.else_value.clone(),
-            });
-        }
+        else_body.push(PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(merge.replacement_target.clone()),
+            rhs: merge.else_value.clone(),
+        });
     }
     let replacement = PreHirStmt::If {
         // The guard being promoted is the `if` at `idx`; its test is the same.
@@ -1570,11 +1545,12 @@ pub fn discover_guarded_tail_candidates_in_body(
     }
 
     let referenced = collect_referenced_label_counts(body);
+    let index = GuardedTailBodyIndex::new(body);
     for idx in 0..body.len() {
         let PreHirStmt::If { .. } = &body[idx] else {
             continue;
         };
-        let Some(trial) = try_build_guarded_tail_trial(host, body, idx, &referenced) else {
+        let Some(trial) = try_build_guarded_tail_trial(host, body, idx, &referenced, &index) else {
             continue;
         };
         host.bump_structuring_counter(
@@ -1620,6 +1596,55 @@ pub fn collect_guarded_tail_exported_bindings(
     middle: &[PreHirStmt],
     follow_tail: &[PreHirStmt],
 ) -> Result<Vec<GuardedTailExportedBinding>, GuardedTailExecutionRejection> {
+    scan_guarded_tail_exported_bindings(middle, follow_tail, &mut |counter, amount| {
+        host.bump_structuring_counter(counter, amount)
+    })
+}
+
+/// What each statement of a follow tail reads, by kind of read, and how often
+/// it defines each binding.
+struct FollowTailFacts<'a> {
+    read_kinds: Vec<HashMap<&'a str, crate::guarded_tail::types::GuardedTailReadKind>>,
+    def_counts: Vec<HashMap<&'a str, usize>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FOLLOW_TAILS_INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> FollowTailFacts<'a> {
+    fn of(follow_tail: &'a [PreHirStmt]) -> Self {
+        #[cfg(test)]
+        FOLLOW_TAILS_INDEXED.with(|indexed| indexed.set(indexed.get() + 1));
+        Self {
+            read_kinds: follow_tail
+                .iter()
+                .map(|stmt| {
+                    let mut kinds = HashMap::default();
+                    crate::guarded_tail::pure_hir::collect_stmt_read_kinds(stmt, &mut kinds);
+                    kinds
+                })
+                .collect(),
+            def_counts: follow_tail
+                .iter()
+                .map(|stmt| {
+                    let mut defs = HashMap::default();
+                    crate::guarded_tail_pure::collect_stmt_var_defs(stmt, &mut defs);
+                    defs
+                })
+                .collect(),
+        }
+    }
+}
+
+/// [`collect_guarded_tail_exported_bindings`], reporting each counter bump to
+/// `bump` in the order the scan makes it.
+fn scan_guarded_tail_exported_bindings(
+    middle: &[PreHirStmt],
+    follow_tail: &[PreHirStmt],
+    bump: &mut impl FnMut(StructuringCounter, usize),
+) -> Result<Vec<GuardedTailExportedBinding>, GuardedTailExecutionRejection> {
     let mut bindings = Vec::new();
     // The loop below asks the whole follow-tail about every binding, so both
     // questions -- what kind of read is this, and does it redefine the binding
@@ -1627,23 +1652,13 @@ pub fn collect_guarded_tail_exported_bindings(
     // the tail once instead: `collect_stmt_read_kinds` reproduces
     // `classify_stmt_read_kind`'s answer for every name in one traversal (the
     // two are pinned together by `read_kind_index_tests`).
-    let tail_read_kinds: Vec<HashMap<&str, crate::guarded_tail::types::GuardedTailReadKind>> =
-        follow_tail
-            .iter()
-            .map(|stmt| {
-                let mut kinds = HashMap::default();
-                crate::guarded_tail::pure_hir::collect_stmt_read_kinds(stmt, &mut kinds);
-                kinds
-            })
-            .collect();
-    let tail_def_counts: Vec<HashMap<&str, usize>> = follow_tail
-        .iter()
-        .map(|stmt| {
-            let mut defs = HashMap::default();
-            crate::guarded_tail_pure::collect_stmt_var_defs(stmt, &mut defs);
-            defs
-        })
-        .collect();
+    //
+    // The index is made when the first binding asks. A middle that assigns no
+    // binding at its top level, or that always terminates, asks the tail
+    // nothing.
+    let tail_facts = std::cell::OnceCell::new();
+    // A property of the middle alone, so every binding gets the same answer.
+    let middle_always_terminates = std::cell::OnceCell::new();
 
     for (def_stmt_idx, stmt) in middle.iter().enumerate() {
         let PreHirStmt::Assign {
@@ -1657,8 +1672,9 @@ pub fn collect_guarded_tail_exported_bindings(
         let mut read_sites = Vec::new();
         let mut follow_redefined = false;
         let mut nondominated_reads = 0usize;
-        let always_terminates =
-            crate::guarded_tail::pure_hir::statement_sequence_always_terminates(middle);
+        let always_terminates = *middle_always_terminates.get_or_init(|| {
+            crate::guarded_tail::pure_hir::statement_sequence_always_terminates(middle)
+        });
         if crate::guarded_tail::pure_hir::guarded_tail_diag_enabled() {
             eprintln!(
                 "[GT-DEBUG] binding_name={} middle={:?} always_terminates={}",
@@ -1666,11 +1682,13 @@ pub fn collect_guarded_tail_exported_bindings(
             );
         }
         if !always_terminates {
+            let tail: &FollowTailFacts<'_> =
+                tail_facts.get_or_init(|| FollowTailFacts::of(follow_tail));
             for (stmt_idx, stmt) in follow_tail.iter().enumerate() {
-                let reads_here = tail_read_kinds[stmt_idx]
+                let reads_here = tail.read_kinds[stmt_idx]
                     .get(binding_name.as_str())
                     .copied();
-                let defs_here = tail_def_counts[stmt_idx]
+                let defs_here = tail.def_counts[stmt_idx]
                     .get(binding_name.as_str())
                     .copied()
                     .unwrap_or(0);
@@ -1686,7 +1704,7 @@ pub fn collect_guarded_tail_exported_bindings(
                         // value and some may see the statement's own. One
                         // name cannot stand for both, and leaving the reads
                         // alone would drop the ones that need the merge.
-                        host.bump_structuring_counter(
+                        bump(
                             StructuringCounter::guarded_tail_replacement_read_rejected_nondominated_count,
                             (read_sites.len() + 1) as usize,
                         );
@@ -1702,17 +1720,17 @@ pub fn collect_guarded_tail_exported_bindings(
         if read_sites.is_empty() {
             continue;
         }
-        host.bump_structuring_counter(
+        bump(
             StructuringCounter::guarded_tail_exported_binding_count,
             (1) as usize,
         );
-        host.bump_structuring_counter(
+        bump(
             StructuringCounter::guarded_tail_replacement_read_count,
             (read_sites.len()) as usize,
         );
 
         if !crate::guarded_tail::pure_hir::expr_is_pure_value(rhs) {
-            host.bump_structuring_counter(
+            bump(
                 StructuringCounter::guarded_tail_replacement_read_rejected_nonremovable_op_count,
                 (read_sites.len()) as usize,
             );
@@ -1724,14 +1742,14 @@ pub fn collect_guarded_tail_exported_bindings(
             .sum::<usize>()
             != 1
         {
-            host.bump_structuring_counter(
+            bump(
                 StructuringCounter::guarded_tail_replacement_read_rejected_nondominated_count,
                 (read_sites.len()) as usize,
             );
             return Err(GuardedTailExecutionRejection::ReplacementIncomplete);
         }
         if nondominated_reads > 0 {
-            host.bump_structuring_counter(
+            bump(
                 StructuringCounter::guarded_tail_replacement_read_rejected_nondominated_count,
                 (read_sites.len() + nondominated_reads) as usize,
             );
@@ -1798,3 +1816,7 @@ pub fn classify_must_emit_label_rejection(
 ) -> Option<PromotionGateRejection> {
     None
 }
+
+#[cfg(test)]
+#[path = "exported_bindings_tests.rs"]
+mod exported_bindings_tests;

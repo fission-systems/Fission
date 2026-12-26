@@ -1,3 +1,9 @@
+// These tests assert on the builder's variable names, so they print with them
+// (`orchestrate::builder_names`).
+use super::orchestrate::builder_names::{
+    render_mlil_preview, render_mlil_preview_with_binary_and_context,
+    render_mlil_preview_with_context, render_nir_with_context,
+};
 use super::*;
 use crate::pcode::{PcodeBasicBlock, PcodeOp};
 
@@ -30,8 +36,11 @@ mod declared_width;
 mod entry_param_promotion;
 mod guarded_loop_update;
 mod instruction_storage_loops;
+mod lane_exec;
 mod lane_web;
+mod lane_writes;
 mod line_provenance;
+mod loaded_value_across_writes;
 mod movw_movt_pair;
 mod noreturn_else_unwrap;
 mod normalize_arith;
@@ -56,6 +65,7 @@ mod type_hints_aliases;
 mod type_hints_function_hints;
 mod type_hints_imports;
 mod type_hints_stack_slots;
+mod type_overlay;
 mod typed_output;
 mod unique_x86_regs;
 mod unrolled_remainder_loop;

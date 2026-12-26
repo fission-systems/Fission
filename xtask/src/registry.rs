@@ -192,12 +192,6 @@ const COMMANDS: &[Spec] = &[
         Qualification
     ),
     spec!(
-        "resources",
-        "resources <list|check|verify> [...]",
-        "read_only",
-        Delivery
-    ),
-    spec!(
         "semantic-fuzz",
         "semantic-fuzz <run|reproduce|minimize|report|self-test> [...]",
         "conditional",
@@ -365,7 +359,6 @@ fn recordable(name: &str, args: &[String]) -> bool {
         "setup" => matches!(first, Some("check" | "plan")),
         "changelog" => matches!(first, Some("render" | "check")),
         "pgo" | "dist" => first == Some("plan"),
-        "resources" => matches!(first, Some("list" | "check" | "verify")),
         "coverage" => first == Some("summary"),
         "preflight" => preflight::Options::parse(args).is_ok_and(|options| options.plan_only),
         "bench" => matches!(
@@ -633,7 +626,7 @@ mod tests {
             assert!(spec.usage.starts_with(spec.name));
             assert!(find(spec.name).is_some());
         }
-        assert_eq!(COMMANDS.len(), 36);
+        assert_eq!(COMMANDS.len(), 35);
     }
 
     #[test]

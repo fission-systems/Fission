@@ -9,7 +9,7 @@ Loader tests usually live next to the module they protect as `#[cfg(test)] mod t
 | Change area | Likely file |
 |-------------|-------------|
 | PE / ELF / Mach-O parsing | `loader/pe/`, `loader/formats/*` |
-| Detection / DiE integration | `detector/` ([`docs/adr/0004-die-as-detector-resource.md`](../adr/0004-die-as-detector-resource.md)) |
+| Detection | `detector/` |
 | Pipeline wiring | `loader/pipeline.rs`, `loader/mod.rs` |
 
 ## Write a focused unit test

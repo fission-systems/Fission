@@ -210,6 +210,11 @@ pub struct NirRenderOptions {
     /// Syntax of the printed surface; see [`OutputLanguage`].
     #[serde(default)]
     pub output_language: OutputLanguage,
+    /// The printed function will share a translation unit with others, which
+    /// declares each name once (`decomp --project`). A name followed through
+    /// typedefs is checked against one function only, so it is not followed.
+    #[serde(default)]
+    pub shared_translation_unit: bool,
     /// Deterministic work limits; see [`ResourceLimits`].
     #[serde(default)]
     pub resource_limits: ResourceLimits,
@@ -220,26 +225,26 @@ pub struct NirRenderOptions {
     /// Address → symbol name for IAT slots and global data symbols.
     /// Used to replace `DAT_<addr>` with the actual symbol name in decompiled output.
     #[serde(default)]
-    pub global_names: HashMap<u64, String>,
+    pub global_names: SharedMap<u64, String>,
     /// Address → global data object byte size when loader metadata provides it.
     #[serde(default)]
-    pub global_sizes: HashMap<u64, u64>,
+    pub global_sizes: SharedMap<u64, u64>,
     /// Relocation use-site address → referenced symbol name.
     #[serde(default)]
-    pub relocation_names: HashMap<u64, String>,
+    pub relocation_names: SharedMap<u64, String>,
     /// Function name → the declaration somebody wrote for it, already
     /// rendered as C: `int list_sum(const Node *head)`.
     ///
     /// Explicit signatures are emitted verbatim and take precedence over
     /// prototypes inferred from call sites.
     #[serde(default)]
-    pub declared_signatures: HashMap<String, String>,
+    pub declared_signatures: SharedMap<String, String>,
     /// Source-level callable signatures for named function-pointer aliases
     /// recovered from debug information. The renderer uses these to emit
     /// `typedef int (*alias)(int, int);` instead of reducing the alias to its
     /// machine-width pointer representation.
     #[serde(default)]
-    pub function_type_aliases: HashMap<String, NirFunctionType>,
+    pub function_type_aliases: SharedMap<String, NirFunctionType>,
     /// Calling convention used to identify parameter registers.
     /// Auto-detected from binary format in `from_loaded_binary`; can be overridden.
     #[serde(default)]
@@ -253,7 +258,7 @@ pub struct NirRenderOptions {
     pub compiler_spec_id: Option<String>,
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
-    pub userops: HashMap<u32, String>,
+    pub userops: SharedMap<u32, String>,
     /// Ghidra-style .cspec-resolved integer parameter register offsets (REGISTER-space).
     ///
     /// Set by `fission-decompiler` (or tests via `cspec::apply`) after resolving `.cspec`
@@ -307,7 +312,7 @@ pub struct NirRenderOptions {
     /// primary offset→name lookup — replacing hardcoded architecture-specific offset tables.
     /// Covers all architectures uniformly (x86, AARCH64, ARM, MIPS, PowerPC, RISC-V, etc.).
     #[serde(default, skip)]
-    pub sla_register_map: Option<HashMap<(u64, u32), String>>,
+    pub sla_register_map: Option<SharedMap<(u64, u32), String>>,
 
     /// Ghidra `.cspec` primary return register offset (REGISTER-space).
     #[serde(default, skip)]
@@ -336,6 +341,11 @@ pub struct NirRenderOptions {
     /// unit tests that never populate this field keep working unmodified.
     #[serde(default)]
     pub cspec_alloca_probe_targets: Vec<String>,
+
+    /// Names covered by the compiler's `x86_return_thunk` callfixup, whose
+    /// body is a plain `return`: a jump to one of them returns.
+    #[serde(default)]
+    pub cspec_return_thunk_targets: Vec<String>,
 
     // ── .pspec-derived fields ─────────────────────────────────────────────────
     /// Authoritative program counter register name from `.pspec` `<programcounter register="..."/>`.
@@ -582,11 +592,78 @@ pub struct NirTypeContext {
     /// Named source-level callable typedefs recovered from the binary's
     /// debug metadata, keyed by typedef alias.
     #[serde(default)]
-    pub function_type_aliases: HashMap<String, NirFunctionType>,
+    pub function_type_aliases: SharedMap<String, NirFunctionType>,
     /// Named pointer typedefs recovered from the binary's debug metadata,
     /// keyed by typedef alias.
     #[serde(default)]
     pub pointer_type_aliases: HashMap<String, NirPointerTypeAlias>,
+    /// Named source-level typedefs (scalar, struct alias, pointer, etc.)
+    /// recovered from TypeDB/FKB, keyed by typedef name and mapped to the
+    /// underlying C type spelling.
+    #[serde(default)]
+    pub typedef_aliases: HashMap<String, String>,
+    /// The same kinds of names read from the type database, which describes
+    /// libraries in general rather than the program. Nothing reads them here:
+    /// they take effect only through [`Self::with_database_typedefs`].
+    #[serde(default)]
+    pub database_typedefs: NirDatabaseTypedefs,
+    /// True when caller-side analysis observed at least one direct caller
+    /// reading the current function's return register before overwriting it.
+    /// Prevents stripping return values merely because some path leaves the
+    /// return register unwritten.
+    #[serde(default)]
+    pub caller_observes_return: bool,
+}
+
+/// Typedef names read from the type database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirDatabaseTypedefs {
+    /// Name to the underlying C type spelling.
+    #[serde(default)]
+    pub definitions: HashMap<String, String>,
+    #[serde(default)]
+    pub pointer_aliases: HashMap<String, NirPointerTypeAlias>,
+    #[serde(default)]
+    pub function_aliases: HashMap<String, NirFunctionType>,
+}
+
+impl NirDatabaseTypedefs {
+    pub fn is_empty(&self) -> bool {
+        self.definitions.is_empty()
+            && self.pointer_aliases.is_empty()
+            && self.function_aliases.is_empty()
+    }
+}
+
+impl NirTypeContext {
+    /// This context with the type database's names in effect, except
+    /// `withdrawn` ones. A name the program declares keeps its own meaning.
+    pub fn with_database_typedefs(&self, withdrawn: &std::collections::BTreeSet<String>) -> Self {
+        let mut context = self.clone();
+        let database = std::mem::take(&mut context.database_typedefs);
+        for (name, definition) in database.definitions {
+            if !withdrawn.contains(&name)
+                && !self.pointer_type_aliases.contains_key(&name)
+                && !self.function_type_aliases.contains_key(&name)
+            {
+                context.typedef_aliases.entry(name).or_insert(definition);
+            }
+        }
+        for (name, alias) in database.pointer_aliases {
+            if !withdrawn.contains(&name) && !self.function_type_aliases.contains_key(&name) {
+                context.pointer_type_aliases.entry(name).or_insert(alias);
+            }
+        }
+        for (name, function_type) in database.function_aliases {
+            if !withdrawn.contains(&name) && !self.pointer_type_aliases.contains_key(&name) {
+                context
+                    .function_type_aliases
+                    .entry(name)
+                    .or_insert(function_type);
+            }
+        }
+        context
+    }
 }
 
 /// The source-level signature behind a named function-pointer typedef.
@@ -781,6 +858,59 @@ pub struct NirStructTypeHint {
 }
 
 impl NirRenderOptions {
+    /// The calling convention `binary`'s SLEIGH language, and then its format,
+    /// name.
+    pub fn calling_convention_of(binary: &LoadedBinary) -> CallingConvention {
+        let fmt_upper = binary.format.to_ascii_uppercase();
+        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = sleigh_language.to_ascii_uppercase();
+        if lang_upper.starts_with("AARCH64:") {
+            CallingConvention::AArch64
+        } else if lang_upper.starts_with("ARM:") {
+            CallingConvention::Arm32
+        } else if lang_upper.starts_with("POWERPC:") {
+            if binary.is_64bit {
+                CallingConvention::PowerPc64
+            } else {
+                CallingConvention::PowerPc32
+            }
+        } else if lang_upper.starts_with("LOONGARCH:") {
+            if binary.is_64bit {
+                CallingConvention::LoongArch64
+            } else {
+                CallingConvention::LoongArch32
+            }
+        } else if lang_upper.starts_with("MIPS:") {
+            if binary.is_64bit {
+                CallingConvention::Mips64
+            } else {
+                CallingConvention::Mips32
+            }
+        } else if lang_upper.starts_with("RISCV:") {
+            if binary.is_64bit {
+                CallingConvention::RiscV64
+            } else {
+                CallingConvention::RiscV32
+            }
+        } else if lang_upper.starts_with("X86:") {
+            if binary.is_64bit {
+                if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
+                    CallingConvention::SystemVAmd64
+                } else {
+                    CallingConvention::WindowsX64
+                }
+            } else {
+                CallingConvention::X86_32
+            }
+        } else {
+            // Non-x86 architectures without a dedicated CallingConvention arm
+            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
+            // imported processors, ...) rely on their own `.cspec` and `.sla`
+            // instead of silently inheriting an x86-64 ABI table.
+            CallingConvention::Generic
+        }
+    }
+
     pub fn from_loaded_binary(binary: &LoadedBinary) -> Self {
         let inner = binary.inner();
         let sections = inner
@@ -893,54 +1023,7 @@ impl NirRenderOptions {
         let compiler_spec_id =
             load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
 
-        let fmt_upper = binary.format.to_ascii_uppercase();
-        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
-        let lang_upper = sleigh_language.to_ascii_uppercase();
-        let calling_convention = if lang_upper.starts_with("AARCH64:") {
-            CallingConvention::AArch64
-        } else if lang_upper.starts_with("ARM:") {
-            CallingConvention::Arm32
-        } else if lang_upper.starts_with("POWERPC:") {
-            if binary.is_64bit {
-                CallingConvention::PowerPc64
-            } else {
-                CallingConvention::PowerPc32
-            }
-        } else if lang_upper.starts_with("LOONGARCH:") {
-            if binary.is_64bit {
-                CallingConvention::LoongArch64
-            } else {
-                CallingConvention::LoongArch32
-            }
-        } else if lang_upper.starts_with("MIPS:") {
-            if binary.is_64bit {
-                CallingConvention::Mips64
-            } else {
-                CallingConvention::Mips32
-            }
-        } else if lang_upper.starts_with("RISCV:") {
-            if binary.is_64bit {
-                CallingConvention::RiscV64
-            } else {
-                CallingConvention::RiscV32
-            }
-        } else if lang_upper.starts_with("X86:") {
-            if binary.is_64bit {
-                if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-                    CallingConvention::SystemVAmd64
-                } else {
-                    CallingConvention::WindowsX64
-                }
-            } else {
-                CallingConvention::X86_32
-            }
-        } else {
-            // Non-x86 architectures without a dedicated CallingConvention arm
-            // (SPARC, 68000, SuperH, PA-RISC, AVR, Z80, Hexagon, promoted
-            // imported processors, ...) rely on their own `.cspec` and `.sla`
-            // instead of silently inheriting an x86-64 ABI table.
-            CallingConvention::Generic
-        };
+        let calling_convention = Self::calling_convention_of(binary);
 
         let pointer_size = if binary.is_64bit {
             8
@@ -964,15 +1047,15 @@ impl NirRenderOptions {
             force_linear_structuring: false,
             structuring_engine: StructuringEngineKind::GraphCollapseV1,
             conservative_irreducible_fallback: false,
-            global_names,
-            global_sizes: inner.global_symbol_sizes.clone(),
-            relocation_names: inner.relocation_symbols.clone(),
-            declared_signatures,
-            function_type_aliases: HashMap::new(),
+            global_names: global_names.into(),
+            global_sizes: inner.global_symbol_sizes.clone().into(),
+            relocation_names: inner.relocation_symbols.clone().into(),
+            declared_signatures: declared_signatures.into(),
+            function_type_aliases: HashMap::new().into(),
             calling_convention,
             language_id,
             compiler_spec_id,
-            userops: HashMap::new(),
+            userops: HashMap::new().into(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
             cspec_float_param_regs: None,
@@ -987,6 +1070,7 @@ impl NirRenderOptions {
             cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
+            cspec_return_thunk_targets: Vec::new(),
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),
@@ -1000,6 +1084,7 @@ impl NirRenderOptions {
             // per-process.
             selection_axis: SelectionAxis::from_env(),
             output_language: OutputLanguage::C,
+            shared_translation_unit: false,
             resource_limits: ResourceLimits::default(),
         };
         // SLA register map seeding lives in `fission-pcode` (cspec / register model)

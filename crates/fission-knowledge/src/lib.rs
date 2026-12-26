@@ -4,6 +4,9 @@
 //! parse knowledge-base files directly. `FISSION_FKB_GENERATION` names an FPK3
 //! image file, or a generation directory containing `generation.json`.
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -265,7 +268,9 @@ pub struct BinaryTargetFacts<'a> {
     /// and/or the GNU ABI tag note, not assumed from the format alone.
     pub os: Option<&'a str>,
     /// Positive source-language detection; `None` means no language-specific
-    /// marker was found. Any non-C marker defers FKB application.
+    /// marker was found and uses the C consumer language. Known markers map
+    /// to the canonical FKB applicability names (`c`, `cpp`, `rust`, `go`);
+    /// unknown markers defer FKB application.
     pub language: Option<&'a str>,
 }
 
@@ -356,20 +361,42 @@ fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
     false
 }
 
+/// Map a detected source-language marker to the canonical FKB applicability
+/// language name. A missing marker means C; unrecognised markers fail closed.
+fn canonical_language(language: Option<&str>) -> Option<&'static str> {
+    let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some("c");
+    };
+    match language.to_ascii_lowercase().as_str() {
+        "c" => Some("c"),
+        "c++" | "cpp" | "cpp_rtti" => Some("cpp"),
+        "rust" | "rust_vtable" => Some("rust"),
+        "go" | "golang" => Some("go"),
+        _ => None,
+    }
+}
+
 /// Build a fail-closed FKB ConsumerContext from loaded binary facts.
 ///
-/// FKB currently ships verified C knowledge for Linux x86-64 ELF only.
-/// Unknown OS/ABI/language evidence, non-ELF formats, and other architecture
-/// combinations return `None` so callers defer knowledge application instead
+/// FKB serves Linux x86-64 and AArch64 ELF and Windows x86-64 PE targets.
+/// Linux C knowledge is published by `fission-data`; images for the other
+/// targets come from libraries that users build themselves (`fpk3 names`).
+/// The detected language maps to a canonical applicability name (`c`, `cpp`,
+/// `rust`, `go`), and the resolver applies only records whose applicability
+/// covers it. Unknown OS, ABI or language evidence and other formats and
+/// architectures return `None` so callers defer knowledge application instead
 /// of guessing a target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
-    if !facts.format.trim().eq_ignore_ascii_case("ELF64") {
-        return None;
-    }
+    let format = facts.format.trim().to_ascii_uppercase();
+    let windows = match format.as_str() {
+        "ELF64" => false,
+        "PE" | "PE32+" => true,
+        _ => return None,
+    };
     let os = facts.os?.trim().to_ascii_lowercase();
-    if os != "linux" {
+    if os != if windows { "windows" } else { "linux" } {
         return None;
     }
     let arch_spec_parts: Vec<&str> = facts.arch_spec.split(':').collect();
@@ -393,33 +420,35 @@ pub fn consumer_context_from_binary_facts(
         "BE" | "BIG" => "big",
         _ => return None,
     };
-    if bitness != 64
-        || endianness != "little"
-        || !(processor.starts_with("x86") || processor == "amd64")
-    {
+    if bitness != 64 || endianness != "little" {
         return None;
     }
-    let language = match facts
-        .language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        None => "c",
-        Some(value) if value.eq_ignore_ascii_case("c") => "c",
-        Some(_) => return None,
+    let architecture = match processor.as_str() {
+        processor if processor.starts_with("x86") || matches!(processor, "amd64" | "x64") => {
+            "x86_64"
+        }
+        "aarch64" | "arm64" => "aarch64",
+        _ => return None,
     };
+    let language = canonical_language(facts.language)?;
     let abi = facts.abi?.trim().to_ascii_lowercase();
-    let abi_ref = match abi.as_str() {
-        "gcc" | "clang" | "sysv" | "sysv-amd64" => "abi:sysv-amd64",
+    let (os, binary_format, data_model, abi_ref) = match (windows, architecture, abi.as_str()) {
+        (false, "x86_64", "gcc" | "clang" | "sysv" | "sysv-amd64") => {
+            ("linux", "elf", "LP64", "abi:sysv-amd64")
+        }
+        (false, "aarch64", "default" | "gcc" | "clang" | "aapcs64") => {
+            ("linux", "elf", "LP64", "abi:aapcs64")
+        }
+        (true, "x86_64", "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
         _ => return None,
     };
     let target = TargetContext {
-        architecture: "x86_64".to_owned(),
-        os: "linux".to_owned(),
-        binary_format: "elf".to_owned(),
+        architecture: architecture.to_owned(),
+        os: os.to_owned(),
+        binary_format: binary_format.to_owned(),
         endianness: "little".to_owned(),
         pointer_width: 64,
-        data_model: "LP64".to_owned(),
+        data_model: data_model.to_owned(),
         abi_ref: abi_ref.to_owned(),
     };
     Some(ConsumerContext::new(language, target))

@@ -10,6 +10,10 @@ pub struct FunctionDiscoveryReport {
     pub jump_target_count: usize,
     pub accepted_function_count: usize,
     pub unsupported_runtime: bool,
+    /// Functions whose control flow explains every path, so their end is known.
+    pub extent_closed_count: usize,
+    /// Functions walked whose end stayed unknown.
+    pub extent_open_count: usize,
 }
 
 /// A function start a scan found, with the mode it was found in.

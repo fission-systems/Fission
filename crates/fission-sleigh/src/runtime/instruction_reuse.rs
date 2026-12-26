@@ -228,17 +228,15 @@ mod tests {
         let bytes = [
             0x55, 0x48, 0x89, 0xe5, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x5d, 0xc3,
         ];
-        let (_, seed, records) = frontend
+        let (_, records) = frontend
             .lift_raw_pcode_function_recording(
                 &bytes,
                 0x1000,
                 DecodeContract::decomp_function(100),
                 &DecodeMemoryContext::default(),
                 None,
-                false,
             )
             .expect("lift");
-        assert!(seed.is_none());
         assert_eq!(records.len(), 5, "one record per instruction");
         let reuse = reuse_of(&frontend, records);
 

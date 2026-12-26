@@ -192,7 +192,13 @@ fn options() -> MlilPreviewOptions {
 }
 
 fn render(pcode: &PcodeFunction) -> String {
-    crate::midend::render_mlil_preview(pcode, "join_web", 0x1000, &options()).expect("render")
+    crate::midend::orchestrate::builder_names::render_mlil_preview(
+        pcode,
+        "join_web",
+        0x1000,
+        &options(),
+    )
+    .expect("render")
 }
 
 /// The first lowering (`main`'s behavior) and the final build of one function.
@@ -204,12 +210,6 @@ struct Runs {
     first_stats: crate::midend::builder::telemetry::MaterializationTelemetry,
 }
 
-/// The lowering with its join webs named, before what `split_joins.rs` repairs
-/// in a rebuild of its own.
-fn name_webs(builder: &mut PreviewBuilder<'_>) -> Result<PreHirFunction, MlilPreviewError> {
-    builder.build_hir_with_join_webs("join_web", 0x1000, &mut None)
-}
-
 fn runs(pcode: &PcodeFunction) -> Runs {
     let options = options();
     let mut first = PreviewBuilder::new_with_binary(pcode, &options, None, None);
@@ -217,7 +217,7 @@ fn runs(pcode: &PcodeFunction) -> Runs {
         .build_hir_pass("join_web", 0x1000)
         .expect("first pass");
     let mut last = PreviewBuilder::new_with_binary(pcode, &options, None, None);
-    let last_hir = name_webs(&mut last).expect("final pass");
+    let last_hir = last.build_hir("join_web", 0x1000).expect("final pass");
     Runs {
         first: first_hir,
         last: last_hir,
@@ -1653,7 +1653,7 @@ fn build_under_budget(
         render: u64::MAX,
     });
     let mut builder = PreviewBuilder::new_with_binary(pcode, &options, None, None);
-    let result = with_work_scope(meter.clone(), || name_webs(&mut builder));
+    let result = with_work_scope(meter.clone(), || builder.build_hir("join_web", 0x1000));
     (result, meter, builder.telemetry.materialization.clone())
 }
 

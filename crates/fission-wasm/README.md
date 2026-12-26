@@ -201,7 +201,7 @@ does:
 
 | Excluded | How it is kept out |
 |---|---|
-| Live OS debugger (ptrace, Windows, macOS) | `fission-dynamic` is built without `interactive_runtime`, and the OS modules are gated on it. `fission-cli` is built without `debugger` |
+| Live OS debugger (ptrace, Windows, macOS) | it is in `fission-debug-native`, which only `fission-cli`'s `debugger` feature pulls in, and `fission-cli` is built without it. `fission-dynamic` is built without `interactive_runtime` |
 | NIR/preview worker subprocesses | `resolve_nir_worker_path` returns `None` on `target_family = "wasm"`, so every render takes the existing in-process path. A target cfg is used, not a feature: features unify across the graph, and any crate asking for defaults would turn workers back on |
 | Script host (Rhai) | `fission-cli` is built without its `script` feature (on by default, and required by `debugger`). `fission-script` is not linked |
 | mimalloc | `fission-cli` is built without `allocator-mimalloc` |

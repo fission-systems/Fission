@@ -156,6 +156,7 @@ fn main() {
     let disasm_json = serde_json::to_string(&disasm).expect("serialize disasm");
 
     let indirect = IndirectTargetsView {
+        incomplete_lift: None,
         schema: INDIRECT_TARGETS_SCHEMA.to_string(),
         image: "blake3:0000000000000000000000000000000000000000000000000000000000000000"
             .to_string(),

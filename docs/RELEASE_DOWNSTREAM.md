@@ -37,6 +37,11 @@ Release downstream
 | `scoop` | `scoop-bucket` / `update.yml` | 릴리스에 첨부된 `fission-cli.scoop.json`의 버전·URL·해시를 태그와 `SHA256SUMS`로 확인 → Windows에서 Scoop 설치와 `--version` 신원 확인 → 커밋 | `bucket/fission-cli.json` |
 | `asdf` | `asdf-fission` / `test.yml` | asdf 플러그인으로 4개 호스트(Linux x86-64·arm64, macOS arm64·x86-64)에 설치 | 없음 |
 | `mcp-registry` | `fission-mcp-registry` / `publish.yml` | 릴리스의 `fission-mcp.mcpb`를 `SHA256SUMS`로 확인하고 `server.json`을 만들어 공식 MCP Registry에 `io.github.fission-systems/fission`으로 게시(GitHub OIDC, 저장된 자격 증명 없음) → 게시된 버전 확인 | Registry 항목 |
+| `npm` | `npm-fission` / `publish.yml` | 릴리스 아카이브를 `SHA256SUMS`로 확인해 `@fission-systems/cli`와 플랫폼 패키지 5개를 만들고, macOS·Linux(x86-64·arm64)와 Windows에서 설치해 `--version`과 MCP 응답을 확인한 뒤 게시(npm Trusted Publishing, 저장된 토큰 없음) | npm 패키지 |
+
+`npm`: npm은 새 버전을 검사한 뒤에야 레지스트리에 보여 줍니다(보통 5분, 길게는 15분 이상). 그래서
+`npm-fission`은 플랫폼 패키지 5개가 보인 뒤에 `@fission-systems/cli`를 게시하며, 이 실행은 그만큼 더 걸립니다.
+게시 직후 검사가 끝나기 전에 이 대상을 다시 실행하면 같은 버전을 다시 올리려다 실패할 수 있으니, 잠시 뒤에 실행합니다.
 
 `vscode`, `setup-action`, `asdf`는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
 저장소에서 사람이 새 버전을 냅니다.
@@ -55,7 +60,7 @@ Release downstream
 
 ## 판단 규칙
 
-| 상황 | 최신 추적 대상 (`studio`, `homebrew`, `homepage`, `profile`, `integrations`, `orca`, `scoop`, `mcp-registry`) | 검증 대상 (`vscode`, `setup-action`, `asdf`) |
+| 상황 | 최신 추적 대상 (`studio`, `homebrew`, `homepage`, `profile`, `integrations`, `orca`, `scoop`, `mcp-registry`, `npm`) | 검증 대상 (`vscode`, `setup-action`, `asdf`) |
 |---|---|---|
 | 최신 정식 릴리스 | 실행 | 실행 |
 | 프리릴리스 (`v1.3.0-rc.1`) | 건너뜀 | 실행 (명시 버전만) |
@@ -89,7 +94,7 @@ Release downstream
 2. **설치**: App 페이지 → Install App → fission-systems → *Only select repositories*로
    `studio`, `homebrew-tap`, `fission-systems.github.io`, `.github`, `vscode-fission`,
    `setup-fission`, `fission-integrations`, `orca-fission`, `scoop-bucket`, `asdf-fission`,
-   `fission-mcp-registry` 열한 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.
+   `fission-mcp-registry`, `npm-fission` 열두 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.
 3. **Client ID**: App 설정의 Client ID를 Fission 저장소 변수로 등록합니다.
    ```bash
    gh variable set FISSION_RELEASE_APP_CLIENT_ID -R fission-systems/Fission --body '<Client ID>'
@@ -212,6 +217,7 @@ gh workflow run "Release downstream" -R fission-systems/Fission -f tag=v1.2.0 -f
 | `integrations`, `scoop` | 생성 커밋을 `git revert`. 주간 예약 실행이 다시 올리지 않도록 문제가 해결될 때까지 해당 워크플로를 비활성화 |
 | `orca` | 미러 커밋을 `git revert`하고 잘못된 `vX.Y.Z` 태그를 삭제합니다. 원본은 `fission-integrations`이므로 그쪽을 먼저 되돌립니다 |
 | `mcp-registry` | Registry는 게시한 항목을 지우지 않습니다. `mcp-publisher status --status deprecated`(또는 `deleted`)로 그 버전을 숨기거나 경고를 붙이고, 고친 릴리스를 새 버전으로 게시합니다 |
+| `npm` | npm은 게시한 버전을 다시 쓸 수 없습니다. `npm deprecate @fission-systems/cli@<버전> "<이유>"`로 경고를 붙이고(플랫폼 패키지도 같이), 고친 릴리스를 새 버전으로 게시합니다 |
 | `vscode`, `setup-action`, `asdf` | 쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다 |
 
 릴리스 자체를 철회해야 하는 경우(예: 잘못된 바이너리)는 이 가이드의 범위가 아니며,
@@ -229,6 +235,7 @@ gh workflow run "Release downstream" -R fission-systems/Fission -f tag=v1.2.0 -f
 - `fission-integrations`·`scoop-bucket`의 주간 실행, `orca-fission`의 일간 실행: 최신 릴리스에
   뒤처져 있으면 같은 검사를 거쳐 따라잡습니다. `asdf-fission`은 주간으로 설치만 확인합니다.
 - `fission-mcp-registry`의 6시간 간격 실행: Registry에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.
+- `npm-fission`의 주간 실행: npm에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.
 
 ## 검증 기록
 

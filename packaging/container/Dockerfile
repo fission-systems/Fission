@@ -10,7 +10,7 @@
 # SLEIGH specs are compiled on first use) and /work as the working directory,
 # so `docker run -v "$PWD:/work" ... decomp ./a.out --all` reads the caller's
 # files.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 ARG TARGETARCH
 COPY ${TARGETARCH}/ /usr/local/

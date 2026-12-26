@@ -606,12 +606,17 @@ fn extension_cast(
 /// readers need: `x = rhs` becomes `x = (intN)rhs` or `x = (uintN)rhs`.
 /// `types` are the binding types before the merge renames anything.
 pub(super) fn apply_widening_plan(
-    body: &mut [PreHirStmt],
+    func: &mut super::PreHirFunction,
     plan: &HashMap<String, WidenedName>,
-    types: &HashMap<String, NirType>,
 ) -> bool {
-    let mut changed = plan_extension_casts(body, plan, types);
-    changed |= plan_read_casts(body, plan);
+    let types = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
+    let mut changed = plan_extension_casts(&mut func.body, plan, &types);
+    changed |= plan_read_casts(&mut func.body, plan);
     changed
 }
 

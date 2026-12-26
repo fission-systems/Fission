@@ -17,6 +17,18 @@ pub(super) fn is_eligible_for_speculative_merge_by_name(name: &str) -> bool {
     name_priority(name) < 2
 }
 
+/// Whether `name` is a temporary the lowering numbered (`uVar3`), a heritage
+/// version (`vVar_..`) or an instruction's own temporary (`tmp_..`). Register
+/// names differ by processor, so what holds no value on entry is listed here
+/// rather than what does.
+pub(super) fn is_numbered_temporary_name(name: &str) -> bool {
+    let numbered = ["bVar", "iVar", "uVar", "xVar"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    });
+    numbered || name.starts_with("vVar_") || name.starts_with("tmp_")
+}
+
 pub(super) fn name_priority(name: &str) -> usize {
     if name.starts_with("uVar_dp_") {
         return 0; // lowest priority (dp temp variables)

@@ -381,7 +381,20 @@ fn disassembling_a_function_where_there_is_none_is_function_not_found() {
 /// in a field a reader parses as a number.
 #[test]
 fn a_function_without_a_recorded_size_has_a_null_size_and_a_reason() {
-    let data = ok_data(&["disasm", X64, "--function", "--addr", "0x1001514"]);
+    // `_start` has no size in the file, and discovery gives it one from the
+    // `jmp` it ends on. With `nop`s over that jump and the padding after it,
+    // `_start` runs into the next function, so no end is proven.
+    const JUMP_OFFSET: usize = 0x548;
+    let mut bytes = std::fs::read(repo_root().join(X64)).expect("fixture");
+    let jump = &mut bytes[JUMP_OFFSET..JUMP_OFFSET + 8];
+    assert_eq!(jump, [0xe9, 0xa3, 0, 0, 0, 0xcc, 0xcc, 0xcc], "`jmp; int3`");
+    jump.copy_from_slice(&[0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]);
+    let path = std::env::temp_dir().join(format!("fission-unsized-{}.elf", std::process::id()));
+    std::fs::write(&path, bytes).expect("write the patched fixture");
+    let path_text = path.to_str().expect("UTF-8 temp path");
+
+    let data = ok_data(&["disasm", path_text, "--function", "--addr", "0x1001514"]);
+    std::fs::remove_file(&path).expect("remove the patched fixture");
     let function = &data["function"];
     assert_eq!(function["name"], "_start", "{data}");
     assert!(function["size_bytes"].is_null(), "{data}");

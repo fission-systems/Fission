@@ -1,12 +1,10 @@
 //! Name/type/debug queries, cache operations, and fact merging helpers.
 
 use super::*;
-use crate::analysis::callgraph::CallGraph;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use crate::analysis::runtime_callback::{
     entry_register_namer, is_libc_start_main_symbol, runtime_callback_from_entry_pcode,
 };
-use crate::analysis::xrefs::XrefDatabase;
 use fission_analysis_db::{
     CheckedProgramView, FactSource, ProgramJoinError, ProgramSnapshot, RejectedRow,
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
@@ -21,9 +19,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
 };
-use fission_signatures::fidbf::{FidRelationContext, FidbfDatabase};
 use fission_signatures::functiondb::{FunctionDatabase, discover_function_databases};
-use fission_signatures::{FidDatabaseSet, fid::FidDatabase};
 use fission_sleigh::runtime::{
     DecodeContract, DecodeStopReason, DecodedPcodeFunction, RuntimeSleighFrontend,
 };
@@ -383,7 +379,6 @@ pub(super) fn name_fact_priority(provenance: FactProvenance) -> u8 {
         FactProvenance::UserRename => 100,
         FactProvenance::ImportExport => 90,
         FactProvenance::PdbMetadata => 85,
-        FactProvenance::StrongFid => 82,
         FactProvenance::StrongFunctionDb => 81,
         FactProvenance::BinarySymbol => 80,
         // The libc start-up `main` recovery is the only NativeMetadata name

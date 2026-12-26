@@ -8,11 +8,10 @@ pub(super) fn print_stmt_ctx(stmt: &HirStmt, ctx: &PrintCtx<'_>) -> String {
             if let Some(compound) = try_compound_assignment(lhs, rhs, ctx) {
                 compound
             } else {
-                format!(
-                    "{} = {};",
-                    print_lvalue_ctx(lhs, 0, ctx),
-                    print_assignment_rhs(lhs, rhs, ctx)
-                )
+                let target = ctx
+                    .bit_preserving_store_target(lhs, rhs)
+                    .unwrap_or_else(|| print_lvalue_ctx(lhs, 0, ctx));
+                format!("{target} = {};", print_assignment_rhs(lhs, rhs, ctx))
             }
         }
         HirStmt::VaStart {

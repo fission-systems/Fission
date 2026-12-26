@@ -369,6 +369,9 @@ impl<'a> PyEmitter<'a> {
     fn externs(&self) -> String {
         let mut out = String::new();
         for (name, callee) in &self.prepared.callees {
+            if matches!(name.as_str(), "__carry" | "__scarry" | "__sborrow") {
+                continue;
+            }
             let fixed = if callee.variadic {
                 callee.fixed.min(callee.params.len())
             } else {
@@ -1540,6 +1543,23 @@ impl<'a> PyEmitter<'a> {
                 printed.push(self.value_as(value, passed).text);
             }
             return V::atom(format!("icall({})", printed.join(", ")), call_ty);
+        }
+        if args.len() == 2 && matches!(target.as_str(), "__carry" | "__scarry" | "__sborrow") {
+            let lhs = self.expr(&args[0]);
+            let rhs = self.expr(&args[1]);
+            let bits = lhs.ty.bits(self.env.pointer_bits);
+            let helper = match target.as_str() {
+                "__carry" => "carry",
+                "__scarry" => "scarry",
+                "__sborrow" => "sborrow",
+                _ => unreachable!(),
+            };
+            let lhs_text = self.exact(lhs).text;
+            let rhs_text = self.exact(rhs).text;
+            return V::atom(
+                format!("{helper}({lhs_text}, {rhs_text}, {bits})"),
+                Scalar::Bool,
+            );
         }
         let (params, ret, variadic) = if *target == self.function.name {
             let fixed = self

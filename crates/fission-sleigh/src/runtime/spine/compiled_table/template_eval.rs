@@ -237,6 +237,9 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
     details.delay_slot_bytes = emitter.delay_slot_bytes;
+    if details.unimplemented_pcode.is_none() {
+        details.unimplemented_pcode = emitter.unimplemented.take();
+    }
     Ok((emitter.finish()?, details))
 }
 
@@ -373,8 +376,6 @@ pub(super) struct CompiledTableEmitter<'c> {
     exported_build_varnodes: std::collections::BTreeMap<i64, Varnode>,
     /// Index of the unique (temporary) address space, derived from `.sla` metadata.
     unique_space_index: u64,
-    /// Mapping from space index to space reference, derived from `.sla` metadata.
-    sla_spaces: std::collections::BTreeMap<u64, CompiledSpaceRef>,
     /// Label positions: scoped `label_num` → emitter op count at the time the Label was seen.
     /// Used for `resolveRelatives()` post-processing.
     label_positions: std::collections::BTreeMap<u64, u32>,
@@ -411,6 +412,9 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// p-code (`DelaySlotIndirect`), reported as
     /// [`RuntimeExecutionDetails::delay_slot_bytes`].
     delay_slot_bytes: u32,
+    /// Mnemonic of the first `unimpl` constructor reached below the root,
+    /// reported as [`RuntimeExecutionDetails::unimplemented_pcode`].
+    unimplemented: Option<String>,
     flow: FlowEmitOptions,
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
@@ -459,7 +463,6 @@ impl<'c> CompiledTableEmitter<'c> {
             built_operands: std::collections::BTreeSet::new(),
             exported_build_varnodes: std::collections::BTreeMap::new(),
             unique_space_index: compiled.sla_unique_space_index,
-            sla_spaces: compiled.sla_spaces.clone(),
             label_positions: std::collections::BTreeMap::new(),
             current_label_base: 0,
             next_label_base: 0,
@@ -468,6 +471,7 @@ impl<'c> CompiledTableEmitter<'c> {
             inst_start_address: address,
             inst_next_address: None,
             delay_slot_bytes: 0,
+            unimplemented: None,
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
@@ -476,6 +480,19 @@ impl<'c> CompiledTableEmitter<'c> {
             crossbuild_contexts: None,
             window_read: None,
         }
+    }
+
+    /// Record `state` if the spec declares it `unimpl`, and say so: there is
+    /// nothing to emit for it. Display-only decoding ignores the record; the
+    /// lift APIs turn it into an error.
+    fn note_unimplemented(&mut self, state: &RuntimeConstructState) -> bool {
+        let unimplemented =
+            state.constructor_template.template_source == CompiledTemplateSource::Unimplemented;
+        if unimplemented {
+            self.unimplemented
+                .get_or_insert_with(|| state.mnemonic.to_string());
+        }
+        unimplemented
     }
 
     fn note_window_read(&self) {
@@ -1215,16 +1232,20 @@ impl<'c> CompiledTableEmitter<'c> {
                                 .checked_add(u64::from(slot_len))
                                 .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
                         );
-                        let inner = self.with_label_scope(
-                            slot_state.constructor_template.num_labels,
-                            &slot_state.constructor_template.ops,
-                            |this| {
-                                for cop in &slot_state.constructor_template.ops {
-                                    this.emit_op_template(&slot_state, cop)?;
-                                }
-                                Ok(())
-                            },
-                        );
+                        let inner = if self.note_unimplemented(&slot_state) {
+                            Ok(())
+                        } else {
+                            self.with_label_scope(
+                                slot_state.constructor_template.num_labels,
+                                &slot_state.constructor_template.ops,
+                                |this| {
+                                    for cop in &slot_state.constructor_template.ops {
+                                        this.emit_op_template(&slot_state, cop)?;
+                                    }
+                                    Ok(())
+                                },
+                            )
+                        };
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
                         self.emitter
@@ -1273,6 +1294,9 @@ impl<'c> CompiledTableEmitter<'c> {
             let Some(child) = handle.subtable_state.as_deref() else {
                 return Ok(());
             };
+            if self.note_unimplemented(child) {
+                return Ok(());
+            }
             if child.constructor_template.template_source != CompiledTemplateSource::SpecDerived {
                 bail!(
                     "BUILD operand {operand_index} is not backed by a SpecDerived subconstructor"
@@ -1353,6 +1377,9 @@ impl<'c> CompiledTableEmitter<'c> {
     ) -> Result<()> {
         if depth > 64 {
             bail!("named p-code section {section} recursion limit exceeded");
+        }
+        if self.note_unimplemented(state) {
+            return Ok(());
         }
         if let Some(named) = state.named_templates.get(section).and_then(Option::as_ref) {
             let saved_sec = self.pcode_build_secnum;
@@ -1858,7 +1885,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let space_id = self.resolve_const_value(const_tpl, state)?;
                 // Look up the space name from the SLA-derived space table instead
                 // of using a hardcoded architecture-specific mapping.
-                if let Some(space_ref) = self.sla_spaces.get(&space_id) {
+                if let Some(space_ref) = self.compiled.sla_spaces.get(&space_id) {
                     return Ok(crate::runtime::spine::RuntimeSpaceRef::from_compiled(
                         space_ref,
                     ));
@@ -2159,6 +2186,7 @@ mod tests {
             sla_spaces: spaces,
             sla_default_space_index: None,
             fast_spaces: Default::default(),
+            root_bindings: Default::default(),
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,

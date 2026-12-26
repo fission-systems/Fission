@@ -299,7 +299,7 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
                 .map_err(|e| e.to_string())?;
             let mut result = session_state_json(&mut backend, EMULATED_THREAD_ID);
             result["action"] = json!("create");
-            let events = drain_events(&mut backend);
+            let (events, _) = drain_events(&mut backend);
             state.session = Some(backend);
             Ok((result, events))
         }
@@ -310,7 +310,7 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
                 .ok_or("no emulator session; send `emu.create` first")?;
             let result = emulator_op(backend, op, request).map_err(|e| format!("{e:#}"));
             // What happened during the op is reported even when it failed.
-            let events = drain_events(backend);
+            let (events, _) = drain_events(backend);
             Ok((result?, events))
         }
         other => Err(format!("unknown op `{other}`")),

@@ -163,15 +163,16 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => return Ok(None),
         };
+        let pcode = self.pcode;
         if !self
-            .lower_block_stmts(&self.pcode.blocks[return_idx].clone())?
+            .lower_block_stmts(&pcode.blocks[return_idx])?
             .is_empty()
         {
             return Ok(None);
         }
 
-        let tail_block = self.pcode.blocks[tail_idx].clone();
-        let mut tail_body = self.lower_block_stmts(&tail_block)?;
+        let tail_block = &pcode.blocks[tail_idx];
+        let mut tail_body = self.lower_block_stmts(tail_block)?;
         if tail_body.len() > 3 {
             return Ok(None);
         }
@@ -433,6 +434,7 @@ impl<'a> PreviewBuilder<'a> {
                                     return Err(MlilPreviewError::UnsupportedCfgBranchTarget);
                                 }
                             };
+                            this.name_rewritten_condition_inputs(idx);
                             let recovered_cond = this
                                 .try_recover_branch_condition(&op.inputs[1])?
                                 .filter(|expr| !Self::branch_cond_too_complex(expr));

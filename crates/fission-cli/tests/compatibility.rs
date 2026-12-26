@@ -777,6 +777,71 @@ fn windows_native_launch_reads_registers_of_the_thread_it_stopped() {
     session.close_input();
 }
 
+/// The WinDbg provider of fission-plugin-api behind `--provider`: a real
+/// third-party provider over a real process (ADR 0041). CI installs it and
+/// names the executable in `FISSION_WINDBG_PROVIDER`.
+#[cfg(windows)]
+#[test]
+fn windows_native_windbg_provider_session() {
+    let Ok(provider) = std::env::var("FISSION_WINDBG_PROVIDER") else {
+        // Where CI installs the provider, a missing one must not pass.
+        assert!(
+            std::env::var_os("FISSION_REQUIRE_WINDBG_PROVIDER").is_none(),
+            "FISSION_WINDBG_PROVIDER does not name the WinDbg provider"
+        );
+        eprintln!("skipped: FISSION_WINDBG_PROVIDER does not name the WinDbg provider");
+        return;
+    };
+    let manifest = serde_json::json!({
+        "id": "windbg",
+        "version": "0.1.0",
+        "protocol": [1],
+        "exec": { "path": provider },
+        "namespaces": [{ "name": "debug", "version": 1 }],
+        "permissions": { "env": ["SystemRoot", "TEMP", "TMP"] },
+        // Above the provider's own waits: killing it would end the target.
+        "limits": { "request_timeout_ms": 40_000 },
+    });
+    let manifest = scratch_file("windbg.json", manifest.to_string().as_bytes());
+    // Outlives the session, so that "still running" means it was released.
+    let mut target = Command::new("ping")
+        .args(["-n", "120", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start a target process");
+    let selector = format!(r#"{{"kind":"pid","pid":{}}}"#, target.id());
+
+    let output = cli()
+        .args(["debug", "--provider"])
+        .arg(&manifest)
+        .args(["--provider-target", &selector, "session", "--json"])
+        .args(["-c", "step", "-c", "continue"])
+        .args(["-c", "event --timeout-ms 500", "-c", "detach"])
+        .output()
+        .expect("run the CLI");
+    let alive = target.try_wait().expect("poll the target").is_none();
+    let _ = target.kill();
+    let _ = target.wait();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("no JSON report ({error}): {stderr}"));
+    assert!(output.status.success(), "{report:#}\n{stderr}");
+    let results = report["results"].as_array().expect("results");
+    assert_eq!(results.len(), 4, "{report:#}");
+    for result in results {
+        assert_eq!(result["status"], "ok", "{report:#}");
+    }
+    assert_eq!(report["backend"], "provider");
+    let provenance = &report["provenance"]["providers"][0];
+    assert_eq!(provenance["provider"], "windbg", "{report:#}");
+    // From the provider's own answers, not from the manifest.
+    let version = provenance["version"].as_str().unwrap_or_default();
+    assert!(!version.is_empty(), "{report:#}");
+    assert!(results[0]["pc"].is_string(), "{report:#}");
+    assert!(alive, "the session ended the target: {report:#}");
+}
+
 fn dyn_puts_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -7,6 +7,9 @@
 #![allow(clippy::manual_pattern_char_comparison)]
 #![allow(clippy::ptr_arg)]
 
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 pub mod architecture;
 pub mod cancellation;
 pub mod common;
@@ -37,6 +40,11 @@ pub mod evidence_policy {
 /// Release identity of the binary and of its resource bundle's manifest.
 pub mod resource_manifest {
     pub use crate::core::resource_manifest::*;
+}
+
+/// Persistent cache for derived analysis results ([`crate::core::analysis_cache`]).
+pub mod analysis_cache {
+    pub use crate::core::analysis_cache::*;
 }
 
 /// Resource files read from disk or from memory ([`crate::core::resource_fs`]).

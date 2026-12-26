@@ -5,7 +5,15 @@ stop gate fired (section 9).** No production selection change is written until t
 owner approves it and its prerequisites (section 4) are met. Follows
 `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006). The experiment it
 belongs to is `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md` (section 12,
-item 15); the PR carrying the experimental driver is a draft.
+item 15).
+
+**What is in `main`:** the research flag `FISSION_FCS_TIES`. The
+`fission-midend-normalize` changes of section 9's later update, their three
+proposals (`2026-12-21-return-type-arm-order.md`,
+`2026-12-21-return-var-reaching-type.md`,
+`2026-12-21-extended-int-not-address-root.md`) and the `structuring_arm` sweep
+input used in sections 10 and 11 are **not merged**: they are in PR #2689. So
+in `main` the order dependences of section 4 are still open.
 
 ## 0. The change in one paragraph
 
@@ -286,7 +294,8 @@ the control is `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1` alone.
   (`2026-12-21-return-type-arm-order.md`), which fixes only the fallback; the
   second dependence stays open.
   Section 5 stage 2 is therefore the next step, not a further FCS change.
-- **Update 2026-12-21 (later):** all three were addressed in
+- **Update 2026-12-21 (later, on the branch of PR #2689; not merged):** all
+  three were addressed in
   `fission-midend-normalize`, each by its own ADR 0006 proposal: the
   fallback (`2026-12-21-return-type-arm-order.md`), the first-definition
   reading (`2026-12-21-return-var-reaching-type.md`) and the dropped `(int)`

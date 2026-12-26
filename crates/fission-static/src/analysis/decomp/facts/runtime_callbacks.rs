@@ -1,12 +1,10 @@
 //! ELF runtime callback hint recovery (`__libc_start_main`).
 
 use super::*;
-use crate::analysis::callgraph::CallGraph;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use crate::analysis::runtime_callback::{
     entry_register_namer, is_libc_start_main_symbol, runtime_callback_from_entry_pcode,
 };
-use crate::analysis::xrefs::XrefDatabase;
 use fission_analysis_db::{
     CheckedProgramView, FactSource, ProgramJoinError, ProgramSnapshot, RejectedRow,
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
@@ -21,14 +19,16 @@ use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
 };
-use fission_signatures::fidbf::{FidRelationContext, FidbfDatabase};
 use fission_signatures::functiondb::{FunctionDatabase, discover_function_databases};
-use fission_signatures::{FidDatabaseSet, fid::FidDatabase};
 use fission_sleigh::runtime::{
     DecodeContract, DecodeStopReason, DecodedPcodeFunction, RuntimeSleighFrontend,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// Upper bound on the instructions decoded from the recovered callback: a
+/// decode safety valve, not a tuning knob.
+const CALLBACK_INSTRUCTION_LIMIT: usize = 4000;
 
 impl FactStore {
     /// Recover the program callback passed by an ELF entry routine to
@@ -93,7 +93,7 @@ impl FactStore {
             binary,
             &frontend,
             callback,
-            FID_INSTRUCTION_LIMIT,
+            CALLBACK_INSTRUCTION_LIMIT,
         ) else {
             return;
         };

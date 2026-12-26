@@ -171,3 +171,47 @@ macro pclmul(src1, src2, dest) {
 	YmmReg1 = zext(XmmReg1);
 }
 
+# VEX.256 form: one carry-less multiply per 128-bit lane, with the same quadword selectors
+# in each. One loop computes both, because the decompiler loses the second of two loops in
+# an instruction (apply_x86_vex_wide_crypto_ifma.py).
+:VPCLMULQDQ YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, imm8 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_WIG) & vexVVVV_YmmReg; byte=0x44; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; imm8 & imm8_4 & imm8_0
+{
+	local src1:32 = vexVVVV_YmmReg;
+	local src2:32 = YmmReg2_m256;
+	local shift1:4 = imm8_0 * 64;
+	local shift2:4 = imm8_4 * 64;
+
+	local lane:16 = src1[0,128];
+	lane = lane >> shift1;
+	local a0:16 = zext(lane[0,64]);
+	lane = src2[0,128];
+	lane = lane >> shift2;
+	local b0:16 = zext(lane[0,64]);
+	lane = src1[128,128];
+	lane = lane >> shift1;
+	local a1:16 = zext(lane[0,64]);
+	lane = src2[128,128];
+	lane = lane >> shift2;
+	local b1:16 = zext(lane[0,64]);
+
+	local i:4 = 0;
+	local product0:16 = 0;
+	local product1:16 = 0;
+	<start>
+	if (i > 63) goto <end>;
+		if ((a0 & (1 << i)) == 0) goto <skip0>;
+			product0 = product0 ^ (b0 << i);
+	<skip0>
+		if ((a1 & (1 << i)) == 0) goto <skip1>;
+			product1 = product1 ^ (b1 << i);
+	<skip1>
+		i = i + 1;
+		goto <start>;
+	<end>
+
+	local low:32 = zext(product0);
+	local upper:32 = zext(product1);
+	upper = upper << 128;
+	local result:32 = low | upper;
+	ZmmReg1 = zext(result);
+}

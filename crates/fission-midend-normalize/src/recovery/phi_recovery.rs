@@ -2674,7 +2674,7 @@ fn collect_uses_inside_loops(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     out.extend(local.into_iter().map(str::to_owned));
 }
 
-fn collect_all_vars_in_stmts<'a>(stmts: &'a [PreHirStmt], out: &mut HashSet<&'a str>) {
+pub(crate) fn collect_all_vars_in_stmts<'a>(stmts: &'a [PreHirStmt], out: &mut HashSet<&'a str>) {
     for stmt in stmts {
         collect_all_vars_in_stmt(stmt, out);
     }

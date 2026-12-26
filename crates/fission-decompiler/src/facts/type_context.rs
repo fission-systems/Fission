@@ -55,7 +55,7 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
 /// `return;`). The API database may describe a function's own signature only
 /// when something other than the spelling ties the function to a library: it
 /// is an import (or a thunk that jumps through an import slot, which the call
-/// target index already files as an import), or a FID match named it.
+/// target index already files as an import), or a signature database match named it.
 fn function_is_library_function(
     target_ref: &CallTargetRef,
     fact_store: &FactStore,
@@ -63,10 +63,8 @@ fn function_is_library_function(
 ) -> bool {
     target_ref.provenance == CallTargetProvenance::Import
         || fact_store.chosen_name_fact(address).is_some_and(|fact| {
-            matches!(
-                fact.provenance,
-                FactProvenance::StrongFid | FactProvenance::StrongFunctionDb
-            ) && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+            matches!(fact.provenance, FactProvenance::StrongFunctionDb)
+                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
         })
 }
 
@@ -263,11 +261,16 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(go_hints);
         }
     }
-    if function_hints
+    let return_status = if function_hints
         .as_ref()
         .and_then(|hints| hints.return_type_name.as_deref())
         .is_none_or(|name| name.trim().is_empty())
-        && caller_returns::internal_function_result_unobserved(binary, address)
+    {
+        caller_returns::internal_function_caller_return_status(binary, address)
+    } else {
+        caller_returns::CallerReturnStatus::Unknown
+    };
+    if return_status == caller_returns::CallerReturnStatus::Unobserved
         && !call_name_is_shared(binary, &base, address)
     {
         let mut hints = function_hints.unwrap_or_default();
@@ -276,6 +279,29 @@ pub(crate) fn build_nir_type_context(
     }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
+    ctx.caller_observes_return = return_status == caller_returns::CallerReturnStatus::Observed;
+    let mut typedef_seeds = Vec::new();
+    if let Some(hints) = ctx.function_hints.as_ref() {
+        for type_name in hints.param_type_names.values() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(type_name));
+        }
+        if let Some(ret) = hints.return_type_name.as_deref() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(ret));
+        }
+    }
+    for summary in ctx.call_prototype_summaries.values() {
+        for surface in summary.param_surface_type_names.iter().flatten() {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(surface));
+        }
+    }
+    for struct_hint in ctx.struct_types.values() {
+        for field in &struct_hint.fields {
+            typedef_seeds.extend(crate::typedb::type_identifier_tokens(&field.type_name));
+        }
+    }
+    typedef_seeds.sort();
+    typedef_seeds.dedup();
+    crate::typedb::populate_typedef_hints(binary, &mut ctx, &typedef_seeds);
     ctx
 }
 
@@ -481,5 +507,8 @@ pub(super) fn build_base_nir_type_context_uncached(
                 )
             })
             .collect(),
+        typedef_aliases: HashMap::new(),
+        database_typedefs: Default::default(),
+        caller_observes_return: false,
     }
 }

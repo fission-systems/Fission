@@ -143,11 +143,11 @@ def copy_tree(src: Path, dst: Path) -> None:
 def stage_resource_root(root: Path, legacy: Path | None) -> dict:
     """A resource root holding nothing optional (`legacy` None) or the legacy
     FunctionDB/TypeDB of `legacy` as `databases/{functions,types}`, plus its
-    whole `signatures/` tree. `signatures/fid` always exists, empty unless the
-    legacy root brings FID packs. Returns the root and the fingerprint of
+    whole `signatures/` tree. `signatures/` always exists, so the staged root
+    resolves as a signature bundle. Returns the root and the fingerprint of
     everything staged in it."""
     reset_dir(root)
-    for d in ("databases/functions", "databases/types", "signatures/fid"):
+    for d in ("databases/functions", "databases/types", "signatures"):
         (root / d).mkdir(parents=True, exist_ok=True)
     if legacy is not None:
         for kind in LEGACY_RESOURCE_DIRS:
@@ -161,7 +161,6 @@ def stage_resource_root(root: Path, legacy: Path | None) -> dict:
         if (legacy / "signatures").is_dir():
             reset_dir(root / "signatures")
             copy_tree(legacy / "signatures", root / "signatures")
-            (root / "signatures/fid").mkdir(parents=True, exist_ok=True)
     files, sha = dir_fingerprint(root)
     return {"root": str(root.resolve()), "files": files, "sha256": sha}
 

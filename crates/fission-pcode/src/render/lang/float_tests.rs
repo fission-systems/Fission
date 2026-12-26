@@ -1,7 +1,7 @@
 //! Float constants, with Go and Rust checked side by side.
 
 use super::super::{HirExpr, HirFunction, HirStmt, HirUnaryOp, MlilPreviewOptions, NirType};
-use super::{OutputLanguage, render_final_surface};
+use super::{OutputLanguage, render_final_surface_of_tree};
 use std::collections::HashMap;
 
 fn int(bits: u32, signed: bool) -> NirType {
@@ -20,7 +20,7 @@ fn float_return_in(language: OutputLanguage, bits: u32, value: HirExpr) -> Strin
         output_language: language,
         ..Default::default()
     };
-    render_final_surface(&function, &options, None, &HashMap::new())
+    render_final_surface_of_tree(&function, &options, None, &HashMap::new())
         .expect("printable")
         .0
 }
@@ -164,7 +164,7 @@ fn go_folds_float_constant_conversions_and_imports_math_only_when_used() {
             output_language: OutputLanguage::Go,
             ..Default::default()
         };
-        render_final_surface(&function, &options, None, &HashMap::new())
+        render_final_surface_of_tree(&function, &options, None, &HashMap::new())
             .expect("printable")
             .0
     };

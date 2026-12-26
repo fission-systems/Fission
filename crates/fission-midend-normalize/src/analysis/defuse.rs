@@ -258,6 +258,7 @@ impl DefUseMap {
 /// Unlike first-definition type maps, this graph retains contributors from
 /// later redefinitions. Consumers can walk from an address binding back to a
 /// constrained root set without depending on variable naming conventions.
+#[derive(Debug, PartialEq)]
 pub struct DefinitionDependencyMap {
     dependencies: HashMap<String, HashSet<String>>,
     address_dependencies: HashMap<String, HashSet<String>>,
@@ -328,7 +329,8 @@ impl<'a> RootReachabilityProof<'a> {
 /// A root-reachability closure built once for a fixed set of roots, so a walk
 /// that asks about many bindings pays for the reverse-dependency closure once
 /// instead of once per query. Answers are those of
-/// [`DefinitionDependencyMap::address_roots_reaching`] and
+/// [`DefinitionDependencyMap::address_roots_reaching`],
+/// [`DefinitionDependencyMap::identity_roots_reaching`] and
 /// [`DefinitionDependencyMap::nodes_reaching_roots`] for the same roots.
 pub struct RootReachability<'a> {
     proof: RootReachabilityProof<'a>,
@@ -356,6 +358,14 @@ impl DefinitionDependencyMap {
     pub fn address_reachability<'a>(&'a self, roots: &'a HashSet<String>) -> RootReachability<'a> {
         RootReachability {
             proof: RootReachabilityProof::build(&self.address_dependencies, roots),
+            roots,
+        }
+    }
+
+    /// [`RootReachability`] over pointer-identity-preserving definitions.
+    pub fn identity_reachability<'a>(&'a self, roots: &'a HashSet<String>) -> RootReachability<'a> {
+        RootReachability {
+            proof: RootReachabilityProof::build(&self.identity_dependencies, roots),
             roots,
         }
     }
@@ -2601,6 +2611,76 @@ mod tests {
         // Not vacuous: something is actually reached.
         assert!(!plain.nodes_reaching("b").is_empty());
         assert!(plain.nodes_reaching("d").is_empty());
+    }
+
+    /// The identity closure built once for a set of roots answers each
+    /// binding as `identity_roots_reaching` does: through copies and casts,
+    /// through a copy cycle, not through a pointer offset, and with nothing
+    /// for a binding that reaches no root or was never seen.
+    #[test]
+    fn shared_identity_reachability_answers_like_the_one_shot_query() {
+        let ptr = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+        let var = |name: &str| PreHirExpr::Var(name.into());
+        let assign = |lhs: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(lhs.into()),
+            rhs,
+        };
+        let body = vec![
+            assign("cursor", var("head")),
+            assign(
+                "copy",
+                PreHirExpr::Cast {
+                    expr: Box::new(var("cursor")),
+                    ty: ptr,
+                },
+            ),
+            assign(
+                "advanced",
+                PreHirExpr::PtrOffset {
+                    base: Box::new(var("copy")),
+                    offset: 8,
+                },
+            ),
+            // A copy cycle with one value source.
+            assign("saved", var("copy")),
+            assign("copy", var("saved")),
+            assign("unrelated", var("other")),
+        ];
+        let dependencies = DefinitionDependencyMap::build(&body);
+        let roots = ["head", "cursor", "advanced", "saved"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<HashSet<_>>();
+        let identity = dependencies.identity_reachability(&roots);
+
+        let mut reached = 0;
+        for name in [
+            "head",
+            "cursor",
+            "copy",
+            "advanced",
+            "saved",
+            "unrelated",
+            "other",
+            "never_seen",
+        ] {
+            let expected = dependencies.identity_roots_reaching(name, &roots);
+            assert_eq!(identity.roots_reaching(name), expected, "roots for {name}");
+            reached += expected.len();
+        }
+        // Not vacuous: copies reach their source, an offset stops the walk,
+        // and a binding outside the web reaches nothing.
+        assert!(identity.roots_reaching("copy").contains("head"));
+        assert_eq!(
+            identity.roots_reaching("advanced"),
+            ["advanced".to_string()].into_iter().collect::<HashSet<_>>()
+        );
+        assert!(identity.roots_reaching("unrelated").is_empty());
+        assert!(reached >= 6, "{reached}");
     }
 
     #[test]

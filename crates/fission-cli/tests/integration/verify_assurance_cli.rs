@@ -20,7 +20,7 @@ const PICK: &str = "0x2014e0";
 fn verify_all_checks_the_same_discovered_functions_as_decomp_all() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-decompiler/fixtures/fid_program_stripped.elf"
+        "/../fission-decompiler/fixtures/static_program_stripped.elf"
     );
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))

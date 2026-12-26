@@ -12,7 +12,7 @@ more; `tools/list` has the full set), each returning the same `--contract v1`
 envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
 instruction budget. `fission_cli mcp --tools static` serves only the tools that
 inspect and decompile (no `verify`, `call`, `sandbox`, `fuzz` or `patch`). `debug`,
-`script`, `fid build` and the editing `db`/`evidence` commands are not
+`script` and the editing `db`/`evidence` commands are not
 tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
@@ -39,6 +39,8 @@ fission_cli --contract v1 list ./target.bin --json
   `[fission] Loaded config` line go to stderr, so do not merge the streams.
 - Branch on `ok`, `error.code` and the exit code. `error.message` and `error.hint`
   are for reading. `error.retryable` says whether the same call can work later.
+- A `decomp` or `verify` row with `incomplete_lift` (and a `lift_incomplete`
+  warning) covers only part of its function. Do not reason from it as the whole.
 - `data` is the command's normal JSON (arrays stay arrays). Per-command shapes are
   not typed yet, so read a first result before writing a parser.
 - `fission_cli schema` prints the envelope schema, `fission_cli schema --error-codes`
@@ -47,12 +49,12 @@ fission_cli --contract v1 list ./target.bin --json
 | Exit | Meaning | Next step |
 |------|---------|-----------|
 | 0 | Done. A batch with some good items still exits 0; failures are listed in `data`. | Check each item's `error` and `fell_back`. |
-| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`) | Read `error.message` and the item `error` fields. |
+| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`), or a debug provider that crashed, timed out or broke the protocol (`provider_failed`, retryable) | Read `error.message` and the item `error` fields. |
 | 2 | Bad arguments (`usage_error`, `json_required`) | Fix the call; `--help` on the subcommand. |
 | 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), a `--name` that did not resolve or an address no function covers (`function_not_found`, `function_ambiguous`), or an address no section stores bytes for (`address_unmapped`) | Check the path and the file type; for names, `list` and pass `--addr`; for addresses, `info --sections`. |
-| 4 | Some items failed and `--fail-on-partial` was given (`partial_failure`) | Retry the failed addresses one by one. |
+| 4 | Some items failed, or a function was only partly lifted, and `--fail-on-partial` was given (`partial_failure`) | Retry failed addresses one by one. A partly lifted one stays partial: read its `incomplete_lift`. |
 | 5 | Time limit hit (`function_timeout`, retryable) | Raise `--timeout-ms` or narrow the scope. |
-| 6 | Resources missing (`resource_root_missing`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. |
+| 6 | Resources missing (`resource_root_missing`), or a debug provider that cannot be used (`provider_unavailable`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. For a provider, check its manifest path and digest. |
 | 70 | The command crashed | Record the command and report it; try another address. |
 
 A text file, a truncated header or an empty file is `input_unsupported_format`
@@ -149,6 +151,8 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
   `return_type` (the signature's return type, as printed),
   `engine_used`, `fell_back` and `fallback_reason`. A failed item carries an `error` string and
   `fell_back: true`; do not read its `code` as a result.
+  The MCP `decompile` tool leaves `variables` and `line_mappings` out unless
+  the call passes `details: true`.
 - `--timeout-ms` sets a per-call time limit. A function that hits it is reported as
   a timeout; retry that address alone with a larger value.
 - For scripted or agent use, add `--no-stats` (alias `--brief`) to omit the large
@@ -159,7 +163,7 @@ fission_cli --contract v1 decomp ./target.bin --addresses-file addrs.txt --json
 Pseudocode is a reading aid, not ground truth. Before you rely on an answer-critical
 branch, comparison width, signedness, loop bound or indirect call, confirm it in the
 `disasm` of that function or by running it. Names the tool invents (`sub_...`,
-`local_18`, `param_1`) are positions, not meaning.
+`v3`, `a1`) are positions, not meaning.
 
 ## Check a finding by running it
 
@@ -244,10 +248,11 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 
 ## Name recovery and comparison
 
-- `identify` matches functions against bundled Ghidra FID databases. It helps on
+- `identify` matches functions against the bundle's FunctionDB tables and any
+  IDA FLIRT `.sig` files in a `--signature-path` directory. It helps on
   statically linked binaries; on dynamically linked ones there is little to match.
-  A miss on `--function` reports the function's hashes, or that it could not be
-  hashed.
+  No match can also mean there was no table to search: check
+  `functiondb_databases`.
 - `fission_cli api CreateFileW` prints a known API's prototype; add `--const`
   (`GENERIC_ACCESS:0x80000000`) for constant/enum decoding or `--struct`
   (`UNICODE_STRING`) for bundled Windows struct layouts; no binary needed.
@@ -266,7 +271,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
 | PE imports shown as `DLL:Ordinal_N` | Put the exporting DLL (named as the import names it, any case) beside the PE or in a `--library-path DIR` (repeatable); the name then comes from that DLL's export table, and `info --imports --json` `origin` says which file. Without the DLL the ordinal stays an explicit unknown. |
-| Your own FID databases | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`; searched after the bundle. A directory that does not exist is an error. `resources status` shows what was found. |
+| Your own FLIRT `.sig` files | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`. A directory that does not exist is an error. `resources status` shows what was found. |
 
 ## Report honestly
 

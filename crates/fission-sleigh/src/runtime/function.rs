@@ -94,7 +94,7 @@ fn relative_pcode_target_seq(op: &PcodeOp, vn: &Varnode) -> Option<u32> {
 fn direct_control_target_for_cfg(
     op: &PcodeOp,
     addr_to_op_idx: &FastMap<u64, usize>,
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
 ) -> Option<DirectControlTarget> {
     if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
         if let Some(target_idx) = op
@@ -571,18 +571,50 @@ fn op_is_in_host_delay_slot(
         .is_some_and(|&len| len > 0 && op_address - host_address <= len)
 }
 
-fn build_op_index_maps(ops: &[PcodeOp]) -> FastMap<(u64, u32), usize> {
-    let mut op_seq_to_idx = FastMap::default();
-    for (idx, op) in ops.iter().enumerate() {
-        op_seq_to_idx.insert((op.address, op.seq_num), idx);
+/// Where a function's ops are in its op list.
+struct OpIndex {
+    /// By instruction and sequence number; the last op with a key.
+    by_instruction: FastMap<(u64, u32), usize>,
+    /// By sequence number alone; the first op with one. Only a branch whose
+    /// target is no op of its own instruction asks, so it is built then.
+    by_seq: std::cell::OnceCell<FastMap<u32, usize>>,
+}
+
+impl OpIndex {
+    fn get(&self, key: &(u64, u32)) -> Option<&usize> {
+        self.by_instruction.get(key)
     }
-    op_seq_to_idx
+
+    /// The first of `ops`, the list this index was built from, numbered `seq`.
+    fn first_with_seq(&self, ops: &[PcodeOp], seq: u32) -> Option<usize> {
+        self.by_seq
+            .get_or_init(|| {
+                let mut first = FastMap::default();
+                for (idx, op) in ops.iter().enumerate() {
+                    first.entry(op.seq_num).or_insert(idx);
+                }
+                first
+            })
+            .get(&seq)
+            .copied()
+    }
+}
+
+fn build_op_index_maps(ops: &[PcodeOp]) -> OpIndex {
+    let mut by_instruction = FastMap::default();
+    for (idx, op) in ops.iter().enumerate() {
+        by_instruction.insert((op.address, op.seq_num), idx);
+    }
+    OpIndex {
+        by_instruction,
+        by_seq: std::cell::OnceCell::new(),
+    }
 }
 
 fn control_op_branch_target_address(
     op: &PcodeOp,
     ops: &[PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
 ) -> Option<u64> {
     if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
         return None;
@@ -592,8 +624,8 @@ fn control_op_branch_target_address(
             if let Some(&idx) = op_seq_to_idx.get(&(op.address, target_seq)) {
                 return Some(ops[idx].address);
             }
-            if let Some(target_op) = ops.iter().find(|o| o.seq_num == target_seq) {
-                return Some(target_op.address);
+            if let Some(idx) = op_seq_to_idx.first_with_seq(ops, target_seq) {
+                return Some(ops[idx].address);
             }
         }
     }
@@ -614,7 +646,7 @@ fn control_op_branch_target_address(
 fn targets_own_instruction_internally(
     op: &PcodeOp,
     ops: &[PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     let Some(target_seq) = op
@@ -627,7 +659,7 @@ fn targets_own_instruction_internally(
     let Some(idx) = op_seq_to_idx
         .get(&(op.address, target_seq))
         .copied()
-        .or_else(|| ops.iter().position(|o| o.seq_num == target_seq))
+        .or_else(|| op_seq_to_idx.first_with_seq(ops, target_seq))
     else {
         return false;
     };
@@ -648,7 +680,7 @@ fn control_op_splits_instruction_cfg(
     op: &PcodeOp,
     ops: &[PcodeOp],
     ops_at: &[&PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     match op.opcode {
@@ -683,7 +715,7 @@ fn control_op_splits_instruction_cfg(
 fn instruction_cfg_split_ops<'a>(
     ops_at: &[&'a PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> Vec<&'a PcodeOp> {
     ops_at
@@ -715,16 +747,30 @@ fn cbranch_shares_instruction_with_control_exit(
     cbranch_op: &PcodeOp,
     ops_at: &[&PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     let Some(cbranch_idx) = ops_at.iter().position(|op| std::ptr::eq(*op, cbranch_op)) else {
         return false;
     };
+    let fallthrough = instruction_fallthrough(cbranch_op.address, instruction_lengths);
     ops_at[cbranch_idx + 1..].iter().any(|op| match op.opcode {
         PcodeOpcode::Return | PcodeOpcode::BranchInd => true,
         PcodeOpcode::Branch => {
             control_op_splits_instruction_cfg(op, ops, ops_at, op_seq_to_idx, instruction_lengths)
+        }
+        // Conditional-repeat prefixes (`repz`/`repnz` with `cmps`/`scas`) end
+        // in a `CBranch` back to `inst_start` rather than an unconditional
+        // `Branch`. Only check non-fallthrough targets here so two `CBranch`
+        // ops targeting `fallthrough` cannot recurse through
+        // `cbranch_equal_target_is_cfg_split`.
+        PcodeOpcode::CBranch => {
+            !targets_own_instruction_internally(op, ops, op_seq_to_idx, instruction_lengths)
+                && fallthrough.is_none_or(|ft| {
+                    control_op_branch_target_address(op, ops, op_seq_to_idx)
+                        .or_else(|| direct_control_target_with_symbolic_internal_label(op))
+                        .is_some_and(|target| target != ft)
+                })
         }
         _ => false,
     })
@@ -735,7 +781,7 @@ fn cbranch_equal_target_is_cfg_split(
     fallthrough: u64,
     ops_at: &[&PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    op_seq_to_idx: &OpIndex,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     fallthrough != cbranch_op.address
@@ -1267,6 +1313,31 @@ mod instruction_cfg_tests {
             op_at(4, PcodeOpcode::Return, 0x1008, vec![]),
         ];
         (reachable, lengths, ops)
+    }
+
+    /// A branch past its instruction's last op names the next instruction by
+    /// sequence number alone. Numbers repeat in hand-built lists: the first op
+    /// with one answers, as a search from the front does.
+    #[test]
+    fn an_op_is_found_by_sequence_number_alone() {
+        let ops = vec![
+            op_at(0, PcodeOpcode::CBranch, 0x1000, vec![const_vn(2)]),
+            op_at(1, PcodeOpcode::Copy, 0x1000, vec![]),
+            op_at(2, PcodeOpcode::Copy, 0x1004, vec![]),
+            op_at(2, PcodeOpcode::Return, 0x1008, vec![]),
+        ];
+        let index = build_op_index_maps(&ops);
+        for seq in 0..4 {
+            assert_eq!(
+                index.first_with_seq(&ops, seq),
+                ops.iter().position(|op| op.seq_num == seq),
+                "seq {seq}"
+            );
+        }
+        assert_eq!(
+            control_op_branch_target_address(&ops[0], &ops, &index),
+            Some(0x1004)
+        );
     }
 
     #[test]
@@ -1817,5 +1888,75 @@ mod instruction_cfg_tests {
         );
         assert_eq!(snapshot.block_starts, vec![entry]);
         assert!(snapshot.edges.is_empty());
+    }
+
+    #[test]
+    fn repz_style_conditional_back_edge_splits_leading_exit_branch() {
+        let entry = 0x1000u64;
+        let rep = 0x1004u64;
+        let after = 0x1006u64;
+        let ram = |offset| Varnode {
+            space_id: 3,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let flag = |offset| Varnode {
+            space_id: 4,
+            offset,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let reg = |offset| Varnode {
+            space_id: 4,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ops = vec![
+            op_at(0, PcodeOpcode::Copy, entry, vec![const_vn(6)]),
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::CBranch,
+                address: rep,
+                output: None,
+                inputs: vec![ram(after), flag(0x20)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 2,
+                opcode: PcodeOpcode::IntSub,
+                address: rep,
+                output: Some(reg(0x8)),
+                inputs: vec![reg(0x8), const_vn(1)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 3,
+                opcode: PcodeOpcode::CBranch,
+                address: rep,
+                output: None,
+                inputs: vec![ram(rep), flag(0x206)],
+                asm_mnemonic: None,
+            },
+            op_at(4, PcodeOpcode::Return, after, vec![]),
+        ];
+
+        let blocks = build_cfg_blocks_from_ops(entry, ops, &BTreeSet::new());
+        // entry, rep exit-test, rep body+back-edge, after
+        assert_eq!(
+            blocks.len(),
+            4,
+            "expected split at leading CBranch: {blocks:#?}"
+        );
+        assert_eq!(blocks[1].start_address, rep);
+        assert_eq!(blocks[1].ops.last().map(|o| o.seq_num), Some(1));
+        assert_eq!(blocks[1].successors, vec![2, 3]);
+        assert_eq!(blocks[2].start_address, rep);
+        assert_eq!(blocks[2].ops.last().map(|o| o.seq_num), Some(3));
+        assert_eq!(blocks[2].successors, vec![1, 3]);
     }
 }

@@ -44,7 +44,7 @@ pub(super) enum DecodedDisplaySymbol {
 }
 
 pub(super) fn decode_display_symbols(
-    root: &PackedElement,
+    root: &PackedTree<'_>,
     spaces: &BTreeMap<u64, CompiledSpaceRef>,
     symbol_names: &BTreeMap<u32, String>,
     subtable_names_by_id: &BTreeMap<u32, String>,

@@ -475,7 +475,7 @@ impl<R: ToolRunner> Server<R> {
             Ok(ChildOutcome::Exited(output)) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                let dropped = self.runner.dropped_item_fields(tool);
+                let dropped = self.runner.dropped_item_fields(tool, arguments);
                 if let Some(envelope) = self.runner.wrap_child_output(
                     &argv,
                     child_state.as_deref(),

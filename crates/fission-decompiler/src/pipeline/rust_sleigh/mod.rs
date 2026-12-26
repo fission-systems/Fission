@@ -5,10 +5,12 @@ pub mod bounds;
 mod config;
 mod decode;
 mod evidence;
+mod incomplete;
 mod language_support;
 
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
+pub use incomplete::{IncompleteLift, IncompleteLiftCause};
 
 use crate::{NirBuildStats, NirHintStats};
 use fission_static::analysis::decomp::facts::FactStore;
@@ -37,6 +39,9 @@ pub struct RustSleighDecompileResult {
     /// (e.g. a server session reusing facts across separate requests) need
     /// to persist this themselves; it isn't merged back automatically.
     pub learned_facts: Option<FactStore>,
+    /// What the output leaves out of the function. `code` starts with a
+    /// warning saying the same.
+    pub incomplete_lift: Option<IncompleteLift>,
 }
 
 mod pipeline;
@@ -50,6 +55,7 @@ pub use pipeline::{
     lift_function_pcode,
 };
 pub(crate) use render_finish::apply_spec_overrides;
+pub use render_finish::return_thunk_targets;
 pub use render_finish::{
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
@@ -80,10 +86,15 @@ pub(crate) fn decode_rust_sleigh_pcode(
     .map_err(|f| f.message)
 }
 
-/// Decode a direct callee and report whether the bounded decode covered a
-/// trustworthy whole-function byte/instruction window plus exact single-pass
-/// lifted instruction count (when clean). Callers still need to validate the
-/// p-code control-flow shape before treating derived effects as exact.
+/// A sized callee longer than this is not taken for read whole when it has an
+/// indirect branch with no known targets.
+const LONG_CALLEE_BYTES: u64 = 512;
+
+/// Decode a direct callee and report whether the bounded decode read the
+/// whole function -- cut neither by the bytes nor by the instructions it was
+/// given -- plus the exact single-pass lifted instruction count (when clean).
+/// Callers still need to validate the p-code control-flow shape before treating
+/// derived effects as exact.
 pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     binary: &LoadedBinary,
     name: &str,
@@ -106,37 +117,44 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     )
     .map_err(|failure| failure.message)?;
 
-    let exact_byte_window = usize::try_from(function_size)
-        .ok()
-        .is_some_and(|size| size > 0 && size == max_bytes && size <= instruction_limit);
-    let completed_without_recovery = matches!(
-        diag.stop_reason.as_str(),
-        "success_first_lift"
-            | "success_thumb_preferred_entry_hint"
-            | "success_after_forced_low_bit_code_mode_retry"
-            | "success_cached_fid_decode"
-    ) || diag
-        .stop_reason
-        .starts_with("success_after_sibling_language_retry:");
+    let completed_without_recovery = diag.incomplete.is_none()
+        && (matches!(
+            diag.stop_reason.as_str(),
+            "success_first_lift"
+                | "success_thumb_preferred_entry_hint"
+                | "success_after_forced_low_bit_code_mode_retry"
+                | "success_cached_decode"
+        ) || diag
+            .stop_reason
+            .starts_with("success_after_sibling_language_retry:"));
 
-    // A body whose every path reached its end -- no instruction limit, no
-    // indirect branch halting the lift -- was read whole even when the
-    // symbol table gives it no size (hand-written assembly such as musl's
-    // `memcpy`), so the window could not be checked against one.
-    let lifted_every_path = completed_without_recovery
-        && function_size == 0
-        && matches!(
-            diag.lift_stop,
-            Some(
-                fission_sleigh::runtime::DecodeStopReason::TerminalControlFlow
-                    | fission_sleigh::runtime::DecodeStopReason::InputExhausted
-            )
-        );
+    // The body was read whole when nothing cut the lift: not the instruction
+    // limit, not the byte window. A window that reaches the function's end cuts
+    // nothing -- what leaves it leaves the function. The end is the stated size,
+    // or for a function without one the next function's start.
+    //
+    // An indirect branch with no known targets may leave the cases of a table
+    // unread. It rules out only a sized body past `LONG_CALLEE_BYTES`. A smaller
+    // one, and one without a size, count as read whole in spite of it.
+    let read_every_path = completed_without_recovery
+        && diag.lift_end.is_some_and(|end| {
+            use fission_sleigh::runtime::DecodeStopReason;
+            let window_covers_body = match function_size {
+                0 => bounds::next_function_distance(binary, entry_address)
+                    .is_some_and(|distance| distance <= max_bytes),
+                size => size <= max_bytes as u64,
+            };
+            matches!(
+                end.stop,
+                DecodeStopReason::TerminalControlFlow | DecodeStopReason::InputExhausted
+            ) && (window_covers_body || !end.leaves_window)
+                && !(end.unread_dispatch && function_size > LONG_CALLEE_BYTES)
+        });
 
     Ok(DecodedCallee {
         pcode,
-        complete: exact_byte_window && completed_without_recovery,
-        lifted_every_path,
+        complete: read_every_path && function_size > 0,
+        lifted_every_path: read_every_path && function_size == 0,
         single_pass_instructions: diag.single_pass_instructions,
     })
 }
@@ -145,7 +163,8 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
 /// cover.
 pub(crate) struct DecodedCallee {
     pub pcode: crate::PcodeFunction,
-    /// The decode covered exactly the function's sized byte window.
+    /// The function has a size, and the lift read every path inside it, as far
+    /// as is known: see `LONG_CALLEE_BYTES` for the cases of an unread table.
     pub complete: bool,
     /// The function has no size, and the lift followed every path to its end.
     pub lifted_every_path: bool,

@@ -281,3 +281,68 @@ args = ["Hexagon"]
 id = "hexagon_hvx_forwarding"
 form = "in-place"
 args = ["Hexagon"]
+
+[[patch]]
+id = "x86_decode_gaps"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_xop"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_inc_reg_opcode"
+form = "in-out"
+args = ["x86/lockable.sinc"]
+
+[[patch]]
+id = "aarch64_neon_operands"
+form = "in-out"
+args = ["AARCH64/AARCH64neon.sinc"]
+
+[[patch]]
+id = "aarch64_neon_sat_abs_int_to_fp"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64instructions.sinc"]
+
+[[patch]]
+id = "aarch64_userop_dest_zero_extend"
+form = "in-place"
+args = ["AARCH64/AARCH64neon.sinc", "AARCH64/AARCH64sve.sinc", "AARCH64/AARCH64base.sinc"]
+
+[[patch]]
+id = "arm_neon_shift_vcvt"
+form = "in-place"
+args = ["ARM/ARMneon.sinc", "ARM/ARMv8.sinc"]
+
+[[patch]]
+id = "hexagon_circular_and_decbin"
+form = "in-place"
+args = ["Hexagon/hexagon.sinc", "Hexagon/hexagon.slaspec"]
+
+[[patch]]
+id = "sparc_vis_state"
+form = "in-place"
+args = ["Sparc/SparcVIS.sinc"]
+
+[[patch]]
+id = "mips_micro_exception_return"
+form = "in-place"
+args = ["MIPS/mipsmicro.sinc"]
+
+[[patch]]
+id = "x86_evex_masked_stores"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "x86_vex_wide_crypto_ifma"
+form = "in-place"
+args = ["x86"]
+
+[[patch]]
+id = "riscv_fclass_and_vector_config"
+form = "in-place"
+args = ["RISCV"]

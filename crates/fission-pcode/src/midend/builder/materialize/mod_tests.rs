@@ -3,7 +3,7 @@ use crate::PcodeBasicBlock;
 use crate::midend::builder::materialize::test_support::{
     block, block_at, constant, int, op, pcode_function,
 };
-use crate::midend::render_mlil_preview;
+use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
 fn register(space_id: u64, offset: u64, size: u32) -> Varnode {
     Varnode {
@@ -701,7 +701,7 @@ fn call_result_observation_follows_epilogue_return_path() {
 #[test]
 fn terminator_call_successor_save_uses_call_result_not_precall_arg() {
     use crate::midend::cspec::test_maps::apply_preview_cspec;
-    use crate::midend::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
     let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
     let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x8, 4);
@@ -4947,9 +4947,10 @@ fn successor_read_reuses_same_block_cmov_entry_register_carrier() {
 /// when the only same-block p-code consumer can inline the add into a compare.
 #[test]
 fn primary_return_add_is_materialized_despite_single_block_inline_consumer() {
+    use crate::midend::PreviewBuilder;
     use crate::midend::ir::{MlilPreviewOptions, StructuringEngineKind};
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
     use crate::midend::support::{CallingConvention, RUST_SLEIGH_REGISTER_SPACE_ID};
-    use crate::midend::{PreviewBuilder, render_mlil_preview};
     use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     let eax = Varnode {
@@ -6229,6 +6230,96 @@ fn ssa_edge_decision_reuses_original_site_load_materialization() {
     ));
 }
 
+/// A name stands for every value of its high variable, so it is preserved
+/// when any of them is loaded, not only the first one the storage lists.
+#[test]
+fn ssa_binding_is_preserved_when_a_later_value_of_its_high_variable_is_loaded() {
+    let carrier = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let pointer = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let condition = crate::midend::builder::materialize::test_support::varnode(0x900);
+    let result = crate::midend::builder::materialize::test_support::varnode(0x908);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(carrier.clone()),
+                vec![constant(8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntEqual,
+                Some(condition.clone()),
+                vec![pointer.clone(), constant(0)],
+            ),
+            op(
+                2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x3000), condition],
+            ),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let mut reload = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                3,
+                PcodeOpcode::Load,
+                Some(carrier.clone()),
+                vec![constant(0), pointer],
+            ),
+            op(4, PcodeOpcode::Branch, None, vec![constant(0x3000)]),
+        ],
+    );
+    reload.successors = vec![2];
+    let join = block_at(
+        0x3000,
+        2,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntAdd,
+                Some(result.clone()),
+                vec![carrier, constant(1)],
+            ),
+            op(6, PcodeOpcode::Return, None, vec![result]),
+        ],
+    );
+    let pcode = pcode_function(vec![entry, reload, join]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+
+    let defined_at = |block, op| {
+        builder.scalar_ssa.operation_outputs[&fission_midend_core::ir::SsaOpSite { block, op }][0]
+            .value
+    };
+    let (copied, loaded) = (defined_at(0, 0), defined_at(1, 0));
+    let name = builder
+        .ssa_emission
+        .bindings
+        .get(&loaded)
+        .expect("the loaded value is named");
+    assert_eq!(
+        builder.ssa_emission.bindings.get(&copied),
+        Some(name),
+        "one high variable, one name"
+    );
+    assert!(
+        copied < loaded,
+        "the loaded value is not the first its storage lists"
+    );
+    assert_eq!(
+        builder.temps[name].origin,
+        Some(NirBindingOrigin::TempPreserved)
+    );
+}
+
 #[test]
 fn ssa_partitioned_carrier_preserves_high_bits_across_zero_and_repeated_updates() {
     let wide = Varnode {
@@ -6877,7 +6968,7 @@ fn a_block_of_copies_the_plan_names_is_not_stepped_over() {
 /// read one element past the machine's.
 #[test]
 fn a_definition_whose_input_is_rewritten_before_its_use_is_not_inlined() {
-    use crate::midend::render_mlil_preview;
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
 
     // n = 0; do { v = *p++; n += v; } while (v); return n;
     // with `p` carried around the loop in rdi.
@@ -9410,6 +9501,184 @@ fn powerpc64_be_fib_subregister_entry_param_bypass_preserves_loop_accumulator() 
     );
 }
 
+/// A name the symbol table gives to several addresses reads all of them, a
+/// name it does not know reads none, and a name spelled as a mapped address
+/// reads that address.
+#[test]
+fn global_read_addresses_cover_every_address_of_a_symbol() {
+    use crate::midend::builder::materialize::test_support;
+
+    let pcode = pcode_function(vec![block(vec![op(0, PcodeOpcode::Return, None, vec![])])]);
+    let mut options = test_support::test_options();
+    for (address, name) in [
+        (0x1400_1800, "counter"),
+        (0x1400_1900, "counter"),
+        (0x1400_1a00, "other"),
+    ] {
+        options.global_names.insert(address, name.to_string());
+    }
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let var = |name: &str| PreHirExpr::Var(name.to_string());
+    let read = |expr: &PreHirExpr| {
+        let mut addresses = Vec::new();
+        builder.collect_global_read_addresses(expr, &mut addresses);
+        addresses.sort_unstable();
+        addresses
+    };
+
+    assert_eq!(read(&var("counter")), [0x1400_1800, 0x1400_1900]);
+    assert_eq!(read(&var("other")), [0x1400_1a00]);
+    assert_eq!(read(&var("count")), [0u64; 0]);
+    assert_eq!(read(&var("tmp_14001b00")), [0x1400_1b00]);
+    let sum = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(var("other")),
+        rhs: Box::new(PreHirExpr::Cast {
+            ty: NirType::Unknown,
+            expr: Box::new(var("counter")),
+        }),
+        ty: NirType::Unknown,
+    };
+    assert_eq!(read(&sum), [0x1400_1800, 0x1400_1900, 0x1400_1a00]);
+}
+
+/// The storages a function touches are those of its non-constant inputs and
+/// outputs, and the lane questions asked of them answer as a walk over every
+/// op did: a lane counts only at another offset inside the wide register and
+/// at the lane's own size.
+#[test]
+fn lane_access_facts_come_from_the_storages_the_function_touches() {
+    use crate::midend::builder::materialize::test_support;
+
+    let space = RUST_SLEIGH_REGISTER_SPACE_ID;
+    let (wide, low, high) = (
+        register(space, 0x100, 8),
+        register(space, 0x100, 4),
+        register(space, 0x104, 4),
+    );
+    let other_wide = register(space, 0x200, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(wide.clone()), vec![constant(7)]),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(test_support::varnode(0x10)),
+            vec![high.clone()],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(other_wide.clone()),
+            vec![register(space, 0x200, 4)],
+        ),
+    ])]);
+    let options = test_support::test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let storages = builder.accessed_storages();
+    let expected: std::collections::BTreeSet<(u64, u64, u32)> = [
+        (space, 0x100, 8),
+        (space, 0x104, 4),
+        (UNIQUE_SPACE_ID, 0x10, 8),
+        (space, 0x200, 8),
+        (space, 0x200, 4),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        storages
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected,
+        "constants are not storages"
+    );
+    assert!(std::rc::Rc::ptr_eq(
+        &storages,
+        &builder.clone().accessed_storages()
+    ));
+
+    // The high half is read on its own, so the low lane is not alone.
+    assert!(builder.wider_output_has_independent_lane_access(&wide, &low));
+    // Only the low half of the other register is named: seen from that lane
+    // there is no second one.
+    let other_low = register(space, 0x200, 4);
+    assert!(!builder.wider_output_has_independent_lane_access(&other_wide, &other_low));
+    // Seen from a (never named) high lane the low half is the second one.
+    let other_high = register(space, 0x204, 4);
+    assert!(builder.wider_output_has_independent_lane_access(&other_wide, &other_high));
+    // A lane outside the wide register, or as wide as it, is no lane of it.
+    assert!(!builder.wider_output_has_independent_lane_access(&wide, &other_low));
+    assert!(!builder.wider_output_has_independent_lane_access(&wide, &wide));
+    // Each pair that reached the p-code was answered from it once; the
+    // answers stay the same when read back, also through a fork.
+    assert_eq!(builder.independent_lane_access.borrow().len(), 3);
+    let fork = builder.clone();
+    assert!(fork.wider_output_has_independent_lane_access(&wide, &low));
+    assert!(!fork.wider_output_has_independent_lane_access(&other_wide, &other_low));
+    assert_eq!(builder.independent_lane_access.borrow().len(), 3);
+    // A known pair is read back, not walked again: an answer planted for it
+    // is the one returned.
+    let known = (VarnodeKey::from(&wide), VarnodeKey::from(&low));
+    assert_eq!(
+        builder
+            .independent_lane_access
+            .borrow_mut()
+            .insert(known, false),
+        Some(true)
+    );
+    assert!(!fork.wider_output_has_independent_lane_access(&wide, &low));
+}
+
+#[test]
+fn parameter_register_names_are_judged_as_the_abi_state_judges_them() {
+    use crate::midend::builder::materialize::test_support;
+
+    let pcode = pcode_function(vec![block(vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(test_support::varnode(0x10)),
+        vec![constant(7)],
+    )])]);
+    let options = test_support::test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let names = [
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15",
+    ];
+    let mut parameters = 0;
+    for name in names {
+        let expected = builder.abi_state().param_slot_for_name(name).is_some();
+        parameters += usize::from(expected);
+        assert_eq!(
+            builder.names_integer_param_register(name),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            builder.names_integer_param_register(name),
+            expected,
+            "{name}, asked again"
+        );
+    }
+    assert!(
+        parameters > 0 && parameters < names.len(),
+        "the ABI under test names some of the registers, not all: {parameters}"
+    );
+    assert_eq!(builder.param_register_names.borrow().len(), names.len());
+    // A known name is read back, also through a fork: an answer planted for
+    // it is the one returned.
+    let fork = builder.clone();
+    assert_eq!(
+        builder
+            .param_register_names
+            .borrow_mut()
+            .insert("rax", true),
+        Some(false)
+    );
+    assert!(fork.names_integer_param_register("rax"));
+}
+
 #[test]
 fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
     use crate::midend::builder::materialize::test_support;
@@ -9438,6 +9707,477 @@ fn big_endian_aarch64_wide_assignment_does_not_emit_parent_as_high_lane() {
     assert!(
         lane_assigns.is_empty(),
         "no exact high-half register exists, got {lane_assigns:?}"
+    );
+}
+
+/// A value computed from itself twice over, `depth` times: `u1 = a + b`,
+/// `u2 = u1 + u1`, ... Nothing in it is a frame address, so every walk has to
+/// go all the way down before it can say so, and each step down doubles the
+/// number of ways to get there.
+fn doubled_value_chain(first_seq: u32, depth: u32) -> (Vec<PcodeOp>, Varnode) {
+    use crate::midend::builder::materialize::test_support::varnode;
+    let mut ops = vec![op(
+        first_seq,
+        PcodeOpcode::IntAdd,
+        Some(varnode(0x1000)),
+        vec![
+            register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8),
+            register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8),
+        ],
+    )];
+    for level in 1..depth {
+        let below = varnode(0x1000 + u64::from(level - 1) * 8);
+        ops.push(op(
+            first_seq + level,
+            PcodeOpcode::IntAdd,
+            Some(varnode(0x1000 + u64::from(level) * 8)),
+            vec![below.clone(), below],
+        ));
+    }
+    (ops, varnode(0x1000 + u64::from(depth - 1) * 8))
+}
+
+/// The escape scan asks where each argument, stored value and call operand
+/// comes from. A value built by reusing its operands is reached along a
+/// number of paths that doubles per level, and the scan walked every one of
+/// them, for every value on the way: a 476-byte function took nine seconds.
+/// Keeping the answer of a walk that met no cycle visits each value once, and
+/// must find exactly the origins the full walks find.
+#[test]
+fn the_escape_scan_visits_a_reused_value_once_and_finds_the_same_origins() {
+    use crate::midend::builder::materialize::test_support::varnode;
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+    const DEPTH: u32 = 14;
+
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let first_argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let second_argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let frame_address = varnode(0x100);
+    let frame_field = varnode(0x108);
+    let mixed = varnode(0x110);
+    let two_frame_addresses = varnode(0x118);
+
+    let mut ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x100)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(frame_address.clone()),
+            vec![rsp.clone(), constant(0x20)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAdd,
+            Some(frame_field.clone()),
+            vec![frame_address.clone(), constant(0x18)],
+        ),
+    ];
+    let (chain, reused) = doubled_value_chain(3, DEPTH);
+    ops.extend(chain);
+    let mut seq = 3 + DEPTH;
+    let mut push = |opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        ops.push(op(seq, opcode, output, inputs));
+        seq += 1;
+    };
+    // A frame address plus a value that is not one still addresses the frame
+    // object; two frame addresses added together address neither.
+    push(
+        PcodeOpcode::IntAdd,
+        Some(mixed.clone()),
+        vec![reused.clone(), frame_field.clone()],
+    );
+    push(
+        PcodeOpcode::IntAdd,
+        Some(two_frame_addresses.clone()),
+        vec![frame_address.clone(), frame_field.clone()],
+    );
+    push(
+        PcodeOpcode::Copy,
+        Some(first_argument.clone()),
+        vec![reused.clone()],
+    );
+    push(
+        PcodeOpcode::Copy,
+        Some(second_argument.clone()),
+        vec![mixed.clone()],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_address.clone(), reused.clone()],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_address.clone(), two_frame_addresses],
+    );
+    push(
+        PcodeOpcode::Store,
+        None,
+        vec![constant(0), frame_field.clone(), frame_address.clone()],
+    );
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        "the prologue should prove a fixed frame"
+    );
+
+    let mut kept = FixedFrameWalkMemo::for_one_scan();
+    let with_kept_answers = builder.escaped_fixed_frame_address_origins_with(&mut kept);
+    let mut full = FixedFrameWalkMemo::off();
+    let with_full_walks = builder.escaped_fixed_frame_address_origins_with(&mut full);
+
+    assert_eq!(with_kept_answers, with_full_walks);
+    assert_eq!(
+        with_kept_answers,
+        vec![0x20, 0x38],
+        "the stored frame address and the argument built on the frame field"
+    );
+    // Each of the chain's values is resolved once as a frame address and once
+    // as an origin, plus the handful of values around it.
+    let bound = u64::from(DEPTH) * 4 + 32;
+    assert!(
+        kept.steps() <= bound,
+        "{} steps for a chain of {DEPTH}, expected at most {bound}",
+        kept.steps()
+    );
+    assert!(
+        full.steps() > 1 << DEPTH,
+        "the full walks should have doubled per level, took {}",
+        full.steps()
+    );
+}
+
+/// The values of [`with_frame_walks`], each with the op that reads it.
+struct FrameWalkValues {
+    /// `frame_address + 0x18`, read by ops 4 and 5.
+    frame_field: Varnode,
+    /// A copy of `frame_field`, read by op 7: a frame address.
+    field_copy: Varnode,
+    /// `argument + frame_field`, read by op 6: it has an origin in the frame
+    /// and no address of its own.
+    mixed: Varnode,
+    /// A copy of `mixed`, read by op 8.
+    mixed_copy: Varnode,
+}
+
+fn frame_walk_site(op_idx: usize) -> LoweringSite {
+    LoweringSite {
+        block_idx: 0,
+        op_idx,
+    }
+}
+
+/// A fixed frame with one field address in it. The field's displacement is a
+/// constant behind a copy, and the field is read at two sites, so its
+/// defining op is resolved once for each.
+fn with_frame_walks(check: impl FnOnce(&PreviewBuilder<'_>, &FrameWalkValues)) {
+    use crate::midend::builder::materialize::test_support::varnode;
+
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let argument = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let frame_address = varnode(0x100);
+    let displacement = varnode(0x128);
+    let values = FrameWalkValues {
+        frame_field: varnode(0x108),
+        field_copy: varnode(0x110),
+        mixed: varnode(0x118),
+        mixed_copy: varnode(0x120),
+    };
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x100)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(frame_address.clone()),
+            vec![rsp, constant(0x20)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(displacement.clone()),
+            vec![constant(0x18)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntAdd,
+            Some(values.frame_field.clone()),
+            vec![frame_address.clone(), displacement],
+        ),
+        op(
+            4,
+            PcodeOpcode::Copy,
+            Some(values.field_copy.clone()),
+            vec![values.frame_field.clone()],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntAdd,
+            Some(values.mixed.clone()),
+            vec![argument, values.frame_field.clone()],
+        ),
+        op(
+            6,
+            PcodeOpcode::Copy,
+            Some(values.mixed_copy.clone()),
+            vec![values.mixed.clone()],
+        ),
+        op(
+            7,
+            PcodeOpcode::Store,
+            None,
+            vec![
+                constant(0),
+                frame_address.clone(),
+                values.field_copy.clone(),
+            ],
+        ),
+        op(
+            8,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(0), frame_address, values.mixed_copy.clone()],
+        ),
+    ];
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        "the prologue should prove a fixed frame"
+    );
+    check(&builder, &values);
+}
+
+/// What a walk keeps is what the next walk reads instead of walking: an
+/// address, an origin and a displacement each have to come back as the full
+/// walk finds them, however often they are asked for.
+#[test]
+fn a_kept_frame_walk_answer_is_the_answer_a_full_walk_finds() {
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+
+    with_frame_walks(|builder, values| {
+        let roots = [(&values.field_copy, 7), (&values.mixed_copy, 8)];
+        let full: Vec<_> = roots
+            .iter()
+            .map(|(value, read_by)| {
+                builder.fixed_frame_walks_with_path(
+                    value,
+                    frame_walk_site(*read_by),
+                    &[],
+                    &mut FixedFrameWalkMemo::off(),
+                )
+            })
+            .collect();
+        assert!(
+            full[0].0.is_some() && full[0].0 == full[0].1,
+            "a copy of a frame address is one, and is its own origin: {full:?}"
+        );
+        assert!(
+            full[1].0.is_none() && full[1].1 == full[0].0,
+            "a frame address plus an argument has the address as its origin: {full:?}"
+        );
+
+        let mut memo = FixedFrameWalkMemo::for_one_scan();
+        let mut steps_of_the_first_round = None;
+        for round in 0..3 {
+            for ((value, read_by), expected) in roots.iter().zip(&full) {
+                let found = builder.fixed_frame_walks_with_path(
+                    value,
+                    frame_walk_site(*read_by),
+                    &[],
+                    &mut memo,
+                );
+                assert_eq!(&found, expected, "round {round}");
+            }
+            let steps = *steps_of_the_first_round.get_or_insert(memo.steps());
+            assert_eq!(memo.steps(), steps, "round {round} walked again");
+        }
+    });
+}
+
+/// A walk that comes back to a value it is still resolving gives up on that
+/// path, and what it then answers holds for that path alone. Such an answer
+/// is not kept: asked again from a path the value is not on, the walk finds
+/// what a walk that keeps nothing finds.
+#[test]
+fn a_frame_walk_answer_reached_by_cutting_a_path_is_not_kept() {
+    use crate::midend::builder::memory::FixedFrameWalkMemo;
+
+    with_frame_walks(|builder, values| {
+        let full = |value: &Varnode, read_by: usize| {
+            builder.fixed_frame_walks_with_path(
+                value,
+                frame_walk_site(read_by),
+                &[],
+                &mut FixedFrameWalkMemo::off(),
+            )
+        };
+        let address_of_the_copy = full(&values.field_copy, 7);
+        let origin_of_the_sum = full(&values.mixed_copy, 8);
+        assert!(address_of_the_copy.0.is_some(), "{address_of_the_copy:?}");
+        assert!(origin_of_the_sum.1.is_some(), "{origin_of_the_sum:?}");
+
+        let mut memo = FixedFrameWalkMemo::for_one_scan();
+        // The field as op 4 reads it is on the path: the address walk of the
+        // copy stops there.
+        let cut = builder.fixed_frame_walks_with_path(
+            &values.field_copy,
+            frame_walk_site(7),
+            &[(values.frame_field.clone(), frame_walk_site(4))],
+            &mut memo,
+        );
+        assert_eq!(cut.0, None, "the address walk did not meet its path");
+        // The sum as op 6 reads it is on the path: the origin walk of its
+        // copy stops there.
+        let cut = builder.fixed_frame_walks_with_path(
+            &values.mixed_copy,
+            frame_walk_site(8),
+            &[(values.mixed.clone(), frame_walk_site(6))],
+            &mut memo,
+        );
+        assert_eq!(cut.1, None, "the origin walk did not meet its path");
+
+        // The same memo, from paths those values are not on.
+        assert_eq!(
+            builder.fixed_frame_walks_with_path(
+                &values.field_copy,
+                frame_walk_site(7),
+                &[],
+                &mut memo
+            ),
+            address_of_the_copy
+        );
+        assert_eq!(
+            builder.fixed_frame_walks_with_path(
+                &values.mixed_copy,
+                frame_walk_site(8),
+                &[],
+                &mut memo
+            ),
+            origin_of_the_sum
+        );
+    });
+}
+
+/// The values that are an operand of a phi some real op reads, directly or
+/// through other phis, found from the reads outward: a value is wanted when
+/// an op reads it, and the operands of the phi that defines a wanted value
+/// are wanted too.
+fn operands_of_phis_reached_from_reads(
+    ssa: &NirScalarSsa,
+) -> std::collections::BTreeSet<SsaValueId> {
+    let phi_of: std::collections::BTreeMap<SsaValueId, &fission_midend_core::ir::NirPhiNode> = ssa
+        .phis
+        .values()
+        .flatten()
+        .map(|phi| (phi.output, phi))
+        .collect();
+    let mut wanted: Vec<SsaValueId> = ssa
+        .operation_inputs
+        .values()
+        .flatten()
+        .map(|piece| piece.value)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut operands = std::collections::BTreeSet::new();
+    while let Some(value) = wanted.pop() {
+        if !seen.insert(value) {
+            continue;
+        }
+        if let Some(phi) = phi_of.get(&value) {
+            for operand in &phi.operands {
+                operands.insert(operand.value);
+                wanted.push(operand.value);
+            }
+        }
+    }
+    operands
+}
+
+/// Whether a definition is read by a phi is answered from one set per
+/// function: the operands of the phis whose output is consumed, and not
+/// those of a phi nothing reads.
+#[test]
+fn a_definition_is_read_by_a_phi_when_a_consumed_phi_has_it_as_an_operand() {
+    let options = MlilPreviewOptions::default();
+    let (mut read, mut not_read, mut only_by_a_dead_phi, mut no_output) = (0, 0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        let expected = operands_of_phis_reached_from_reads(&ssa);
+        let every_operand: std::collections::BTreeSet<SsaValueId> = ssa
+            .phis
+            .values()
+            .flatten()
+            .flat_map(|phi| phi.operands.iter().map(|operand| operand.value))
+            .collect();
+        assert_eq!(
+            PreviewBuilder::operands_of_needed_phis(&ssa)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected,
+            "seed {seed}"
+        );
+        // A fork reads the set its origin found.
+        let fork = builder.clone();
+        assert!(std::rc::Rc::ptr_eq(
+            &builder.phi_operand_values,
+            &fork.phi_operand_values
+        ));
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            for op_idx in 0..block.ops.len() {
+                let site = fission_midend_core::ir::SsaOpSite {
+                    block: block_idx as u32,
+                    op: op_idx as u32,
+                };
+                let pieces = ssa.operation_outputs.get(&site);
+                let wanted = pieces.is_some_and(|pieces| {
+                    pieces.iter().any(|piece| expected.contains(&piece.value))
+                });
+                assert_eq!(
+                    builder.output_is_read_by_phi(Some(block_idx), op_idx),
+                    wanted,
+                    "seed {seed}, block {block_idx} op {op_idx}"
+                );
+                assert_eq!(fork.output_is_read_by_phi(Some(block_idx), op_idx), wanted);
+                match pieces {
+                    None => no_output += 1,
+                    Some(_) if wanted => read += 1,
+                    Some(pieces) => {
+                        not_read += 1;
+                        only_by_a_dead_phi += usize::from(
+                            pieces
+                                .iter()
+                                .any(|piece| every_operand.contains(&piece.value)),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!builder.output_is_read_by_phi(None, 0));
+        assert!(fork.phi_operand_values.get().is_some());
+    }
+    assert!(
+        read > 500 && not_read > 1600 && only_by_a_dead_phi > 370 && no_output > 1600,
+        "the generated functions must hold every case: {read} read by a phi, {not_read} not, \
+         {only_by_a_dead_phi} an operand of phis nothing reads, {no_output} ops without an \
+         output"
     );
 }
 
@@ -9550,4 +10290,739 @@ fn non_dominating_phi_sibling_reuses_dominating_materialized_name() {
         rendered.contains("100"),
         "non-dominating sibling write `r3 = 100` must survive in rendered output:\n{rendered}"
     );
+}
+
+/// The use index answers whether an operation reads a value, and gives the
+/// answer a walk over every operation input does. Only a phi with such a reader
+/// takes the name of its dominating operand, so a wrong answer either way
+/// changes the names in the output.
+#[test]
+fn the_index_finds_an_operation_reader_exactly_when_a_walk_over_the_inputs_does() {
+    let options = MlilPreviewOptions::default();
+    let (mut read_phis, mut unread_phis, mut unread_values) = (0, 0, 0);
+    for seed in 0..300u64 {
+        let pcode = crate::midend::builder::ssa_test_support::random_function(seed);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+        let phi_outputs: std::collections::BTreeSet<SsaValueId> =
+            ssa.phis.values().flatten().map(|phi| phi.output).collect();
+        for value in &ssa.values {
+            let by_walk = ssa
+                .operation_inputs
+                .values()
+                .any(|pieces| pieces.iter().any(|piece| piece.value == value.id));
+            assert_eq!(
+                builder.ssa_value_has_operation_reader(value.id),
+                by_walk,
+                "seed {seed}, value {}",
+                value.id.0
+            );
+            unread_values += usize::from(!by_walk);
+            if phi_outputs.contains(&value.id) {
+                read_phis += usize::from(by_walk);
+                unread_phis += usize::from(!by_walk);
+            }
+        }
+    }
+    assert!(
+        read_phis > 100 && unread_phis > 100 && unread_values > 100,
+        "the generated functions must hold every case: {read_phis} phi outputs read by an \
+         operation, {unread_phis} not, {unread_values} values nothing reads"
+    );
+}
+
+/// A fork made before anything asked for the use index shares the one built
+/// later, so lowering on forks does not build it again.
+#[test]
+fn forks_of_a_builder_share_one_use_index() {
+    let options = MlilPreviewOptions::default();
+    let pcode = crate::midend::builder::ssa_test_support::random_function(1);
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(builder.register_param_use_index.get().is_none());
+    let fork = builder.clone();
+    let built = std::rc::Rc::clone(fork.ssa_use_index());
+    assert!(std::rc::Rc::ptr_eq(&built, builder.ssa_use_index()));
+}
+
+/// `rax = <number>; syscall; use eax`: the read after the kernel entry sees the
+/// kernel's result, not the syscall number. Both live in one register and no
+/// p-code of the `CALLOTHER` writes it.
+#[test]
+fn supervisor_call_result_replaces_the_syscall_number_it_overwrites() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(rax), vec![constant(218)]),
+        op(
+            1,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, eax],
+        ),
+        op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_result", 0x1000, &options)
+        .expect("render syscall result");
+
+    assert!(
+        rendered.contains("= syscall("),
+        "the observed return register must take the syscall's result:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("= 218;"),
+        "the syscall number must not be read after the syscall:\n{rendered}"
+    );
+}
+
+/// The kernel preserves the float return register, so a value kept in `xmm0`
+/// across a syscall is not that syscall's result.
+#[test]
+fn supervisor_call_leaves_the_float_return_register_alone() {
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(
+            0,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rdi, xmm0],
+        ),
+        op(2, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_keeps_xmm0", 0x1000, &options)
+        .expect("render syscall beside a float register");
+
+    assert!(
+        rendered.contains("syscall(") && !rendered.contains("= syscall("),
+        "a syscall result must not be bound to the float return register:\n{rendered}"
+    );
+}
+
+/// A syscall on one arm of a branch and a constant on the other reach one
+/// return, so both writes have to carry the name the return reads.
+#[test]
+fn supervisor_call_result_merging_with_another_write_keeps_one_name() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let cond = register(UNIQUE_SPACE_ID, 0x9000, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![rdi, constant(0)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let mut plain = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(5)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    plain.successors = vec![3];
+    let mut kernel = block_at(
+        0x1020,
+        2,
+        vec![
+            op(4, PcodeOpcode::Copy, Some(rax), vec![constant(39)]),
+            op(
+                5,
+                PcodeOpcode::CallOther,
+                None,
+                vec![Varnode::constant(5, 4)],
+            ),
+        ],
+    );
+    kernel.successors = vec![3];
+    let exit = block_at(
+        0x1030,
+        3,
+        vec![op(6, PcodeOpcode::Return, None, vec![constant(0)])],
+    );
+    let pcode = pcode_function(vec![entry, plain, kernel, exit]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_or_constant", 0x1000, &options)
+        .expect("render a merge of a syscall result");
+
+    let returned_directly = rendered.contains("return syscall(") && rendered.contains("return 5;");
+    let one_name = rendered
+        .lines()
+        .find_map(|line| line.trim().split_once(" = syscall("))
+        .is_some_and(|(name, _)| {
+            rendered.contains(&format!("{name} = 5;"))
+                && rendered.contains(&format!("return {name};"))
+        });
+    assert!(
+        returned_directly || one_name,
+        "both paths must return what they wrote:\n{rendered}"
+    );
+}
+
+fn render_sysv(name: &str, blocks: Vec<PcodeBasicBlock>) -> String {
+    let pcode = pcode_function(blocks);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    render_mlil_preview(&pcode, name, 0x1000, &options).expect("render")
+}
+
+/// `xor eax, eax` after a call is the value that path returns, not an update
+/// of what `eax` held before the call.
+#[test]
+fn self_zeroing_xor_after_call_writes_live_out_return_not_pre_call_temp() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let cond = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x9000, 1);
+
+    // Block 0: if (edi == 8) -> b1 else fallthrough to b0_else (`rax = 2; -> b2`)
+    let b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![edi, Varnode::constant(8, 4)],
+            ),
+            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+        ],
+    );
+    let b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Block 2 (0x1020): EAX scratch write before call, ABI call, then `xor eax, eax; zext rax <- eax`.
+    let b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![Varnode::constant(42, 4)],
+            ),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 4), rdi, eax.clone()],
+            ),
+            op(6, PcodeOpcode::Call, None, vec![constant(0x3000)]),
+            op(
+                7,
+                PcodeOpcode::IntXor,
+                Some(eax.clone()),
+                vec![eax.clone(), eax.clone()],
+            ),
+            op(8, PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x1050)]),
+        ],
+    );
+    // Epilogue join (0x1050): stack adjust + Return (implicit ABI primary return).
+    let b3 = block_at(
+        0x1050,
+        3,
+        vec![
+            op(
+                10,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(11, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+    );
+
+    let rendered = render_sysv("post_call_xor_return", vec![b0, b1, b2, b3]);
+    assert!(
+        rendered.contains("return 0;") || rendered.contains("rax = 0;"),
+        "post-call `xor eax, eax` live-out return must update `rax` / return `0`:\n{rendered}"
+    );
+}
+
+/// `masked_store` writes memory and leaves every register alone, so a value set
+/// before it is still the function's result and still readable after it.
+#[test]
+fn a_memory_writing_userop_keeps_register_values() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(eax), vec![constant(7)]),
+        op(1, PcodeOpcode::Copy, Some(ecx.clone()), vec![constant(5)]),
+        op(
+            2,
+            PcodeOpcode::CallOther,
+            None,
+            vec![
+                Varnode::constant(5, 4),
+                rdi,
+                xmm0,
+                rsi.clone(),
+                Varnode::constant(4, 1),
+            ],
+        ),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 4), rsi, ecx],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "masked_store".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_result", 0x1000, &options)
+        .expect("render masked store");
+
+    assert!(rendered.contains("masked_store("), "{rendered}");
+    assert!(
+        rendered.contains("return 7;"),
+        "the value set before the store is returned:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("= 5;"),
+        "a register set before the store keeps its value after it:\n{rendered}"
+    );
+}
+
+/// x86-64 `int r = p[0]; _mm_mask_store_ss((float *)p, k, v); return r;`:
+/// the load into `eax` and the guarded `vmovss` store move bits. C converts
+/// between a float and an integer object, so neither side may.
+/// A masked store in the shared return block writes memory only: the value each
+/// predecessor left in `rax` is still what the function returns.
+#[test]
+fn a_memory_writing_userop_in_a_return_join_keeps_the_arms_values() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let zero = register(UNIQUE_SPACE_ID, 0x100, 1);
+    let return_address = register(UNIQUE_SPACE_ID, 0x200, 8);
+    let arm = |index, start_address, seq, value, ops_target: u64| PcodeBasicBlock {
+        index,
+        start_address,
+        successors: vec![3],
+        ops: vec![
+            op(
+                seq,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![constant(value)],
+            ),
+            op(
+                seq + 1,
+                PcodeOpcode::Branch,
+                None,
+                vec![constant(ops_target as i64)],
+            ),
+        ],
+    };
+    let pcode = pcode_function(vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![2, 1],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(zero.clone()),
+                    vec![rdx, Varnode::constant(0, 8)],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), zero]),
+            ],
+        },
+        arm(1, 0x1010, 2, 7, 0x1030),
+        arm(2, 0x1020, 4, 9, 0x1030),
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x1030,
+            successors: Vec::new(),
+            ops: vec![
+                op(
+                    6,
+                    PcodeOpcode::CallOther,
+                    None,
+                    vec![
+                        Varnode::constant(5, 4),
+                        rdi,
+                        xmm0,
+                        rsi,
+                        Varnode::constant(4, 1),
+                    ],
+                ),
+                // `ret`: pop the return address off the stack and jump to it.
+                op(
+                    7,
+                    PcodeOpcode::Load,
+                    Some(return_address.clone()),
+                    vec![Varnode::constant(3, 4), rsp.clone()],
+                ),
+                op(
+                    8,
+                    PcodeOpcode::IntAdd,
+                    Some(rsp.clone()),
+                    vec![rsp, Varnode::constant(8, 8)],
+                ),
+                op(9, PcodeOpcode::Return, None, vec![return_address]),
+            ],
+        },
+    ]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "masked_store".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_join", 0x1000, &options)
+        .expect("render masked store in a return join");
+
+    assert!(rendered.contains("masked_store("), "{rendered}");
+    assert!(
+        !rendered.contains("void masked_store_join") && !rendered.contains("return;"),
+        "the function returns the value the arms set:\n{rendered}"
+    );
+    for value in ["7", "9"] {
+        assert!(rendered.contains(value), "no {value} in\n{rendered}");
+    }
+}
+
+#[test]
+fn a_float_stored_over_memory_reloaded_as_an_integer_copies_bits() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let sil = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let xmm0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 4);
+    let loaded = register(UNIQUE_SPACE_ID, 0x100, 4);
+    let low_mask_bit = register(UNIQUE_SPACE_ID, 0x200, 1);
+    let skip = register(UNIQUE_SPACE_ID, 0x300, 1);
+    let pcode = pcode_function(vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![2, 1],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::Load,
+                    Some(loaded.clone()),
+                    vec![Varnode::constant(3, 4), rdi.clone()],
+                ),
+                op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![loaded]),
+                op(2, PcodeOpcode::IntZExt, Some(rax.clone()), vec![eax]),
+                op(
+                    3,
+                    PcodeOpcode::IntAnd,
+                    Some(low_mask_bit.clone()),
+                    vec![sil, Varnode::constant(1, 1)],
+                ),
+                op(
+                    4,
+                    PcodeOpcode::BoolNegate,
+                    Some(skip.clone()),
+                    vec![low_mask_bit],
+                ),
+                op(5, PcodeOpcode::CBranch, None, vec![constant(0x1007), skip]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x1006,
+            successors: vec![2],
+            ops: vec![op(
+                6,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 4), rdi, xmm0],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x1007,
+            successors: Vec::new(),
+            ops: vec![op(7, PcodeOpcode::Return, None, vec![constant(0), rax])],
+        },
+    ]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let rendered = render_mlil_preview(&pcode, "masked_store_reload", 0x1000, &options)
+        .expect("render guarded float store");
+
+    for expected in [
+        "(uint * ptr, uchar param_2, float param_3)",
+        "uVar0 = *ptr;",
+        "*(float *)(ptr) = param_3;",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "no `{expected}` in\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn a_temporary_over_a_register_written_between_its_two_readers_keeps_the_old_value() {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    // x86-64 `long f(long a, long b) { return a % b; }`: `cqo; idiv rsi`.
+    // SLEIGH forms the 128-bit dividend in a temporary, writes the quotient to
+    // rax, and only then takes the remainder of that same temporary.
+    let reg = |offset| register(RUST_SLEIGH_REGISTER_SPACE_ID, offset, 8);
+    let (rax, rdx, rsi, rdi) = (reg(0x00), reg(0x10), reg(0x30), reg(0x38));
+    let temp = |offset, size| Varnode {
+        size,
+        ..crate::midend::builder::materialize::test_support::varnode(offset)
+    };
+    let extended = temp(0x100, 16);
+    let divisor = temp(0x200, 16);
+    let high = temp(0x300, 16);
+    let shifted = temp(0x400, 16);
+    let low = temp(0x500, 16);
+    let dividend = temp(0x600, 16);
+    let quotient = temp(0x700, 16);
+    let remainder = temp(0x800, 16);
+    let body = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![rdi]),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(extended.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                2,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![extended, constant(8)],
+            ),
+            op(3, PcodeOpcode::IntSExt, Some(divisor.clone()), vec![rsi]),
+            op(
+                4,
+                PcodeOpcode::IntZExt,
+                Some(high.clone()),
+                vec![rdx.clone()],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntLeft,
+                Some(shifted.clone()),
+                vec![high, constant(64)],
+            ),
+            op(
+                6,
+                PcodeOpcode::IntZExt,
+                Some(low.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                7,
+                PcodeOpcode::IntOr,
+                Some(dividend.clone()),
+                vec![shifted, low],
+            ),
+            op(
+                8,
+                PcodeOpcode::IntSDiv,
+                Some(quotient.clone()),
+                vec![dividend.clone(), divisor.clone()],
+            ),
+            op(
+                9,
+                PcodeOpcode::SubPiece,
+                Some(rax.clone()),
+                vec![quotient, constant(0)],
+            ),
+            op(
+                10,
+                PcodeOpcode::IntSRem,
+                Some(remainder.clone()),
+                vec![dividend, divisor],
+            ),
+            op(
+                11,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![remainder, constant(0)],
+            ),
+            op(12, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(13, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![body]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "signed_mod", 0x1000, &options).expect("render");
+
+    assert_eq!(
+        code.matches('/').count(),
+        0,
+        "the remainder is taken of the dividend, not of the quotient:\n{code}"
+    );
+    assert!(code.contains('%'), "{code}");
+}
+
+#[test]
+fn a_dividend_register_is_not_traced_back_to_a_temporary_the_divisor_reuses() {
+    use crate::midend::orchestrate::builder_names::render_mlil_preview;
+
+    // gcc -O0 `return a / b;`: `mov rax,[a]; cqo; idiv qword [b]`. Both memory
+    // operands are loaded through a temporary at the same offset.
+    let reg = |offset| register(RUST_SLEIGH_REGISTER_SPACE_ID, offset, 8);
+    let (rax, rdx, rsi, rdi) = (reg(0x00), reg(0x10), reg(0x30), reg(0x38));
+    let temp = |offset, size| Varnode {
+        size,
+        ..crate::midend::builder::materialize::test_support::varnode(offset)
+    };
+    let operand = temp(0x100, 8);
+    let extended = temp(0x200, 16);
+    let divisor = temp(0x300, 16);
+    let high = temp(0x400, 16);
+    let shifted = temp(0x500, 16);
+    let low = temp(0x600, 16);
+    let dividend = temp(0x700, 16);
+    let quotient = temp(0x800, 16);
+    let body = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(operand.clone()), vec![rdi]),
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![operand.clone()],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntSExt,
+                Some(extended.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                3,
+                PcodeOpcode::SubPiece,
+                Some(rdx.clone()),
+                vec![extended, constant(8)],
+            ),
+            op(4, PcodeOpcode::Copy, Some(operand.clone()), vec![rsi]),
+            op(
+                5,
+                PcodeOpcode::IntSExt,
+                Some(divisor.clone()),
+                vec![operand],
+            ),
+            op(6, PcodeOpcode::IntZExt, Some(high.clone()), vec![rdx]),
+            op(
+                7,
+                PcodeOpcode::IntLeft,
+                Some(shifted.clone()),
+                vec![high, constant(64)],
+            ),
+            op(
+                8,
+                PcodeOpcode::IntZExt,
+                Some(low.clone()),
+                vec![rax.clone()],
+            ),
+            op(
+                9,
+                PcodeOpcode::IntOr,
+                Some(dividend.clone()),
+                vec![shifted, low],
+            ),
+            op(
+                10,
+                PcodeOpcode::IntSDiv,
+                Some(quotient.clone()),
+                vec![dividend, divisor],
+            ),
+            op(
+                11,
+                PcodeOpcode::SubPiece,
+                Some(rax.clone()),
+                vec![quotient, constant(0)],
+            ),
+            op(12, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![body]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "signed_div", 0x1000, &options).expect("render");
+
+    let quotient_line = code
+        .lines()
+        .find(|line| line.contains('/'))
+        .unwrap_or_else(|| panic!("a division is printed:\n{code}"));
+    let (dividend_text, divisor_text) = quotient_line.split_once('/').expect("a division");
+    assert!(
+        dividend_text.contains("param_1") && !dividend_text.contains("param_2"),
+        "the dividend is the first argument:\n{code}"
+    );
+    assert!(divisor_text.contains("param_2"), "{code}");
 }

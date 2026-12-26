@@ -46,6 +46,7 @@ pub static TARGET: Target = Target {
     mask,
     extra,
     directed_prefix,
+    directed_late_prefix: None,
     directed_len: 4,
 };
 

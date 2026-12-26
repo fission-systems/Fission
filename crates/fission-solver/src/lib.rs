@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+
+// Feature unification only (ADR 0042).
+use fission_workspace_hack as _;
+
 pub mod aig;
 pub mod arith;
 pub mod ast;

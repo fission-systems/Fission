@@ -82,7 +82,6 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "similar" => include_str!("../../../../../docs/schemas/cli-similar-data.v1.schema.json"),
         "api" => include_str!("../../../../../docs/schemas/cli-api-data.v1.schema.json"),
         "evidence" => include_str!("../../../../../docs/schemas/cli-evidence-data.v1.schema.json"),
-        "fid" => include_str!("../../../../../docs/schemas/cli-fid-data.v1.schema.json"),
         "fuzz" => include_str!("../../../../../docs/schemas/cli-fuzz-data.v1.schema.json"),
         "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
         "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),

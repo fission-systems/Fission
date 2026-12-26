@@ -369,8 +369,12 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 if rejects_pointer_operands(*op) && expr_prints_as_pointer_ctx_free(lhs) {
                     lhs_str = format!("(unsigned long long){lhs_str}");
                 }
-                if *op == HirBinaryOp::Shr {
-                    if let Some(count) = width_minus_shift_count(rhs) {
+                if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
+                    lhs_str = as_byte_address(lhs, lhs_str);
+                    rhs_str = as_byte_address(rhs, rhs_str);
+                }
+                if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
+                    let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                         let count_str = print_expr_prec(count, 60, depth + 1);
                         (
                             format!(
@@ -384,6 +388,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                             format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                             prec,
                         )
+                    };
+                    if *op == HirBinaryOp::Shl {
+                        wrap_narrow_shift_left(rendered, ty, precedence)
+                    } else {
+                        (rendered, precedence)
                     }
                 } else {
                     (
@@ -518,7 +527,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
     }
 }
 
-pub(super) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
+pub(crate) fn peel_simple_deref_target(expr: &HirExpr) -> Option<&str> {
     match expr {
         // `*&g` is `g` itself, not `*g`, which reads through `g`'s value.
         // A same-width access was already spelled `g` by global symbol

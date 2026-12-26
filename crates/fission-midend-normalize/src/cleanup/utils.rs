@@ -106,7 +106,7 @@ pub(super) fn retain_unmarked_stmts(stmts: &mut Vec<PreHirStmt>, to_remove: &[bo
     });
 }
 
-pub(super) fn count_uses_in_stmt_list(stmts: &[PreHirStmt], name: &str) -> usize {
+pub(crate) fn count_uses_in_stmt_list(stmts: &[PreHirStmt], name: &str) -> usize {
     stmts
         .iter()
         .map(|stmt| count_var_uses_in_stmt(stmt, name))
@@ -226,7 +226,7 @@ pub(super) fn count_var_uses_in_lvalue(lhs: &PreHirLValue, name: &str) -> usize 
     }
 }
 
-pub(super) fn count_var_uses(expr: &PreHirExpr, name: &str) -> usize {
+pub(crate) fn count_var_uses(expr: &PreHirExpr, name: &str) -> usize {
     match expr {
         PreHirExpr::Var(var)
         | PreHirExpr::AddressOfGlobal(var)
@@ -448,7 +448,7 @@ pub(super) fn expr_contains_var(expr: &PreHirExpr, name: &str) -> bool {
     }
 }
 
-pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreHirExpr) {
+pub(crate) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreHirExpr) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, name, replacement);
@@ -544,7 +544,7 @@ pub(super) fn replace_var_in_lvalue(lhs: &mut PreHirLValue, name: &str, replacem
     }
 }
 
-pub(super) fn replace_var_in_expr(expr: &mut PreHirExpr, name: &str, replacement: &PreHirExpr) {
+pub(crate) fn replace_var_in_expr(expr: &mut PreHirExpr, name: &str, replacement: &PreHirExpr) {
     match expr {
         PreHirExpr::Var(var) if var == name => *expr = replacement.clone(),
         PreHirExpr::Var(_)
@@ -635,8 +635,16 @@ pub(super) fn var_is_assigned_in_stmt(stmt: &PreHirStmt, name: &str) -> bool {
         | PreHirStmt::Continue => false,
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. }
-        | PreHirStmt::For { body, .. } => var_is_assigned_in_stmts(body, name),
+        | PreHirStmt::DoWhile { body, .. } => var_is_assigned_in_stmts(body, name),
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            [init, update]
+                .into_iter()
+                .flatten()
+                .any(|clause| var_is_assigned_in_stmt(clause, name))
+                || var_is_assigned_in_stmts(body, name)
+        }
         PreHirStmt::If {
             then_body,
             else_body,

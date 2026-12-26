@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::OutputLanguage;
 use super::llvm::{LLVM_IR_DIALECT, LLVM_IR_MINIMUM_LLVM};
-use super::render_final_surface;
+use super::render_final_surface_of_tree;
 use std::collections::HashMap;
 
 fn int(bits: u32, signed: bool) -> NirType {
@@ -60,7 +60,7 @@ fn llvm(body: Vec<HirStmt>) -> String {
         output_language: OutputLanguage::LlvmIr,
         ..Default::default()
     };
-    render_final_surface(&function(body), &options, None, &HashMap::new())
+    render_final_surface_of_tree(&function(body), &options, None, &HashMap::new())
         .expect("llvm-ir")
         .0
 }
@@ -151,7 +151,7 @@ fn llvm_of(function: &HirFunction) -> String {
         output_language: OutputLanguage::LlvmIr,
         ..Default::default()
     };
-    render_final_surface(function, &options, None, &HashMap::new())
+    render_final_surface_of_tree(function, &options, None, &HashMap::new())
         .expect("llvm-ir")
         .0
 }
@@ -803,7 +803,7 @@ fn constructs_without_an_exact_form_are_refused() {
     let printed: Vec<String> = cases
         .iter()
         .filter_map(|(name, function)| {
-            match render_final_surface(function, &options, None, &HashMap::new()) {
+            match render_final_surface_of_tree(function, &options, None, &HashMap::new()) {
                 Ok((text, _)) => Some(format!("{name} was printed:\n{text}")),
                 Err(error) => (!error.to_string().starts_with("llvm-ir: "))
                     .then(|| format!("{name}: {error}")),

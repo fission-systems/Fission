@@ -19,8 +19,11 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         let replace_current_wrapper = selection.constructor.is_replace_current_wrapper();
         let opcode_len = if replace_current_wrapper {
             0
-        } else if selection.constructor.constructor_template.template_source
-            == CompiledTemplateSource::SpecDerived
+        } else if selection
+            .constructor
+            .constructor_template
+            .template_source
+            .is_spec_derived()
         {
             if selection.is_instruction_root
                 && constructor_consumes_sequential_operand_bytes(compiled, selection.constructor)?
@@ -232,10 +235,9 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     // `decode_subtable` potentially replaces it entirely -- e.g. an x86
                     // legacy prefix byte's constructor matches only that byte, then
                     // (replace_current) hands off completely to the constructor for the
-                    // rest of the instruction. Ghidra's own InstructionPrototype still
-                    // folds the wrapper's pattern into the final instruction mask (see
-                    // `instruction_pattern_mask`'s doc comment), so it can't just be
-                    // dropped here even though the wrapper's identity otherwise is.
+                    // rest of the instruction. `constructor_trace` still has to name
+                    // the wrapper, so its pattern can't just be dropped here even
+                    // though the wrapper's identity otherwise is.
                     let wrapper_absolute_offset = self.ctx.cursor;
                     let wrapper_pattern = (self.bind_mode == BindMode::Full && *replace_current)
                         .then(|| self.selection.matched_leaf_pattern.cloned())

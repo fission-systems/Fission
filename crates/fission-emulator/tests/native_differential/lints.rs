@@ -380,6 +380,104 @@ fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
     out
 }
 
+// ── Rule 4: a SIMD&FP scalar or 64-bit vector write zeroes the rest ────────
+//
+// AArch64: `V[n, width] = value` stores `ZeroExtend(value, MaxVL)` into
+// `Z[n]` (Arm ARM, shared/functions/registers `V[]`), so an instruction
+// whose destination is named `Bd`, `Hd`, `Sd`, `Dd` or a 64-bit vector
+// arrangement clears every byte of the Z register above that width. An
+// element destination (`Vd.B[i]`, `{Vt.B}[i]`) keeps the other elements and
+// is not checked, nor is a destination the lift does not write (a store, a
+// compare).
+
+/// The width in bytes a destination operand names, with its register number.
+fn narrow_vector_operand(operand: &str) -> Option<(u64, u32)> {
+    let operand = operand.trim().to_ascii_lowercase();
+    if operand.contains('[') {
+        return None;
+    }
+    if let Some(rest) = operand.strip_prefix('v') {
+        let (number, arrangement) = rest.split_once('.')?;
+        return matches!(arrangement, "8b" | "4h" | "2s" | "1d")
+            .then(|| number.parse().ok())
+            .flatten()
+            .map(|n| (n, 8));
+    }
+    let width = match operand.chars().next()? {
+        'b' => 1,
+        'h' => 2,
+        's' => 4,
+        'd' => 8,
+        _ => return None,
+    };
+    operand[1..].parse().ok().map(|n| (n, width))
+}
+
+/// The narrow SIMD&FP destinations of one disassembled instruction.
+fn narrow_vector_destinations(text: &str) -> Vec<(u64, u32)> {
+    let Some((mnemonic, operands)) = text.trim().split_once(char::is_whitespace) else {
+        return Vec::new();
+    };
+    let operands = operands.trim();
+    if let Some(list) = operands.strip_prefix('{') {
+        let Some((list, after)) = list.split_once('}') else {
+            return Vec::new();
+        };
+        if after.starts_with('[') {
+            return Vec::new();
+        }
+        return list.split(',').filter_map(narrow_vector_operand).collect();
+    }
+    let count = if mnemonic.to_ascii_lowercase().starts_with("ld") && mnemonic.contains('p') {
+        2
+    } else {
+        1
+    };
+    operands
+        .split(',')
+        .take(count)
+        .filter_map(narrow_vector_operand)
+        .collect()
+}
+
+fn vector_zero_extend(z0: RegLoc, text: &str, ops: &[PcodeOp]) -> Vec<String> {
+    let (space, offset, size) = z0;
+    let mut out = Vec::new();
+    for (number, width) in narrow_vector_destinations(text) {
+        let base = offset + number * u64::from(size);
+        let covers = |op: &PcodeOp, byte: u64| {
+            op.output.as_ref().is_some_and(|o| {
+                o.space_id == space && o.offset <= byte && byte < o.offset + u64::from(o.size)
+            })
+        };
+        let low = base..base + u64::from(width);
+        if !low.clone().any(|b| ops.iter().any(|op| covers(op, b))) {
+            continue;
+        }
+        let zero_at = |byte: u64| {
+            let Some(op) = ops.iter().rev().find(|op| covers(op, byte)) else {
+                return false;
+            };
+            let at = byte - op.output.as_ref().map_or(0, |o| o.offset);
+            match op.opcode {
+                PcodeOpcode::Copy => op
+                    .inputs
+                    .first()
+                    .is_some_and(|v| v.is_constant && v.offset == 0),
+                PcodeOpcode::IntZExt => op.inputs.first().is_some_and(|v| u64::from(v.size) <= at),
+                _ => false,
+            }
+        };
+        if !(low.end..base + u64::from(size)).all(zero_at) {
+            out.push(format!(
+                "{width}-byte destination written, the rest of its Z register kept"
+            ));
+        }
+    }
+    out.dedup();
+    out
+}
+
 /// What [`run`] found over one ISA's directed encodings.
 pub struct LintRun {
     pub violations: Vec<Violation>,
@@ -390,7 +488,25 @@ pub struct LintRun {
     /// Encodings the search decoded but that do not lift: each is also a
     /// `lift` violation, since no rule can check them.
     pub lift_failures: usize,
+    /// Mnemonics of the constructors the spec declares `unimpl`: they have no
+    /// p-code to check, and the lift refuses them.
+    pub declared_unimpl: BTreeSet<String>,
 }
+
+/// The `unimpl` constructors each spec is known to have. A new one, or one
+/// that gains semantics, fails the lint run.
+const DECLARED_UNIMPL: &[(&str, &[&str])] = &[
+    ("x86_64", &[]),
+    (
+        "aarch64",
+        &[
+            "NOTYETIMPLEMENTED_UNK1",
+            "NOTYETIMPLEMENTED_UNK2",
+            "NOTYETIMPLEMENTED_UNK3",
+            "SETFFR",
+        ],
+    ),
+];
 
 /// Every lint over every directed encoding of `target`, plus the x86 flag
 /// writers outside the flag table.
@@ -403,6 +519,7 @@ pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
         unclassified: BTreeSet::new(),
         checked: 0,
         lift_failures: 0,
+        declared_unimpl: BTreeSet::new(),
     };
     let mut seen = BTreeSet::new();
     let tracer = ConstructorTracer::new(&machine.emu.sleigh).expect("tracer");
@@ -441,7 +558,9 @@ pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
                     .map(|c| c.mnemonic.trim().to_ascii_uppercase())
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| "?".into());
-                if !is_invalid_encoding(&mn) {
+                if why.starts_with("UnimplementedPcode: ") {
+                    result.declared_unimpl.insert(mn);
+                } else if !is_invalid_encoding(&mn) {
                     result.lift_failures += 1;
                     result.violations.push(Violation {
                         lint: "lift",
@@ -478,6 +597,12 @@ pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
         );
         add("flags", flags(&regs, target.isa.name, &mn, &lifted.ops));
         add("float-to-int", float_to_int(&lifted.ops));
+        if target.isa.name == "aarch64" {
+            add(
+                "vector-zero-extend",
+                vector_zero_extend(regs("z0"), &lifted.text, &lifted.ops),
+            );
+        }
         if target.isa.name == "x86_64" && unclassified_flag_writer(&regs, &mn, &lifted.ops) {
             result.unclassified.insert(mn.clone());
         }
@@ -689,6 +814,16 @@ fn template_lints() {
             d.decodes
         );
         failures.extend(gate(isa, &r.violations, &allow, &mut used, true));
+        let declared = DECLARED_UNIMPL
+            .iter()
+            .find(|(name, _)| *name == isa)
+            .map_or(&[][..], |(_, mnemonics)| *mnemonics);
+        if !r.declared_unimpl.iter().eq(declared.iter()) {
+            failures.push(format!(
+                "{isa}: constructors declared unimpl are {:?}, expected {declared:?}",
+                r.declared_unimpl
+            ));
+        }
         if !r.unclassified.is_empty() {
             println!(
                 "   x86 flag writers outside the flag table (not checked): {:?}",
@@ -739,6 +874,7 @@ mod fixtures {
             "ZR" => (REG, 0x101, 1),
             "CY" => (REG, 0x102, 1),
             "OV" => (REG, 0x103, 1),
+            "z0" => (REG, 0x5000, 32),
             _ => panic!("fixture register {name}"),
         }
     }
@@ -884,6 +1020,73 @@ mod fixtures {
     fn float_to_int_accepts_a_test_that_branches_or_selects() {
         assert!(float_to_int(&nan_test_fixture(Some(PcodeOpcode::CBranch))).is_empty());
         assert!(float_to_int(&nan_test_fixture(Some(PcodeOpcode::IntMult))).is_empty());
+    }
+
+    /// `CallOther` writing the low `width` bytes of `Z1`, then `tail`.
+    fn narrow_write(width: u32, tail: &[PcodeOp]) -> Vec<PcodeOp> {
+        let mut ops = vec![op(
+            PcodeOpcode::CallOther,
+            Some(vn(REG, 0x5020, width)),
+            vec![src()],
+        )];
+        ops.extend_from_slice(tail);
+        ops
+    }
+
+    fn zero(offset: u64, size: u32) -> PcodeOp {
+        let constant = Varnode {
+            space_id: 0,
+            offset: 0,
+            size,
+            is_constant: true,
+            constant_val: 0,
+        };
+        op(
+            PcodeOpcode::Copy,
+            Some(vn(REG, offset, size)),
+            vec![constant],
+        )
+    }
+
+    fn vzx(text: &str, ops: &[PcodeOp]) -> Vec<String> {
+        vector_zero_extend(regs("z0"), text, ops)
+    }
+
+    #[test]
+    fn vector_zero_extend_flags_a_narrow_write_that_keeps_the_rest() {
+        for (text, width) in [
+            ("fmax s1, s2, s3", 4),
+            ("cls v1.8B, v2.8B", 8),
+            ("uaddlv h1, v2.8B", 2),
+            ("ld1 {v1.8B}, [x0]", 8),
+        ] {
+            assert_eq!(vzx(text, &narrow_write(width, &[])).len(), 1, "{text}");
+        }
+        // Zeroing only up to the Q register still keeps the SVE bytes.
+        let q_only = narrow_write(8, &[zero(0x5028, 8)]);
+        assert_eq!(vzx("cls v1.8B, v2.8B", &q_only).len(), 1);
+    }
+
+    #[test]
+    fn vector_zero_extend_accepts_zeroed_element_and_wider_destinations() {
+        let zeroed = narrow_write(8, &[zero(0x5028, 8), zero(0x5030, 8), zero(0x5038, 8)]);
+        assert!(vzx("cls v1.8B, v2.8B", &zeroed).is_empty());
+        let extended = [op(
+            PcodeOpcode::IntZExt,
+            Some(vn(REG, 0x5020, 32)),
+            vec![vn(UNIQUE, 0x80, 4)],
+        )];
+        assert!(vzx("fmax s1, s2, s3", &extended).is_empty());
+        for text in [
+            "ins v1.b[0], w2",
+            "ld1 {v1.b}[0], [x0]",
+            "cls v1.16B, v2.16B",
+            "add z1.b, z2.b, z3.b",
+            // Writes nothing to Z1.
+            "str d0, [x1]",
+        ] {
+            assert!(vzx(text, &narrow_write(1, &[])).is_empty(), "{text}");
+        }
     }
 
     fn violation(lint: &'static str, mnemonic: &str, source: &str) -> Violation {

@@ -11,16 +11,16 @@ use crate::midend::builder::materialize::test_support::{
 };
 use crate::midend::builder::split_joins::JoinRead;
 
-pub(super) fn rax() -> Varnode {
+fn rax() -> Varnode {
     register(0)
 }
 
 /// A register calls preserve, for what must outlive them.
-pub(super) fn saved() -> Varnode {
+fn saved() -> Varnode {
     register(0x18)
 }
 
-pub(super) fn low_half(whole: Varnode) -> Varnode {
+fn low_half(whole: Varnode) -> Varnode {
     Varnode { size: 4, ..whole }
 }
 
@@ -30,26 +30,26 @@ fn effect(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> Vec<PcodeOp> {
     vec![op(0, opcode, None, inputs)]
 }
 
-pub(super) fn save_param() -> Vec<PcodeOp> {
+fn save_param() -> Vec<PcodeOp> {
     let from = vec![register(PARAM_REG)];
     vec![op(0, PcodeOpcode::Copy, Some(saved()), from)]
 }
 
-pub(super) fn call() -> Vec<PcodeOp> {
+fn call() -> Vec<PcodeOp> {
     effect(PcodeOpcode::Call, vec![constant(0x9000)])
 }
 
-pub(super) fn ret() -> Vec<PcodeOp> {
+fn ret() -> Vec<PcodeOp> {
     // As lifted: the operand is the return address, not the value.
     effect(PcodeOpcode::Return, vec![varnode(0x908)])
 }
 
-pub(super) fn goto(target: i64) -> Vec<PcodeOp> {
+fn goto(target: i64) -> Vec<PcodeOp> {
     effect(PcodeOpcode::Branch, vec![constant(target)])
 }
 
 /// `if (left == 0) goto target`, falling through otherwise.
-pub(super) fn goto_if_zero(left: Varnode, target: i64) -> Vec<PcodeOp> {
+fn goto_if_zero(left: Varnode, target: i64) -> Vec<PcodeOp> {
     let cond = varnode(0x900);
     let test = vec![left.clone(), Varnode::constant(0, left.size)];
     let taken = vec![constant(target), cond.clone()];
@@ -83,66 +83,7 @@ fn load_eax() -> Vec<PcodeOp> {
 }
 
 /// A function of blocks given as `(address, successors, instructions)`.
-/// Whether the scalar-SSA emission plan left the return register alone: what it
-/// takes it names itself, and the repairs have nothing to do.
-pub(super) fn plan_leaves_the_result(builder: &PreviewBuilder<'_>) -> bool {
-    let mut planned = builder.ssa_emission.storages.iter();
-    planned.all(|storage| storage.offset != rax().offset)
-}
-
-/// Address, successors and code of a block.
-pub(super) type Block = (u64, Vec<u32>, Vec<Vec<PcodeOp>>);
-
-/// `if (param == 7) { eax = 3; if (eax != 0) { esi++, edx++ across a call();
-/// call(); } return eax; }` in front of `blocks`. The scalar-SSA emission plan
-/// refuses the return register where a `return` merges the result of a call
-/// with another value, and any other whose value crosses a call.
-pub(super) fn beside_a_call_result(blocks: Vec<Block>) -> PcodeFunction {
-    let after = 1 + blocks.len() as u32;
-    let flag = varnode(0x900);
-    let seven = vec![low_half(register(PARAM_REG)), Varnode::constant(7, 4)];
-    let taken = vec![constant(0xa000), flag.clone()];
-    let three = vec![Varnode::constant(3, 4)];
-    let extend = vec![low_half(rax())];
-    let mut all = vec![(
-        0x800,
-        vec![1, after],
-        vec![vec![
-            op(0, PcodeOpcode::IntEqual, Some(flag), seven),
-            op(0, PcodeOpcode::CBranch, None, taken),
-        ]],
-    )];
-    all.extend(blocks.into_iter().map(|(start, successors, code)| {
-        let successors = successors.into_iter().map(|block| block + 1).collect();
-        (start, successors, code)
-    }));
-    let across_a_call = [0x30, 0x10].map(|offset| {
-        let half = low_half(register(offset));
-        let terms = vec![half.clone(), Varnode::constant(1, 4)];
-        let zero = vec![Varnode::constant(0, 4)];
-        (
-            op(0, PcodeOpcode::Copy, Some(half.clone()), zero),
-            op(0, PcodeOpcode::IntAdd, Some(half), terms),
-        )
-    });
-    let (set, use_them): (Vec<_>, Vec<_>) = across_a_call.into_iter().unzip();
-    let set_three = vec![
-        op(0, PcodeOpcode::Copy, Some(low_half(rax())), three),
-        op(0, PcodeOpcode::IntZExt, Some(rax()), extend),
-    ];
-    all.extend([
-        (
-            0xa000,
-            vec![after + 1, after + 2],
-            vec![set_three, goto_if_zero(low_half(rax()), 0xc000)],
-        ),
-        (0xb000, vec![after + 2], vec![set, call(), use_them, call()]),
-        (0xc000, vec![], vec![ret()]),
-    ]);
-    function(all)
-}
-
-pub(super) fn function(blocks: Vec<Block>) -> PcodeFunction {
+fn function(blocks: Vec<(u64, Vec<u32>, Vec<Vec<PcodeOp>>)>) -> PcodeFunction {
     let mut seq = 0..;
     let blocks = (0..).zip(blocks).map(|(index, (start, successors, code))| {
         let ops = code.concat().into_iter().zip(&mut seq);
@@ -260,6 +201,149 @@ fn a_name_that_is_already_assigned_is_not_overwritten() {
     let pcode = two_writes_behind_a_forwarding_block();
     let assigned_at_entry = [(0, "joined")];
     assert_eq!(edge_copies(&pcode, (3, "joined"), &assigned_at_entry), None);
+}
+
+/// The copies planned for the variable `joined`, read for each `(block,
+/// storage)`, as the blocks they end.
+fn copies_of_joined(pcode: &PcodeFunction, reads: &[(usize, Varnode)]) -> Option<Vec<usize>> {
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(pcode, &options, None);
+    builder.build_hir("fixture", 0x1000).expect("lowers");
+    let bodies = builder.lowered_bodies().expect("every block lowers");
+    let joins: Vec<JoinRead> = reads
+        .iter()
+        .map(|(block, storage)| JoinRead {
+            block: *block,
+            storage: storage.clone(),
+            name: "joined".into(),
+        })
+        .collect();
+    let copies = builder.copies_of_name(&joins, &bodies)?;
+    Some(copies.iter().map(|copy| copy.block).collect())
+}
+
+/// `if (rcx != 0) eax = [rcx];` meeting in block 2, which the entry also
+/// reaches with whatever the caller left in the register.
+fn one_edge_without_a_value() -> PcodeFunction {
+    let entry = vec![save_param(), goto_if_zero(saved(), 0x3000)];
+    function(vec![
+        (0x1000, vec![1, 2], entry),
+        (0x2000, vec![2], vec![load_eax(), goto(0x3000)]),
+        (0x3000, vec![], vec![ret()]),
+    ])
+}
+
+/// One edge has a copy to give, the other none. A copy on the first alone
+/// would make the name look like the owner of the join.
+#[test]
+fn a_join_gets_a_copy_on_every_edge_or_on_none() {
+    let pcode = one_edge_without_a_value();
+    assert!(edge_copies(&pcode, (1, "joined"), &[]).is_some());
+    assert_eq!(edge_copies(&pcode, (0, "joined"), &[]), None);
+    assert_eq!(copies_of_joined(&pcode, &[(2, rax())]), None);
+}
+
+/// The same holds between the joins that read one name.
+#[test]
+fn a_name_gets_copies_for_all_its_joins_or_for_none() {
+    let pcode = two_writes_behind_a_forwarding_block();
+    let complete = (4, rax());
+    let planned = copies_of_joined(&pcode, std::slice::from_ref(&complete));
+    assert_eq!(planned, Some(vec![1, 2]));
+    // Block 1 is entered from the entry only, before anything is written.
+    let incomplete = (1, rax());
+    assert_eq!(
+        copies_of_joined(&pcode, &[complete.clone(), incomplete]),
+        None
+    );
+    // The function's entry is an edge without a value.
+    assert_eq!(copies_of_joined(&pcode, &[complete, (0, rax())]), None);
+}
+
+/// Copies for two storages under one name could overwrite each other.
+#[test]
+fn a_name_read_for_two_storages_gets_no_copy() {
+    let pcode = two_writes_behind_a_forwarding_block();
+    let joins = [(4, rax()), (4, saved())];
+    for join in &joins {
+        assert!(copies_of_joined(&pcode, std::slice::from_ref(join)).is_some());
+    }
+    assert_eq!(copies_of_joined(&pcode, &joins), None);
+}
+
+/// `if (rcx != 0) { r = [rcx]; after } else r = [rcx];` meeting in block 3,
+/// which reads `r`, the register `into`.
+fn loaded_on_both_edges(into: &Varnode, after: Vec<PcodeOp>) -> PcodeFunction {
+    let load = || {
+        let read = low_half(varnode(0x800));
+        vec![
+            op(
+                0,
+                PcodeOpcode::Load,
+                Some(read.clone()),
+                vec![constant(3), saved()],
+            ),
+            op(0, PcodeOpcode::IntZExt, Some(into.clone()), vec![read]),
+        ]
+    };
+    let sum = vec![into.clone(), constant(1)];
+    let add = vec![op(0, PcodeOpcode::IntAdd, Some(rax()), sum)];
+    let entry = vec![save_param(), goto_if_zero(saved(), 0x3000)];
+    function(vec![
+        (0x1000, vec![1, 2], entry),
+        (0x2000, vec![3], vec![load(), after, goto(0x4000)]),
+        (0x3000, vec![3], vec![load()]),
+        (0x4000, vec![], vec![add, ret()]),
+    ])
+}
+
+/// After a call, a register that calls do not preserve is not the variable it
+/// was loaded into.
+#[test]
+fn a_value_a_call_may_have_replaced_gets_no_copy() {
+    let scratch = register(0x10);
+    let planned = |after| {
+        let pcode = loaded_on_both_edges(&scratch, after);
+        copies_of_joined(&pcode, &[(3, scratch.clone())])
+    };
+    assert_eq!(planned(Vec::new()), Some(vec![1, 2]));
+    assert_eq!(planned(call()), None);
+}
+
+/// A write of one byte leaves a value that no variable holds.
+#[test]
+fn a_value_changed_in_part_gets_no_copy() {
+    let low_byte = Varnode { size: 1, ..rax() };
+    let write = op(
+        0,
+        PcodeOpcode::Copy,
+        Some(low_byte),
+        vec![Varnode::constant(1, 1)],
+    );
+    let planned = |after| {
+        let pcode = loaded_on_both_edges(&rax(), after);
+        copies_of_joined(&pcode, &[(3, rax())])
+    };
+    assert_eq!(planned(Vec::new()), Some(vec![1, 2]));
+    assert_eq!(planned(vec![write]), None);
+}
+
+/// A second lowering that changed anything but the copies is dropped.
+#[test]
+fn a_rebuild_is_the_first_lowering_and_the_copies() {
+    let pcode = one_edge_without_a_value();
+    let options = test_options();
+    let mut first = PreviewBuilder::new(&pcode, &options, None);
+    first.build_hir("fixture", 0x1000).expect("lowers");
+    let bodies = first.lowered_bodies().expect("every block lowers");
+    let mut second = first.clone();
+    assert!(first.is_first_lowering_plus_copies(&second));
+    let mut changed = bodies[1].as_ref().clone();
+    changed.pop().expect("the block loads a value");
+    second
+        .lowered_block_stmts_cache
+        .insert(1, std::rc::Rc::new(changed));
+    assert!(!first.is_first_lowering_plus_copies(&second));
 }
 
 /// One write reaches the edge. Its copy stands on the edge while its variable

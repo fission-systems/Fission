@@ -236,7 +236,7 @@ fn a_watchpoint_is_reported_as_itself() {
         .iter()
         .find(|e| matches!(e, DebugEvent::WatchpointHit { .. }))
     {
-        assert!(*write);
+        assert_eq!(*write, Some(true));
         assert_ne!(*pc, 0, "the watchpoint event carried no instruction");
     }
 }

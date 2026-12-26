@@ -141,7 +141,7 @@ fn rename_var_in_lvalue(lvalue: &mut PreHirLValue, renames: &RenameLookup<'_>) {
     }
 }
 
-pub fn rename_var_in_expr(expr: &mut PreHirExpr, renames: &[(String, String)]) {
+fn rename_var_in_expr(expr: &mut PreHirExpr, renames: &[(String, String)]) {
     if renames.is_empty() {
         return;
     }

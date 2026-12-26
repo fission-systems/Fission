@@ -64,7 +64,6 @@ pub use fission_midend_structuring as midend_structuring;
 pub mod context;
 pub mod disasm;
 pub mod facts;
-pub mod fid;
 pub mod functiondb;
 pub mod knowledge;
 pub mod orchestration;
@@ -120,10 +119,10 @@ pub use orchestration::request::{DecompileRequest, DecompileResult, decompile_pr
 
 pub(crate) use pipeline::rust_sleigh::decode_rust_sleigh_pcode;
 pub use pipeline::rust_sleigh::{
-    LiftedFunction, RustSleighDecompileConfig, RustSleighDecompileResult,
-    RustSleighPipelineEvidence, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,
-    lift_function_pcode, select_nir_output_from_prebuilt_pcode,
-    select_nir_output_from_prebuilt_pcode_with_facts,
+    IncompleteLift, IncompleteLiftCause, LiftedFunction, RustSleighDecompileConfig,
+    RustSleighDecompileResult, RustSleighPipelineEvidence, decompile_with_rust_sleigh,
+    decompile_with_rust_sleigh_with_facts, lift_function_pcode,
+    select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
 
 pub type DecompileEngineMode = NirEngineMode;

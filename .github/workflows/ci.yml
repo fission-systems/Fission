@@ -45,10 +45,14 @@ jobs:
       run_pass_gate: ${{ steps.filter.outputs.run_pass_gate }}
       run_script_checks: ${{ steps.filter.outputs.run_script_checks }}
       run_tests: ${{ steps.filter.outputs.run_tests }}
-      run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests }}
+      # Off when test-linux's core jobs build every crate the debugger job
+      # tests: they run its tests (select_affected_crates.py). The job's `if:`
+      # and CI Summary both read this one output.
+      run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests == 'true' && steps.impact.outputs.run_debugger_tests_skipped != 'true' }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
       run_wasm: ${{ steps.filter.outputs.run_wasm }}
-      run_macos_test: ${{ steps.filter.outputs.run_macos_test }}
+      # Off when none of the packages test-macos tests is affected.
+      run_macos_test: ${{ steps.filter.outputs.run_macos_test == 'true' && steps.impact.outputs.run_macos_test_skipped != 'true' }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
@@ -69,10 +73,14 @@ jobs:
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
+      run_sentry_tests: ${{ steps.filter.outputs.run_sentry_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # History for change_plan.py's merge base and `diff --name-only`
+          # needs commits and trees, not old file contents.
+          filter: blob:none
           lfs: false
           submodules: false
 
@@ -91,16 +99,16 @@ jobs:
       - name: CI hygiene (workflow concurrency, dependabot coverage)
         run: python3 scripts/check/ci_hygiene.py
 
+      # Also always on: the skips and file mappings in scripts/ci rest on what
+      # crate sources and manifests say, and a Rust change that breaks one does
+      # not run Script Checks.
+      - name: Gate lists match the crate sources
+        run: python3 scripts/ci/test_gate_inputs.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
         run: python3 scripts/ci/change_plan.py --paths "$RUNNER_TEMP/fission-changed-paths.txt" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust for package impact selection
-        if: steps.filter.outputs.run_tests == 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
 
       - name: Resolve affected crate suites
         id: impact
@@ -129,9 +137,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: fission-shared-debug-cli-${{ runner.os }}
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and seal the debug CLI
         run: |
@@ -166,6 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -188,10 +200,15 @@ jobs:
         if: env.SHARED_DEBUG_CLI != 'true'
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        if: env.SHARED_DEBUG_CLI != 'true'
+        uses: ./.github/actions/setup-sccache
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.SHARED_DEBUG_CLI != 'true'
         with:
+          shared-key: fission-debug-cli-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build local debug CLI
         if: env.SHARED_DEBUG_CLI != 'true'
@@ -218,6 +235,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -248,6 +268,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -255,6 +276,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -285,7 +309,7 @@ jobs:
       exclude_crates: "fission-signatures"
 
   # Clippy for the code only a Windows build compiles (`#[cfg(windows)]`: the
-  # Win32 debugger in fission-dynamic and the like). The Linux lint job never
+  # Win32 debugger in fission-debug-native and the like). The Linux lint job never
   # sees it, so `undocumented_unsafe_blocks` and `-D warnings` did not apply
   # there. Packages are those with `cfg(windows)` sources; the CLI's default
   # features switch the Win32 debugger on for the others.
@@ -318,7 +342,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo clippy --locked --all-targets \
-            -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -p fission-debug-native -p fission-dynamic -p fission-cli -p fission-util -p fission-core \
+            -p fission-decompiler -p fission-provider \
             -p fission-mcp \
             -- -D warnings -A clippy::style -A clippy::complexity
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
@@ -454,7 +479,9 @@ jobs:
       run_script_emulator_tests: ${{ needs.changes.outputs.run_script_emulator_tests == 'true' }}
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
-      # Doctests and optional-feature suites run beside nextest, not after it.
+      run_sentry_tests: ${{ needs.changes.outputs.run_sentry_tests == 'true' }}
+      # Optional-feature suites run beside nextest, not after it; doctests
+      # follow nextest in the same job, on what it built.
       parallel_lanes: true
       # 2 with fission-cli, 3 by package when the set is also large
       # (select_affected_crates.py).
@@ -471,7 +498,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: ubuntu-latest
-      crates: "fission-dynamic,fission-cli"
+      crates: "fission-dynamic,fission-debug-native,fission-cli"
       features: "fission-dynamic/interactive_runtime,fission-cli/debugger"
       profile: debug
       evidence_name: linux-debugger
@@ -560,6 +587,12 @@ jobs:
       os: macos-latest
       crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
+      # Split by package: part 1 runs fission-pcode alone (and saves the macOS
+      # rust-cache, since it depends on all three others); part 2 runs the
+      # other three in parallel instead of waiting behind fission-pcode.
+      parallel_lanes: true
+      partitions: 2
+      partition_by_package: true
       evidence_name: macos
 
   platform-debugger:
@@ -714,7 +747,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fission-cli-linux-x64
           path: ${{ runner.temp }}/cli

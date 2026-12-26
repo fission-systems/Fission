@@ -15,15 +15,18 @@
 //!   returns `Some` only after the independent checker accepted the output.
 
 use std::rc::Rc;
+use std::slice::from_ref;
 
-use fission_midend_core::ir::MlilPreviewError;
-use fission_midend_prehir::{PreHirStmt, PreHirSwitchCase, negate_expr};
+use fission_midend_core::ir::{MlilPreviewError, NirType, StmtOrigin};
+use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
-use super::cfg::{Cfg, Decline, MAX_BLOCKS, Term, bits};
-use super::chart::{Config, Outcome, Plan, plan};
-use super::check::{CheckError, check, check_view};
+use super::cert::LoopForm;
+use super::cfg::{Cfg, Decline, Term};
+use super::chart::{Config, LastPlan, Outcome, Plan};
+use super::check::{CheckError, check};
+use super::check_view::check_view;
 use super::dispatch::Original;
-use super::emit::{Case, Stmt, materialize};
+use super::emit::{Case, LoopTest, Stmt, materialize};
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
     View, capture, drop_jump_targets, edge_returns, rewrite, shared_returns, successors_agree,
@@ -64,13 +67,26 @@ pub enum HostDecline {
     ViewMismatch(CheckError),
 }
 
+/// The most blocks of a function that FCS is tried on in a host run. The graph
+/// itself has no limit; this one keeps a host run to the functions it took when
+/// a graph was a set of bits, until FCS is to take more.
+pub const HOST_MAX_BLOCKS: usize = 64;
+
+/// The most edges of such a function.
+pub const HOST_MAX_EDGES: usize = 128;
+
 /// Rule applications Exact mode may spend on one function in a host run.
 ///
 /// Measured (quick-release, one 12-block, 8-conditional function from a real
 /// binary): about 370 thousand applications per second, 100,000 in 0.18 s,
 /// 10,000,000 in 27 s, and no end in sight (12 minutes, 4 GB) with no budget.
+/// That was before candidates were pruned as they are formed (2026-12-25):
+/// spending the whole budget on this function now takes 34 million instructions
+/// instead of 723 million (macOS, arm64).
 /// The planner's own `max_n = 12` admits such a function, so a host run bounds
 /// the work; exhausting it is `Inconclusive` and FCS emits nothing (RFC §5.3).
+/// Most graphs that would exhaust it are known to before planning
+/// (`fcs/bound.rs`) and end the same way at once.
 pub const HOST_EXACT_BUDGET: u64 = 200_000;
 
 #[derive(Clone, Debug)]
@@ -95,7 +111,8 @@ impl Default for HostConfig {
 #[derive(Debug)]
 pub enum HostOutcome {
     Declined(HostDecline),
-    /// Exact mode ran out of its own budget: no output (RFC §5.3).
+    /// Exact mode ran out of its own budget, or was certain to: no output
+    /// (RFC §5.3).
     Inconclusive {
         work: u64,
     },
@@ -144,10 +161,7 @@ pub fn structure_by_fcs(
     host: &mut impl StructuringHost,
     config: &HostConfig,
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
-    Ok(match structure_by_fcs_detailed(host, config)? {
-        HostOutcome::Emitted { body, .. } => Some(body),
-        _ => None,
-    })
+    commit_by_fcs(host, config, &mut LastPlan::default())
 }
 
 /// Research switch: offer FCS as a candidate in `try_alternative_structurings`.
@@ -184,12 +198,14 @@ fn enabled_from(value: Option<&str>) -> bool {
 ///
 /// Like `lower_observed` callers elsewhere, the body may be inspected but not
 /// emitted: its bindings do not exist on the host that does the real lowering.
-/// A winner is committed by [`structure_by_fcs`], which reproduces it.
+/// A winner is committed by [`commit_by_fcs`], which reproduces it; `plans`
+/// carries the plan there.
 pub fn preview_by_fcs<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
+    plans: &mut LastPlan,
 ) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
-    Ok(match run_attempt(host, config, false)? {
+    Ok(match run_attempt(host, config, plans, false)? {
         HostOutcome::Emitted { body, .. } => Some(body),
         other => {
             if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
@@ -203,6 +219,20 @@ pub fn preview_by_fcs<H: StructuringHost>(
             }
             None
         }
+    })
+}
+
+/// [`structure_by_fcs`] after [`preview_by_fcs`] with the same `plans`. Every
+/// block is lowered and the output checked again; only the plan is reused, and
+/// only when the graph to plan is the one the preview planned.
+pub fn commit_by_fcs<H: StructuringHost>(
+    host: &mut H,
+    config: &HostConfig,
+    plans: &mut LastPlan,
+) -> Result<Option<Vec<PreHirStmt>>, MlilPreviewError> {
+    Ok(match run_attempt(host, config, plans, true)? {
+        HostOutcome::Emitted { body, .. } => Some(body),
+        _ => None,
     })
 }
 
@@ -224,32 +254,60 @@ pub(super) fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
 fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
     match host.block_count() {
         0 => Err(HostDecline::Admission(Decline::Empty)),
-        n if n > MAX_BLOCKS => Err(HostDecline::Admission(Decline::TooManyBlocks)),
+        n if n > HOST_MAX_BLOCKS => Err(HostDecline::Admission(Decline::TooManyBlocks)),
         _ if has_virtual_or_irreducible(host) => Err(HostDecline::VirtualOrIrreducible),
         _ if has_out_of_band_entry(host) => Err(HostDecline::OutOfBandEntry),
         _ => Ok(()),
     }
 }
 
-/// Statements of the abstract program, as `PreHirStmt`s.
+/// A loop as a statement. `test` is the condition to go on and whether it is
+/// negated.
+fn loop_stmt(form: LoopForm, test: Option<(&HostTerm, bool)>, body: Vec<PreHirStmt>) -> PreHirStmt {
+    let body = Rc::new(body);
+    let (cond, origin) = match test {
+        None => (PreHirExpr::Const(1, NirType::Bool), StmtOrigin::NONE),
+        Some((HostTerm::Cond(cond, origin), negated)) => {
+            let cond = match negated {
+                true => negate_expr(cond.clone()),
+                false => cond.clone(),
+            };
+            (cond, *origin)
+        }
+        Some(_) => unreachable!("a loop's test carries a Cond terminator"),
+    };
+    match form {
+        LoopForm::Forever | LoopForm::While => PreHirStmt::While { cond, body, origin },
+        LoopForm::DoWhile => PreHirStmt::DoWhile { body, cond, origin },
+    }
+}
+
+/// Statements of the abstract program, as `PreHirStmt`s. `label` names a node.
 ///
-/// `None` when a `goto` goes to a node that is no block: a `return` of one arm
-/// of a `switch` has no address to name it by. It has one way in, so no best
-/// plan jumps there.
+/// `None` when a `goto` goes to a node that has no name.
 fn to_pre_hir(
-    host: &impl StructuringHost,
-    blocks: &[usize],
+    label: &dyn Fn(usize) -> Option<String>,
     stmts: &[Stmt<HostBody, HostTerm>],
 ) -> Option<Vec<PreHirStmt>> {
-    let label = |node: usize| Some(block_label(host.block_target_key(*blocks.get(node)?)));
-    let nested =
-        |stmts: &[Stmt<HostBody, HostTerm>]| Some(Rc::new(to_pre_hir(host, blocks, stmts)?));
+    let nested = |stmts: &[Stmt<HostBody, HostTerm>]| Some(Rc::new(to_pre_hir(label, stmts)?));
     let mut out = Vec::new();
     for s in stmts {
         match s {
             Stmt::Label(b) => out.push(PreHirStmt::Label(label(*b)?)),
             Stmt::Body(body) => out.extend(body.iter().cloned()),
             Stmt::Goto(b) => out.push(PreHirStmt::Goto(label(*b)?)),
+            Stmt::Break => out.push(PreHirStmt::Break),
+            Stmt::Continue => out.push(PreHirStmt::Continue),
+            Stmt::Loop { test, body } => {
+                let (form, test) = match test {
+                    LoopTest::Forever => (LoopForm::Forever, None),
+                    LoopTest::While { cond, negated } => (LoopForm::While, Some((cond, *negated))),
+                    LoopTest::DoWhile { cond, negated } => {
+                        (LoopForm::DoWhile, Some((cond, *negated)))
+                    }
+                };
+                out.push(loop_stmt(form, test, to_pre_hir(label, body)?))
+            }
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
@@ -311,6 +369,9 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
     let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
+    if cfg.all_edges().len() > HOST_MAX_EDGES {
+        return Err(HostDecline::Admission(Decline::TooManyBlocks));
+    }
     if !successors_agree(host, &cfg) {
         return Err(HostDecline::SuccessorMismatch);
     }
@@ -349,23 +410,31 @@ fn view_of<H: StructuringHost>(
 
 /// View, plan, materialize and check. Pure with respect to the host's commit:
 /// the caller decides.
-fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> HostOutcome {
+fn attempt<H: StructuringHost>(
+    host: &mut H,
+    cfg: &Cfg,
+    config: &HostConfig,
+    plans: &mut LastPlan,
+) -> HostOutcome {
     let view = match view_of(host, cfg, config.order) {
         Ok(view) => view,
         Err(d) => return HostOutcome::Declined(d),
     };
-    let plan = match plan(&view.cfg, &config.fcs) {
+    let plan = match plans.plan(&view.cfg, &config.fcs) {
         Outcome::Declined(d) => return HostOutcome::Declined(HostDecline::Admission(d)),
         Outcome::Inconclusive { work } => return HostOutcome::Inconclusive { work },
         Outcome::Closed(p) => p,
     };
-    let Ok(stmts) = materialize(&view.cfg, &plan.cert, &view.tables) else {
+    let Ok(stmts) = materialize(&view.cfg, from_ref(&plan.cert), &view.tables) else {
         return HostOutcome::Declined(HostDecline::TableDrift);
     };
-    if let Err(error) = check(&view.cfg, &view.tables, &plan.cert, &stmts) {
+    if let Err(error) = check(&view.cfg, &view.tables, from_ref(&plan.cert), &stmts) {
         return HostOutcome::Rejected { plan, error };
     }
-    match to_pre_hir(host, &view.blocks, &stmts) {
+    // A node that is no block, the `return` of one arm of a `switch`, has no
+    // address to name it by. It has one way in, so no best plan jumps there.
+    let label = |node: usize| Some(block_label(host.block_target_key(*view.blocks.get(node)?)));
+    match to_pre_hir(&label, &stmts) {
         Some(body) => HostOutcome::Emitted { plan, body },
         None => HostOutcome::Declined(HostDecline::TableDrift),
     }
@@ -376,7 +445,7 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
 ) -> Result<HostOutcome, MlilPreviewError> {
-    run_attempt(host, config, true)
+    run_attempt(host, config, &mut LastPlan::default(), true)
 }
 
 /// Whether the view of `cfg` is certain to exceed the planner's size limit.
@@ -386,9 +455,8 @@ pub fn structure_by_fcs_detailed<H: StructuringHost>(
 fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
     let (n, max) = (cfg.n(), config.fcs.max_n);
     let may_fold = |&b: &usize| {
-        let mut preds = bits(cfg.pred(b));
-        let above = (preds.next(), preds.next());
-        cfg.term(b).is_decision() && matches!(above, (Some(p), None) if cfg.term(p).is_decision())
+        let from_one_decision = matches!(cfg.pred(b), &[p] if cfg.term(p).is_decision());
+        cfg.term(b).is_decision() && from_one_decision
     };
     let foldable = (0..cfg.n()).filter(may_fold).count();
     (n - shared_returns(cfg) - foldable > max).then_some(Decline::TooLargeForMode { n, max })
@@ -399,6 +467,7 @@ fn too_large(cfg: &Cfg, config: &HostConfig) -> Option<Decline> {
 fn run_attempt<H: StructuringHost>(
     host: &mut H,
     config: &HostConfig,
+    plans: &mut LastPlan,
     commit: bool,
 ) -> Result<HostOutcome, MlilPreviewError> {
     if let Err(d) = static_admission(host) {
@@ -415,7 +484,7 @@ fn run_attempt<H: StructuringHost>(
     // checker accepts.
     let mut outcome = HostOutcome::Declined(HostDecline::LoweringFailed);
     let lower = |h: &mut H| {
-        outcome = attempt(h, &cfg, config);
+        outcome = attempt(h, &cfg, config, plans);
         Ok(matches!(outcome, HostOutcome::Emitted { .. }).then_some(()))
     };
     if commit {
@@ -428,7 +497,105 @@ fn run_attempt<H: StructuringHost>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Decline, HostDecline, HostOutcome, enabled_from};
+    use super::*;
+
+    /// The test of a block at address `0x40`.
+    fn test() -> HostTerm {
+        HostTerm::Cond(PreHirExpr::Var("c".into()), StmtOrigin::at(0x40))
+    }
+
+    /// Whether the test is negated, and the condition that is then printed.
+    fn polarities() -> [(bool, PreHirExpr); 2] {
+        let cond = PreHirExpr::Var("c".into());
+        [(false, cond.clone()), (true, negate_expr(cond))]
+    }
+
+    #[test]
+    fn a_first_test_is_a_while() {
+        for (negated, cond) in polarities() {
+            let body = vec![PreHirStmt::Label("inside".into())];
+            let want = PreHirStmt::While {
+                cond,
+                body: Rc::new(body.clone()),
+                origin: StmtOrigin::at(0x40),
+            };
+            let got = loop_stmt(LoopForm::While, Some((&test(), negated)), body);
+            assert_eq!(got, want);
+            // Any two origins are equal, so the address is asked for.
+            assert_eq!(got.origin().address(), Some(0x40));
+        }
+    }
+
+    #[test]
+    fn a_last_test_is_a_do_while() {
+        for (negated, cond) in polarities() {
+            let body = vec![PreHirStmt::Label("inside".into())];
+            let want = PreHirStmt::DoWhile {
+                body: Rc::new(body.clone()),
+                cond,
+                origin: StmtOrigin::at(0x40),
+            };
+            let got = loop_stmt(LoopForm::DoWhile, Some((&test(), negated)), body);
+            assert_eq!(got, want);
+            // Any two origins are equal, so the address is asked for.
+            assert_eq!(got.origin().address(), Some(0x40));
+        }
+    }
+
+    #[test]
+    fn an_untested_loop_repeats_forever() {
+        let body = vec![PreHirStmt::Label("inside".into())];
+        let want = PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body: Rc::new(body.clone()),
+            origin: StmtOrigin::NONE,
+        };
+        let got = loop_stmt(LoopForm::Forever, None, body);
+        assert_eq!(got, want);
+        assert_eq!(got.origin().address(), None);
+    }
+
+    /// `do { while (1) { if (c) break; else continue; } } while (!c);`
+    #[test]
+    fn a_break_and_a_continue_stay_what_they_are() {
+        let leaves = Stmt::If {
+            cond: test(),
+            negated: false,
+            then_: vec![Stmt::Break],
+            else_: vec![Stmt::Continue],
+        };
+        let inner = Stmt::Loop {
+            test: LoopTest::Forever,
+            body: vec![leaves],
+        };
+        let outer = Stmt::Loop {
+            test: LoopTest::DoWhile {
+                cond: test(),
+                negated: true,
+            },
+            body: vec![inner],
+        };
+        let got = to_pre_hir(&|_| None, &[outer]).expect("no label to name");
+
+        let [(_, cond), (_, negated)] = polarities();
+        let leaves = PreHirStmt::If {
+            cond,
+            then_body: Rc::new(vec![PreHirStmt::Break]),
+            else_body: Rc::new(vec![PreHirStmt::Continue]),
+            origin: StmtOrigin::at(0x40),
+        };
+        let inner = PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body: Rc::new(vec![leaves]),
+            origin: StmtOrigin::NONE,
+        };
+        let outer = PreHirStmt::DoWhile {
+            body: Rc::new(vec![inner]),
+            cond: negated,
+            origin: StmtOrigin::at(0x40),
+        };
+        assert_eq!(got, [outer]);
+    }
 
     #[test]
     fn a_decline_reason_is_a_stable_word_without_indices() {

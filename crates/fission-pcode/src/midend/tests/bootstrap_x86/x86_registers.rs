@@ -561,7 +561,7 @@ fn preview_x64_ret_recovers_predecessor_computed_return_register() {
     )
     .expect("preview render");
     let code = output.code;
-    assert!(code.contains("return param_1 + 5;"), "{code}");
+    assert!(code.contains("return a1 + 5;"), "{code}");
     assert!(!code.contains("return;"), "{code}");
     assert!(!code.contains("return *"), "{code}");
 }
@@ -721,11 +721,11 @@ fn preview_inlines_lea_register_return() {
     let code = output.code;
     // Win64 register args surface as pointer-width integers on the HIR profile.
     assert!(
-        code.contains("lea_add(int param_1, int param_2)")
-            || code.contains("lea_add(long long param_1, long long param_2)"),
+        code.contains("lea_add(int a1, int a2)")
+            || code.contains("lea_add(long long a1, long long a2)"),
         "{code}"
     );
-    assert!(code.contains("param_1 + param_2"), "{code}");
+    assert!(code.contains("a1 + a2"), "{code}");
     assert!(!code.contains("*var_"), "{code}");
 }
 

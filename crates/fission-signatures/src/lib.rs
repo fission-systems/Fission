@@ -1,14 +1,14 @@
 #![allow(clippy::all)]
 
 //! Fission Signatures — loaders, parsers, providers, and matchers for
-//! Ghidra-style Function ID and type/signature facts.
+//! function signature and type facts.
 //!
-//! **Data ownership:** canonical imported/generated WinAPI/type/FID/signature
+//! **Data ownership:** canonical imported/generated WinAPI/type/signature
 //! files live under the repository signatures directory (see [`docs/RESOURCES.md`](../../../docs/RESOURCES.md)). This crate reads them at
 //! runtime via [`fission_core::resources::ResourceProvider`] / [`fission_core::PATHS`]; do not add duplicate corpora under
 //! `crates/fission-signatures/data/` (CI-enforced).
 
-// This crate carries imported/generated signature and FIDBF data where exact
+// This crate carries imported/generated signature data where exact
 // constants, casts, relation names, and table-shaped code are often intentional.
 // Keep CI clippy useful without making data-resource style noise fail the build.
 #![allow(clippy::pedantic)]
@@ -23,8 +23,6 @@
 #![allow(clippy::missing_panics_doc)]
 
 pub mod api_types;
-pub mod fid;
-pub mod fidbf;
 pub mod flirt;
 pub mod fpk;
 pub mod functiondb;
@@ -59,11 +57,6 @@ pub use api_types::{
     is_known_variadic_runtime_symbol, pointer_surface_type_name_is_specific,
     printf_style_format_string_arg_index, runtime_api_parameter_surface_type,
     type_name_is_informative,
-};
-pub use fid::{FidDatabase, FidDatabaseSet};
-pub use fidbf::{
-    FidbfDatabase, FidbfFunction, FidbfLibrary, FidbfMatch, FidbfRelation, discover_fidbf_paths,
-    parse_all_fidbf_for_arch, parse_fidbf,
 };
 pub use flirt::{FlirtDatabase, FlirtDatabaseSet, FlirtError, FlirtMatch, FlirtNaming};
 pub use ghidra_patterns::{GhidraFuncPattern, load_ghidra_patterns, parse_ghidra_pattern_xml};

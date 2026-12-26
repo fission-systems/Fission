@@ -8,10 +8,13 @@ description: >
 inputs:
   version:
     # mozilla-actions/sccache-action expects a GitHub release tag (with v prefix).
-    # "0.10.0" downloads .../0.10.0/... which 404s; use "v0.10.0".
-    description: sccache GitHub release tag (e.g. v0.10.0)
+    # "0.23.0" downloads .../0.23.0/... which 404s; use "v0.23.0".
+    # v0.23.0 supports SCCACHE_GHA_RW_MODE (READ_ONLY outside main to stop
+    # PR/merge-queue writes from thrashing the 10 GB repo cache) and
+    # SCCACHE_BASEDIRS_GIT_ROOT.
+    description: sccache GitHub release tag (e.g. v0.23.0)
     required: false
-    default: "v0.10.0"
+    default: "v0.23.0"
   simulate-outage:
     description: >
       "true" points the cache service at an unresolvable host before the probe,
@@ -33,7 +36,7 @@ runs:
     - name: Install sccache (GHA cache backend)
       id: install
       continue-on-error: true
-      uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       with:
         version: ${{ inputs.version }}
 

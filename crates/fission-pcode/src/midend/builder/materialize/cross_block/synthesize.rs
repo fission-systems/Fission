@@ -1,7 +1,6 @@
 //! Synthesis of explicit merge bindings and selects at merge blocks.
 
 use super::*;
-use crate::midend::builder::merge_selects::MergeSelect;
 
 impl<'a> PreviewBuilder<'a> {
     /// The bindings (and the conditional-loop-exit accumulator bindings under
@@ -350,34 +349,16 @@ impl<'a> PreviewBuilder<'a> {
             self.telemetry
                 .materialization
                 .replacement_plan_merge_binding_count += 1;
-            let rhs = match select_rhs {
-                Some((branch, select)) => {
-                    let select = MergeSelect {
-                        name: binding.name.clone(),
-                        storage: pending.output.clone(),
-                        branch,
-                        incoming: pending
-                            .predecessor_blocks
-                            .iter()
-                            .map(|pred| self.address_to_index[pred])
-                            .zip(args)
-                            .collect(),
-                        select,
-                    };
-                    self.merge_select_value(self.pcode_block_idx(block_idx), select)
-                }
-                None => Some(PreHirExpr::Call {
+            stmts.push(PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(binding.name),
+                rhs: select_rhs.unwrap_or_else(|| PreHirExpr::Call {
                     origin: None,
                     target: "__fission_merge2".to_string(),
                     args,
                     ty: type_from_size(pending.output.size, false),
                 }),
-            };
-            stmts.extend(rhs.map(|rhs| PreHirStmt::Assign {
-                origin: Default::default(),
-                lhs: PreHirLValue::Var(binding.name),
-                rhs,
-            }));
+            });
         }
 
         Ok(stmts)
@@ -387,9 +368,10 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         predecessor_idxs: &[usize],
     ) -> Result<(), MlilPreviewError> {
+        let pcode = self.pcode;
         let predecessor_blocks = predecessor_idxs
             .iter()
-            .filter_map(|pred_idx| self.pcode.blocks.get(*pred_idx).cloned())
+            .filter_map(|pred_idx| pcode.blocks.get(*pred_idx))
             .collect::<Vec<_>>();
         for pred_block in predecessor_blocks {
             for (op_idx, op) in pred_block.ops.iter().enumerate() {
@@ -398,16 +380,14 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 if output.size != self.options.pointer_size
                     || !self.is_conditional_loop_exit_accumulator_site_candidate(
-                        &pred_block,
-                        op_idx,
-                        output,
+                        pred_block, op_idx, output,
                     )
                 {
                     continue;
                 }
                 let Some(rhs) = self.with_lowering_site(
                     LoweringSite {
-                        block_idx: self.lowering_block_index(&pred_block),
+                        block_idx: self.lowering_block_index(pred_block),
                         op_idx,
                     },
                     |this| this.try_lower_materialized_output_rhs(pred_block.start_address, op),
@@ -416,10 +396,7 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 };
                 let _ = self.merge_binding_name_for_conditional_loop_exit_accumulator(
-                    &pred_block,
-                    op_idx,
-                    output,
-                    &rhs,
+                    pred_block, op_idx, output, &rhs,
                 );
             }
         }
@@ -619,14 +596,13 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// The select, and the block whose branch it repeats.
     fn synthesize_explicit_merge_select(
         &mut self,
         merge_block_idx: usize,
         predecessor_blocks: &[u64],
         incoming_by_pred: &HashMap<u64, PreHirExpr>,
         output: &Varnode,
-    ) -> Option<(usize, PreHirExpr)> {
+    ) -> Option<PreHirExpr> {
         if predecessor_blocks.len() != 2 {
             return None;
         }
@@ -658,15 +634,12 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     continue;
                 };
-                return Some((
-                    pred_idx,
-                    PreHirExpr::Select {
-                        cond: Box::new(cond),
-                        then_expr: Box::new(true_expr),
-                        else_expr: Box::new(else_expr),
-                        ty,
-                    },
-                ));
+                return Some(PreHirExpr::Select {
+                    cond: Box::new(cond),
+                    then_expr: Box::new(true_expr),
+                    else_expr: Box::new(else_expr),
+                    ty,
+                });
             }
         }
 
@@ -695,15 +668,12 @@ impl<'a> PreviewBuilder<'a> {
                 let true_expr = incoming_by_pred.get(&true_addr)?.clone();
                 let false_expr = incoming_by_pred.get(&false_addr)?.clone();
 
-                return Some((
-                    branch_idx,
-                    PreHirExpr::Select {
-                        cond: Box::new(cond),
-                        then_expr: Box::new(true_expr),
-                        else_expr: Box::new(false_expr),
-                        ty,
-                    },
-                ));
+                return Some(PreHirExpr::Select {
+                    cond: Box::new(cond),
+                    then_expr: Box::new(true_expr),
+                    else_expr: Box::new(false_expr),
+                    ty,
+                });
             }
         }
 

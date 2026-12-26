@@ -10,8 +10,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some(block_idx) = self.block_position(block) else {
             return false;
         };
-        self.first_reaching_output_use_after_block_exit(block_idx, op_idx, output)
-            .is_some()
+        self.output_use_reaches_after_block_exit(block_idx, op_idx, output)
     }
 
     pub(in crate::midend::builder::materialize) fn classify_alias_unsafe_hazard(

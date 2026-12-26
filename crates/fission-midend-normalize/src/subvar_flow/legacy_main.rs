@@ -603,7 +603,7 @@ struct SubvarFlowSolver {
     /// Bits each variable may hold nonzero (`compute_nz_masks`).
     nz_masks: HashMap<String, u64>,
     /// File-scope storage (`global_storage_names`); never renamed (#1979).
-    global_names: std::collections::HashSet<String>,
+    global_names: fission_midend_core::ir::FileScopeStorageNames,
     /// Names a pull point may not alias (#2077), shared with the indexed pass.
     blocked_pull_dests: HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
@@ -806,6 +806,7 @@ impl SubvarFlowSolver {
                     if m == mask {
                         if self.multi_defined.contains(&dest)
                             || self.blocked_pull_dests.contains(&dest)
+                            || self.global_names.contains(&dest)
                         {
                             return false;
                         }
@@ -834,6 +835,7 @@ impl SubvarFlowSolver {
                     if bits == bitsize {
                         if self.multi_defined.contains(&dest)
                             || self.blocked_pull_dests.contains(&dest)
+                            || self.global_names.contains(&dest)
                         {
                             return false;
                         }
@@ -1131,7 +1133,7 @@ pub(super) fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
 
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let global_names = crate::pipeline::global_storage_names();
-    let blocked_pull_dests = super::blocked_pull_dests(func, &global_names);
+    let blocked_pull_dests = super::blocked_pull_dests(func);
     let mut candidate_set = HashSet::default();
 
     for assign in &assigns {

@@ -56,31 +56,41 @@ pub fn expr_var_names(expr: &PreHirExpr) -> std::collections::HashSet<&str> {
 }
 
 fn collect_expr_var_names<'a>(expr: &'a PreHirExpr, out: &mut std::collections::HashSet<&'a str>) {
+    for_each_expr_var_name(expr, &mut |name| {
+        out.insert(name);
+    });
+}
+
+/// Calls `visit` with every variable name `expr_contains_var` would answer
+/// `true` for, once per place the expression names it.
+///
+/// Mirrors that function arm for arm, as [`expr_var_names`] says: this is the
+/// walk behind it, for a caller that keeps the names somewhere other than a
+/// set of its own.
+pub fn for_each_expr_var_name<'a, F: FnMut(&'a str)>(expr: &'a PreHirExpr, visit: &mut F) {
     match expr {
         PreHirExpr::Var(var)
         | PreHirExpr::AddressOfGlobal(var)
-        | PreHirExpr::AddressOfLocal(var) => {
-            out.insert(var.as_str());
-        }
+        | PreHirExpr::AddressOfLocal(var) => visit(var.as_str()),
         PreHirExpr::Const(_, _) => {}
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_expr_var_names(expr, out),
+        | PreHirExpr::AggregateCopy { src: expr, .. } => for_each_expr_var_name(expr, visit),
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_expr_var_names(lhs, out);
-            collect_expr_var_names(rhs, out);
+            for_each_expr_var_name(lhs, visit);
+            for_each_expr_var_name(rhs, visit);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                collect_expr_var_names(arg, out);
+                for_each_expr_var_name(arg, visit);
             }
         }
         PreHirExpr::Index { base, index, .. } => {
-            collect_expr_var_names(base, out);
-            collect_expr_var_names(index, out);
+            for_each_expr_var_name(base, visit);
+            for_each_expr_var_name(index, visit);
         }
         PreHirExpr::Select {
             cond,
@@ -88,9 +98,9 @@ fn collect_expr_var_names<'a>(expr: &'a PreHirExpr, out: &mut std::collections::
             else_expr,
             ..
         } => {
-            collect_expr_var_names(cond, out);
-            collect_expr_var_names(then_expr, out);
-            collect_expr_var_names(else_expr, out);
+            for_each_expr_var_name(cond, visit);
+            for_each_expr_var_name(then_expr, visit);
+            for_each_expr_var_name(else_expr, visit);
         }
     }
 }

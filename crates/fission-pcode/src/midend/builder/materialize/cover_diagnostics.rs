@@ -208,18 +208,49 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         candidate: &str,
     ) -> bool {
+        self.cover_proves_claim_interferes_among(block_idx, op_idx, output, candidate, |_| true)
+    }
+
+    /// `cover_proves_existing_name_claim_interferes`, counting only claims on
+    /// storage that does not overlap `output`. Definitions of one register
+    /// share its loop variable however their values interfere.
+    pub(crate) fn cover_proves_other_storage_claim_interferes(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        candidate: &str,
+    ) -> bool {
+        self.cover_proves_claim_interferes_among(block_idx, op_idx, output, candidate, |other| {
+            other.space_id != output.space_id
+                || other.offset >= output.offset + u64::from(output.size)
+                || output.offset >= other.offset + u64::from(other.size)
+        })
+    }
+
+    fn cover_proves_claim_interferes_among(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        candidate: &str,
+        counts: impl Fn(&VarnodeKey) -> bool,
+    ) -> bool {
         let site = LoweringSite { block_idx, op_idx };
         let Some(high_a) =
             high_variable_at_output(&self.scalar_ssa, site, &VarnodeKey::from(output))
         else {
             return false;
         };
-        let mut addr_seq_index: Option<HashMap<(u64, u32), LoweringSite>> = None;
         for (key, name) in &self.materialized_vns {
-            if name != candidate {
+            if name != candidate || !counts(&key.varnode) {
                 continue;
             }
-            let index = addr_seq_index.get_or_insert_with(|| build_addr_seq_index(self.pcode));
+            // Built from the p-code alone, so once per function rather than
+            // once per definition whose candidate name is already claimed.
+            let index = self
+                .addr_seq_index
+                .get_or_init(|| build_addr_seq_index(self.pcode));
             let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
                 continue;
             };
@@ -235,7 +266,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         for ((other_block_idx, key), name) in &self.explicit_merge_bindings {
-            if name != candidate {
+            if name != candidate || !counts(key) {
                 continue;
             }
             let Ok(other_block_idx) = u32::try_from(*other_block_idx) else {
@@ -1075,7 +1106,7 @@ mod tests {
         options.is_64bit = true;
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
         builder.scalar_ssa = std::rc::Rc::new(ssa);
-        builder.materialized_vns = materialized;
+        builder.materialized_vns = materialized.into();
 
         assert!(!builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "unclaimed"));
         assert!(builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "claimed_name"));

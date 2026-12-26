@@ -175,6 +175,7 @@ pub fn apply_cspec_for_pair(
         return false;
     };
     options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+    options.cspec_return_thunk_targets = resolved.callfixup_targets("x86_return_thunk");
     let Some(proto) = resolved.default_proto.as_ref() else {
         return false;
     };
@@ -213,7 +214,7 @@ pub(crate) fn sla_name_index(options: &NirRenderOptions) -> Option<SlaRegisterMa
     options
         .sla_register_map
         .as_ref()
-        .map(sla_register_map_from_offset_map)
+        .map(|map| sla_register_map_from_offset_map(map))
 }
 
 /// Cached SLA register model for the preview/default language pair.

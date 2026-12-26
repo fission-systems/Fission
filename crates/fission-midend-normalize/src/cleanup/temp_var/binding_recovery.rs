@@ -98,22 +98,22 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
     // and `expanding_redir` became uninitialised locals and their reads
     // and writes stopped reaching the globals.
     let global_names = crate::pipeline::GLOBAL_SYMBOL_CONTEXT.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|context| {
-                context
-                    .names
-                    .values()
-                    .chain(context.storage_names.iter())
-                    .cloned()
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default()
+        slot.borrow().as_ref().map(|context| {
+            (
+                fission_midend_core::ir::GlobalNameIndex::of(&context.names),
+                context.storage_names.clone(),
+            )
+        })
     });
+    let is_global_name = |name: &str| {
+        global_names
+            .as_ref()
+            .is_some_and(|(symbols, storage)| symbols.contains(name) || storage.contains(name))
+    };
     let mut undeclared_candidates = body_names
         .into_iter()
         .filter(|name| !declared.contains(name.as_str()))
-        .filter(|name| !global_names.contains(name.as_str()))
+        .filter(|name| !is_global_name(name.as_str()))
         .filter(|name| is_rescue_candidate_name(name, &func.abi_register_names))
         .collect::<Vec<_>>();
     undeclared_candidates.sort_unstable();

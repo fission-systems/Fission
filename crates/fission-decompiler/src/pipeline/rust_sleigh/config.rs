@@ -25,6 +25,9 @@ pub struct RustSleighDecompileConfig {
     pub resource_limits: ResourceLimits,
     /// Syntax of the printed surface; copied into the render options.
     pub output_language: OutputLanguage,
+    /// The result is merged with other functions into one translation unit;
+    /// copied into the render options.
+    pub shared_translation_unit: bool,
 }
 
 impl RustSleighDecompileConfig {
@@ -52,6 +55,7 @@ impl RustSleighDecompileConfig {
                 .is_some_and(|v| !v.is_empty() && v != "0"),
             resource_limits: ResourceLimits::DEFAULT,
             output_language: OutputLanguage::C,
+            shared_translation_unit: false,
         }
     }
 }

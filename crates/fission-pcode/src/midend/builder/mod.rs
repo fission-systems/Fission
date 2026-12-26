@@ -18,19 +18,19 @@ mod entry_analysis;
 mod entry_float_reads;
 mod expr;
 mod init;
-mod inline_selects;
 mod join_web;
 mod materialize;
 mod memory;
-mod merge_selects;
-mod select_carriers;
-#[cfg(test)]
-mod select_carriers_tests;
 mod split_joins;
+mod ssa_checked;
+mod ssa_composed_reads;
 mod ssa_dead_pieces;
 mod ssa_emission;
+mod ssa_input_pieces;
 mod ssa_lane_webs;
-mod stale_reads;
+mod ssa_observed_bytes;
+#[cfg(test)]
+mod ssa_test_support;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
@@ -39,6 +39,7 @@ mod stats;
 pub(super) mod switch_table;
 mod telemetry;
 mod type_hints;
+pub(in crate::midend) use type_hints::surface_scalar_type;
 
 use self::debug::{
     preview_builder_diag_enabled, preview_debug_enabled, preview_debug_regdump_enabled,
@@ -187,6 +188,26 @@ pub(super) fn apply_preview_type_hints_with_stack_bias_and_pointer_size(
         register_origins,
         debug_cfa_stack_offset_bias,
         pointer_size,
+        type_hints::HintReach::Typedefs,
+    )
+}
+
+/// [`apply_preview_type_hints_with_stack_bias_and_pointer_size`] using only
+/// what a surface name itself spells.
+pub(super) fn apply_declared_type_hints(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+    debug_cfa_stack_offset_bias: Option<i64>,
+    pointer_size: u32,
+) -> PreviewHintStats {
+    type_hints::apply_preview_type_hints(
+        func,
+        context,
+        register_origins,
+        debug_cfa_stack_offset_bias,
+        pointer_size,
+        type_hints::HintReach::Declared,
     )
 }
 
@@ -391,6 +412,14 @@ fn temp_name_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FISSION_TEMP_TRACE").is_some())
 }
 
+/// Whether `FISSION_KEYDBG` asks for a line per minted name. Read once: the
+/// check sits on the path of every materialized definition, and each read of
+/// the environment takes the process-wide environment lock.
+fn key_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FISSION_KEYDBG").is_some())
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// Return the proven translation from a DWARF CFA-relative stack offset
     /// to the builder's canonical stack-slot coordinate.  The builder keeps
@@ -462,11 +491,20 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    /// Each stack slot by the name the builder gave it, with its builder
+    /// offset (the coordinate a binding's `StackOffset` origin uses).
+    pub(super) fn stack_slot_offsets(&self) -> Vec<(String, i64)> {
+        self.locals
+            .iter()
+            .map(|(offset, slot)| (slot.name.clone(), *offset))
+            .collect()
+    }
+
     fn binding_name_exists(&self, name: &str) -> bool {
         self.temps.contains_key(name) || self.used_param_local_names.contains(name)
     }
 
-    pub(in crate::midend) fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
+    fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
         loop {
             let before_id = self.temp_next_id;
             let candidate = next_temp_name(ty, &mut self.temp_next_id);
@@ -655,7 +693,9 @@ impl<'a> PreviewBuilder<'a> {
             self.temps.remove(&key);
             self.temps.insert(renamed_key, updated);
         }
-        self.rename_temps_in(body, renames);
+        if !renames.is_empty() {
+            fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
+        }
         // Hand the refined names to the normalizer. Without this the seed
         // enters `type_flow` indistinguishable from a width guess and can never
         // propagate out of the temporary it landed on -- which is where 97.8%
@@ -676,15 +716,6 @@ impl<'a> PreviewBuilder<'a> {
                 r_temp
             );
         }
-    }
-
-    /// Rename temporaries in `body`, and remember what the definitions and the
-    /// lowered blocks still call them.
-    fn rename_temps_in(&mut self, body: &mut [PreHirStmt], renames: Vec<(String, String)>) {
-        if !renames.is_empty() {
-            fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
-        }
-        self.join_web.renamed_temps = renames.into_iter().collect();
     }
 
     pub(crate) fn quality_function_shell(&self) -> PreHirFunction {
@@ -906,6 +937,7 @@ impl<'a> PreviewBuilder<'a> {
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
             "preview_build_hir",
             fn_name = name,
@@ -913,7 +945,26 @@ impl<'a> PreviewBuilder<'a> {
             blocks = self.pcode.blocks.len()
         )
         .entered();
-        self.run_prelude(name, address)?;
+        if self.should_suppress_entry_register_params(name, address) {
+            self.register_param_aliases.clear();
+            self.suppress_entry_register_params = true;
+        }
+        if self.pcode.blocks.is_empty() {
+            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
+        }
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+
+        let scalar_ssa_checked = self.run_incremental_heritage()?;
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+        self.prime_call_result_bindings();
+        self.prepare_checked_ssa_emission(scalar_ssa_checked);
+        self.plan_composed_reads(scalar_ssa_checked);
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
             && self.join_web_may_apply()
@@ -932,31 +983,6 @@ impl<'a> PreviewBuilder<'a> {
             });
         }
         self.build_hir_after_prelude(name, address)
-    }
-
-    /// Everything a lowering does before it plans join webs and lowers a body.
-    pub(super) fn run_prelude(&mut self, name: &str, address: u64) -> Result<(), MlilPreviewError> {
-        self.current_function_name = Some(name.to_string());
-        if self.should_suppress_entry_register_params(name, address) {
-            self.register_param_aliases.clear();
-            self.suppress_entry_register_params = true;
-        }
-        if self.pcode.blocks.is_empty() {
-            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
-        }
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        MlilPreviewError::work_budget_checkpoint()?;
-
-        self.run_incremental_heritage()?;
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        MlilPreviewError::work_budget_checkpoint()?;
-        self.prime_call_result_bindings();
-        self.prepare_ssa_emission();
-        Ok(())
     }
 
     /// The part of a lowering that follows the prelude (heritage, call-result
@@ -979,6 +1005,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
+        self.finish_composed_reads(&mut body);
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }
@@ -1448,6 +1475,20 @@ impl<'a> PreviewBuilder<'a> {
         self.x86_branch_recovery_attempts = 0;
     }
 
+    fn temp_hardware_name(&self, output: &Varnode) -> Option<String> {
+        let namer = self.register_namer();
+        let is_param_reg = namer
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, idx)| idx.is_some());
+
+        let is_ret_reg = namer.is_primary_return_register(output);
+
+        if is_param_reg || is_ret_reg {
+            return None;
+        }
+        self.sla_hw_name(output.offset, output.size)
+    }
+
     pub(super) fn ensure_temp_binding_for_output(
         &mut self,
         op: &PcodeOp,
@@ -1484,17 +1525,7 @@ impl<'a> PreviewBuilder<'a> {
         // name (`merged_read_name_claim`).
         let mut name = self.merged_read_name_claims.get(&key).cloned();
         if name.is_none() && is_register_space_id(output.space_id) {
-            let namer = self.register_namer();
-            let is_param_reg = namer
-                .register_name_with_param_owned(output.offset, output.size)
-                .is_some_and(|(_, idx)| idx.is_some());
-
-            let is_ret_reg = namer.is_primary_return_register(output);
-
-            if !is_param_reg && !is_ret_reg {
-                let candidate = self
-                    .sla_hw_name(output.offset, output.size)
-                    .unwrap_or_else(|| "reg".to_string());
+            if let Some(candidate) = self.temp_hardware_name(output) {
                 let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
                     && (is_flag
@@ -1557,7 +1588,7 @@ impl<'a> PreviewBuilder<'a> {
                 .materialization
                 .materialization_stabilized_count += 1;
         }
-        if std::env::var_os("FISSION_KEYDBG").is_some() {
+        if key_debug_enabled() {
             eprintln!(
                 "[MINT] def@{:#x}:{} <- {:?}  (prev={:?})",
                 key.def_addr,

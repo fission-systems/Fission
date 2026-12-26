@@ -109,7 +109,7 @@ pub struct OneShotArgs {
     /// Canonical `callgraph` subcommand.
     pub callgraph_cmd: bool,
     pub callgraph_function: Option<u64>,
-    /// Canonical `identify` subcommand (FID signature matching).
+    /// Canonical `identify` subcommand (library function identification).
     pub identify_cmd: bool,
     /// Optional single function VA to identify (`identify --function`).
     pub identify_function: Option<u64>,

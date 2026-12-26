@@ -1,5 +1,53 @@
 use super::*;
 
+/// Answers shared by the fixed-frame address walks of one scan.
+///
+/// Each walk cuts a path that comes back to a value it is still resolving,
+/// so an answer can depend on the path that reached it. An answer whose own
+/// walk met no cut does not: no value it visited was on the path, so the walk
+/// would have run the same from anywhere. Only those answers are kept.
+///
+/// Reusing one is exact from any later path. Every value a kept walk visited
+/// has a kept answer of its own, so a walk that reaches such a value takes
+/// the answer and never puts the value on its path; a value that is on the
+/// path therefore is not one the kept walk visited, and the walk being
+/// replaced would have met no cut either.
+///
+/// The memo holds for as long as the builder state the walks read does not
+/// change, which is one scan.
+#[derive(Debug, Default)]
+pub(in crate::midend::builder) struct FixedFrameWalkMemo {
+    enabled: bool,
+    resolved: HashMap<(VarnodeKey, LoweringSite), Option<(StackBase, i64)>>,
+    origins: HashMap<(VarnodeKey, LoweringSite), Option<(StackBase, i64)>>,
+    constants: HashMap<(VarnodeKey, LoweringSite), Option<i64>>,
+    resolve_cuts: u64,
+    origin_cuts: u64,
+    /// Values and operands whose answer was computed rather than reused.
+    steps: u64,
+}
+
+impl FixedFrameWalkMemo {
+    /// Keeps answers for the walks of one scan.
+    pub(in crate::midend::builder) fn for_one_scan() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    /// Keeps nothing: every walk runs in full.
+    pub(in crate::midend::builder) fn off() -> Self {
+        Self::default()
+    }
+
+    /// How many values and operands the walks had to compute.
+    #[cfg(test)]
+    pub(in crate::midend::builder) fn steps(&self) -> u64 {
+        self.steps
+    }
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// Find a proven fixed-frame base under an unresolved dynamic memory
     /// address. Static stack slots keep their existing typed bindings; the
@@ -58,6 +106,18 @@ impl<'a> PreviewBuilder<'a> {
     /// registers, stored pointer values, returns, and explicit call operands)
     /// and trace each pointer back to its nearest fixed-frame base instead.
     pub(in crate::midend::builder) fn escaped_fixed_frame_address_origins(&mut self) -> Vec<i64> {
+        self.escaped_fixed_frame_address_origins_with(&mut FixedFrameWalkMemo::for_one_scan())
+    }
+
+    /// [`Self::escaped_fixed_frame_address_origins`] with the caller's memo.
+    ///
+    /// Between two walks the scan runs only `&self` queries, and
+    /// `with_lowering_site` puts back the site it sets, so every walk sees
+    /// the same builder and one memo serves them all.
+    pub(in crate::midend::builder) fn escaped_fixed_frame_address_origins_with(
+        &mut self,
+        memo: &mut FixedFrameWalkMemo,
+    ) -> Vec<i64> {
         let mut origins = Vec::new();
         let argument_registers = self.register_namer().int_param_offsets.clone();
 
@@ -71,6 +131,7 @@ impl<'a> PreviewBuilder<'a> {
                         op,
                         site,
                         &mut HashSet::default(),
+                        memo,
                     )
                     && let Some(coordinate) = self.fixed_frame_byte_offset(base, offset)
                 {
@@ -99,6 +160,7 @@ impl<'a> PreviewBuilder<'a> {
                         input,
                         site,
                         &mut HashSet::default(),
+                        memo,
                     ) && let Some(coordinate) = self.fixed_frame_byte_offset(base, offset)
                     {
                         origins.push(coordinate);
@@ -112,28 +174,65 @@ impl<'a> PreviewBuilder<'a> {
         origins
     }
 
+    /// The two walks of the escape scan from `value`, each started with
+    /// `on_path` already being resolved: what a walk meets when a path comes
+    /// back to a value. Returns the frame address and the origin found.
+    #[cfg(test)]
+    pub(in crate::midend::builder) fn fixed_frame_walks_with_path(
+        &self,
+        value: &Varnode,
+        use_site: LoweringSite,
+        on_path: &[(Varnode, LoweringSite)],
+        memo: &mut FixedFrameWalkMemo,
+    ) -> (Option<(StackBase, i64)>, Option<(StackBase, i64)>) {
+        let path = || -> HashSet<(VarnodeKey, LoweringSite)> {
+            on_path
+                .iter()
+                .map(|(value, site)| (VarnodeKey::from(value), *site))
+                .collect()
+        };
+        let address = self.resolve_fixed_frame_stack_address_in(value, use_site, &mut path(), memo);
+        let origin =
+            self.fixed_frame_address_origin_of_value_at(value, use_site, &mut path(), memo);
+        (address, origin)
+    }
+
     fn fixed_frame_address_origin_of_value_at(
         &self,
         value: &Varnode,
         use_site: LoweringSite,
         visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
+        memo: &mut FixedFrameWalkMemo,
     ) -> Option<(StackBase, i64)> {
-        if let Some(address) =
-            self.resolve_fixed_frame_stack_address_at(value, use_site, &mut HashSet::default())
-        {
+        if let Some(address) = self.resolve_fixed_frame_stack_address_in(
+            value,
+            use_site,
+            &mut HashSet::default(),
+            memo,
+        ) {
             return Some(address);
         }
 
         let visit_key = (VarnodeKey::from(value), use_site);
-        if !visiting.insert(visit_key.clone()) {
+        if visiting.contains(&visit_key) {
+            memo.origin_cuts += 1;
             return None;
         }
+        if let Some(known) = memo.origins.get(&visit_key) {
+            return *known;
+        }
+        memo.steps += 1;
+        let cuts_before = memo.origin_cuts;
+        visiting.insert(visit_key.clone());
         let resolved = self
             .lookup_def_site_at(value, Some(use_site))
             .and_then(|(def_site, op)| {
-                self.fixed_frame_address_origin_of_operation_at(op, def_site, visiting)
+                self.fixed_frame_address_origin_of_operation_at(op, def_site, visiting, memo)
             });
         visiting.remove(&visit_key);
+        if memo.enabled && memo.origin_cuts == cuts_before {
+            memo.origins.insert(visit_key, resolved);
+        }
         resolved
     }
 
@@ -142,16 +241,22 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         site: LoweringSite,
         visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
+        memo: &mut FixedFrameWalkMemo,
     ) -> Option<(StackBase, i64)> {
         if let Some(address) =
-            self.resolve_fixed_frame_stack_address_of_op_at(op, site, &mut HashSet::default())
+            self.resolve_fixed_frame_stack_address_of_op_in(op, site, &mut HashSet::default(), memo)
         {
             return Some(address);
         }
 
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                self.fixed_frame_address_origin_of_value_at(op.inputs.first()?, site, visiting)
+                self.fixed_frame_address_origin_of_value_at(
+                    op.inputs.first()?,
+                    site,
+                    visiting,
+                    memo,
+                )
             }
             PcodeOpcode::IntAdd
             | PcodeOpcode::IntSub
@@ -160,7 +265,7 @@ impl<'a> PreviewBuilder<'a> {
                 let mut origin = None;
                 for input in &op.inputs {
                     let Some(candidate) =
-                        self.fixed_frame_address_origin_of_value_at(input, site, visiting)
+                        self.fixed_frame_address_origin_of_value_at(input, site, visiting, memo)
                     else {
                         continue;
                     };
@@ -345,6 +450,21 @@ impl<'a> PreviewBuilder<'a> {
         use_site: LoweringSite,
         visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
     ) -> Option<(StackBase, i64)> {
+        self.resolve_fixed_frame_stack_address_in(
+            ptr,
+            use_site,
+            visiting,
+            &mut FixedFrameWalkMemo::off(),
+        )
+    }
+
+    fn resolve_fixed_frame_stack_address_in(
+        &self,
+        ptr: &Varnode,
+        use_site: LoweringSite,
+        visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
+        memo: &mut FixedFrameWalkMemo,
+    ) -> Option<(StackBase, i64)> {
         if self.is_stack_pointer_operand(ptr) {
             let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
             return Some((StackBase::Rsp, *offset));
@@ -364,14 +484,27 @@ impl<'a> PreviewBuilder<'a> {
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
         if visiting.contains(&visit_key) {
+            memo.resolve_cuts += 1;
             return None;
         }
+        if let Some(known) = memo.resolved.get(&visit_key) {
+            return *known;
+        }
+        memo.steps += 1;
         let Some((def_site, op)) = self.lookup_def_site_at(ptr, Some(use_site)) else {
+            if memo.enabled {
+                memo.resolved.insert(visit_key, None);
+            }
             return None;
         };
+        let cuts_before = memo.resolve_cuts;
         visiting.insert(visit_key.clone());
-        let resolved = self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting);
+        let resolved =
+            self.resolve_fixed_frame_stack_address_of_op_in(op, def_site, visiting, memo);
         visiting.remove(&visit_key);
+        if memo.enabled && memo.resolve_cuts == cuts_before {
+            memo.resolved.insert(visit_key, resolved);
+        }
         resolved
     }
 
@@ -381,30 +514,44 @@ impl<'a> PreviewBuilder<'a> {
         op_site: LoweringSite,
         visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
     ) -> Option<(StackBase, i64)> {
-        let resolve_input = |index: usize, visiting: &mut HashSet<(VarnodeKey, LoweringSite)>| {
-            self.resolve_fixed_frame_stack_address_at(op.inputs.get(index)?, op_site, visiting)
+        self.resolve_fixed_frame_stack_address_of_op_in(
+            op,
+            op_site,
+            visiting,
+            &mut FixedFrameWalkMemo::off(),
+        )
+    }
+
+    fn resolve_fixed_frame_stack_address_of_op_in(
+        &self,
+        op: &PcodeOp,
+        op_site: LoweringSite,
+        visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
+        memo: &mut FixedFrameWalkMemo,
+    ) -> Option<(StackBase, i64)> {
+        let resolve_input = |index: usize,
+                             visiting: &mut HashSet<(VarnodeKey, LoweringSite)>,
+                             memo: &mut FixedFrameWalkMemo| {
+            self.resolve_fixed_frame_stack_address_in(
+                op.inputs.get(index)?,
+                op_site,
+                visiting,
+                memo,
+            )
         };
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                resolve_input(0, visiting)
+                resolve_input(0, visiting, memo)
             }
             PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd => {
                 if op.inputs.len() < 2 {
                     None
-                } else if let Some((base, offset)) = resolve_input(0, visiting) {
-                    self.resolve_constant_operand_at(
-                        &op.inputs[1],
-                        Some(op_site),
-                        &mut HashSet::default(),
-                    )
-                    .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
-                } else if let Some((base, offset)) = resolve_input(1, visiting) {
-                    self.resolve_constant_operand_at(
-                        &op.inputs[0],
-                        Some(op_site),
-                        &mut HashSet::default(),
-                    )
-                    .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
+                } else if let Some((base, offset)) = resolve_input(0, visiting, memo) {
+                    self.fixed_frame_constant_operand(&op.inputs[1], op_site, memo)
+                        .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
+                } else if let Some((base, offset)) = resolve_input(1, visiting, memo) {
+                    self.fixed_frame_constant_operand(&op.inputs[0], op_site, memo)
+                        .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
                 } else {
                     None
                 }
@@ -412,13 +559,9 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::IntSub => {
                 if op.inputs.len() < 2 {
                     None
-                } else if let Some((base, offset)) = resolve_input(0, visiting) {
-                    self.resolve_constant_operand_at(
-                        &op.inputs[1],
-                        Some(op_site),
-                        &mut HashSet::default(),
-                    )
-                    .and_then(|delta| offset.checked_sub(delta).map(|value| (base, value)))
+                } else if let Some((base, offset)) = resolve_input(0, visiting, memo) {
+                    self.fixed_frame_constant_operand(&op.inputs[1], op_site, memo)
+                        .and_then(|delta| offset.checked_sub(delta).map(|value| (base, value)))
                 } else {
                     None
                 }
@@ -426,19 +569,38 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::PtrSub => {
                 if op.inputs.len() < 2 {
                     None
-                } else if let Some((base, offset)) = resolve_input(0, visiting) {
-                    self.resolve_constant_operand_at(
-                        &op.inputs[1],
-                        Some(op_site),
-                        &mut HashSet::default(),
-                    )
-                    .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
+                } else if let Some((base, offset)) = resolve_input(0, visiting, memo) {
+                    self.fixed_frame_constant_operand(&op.inputs[1], op_site, memo)
+                        .and_then(|delta| offset.checked_add(delta).map(|value| (base, value)))
                 } else {
                     None
                 }
             }
             _ => None,
         }
+    }
+
+    /// A constant displacement operand of a fixed-frame address computation.
+    ///
+    /// The copy chain it walks starts from nothing but the operand and its
+    /// site, so the answer is kept per operand for the scan.
+    fn fixed_frame_constant_operand(
+        &self,
+        operand: &Varnode,
+        site: LoweringSite,
+        memo: &mut FixedFrameWalkMemo,
+    ) -> Option<i64> {
+        if operand.is_constant || !memo.enabled {
+            return self.resolve_constant_operand_at(operand, Some(site), &mut HashSet::default());
+        }
+        let key = (VarnodeKey::from(operand), site);
+        if let Some(known) = memo.constants.get(&key) {
+            return *known;
+        }
+        memo.steps += 1;
+        let value = self.resolve_constant_operand_at(operand, Some(site), &mut HashSet::default());
+        memo.constants.insert(key, value);
+        value
     }
 
     /// Resolves what a *bare* RSP/ESP register-space varnode's occurrence at

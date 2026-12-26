@@ -357,6 +357,11 @@ impl SleighParser {
         }
     }
 
+    /// The source text of the token the parser last looked at.
+    pub fn lexeme(&self) -> &[u8] {
+        self.scanner.lexeme()
+    }
+
     /// Parse a whole `.slaspec`, driving the builders on `compiler`.
     ///
     /// Entry point corresponding to bison's `sleighparse()`

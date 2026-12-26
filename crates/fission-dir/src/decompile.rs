@@ -21,6 +21,9 @@ pub struct PreHirHirPair {
     pub frame_offsets: std::collections::BTreeMap<String, i64>,
     /// The callees the printed code calls with a declared prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
+    /// The name the printed code spells for each variable `prehir` and `hir`
+    /// name differently: what a report shows a reader of that code.
+    pub surface_names: std::collections::BTreeMap<String, String>,
     /// The binary's own debug info (DWARF or PDB) declares this function
     /// `void`. Only that source licenses leaving the return register out of a
     /// comparison: a `void` the decompiler inferred, took from a signature
@@ -32,9 +35,21 @@ pub struct PreHirHirPair {
     /// distinguish an explicit debug-info signedness overlay (`PreHIR` uint vs
     /// `HIR` int) from an ungrounded signedness flip inside the decompiler.
     pub debug_info_return_type: Option<String>,
+    /// What the lift both trees were built from leaves out of the function.
+    /// Agreement between the trees says nothing about the missing
+    /// instructions.
+    pub incomplete_lift: Option<fission_decompiler::IncompleteLift>,
 }
 
 impl PreHirHirPair {
+    /// Why an agreeing result cannot be reported as equivalence: the trees
+    /// were built from only part of the function.
+    pub fn agreement_is_vacuous(&self) -> Option<String> {
+        self.incomplete_lift
+            .as_ref()
+            .map(|incomplete| format!("incomplete lift: {}", incomplete.message))
+    }
+
     /// Whether `self.prehir` and `self.hir` differ on return type solely
     /// because debug info declared a non-void integer return type at the same
     /// bit width (`PreHIR` machine-inferred signedness vs `HIR` debug-overlay
@@ -145,6 +160,7 @@ pub fn decompile_one(
     )
     .map_err(DecompileError::Decompile)?;
 
+    let incomplete_lift = result.incomplete_lift;
     let output = result
         .render_output
         .ok_or(DecompileError::MissingRenderOutput)?;
@@ -168,8 +184,10 @@ pub fn decompile_one(
         globals: output.printed_globals,
         frame_offsets: output.stack_slot_cfa_offsets,
         declared_callees: output.declared_callees,
+        surface_names: output.surface_names,
         debug_info_declares_void,
         debug_info_return_type,
+        incomplete_lift,
     })
 }
 
@@ -204,8 +222,10 @@ mod tests {
             globals: Vec::new(),
             frame_offsets: Default::default(),
             declared_callees: Default::default(),
+            surface_names: Default::default(),
             debug_info_declares_void: false,
             debug_info_return_type: debug.map(str::to_string),
+            incomplete_lift: None,
         }
     }
 

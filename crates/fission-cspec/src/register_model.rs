@@ -1236,6 +1236,20 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns whether `vn` is a whole-vector view (16..=64-byte power-of-two)
+    /// at the ABI's floating-point return slot. Excludes scalar float/double
+    /// views (<= 8 bytes) and x87 10-byte `ST0`.
+    pub fn is_vector_return_register(&self, vn: &Varnode) -> bool {
+        let Some(offset) = self.float_return_offset else {
+            return false;
+        };
+        is_register_space_id(vn.space_id)
+            && vn.offset == offset
+            && (16..=64).contains(&vn.size)
+            && vn.size.is_power_of_two()
+            && !self.is_float_return_register(vn)
+    }
+
     /// Returns whether `vn` belongs to the ABI's primary return carrier.
     pub fn is_primary_return_register(&self, vn: &Varnode) -> bool {
         if vn.space_id == UNIQUE_SPACE_ID {
@@ -2148,7 +2162,7 @@ mod preparation_cache_tests {
             pointer_size: 8,
             calling_convention: CallingConvention::Generic,
             cspec_param_offsets: Some(vec![0x50, 0x58]),
-            sla_register_map: Some(sla),
+            sla_register_map: Some(sla.into()),
             ..Default::default()
         };
         let namer = RegisterNamer::from_options(&options);
@@ -2326,5 +2340,35 @@ mod preparation_cache_tests {
                 namer.hw_name(&vn).as_deref()
             );
         }
+    }
+
+    #[test]
+    fn vector_return_register_matches_only_whole_simd_return_slot() {
+        let mut options = crate::NirRenderOptions {
+            calling_convention: CallingConvention::SystemVAmd64,
+            format: "ELF64".to_string(),
+            is_64bit: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::test_maps::sync_preview_cspec(&mut options);
+        let namer = RegisterNamer::from_options(&options);
+        let float_off = namer
+            .float_return_offset
+            .expect("SysV AMD64 has a float return slot");
+        let reg = |offset, size| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        assert!(namer.is_vector_return_register(&reg(float_off, 16)));
+        assert!(namer.is_vector_return_register(&reg(float_off, 32)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 4)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 8)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 10)));
+        assert!(!namer.is_vector_return_register(&reg(float_off + 0x40, 16)));
+        assert!(!namer.is_vector_return_register(&reg(0, 8)));
     }
 }

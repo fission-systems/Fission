@@ -109,10 +109,7 @@ where
         language: &str,
         state: &RuntimeConstructState,
     ) -> Result<RuntimeExecutionDetails> {
-        if !matches!(
-            state.constructor_template.template_source,
-            CompiledTemplateSource::SpecDerived
-        ) {
+        if !state.constructor_template.template_source.is_spec_derived() {
             return Err(RuntimeSleighError::UnsupportedPcodeTemplate {
                 language: language.to_string(),
                 reason: "non_spec_construct_tpl_not_canonical".to_string(),
@@ -145,6 +142,9 @@ where
             pending_context_commits: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
             delay_slot_bytes: 0,
+            unimplemented_pcode: (state.constructor_template.template_source
+                == CompiledTemplateSource::Unimplemented)
+                .then(|| state.mnemonic.to_string()),
         })
     }
 }

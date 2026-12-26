@@ -9,6 +9,7 @@ mod ctx_expr;
 mod ctx_stmt;
 mod ops;
 mod plain;
+mod scalar_class;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -31,11 +32,12 @@ use types::*;
 
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
-pub(crate) use plain::{print_expr, print_stmt};
+pub(crate) use plain::{peel_simple_deref_target, print_expr, print_stmt};
 pub(crate) use types::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
     aggregate_shape_key, aggregate_variant_of, aggregate_variant_type_name, c_surface_type_name,
-    is_output_declared_type, print_type, surface_type_alias_name, surface_type_definition_source,
+    is_implementation_type_name, is_output_declared_type, print_binding_type, print_type,
+    surface_array_declarator, surface_type_alias_name, surface_type_definition_source,
     type_byte_size,
 };
 pub use types::{
@@ -112,8 +114,13 @@ impl LineTrace<'_> {
                 return;
             }
             match expr {
-                HirExpr::Call { target, .. }
-                    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT => {}
+                HirExpr::Call { target, args, .. }
+                    if fission_midend_core::labels::value_marker_surface(target).is_some() =>
+                {
+                    for arg in args {
+                        collect(arg, sites, depth + 1);
+                    }
+                }
                 HirExpr::Call { origin, args, .. } => {
                     sites.push(*origin);
                     for arg in args {
@@ -558,6 +565,7 @@ impl<'a> PrintCtx<'a> {
                     .is_some_and(|text| surface_array_declarator(Some(text)).is_some())
                     && !self.direct_var_has_aggregate_access_mismatch(name, access_ty)
                     && !self.direct_var_has_scalar_access_width_mismatch(name, access_ty)
+                    && !self.float_access_through_integer_pointee(name, access_ty)
             })
     }
 }

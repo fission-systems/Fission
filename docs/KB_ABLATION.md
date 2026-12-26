@@ -15,7 +15,7 @@ paths or parsing.
 
 | variant | resource root | FKB environment |
 |---|---|---|
-| `baseline` | clean staged root (empty `databases/functions`, `databases/types`, `signatures/fid`) | unset |
+| `baseline` | clean staged root (empty `databases/functions`, `databases/types`, `signatures`) | unset |
 | `legacy` | staged root with the legacy FunctionDB/TypeDB as `databases/{functions,types}`, and the legacy root's whole `signatures/` tree | unset |
 | `fkb` | clean staged root | `FISSION_FKB_GENERATION=<generation>` |
 | `combined` | staged legacy root | `FISSION_FKB_GENERATION=<generation>` |
@@ -183,8 +183,8 @@ The definitions are that pull request's, with three changes:
   stdout per fission_cli call. The copy grows with output size, so it adds
   a little to the provenance-on side of the overhead comparison.
 - The legacy root's `signatures/` tree is staged whole, as in the original
-  runner. If it holds FID packs, they are part of the `legacy` and `combined`
-  arms. The staged root's fingerprint is recorded in `inputs/<variant>.json`.
+  runner, so whatever it holds is part of the `legacy` and `combined` arms.
+  The staged root's fingerprint is recorded in `inputs/<variant>.json`.
 - The FKB consumer fails closed outside Linux x86-64 ELF C targets
   (`crates/fission-knowledge/README.md`), so other builds show no FKB
   application.

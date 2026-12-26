@@ -31,8 +31,7 @@ const SEH_EXE: &str = "crates/fission-loader/fixtures/x64_seh_guarded_test.exe";
 const DYN_ELF: &str = "crates/fission-loader/fixtures/x64_dyn_puts.elf";
 const HLE_MISS: &str = "crates/fission-fuzz/fixtures/hle_miss_x64.elf";
 const SEGV_GRANT: &str = "crates/fission-causal/fixtures/x64_segv_grant.elf";
-const FID_DIR: &str = "crates/fission-decompiler/fixtures";
-const FID_STRIPPED: &str = "crates/fission-decompiler/fixtures/fid_program_stripped.elf";
+const STATIC_STRIPPED: &str = "crates/fission-decompiler/fixtures/static_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 const INDIRECT: &str = "crates/fission-emulator/fixtures/indirect_dispatch_x64.elf";
@@ -44,7 +43,6 @@ const COVERED: &[&str] = &[
     "api",
     "call",
     "evidence",
-    "fid",
     "fuzz",
     "identify",
     "inventory",
@@ -149,6 +147,7 @@ fn pattern_matches(pattern: &str, text: &str) -> bool {
         "^0x[0-9a-f]+$" => text.strip_prefix("0x").is_some_and(is_hex_digits),
         "^([0-9a-f]{2})*$" => text.len() % 2 == 0 && (text.is_empty() || is_hex_digits(text)),
         "^[0-9a-f]{2}$" => text.len() == 2 && is_hex_digits(text),
+        "^[0-9a-f]{64}$" => text.len() == 64 && is_hex_digits(text),
         "^([0-9a-f]{2}( [0-9a-f]{2})*)?$" => {
             text.is_empty()
                 || text
@@ -425,7 +424,7 @@ fn list_discovered_functions_allow_unknown_metadata() {
         "list",
         &[
             "list",
-            FID_STRIPPED,
+            STATIC_STRIPPED,
             "--include-nonuser-functions",
             "--json",
         ],
@@ -678,55 +677,45 @@ fn call() {
 
 #[test]
 fn identify() {
-    // A FID database built from the fixture library, so matches exist.
+    // A FunctionDB table naming a function of the ground-truth fixture and a
+    // FLIRT `.sig` naming one of the static program, so matches exist.
+    let root = crate::functiondb_identify_cli::resource_root_with_sum_bytes();
+    let root = root.path().to_str().expect("utf-8 path");
     let dir = Scratch::new("identify");
-    let db = dir.path("fid");
-    let build = cli(&[
-        "fid",
-        "build",
-        &format!("{FID_DIR}/fid_library.a"),
-        "-o",
-        &db,
-        "--name",
-        "fidtest",
-        "--library",
-        "fixture-lib",
-        "--version",
-        "1",
-    ]);
-    assert_eq!(build.status.code(), Some(0), "{build:?}");
-    let program = format!("{FID_DIR}/fid_program_stripped.elf");
+    std::fs::write(
+        dir.path("fixture.sig"),
+        crate::identify_flirt_cli::sig_file("idtest", "_flirt_loop"),
+    )
+    .expect("write sig");
+    let sigs = dir.path("");
 
     check("identify", &["identify", A64, "--json", "--no-db"]);
     let bulk = check(
         "identify",
         &[
-            "--signature-path",
-            &db,
+            "--resource-root",
+            root,
             "identify",
-            &program,
+            GROUND_TRUTH,
             "--json",
             "--no-db",
         ],
     );
-    let first = bulk["matches"][0]["address"]
-        .as_str()
-        .expect("a match")
-        .to_string();
+    assert_eq!(bulk["functiondb_matches"][0]["name"], "sum_bytes", "{bulk}");
     let hit = check(
         "identify",
         &[
-            "--signature-path",
-            &db,
+            "--resource-root",
+            root,
             "identify",
-            &program,
+            GROUND_TRUTH,
             "--function",
-            &first,
+            "0x201470",
             "--json",
             "--no-db",
         ],
     );
-    assert_eq!(hit["matched"], true);
+    assert_eq!(hit["functiondb_matched"], true, "{hit}");
     let miss = check(
         "identify",
         &[
@@ -738,19 +727,34 @@ fn identify() {
             "--no-db",
         ],
     );
-    assert!(miss["specific_hash"].is_string(), "{miss}");
-    let unhashed = check(
+    assert_eq!(miss["functiondb_matched"], false, "{miss}");
+
+    let flirt = check(
         "identify",
         &[
+            "--signature-path",
+            &sigs,
             "identify",
-            A64,
-            "--function",
-            "0x103dc",
+            STATIC_STRIPPED,
             "--json",
             "--no-db",
         ],
     );
-    assert_eq!(unhashed["hashed"], false);
+    assert_eq!(flirt["flirt"]["functions_matched"], 1, "{flirt}");
+    let one = check(
+        "identify",
+        &[
+            "--signature-path",
+            &sigs,
+            "identify",
+            STATIC_STRIPPED,
+            "--function",
+            "0x201160",
+            "--json",
+            "--no-db",
+        ],
+    );
+    assert_eq!(one["flirt"]["matched"], true, "{one}");
 }
 
 #[test]
@@ -1002,47 +1006,6 @@ fn whatis() {
         ],
     );
     assert!(nothing["memory_block"].is_null(), "{nothing}");
-}
-
-#[test]
-fn fid() {
-    let dir = Scratch::new("fid");
-    let built = check(
-        "fid",
-        &[
-            "fid",
-            "build",
-            &format!("{FID_DIR}/fid_library.a"),
-            "-o",
-            &dir.path("db"),
-            "--name",
-            "fidtest",
-            "--library",
-            "fixture-lib",
-            "--version",
-            "1",
-            "--json",
-        ],
-    );
-    assert_eq!(built["version"], "1");
-    // An input that is not a binary is skipped and reported, not fatal.
-    let skipped = check(
-        "fid",
-        &[
-            "fid",
-            "build",
-            &format!("{FID_DIR}/fid_library.a"),
-            "Cargo.toml",
-            "-o",
-            &dir.path("db2"),
-            "--json",
-        ],
-    );
-    let inputs = skipped["inputs"].as_array().unwrap();
-    assert!(
-        inputs.iter().any(|input| input["skipped"].is_string()),
-        "{skipped}"
-    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use fission_loader::loader::LoadedBinary;
 
-fn execution_extent_start(binary: &LoadedBinary, entry_address: u64) -> u64 {
+pub(crate) fn execution_extent_start(binary: &LoadedBinary, entry_address: u64) -> u64 {
     execution_extent_start_for_language(binary.sleigh_language_id(), entry_address)
 }
 

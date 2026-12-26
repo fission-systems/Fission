@@ -1,8 +1,7 @@
 # cargo-fuzz workspace for the parent crate (`fission-decompiler`).
 #
 # Run from `crates/fission-decompiler`: `cargo fuzz run fuzz_decompile_raw`.
-# The SLEIGH specs come from the resource bundle: set FISSION_RESOURCE_ROOT to
-# the checkout's `utils/` when running outside it.
+# The SLEIGH specs are compiled into the crates; no resource root is needed.
 # Scheduled CI: `.github/workflows/fuzz.yml`.
 [workspace]
 

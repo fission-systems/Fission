@@ -12,10 +12,12 @@
 //! and where it is. The rule is the same for every ISA; the only
 //! machine-specific input is how far the counter stands past a breakpoint
 //! when it traps (`0` for `BRK`, `1` for `INT3`).
+//!
+//! Shared with `fission-debug-native`; not a stable API.
 
 /// Why a thread stopped with a trap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrapCause {
+pub enum TrapCause {
     /// It executed the breakpoint instruction this debugger put at `address`.
     Breakpoint { address: u64 },
     /// It finished a single step, or trapped for a reason that is not one of
@@ -31,7 +33,7 @@ pub(crate) enum TrapCause {
 ///   the new counter has not run, so a breakpoint there has not been hit.
 /// * `has_breakpoint`: whether this debugger has a breakpoint instruction at
 ///   an address.
-pub(crate) fn classify_trap(
+pub fn classify_trap(
     pc: u64,
     pc_advance: u64,
     resumed_by_step: bool,
@@ -52,7 +54,7 @@ pub(crate) fn classify_trap(
 /// `bytes` is what the target returned for `address..`; it may be shorter
 /// than what was asked for. `inserted` yields each breakpoint address with the
 /// bytes its instruction replaced.
-pub(crate) fn overlay_original_bytes<'a>(
+pub fn overlay_original_bytes<'a>(
     bytes: &mut [u8],
     address: u64,
     inserted: impl IntoIterator<Item = (u64, &'a [u8])>,

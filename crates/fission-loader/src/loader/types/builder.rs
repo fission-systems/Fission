@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 impl LoadedBinaryBuilder {
     pub fn new(path: String, data: super::DataBuffer) -> Self {
-        let hash = fission_util::blake3::hash(data.as_slice())
-            .to_hex()
-            .to_string();
+        let content_digest = fission_util::blake3::hash(data.as_slice());
+        let hash = content_digest.to_hex();
         Self {
             path,
             hash,
+            content_digest: content_digest.into(),
             data,
             arch_spec: "unknown".to_string(),
             load_spec: None,
@@ -38,6 +38,7 @@ impl LoadedBinaryBuilder {
             inferred_types: Vec::new(),
             cfg_label_leaders: Vec::new(),
             low_bit_mode_starts: Vec::new(),
+            mapped_data_ranges: Vec::new(),
         }
     }
 
@@ -202,6 +203,12 @@ impl LoadedBinaryBuilder {
         self
     }
 
+    /// `[start, end)` ranges the object file marks as data.
+    pub fn mapped_data_ranges(mut self, ranges: impl IntoIterator<Item = (u64, u64)>) -> Self {
+        self.mapped_data_ranges.extend(ranges);
+        self
+    }
+
     pub fn cfg_label_leaders(mut self, leaders: impl IntoIterator<Item = u64>) -> Self {
         self.cfg_label_leaders.extend(leaders);
         self
@@ -333,11 +340,19 @@ impl LoadedBinaryBuilder {
         let mut low_bit_mode_starts = self.low_bit_mode_starts;
         low_bit_mode_starts.sort_unstable();
         low_bit_mode_starts.dedup();
+        let mut mapped_data_ranges = self.mapped_data_ranges;
+        mapped_data_ranges.sort_unstable();
+        mapped_data_ranges.dedup();
 
+        // The builder hashed these bytes when it took them and nothing has
+        // written to them since, so the state fingerprint need not hash the
+        // image a second time.
+        let data = Arc::new(self.data);
+        super::fingerprint::seed_image_digest(&data, self.content_digest);
         let inner = LoadedBinaryInner {
             path: self.path,
             hash: self.hash,
-            data: Arc::new(self.data),
+            data,
             arch_spec: self.arch_spec,
             load_spec: self.load_spec,
             architecture: self.architecture,
@@ -370,6 +385,7 @@ impl LoadedBinaryBuilder {
             symbol_version_names: self.symbol_version_names,
             cfg_label_leaders,
             low_bit_mode_starts,
+            mapped_data_ranges,
         };
 
         Ok(LoadedBinary::from_inner(inner))

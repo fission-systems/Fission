@@ -1,4 +1,4 @@
-//! Binary Detector Module - Detect packers, compilers, and languages (DiE-style)
+//! Binary Detector Module - Detect packers, compilers, and languages
 //!
 //! Analyzes PE/ELF binaries to identify:
 //! - Packers (UPX, ASPack, etc.)
@@ -6,10 +6,10 @@
 //! - Compilers (MSVC, GCC, Clang, etc.)
 //! - Languages (C/C++, Delphi, Go, Rust, .NET, etc.)
 
-pub mod die_engine;
 mod signatures;
 
 use crate::loader::LoadedBinary;
+use crate::loader::packers::{PackingSignalKind, PackingVerdict};
 
 /// Find the byte offset of the first occurrence of `needle` in `haystack`.
 ///
@@ -222,9 +222,7 @@ pub fn detect(binary: &LoadedBinary) -> DetectionResult {
     detect_by_strings(binary, &mut result);
     detect_by_entry_point(binary, &mut result);
     detect_by_symbols(binary, &mut result);
-
-    // Run DIE signature-based detection
-    die_engine::detect_with_die(binary, &mut result);
+    merge_packing_analysis(binary, &mut result);
 
     // Sort by confidence (highest first)
     result
@@ -232,6 +230,48 @@ pub fn detect(binary: &LoadedBinary) -> DetectionResult {
         .sort_by(|a, b| b.confidence.cmp(&a.confidence));
 
     result
+}
+
+/// Add the packer the loader's packing analysis identified
+/// ([`LoadedBinary::packing`]). It reads the packer's own structures, so it
+/// also names a packed file whose section names and entry bytes give nothing
+/// away (UPX on ELF). The packer is listed once: what the rules above found
+/// for the same family folds into this entry.
+fn merge_packing_analysis(binary: &LoadedBinary, result: &mut DetectionResult) {
+    let Some(report) = binary.packing.as_deref() else {
+        return;
+    };
+    let Some(packer) = &report.packer else {
+        return;
+    };
+    let kind = match packer.name.as_str() {
+        "VMProtect" | "Themida" | "WinLicense" | "Enigma" => DetectionType::Protector,
+        _ => DetectionType::Packer,
+    };
+    let confidence = if report.verdict == PackingVerdict::Packed {
+        Confidence::High
+    } else {
+        Confidence::Medium
+    };
+    let evidence = report
+        .signals
+        .iter()
+        .find(|s| s.kind == PackingSignalKind::StubSignature)
+        .map_or("suspected by the packing analysis", |s| s.detail.as_str());
+    let mut merged = Detection::new(kind, &packer.name, packer.version.clone(), confidence)
+        .with_details(evidence);
+    result.detections.retain(|d| {
+        // `Themida/WinLicense` is one entry for both families.
+        let same =
+            d.detection_type == kind && d.name.split('/').any(|n| n.starts_with(&packer.name));
+        if same {
+            merged.name.clone_from(&d.name);
+            merged.confidence = merged.confidence.max(d.confidence);
+            merged.version = merged.version.take().or_else(|| d.version.clone());
+        }
+        !same
+    });
+    result.add(merged);
 }
 
 /// Detect by section names
@@ -404,7 +444,6 @@ fn detect_by_imports(binary: &LoadedBinary, result: &mut DetectionResult) {
 /// file. A packer claim is about the file's layout (a stub plus a payload),
 /// and a tool that detects or builds packers carries their names as data, so
 /// the claim stays listed but never reaches the packed warning on its own.
-/// The DIE engine applies the same rule ([`DetectionType::is_wrapper`]).
 const STRING_ONLY_WRAPPER_CONFIDENCE: Confidence = Confidence::Low;
 
 /// Detect by strings in binary

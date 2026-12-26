@@ -319,7 +319,7 @@ fn full_rsp_session_over_loopback_tcp() {
         Some(DebugEvent::WatchpointHit {
             address: 0x5000,
             size: 8,
-            write: true,
+            write: Some(true),
             thread_id: 2,
             ..
         })

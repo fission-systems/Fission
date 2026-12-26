@@ -1,3 +1,44 @@
-# Orca workspace setup: runs in every new workspace.
+# Orca workspace setup and per-workspace environments (scripts/orca-vm/README.md).
 scripts:
   setup: bash scripts/orca/setup.sh
+
+environmentRecipes:
+  - id: docker-ssh
+    name: Local Docker (SSH)
+    description: Disposable Ubuntu 24.04 container on this machine, reached over SSH.
+    create: ./scripts/orca-vm/lifecycle.sh create docker
+    suspend: ./scripts/orca-vm/lifecycle.sh suspend docker
+    resume: ./scripts/orca-vm/lifecycle.sh resume docker
+    destroy: ./scripts/orca-vm/lifecycle.sh destroy docker
+    passEnv: ['FISSION_ENV_*', 'DOCKER_*', SSH_AUTH_SOCK]
+    timeoutSeconds: {create: 900, suspend: 120, resume: 300, destroy: 120}
+
+  - id: azure-vm-ssh
+    name: Azure VM (SSH, paid)
+    description: Disposable x86-64 Azure VM, billed while it exists.
+    create: ./scripts/orca-vm/lifecycle.sh create azure
+    suspend: ./scripts/orca-vm/lifecycle.sh suspend azure
+    resume: ./scripts/orca-vm/lifecycle.sh resume azure
+    destroy: ./scripts/orca-vm/lifecycle.sh destroy azure
+    passEnv: ['FISSION_ENV_*', 'AZURE_*', SSH_AUTH_SOCK]
+    timeoutSeconds: {create: 1800, suspend: 600, resume: 900, destroy: 900}
+
+  - id: gcp-vm-ssh
+    name: Google Cloud VM (SSH, paid)
+    description: Disposable x86-64 Compute Engine VM, billed while it exists.
+    create: ./scripts/orca-vm/lifecycle.sh create gcp
+    suspend: ./scripts/orca-vm/lifecycle.sh suspend gcp
+    resume: ./scripts/orca-vm/lifecycle.sh resume gcp
+    destroy: ./scripts/orca-vm/lifecycle.sh destroy gcp
+    passEnv: ['FISSION_ENV_*', 'CLOUDSDK_*', SSH_AUTH_SOCK]
+    timeoutSeconds: {create: 1800, suspend: 600, resume: 900, destroy: 900}
+
+  - id: vultr-vm-ssh
+    name: Vultr VM (SSH, paid)
+    description: Disposable x86-64 Vultr instance, billed until destroyed.
+    create: ./scripts/orca-vm/lifecycle.sh create vultr
+    suspend: ./scripts/orca-vm/lifecycle.sh suspend vultr
+    resume: ./scripts/orca-vm/lifecycle.sh resume vultr
+    destroy: ./scripts/orca-vm/lifecycle.sh destroy vultr
+    passEnv: ['FISSION_ENV_*', VULTR_API_KEY, SSH_AUTH_SOCK]
+    timeoutSeconds: {create: 1800, suspend: 600, resume: 900, destroy: 600}

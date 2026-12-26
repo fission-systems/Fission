@@ -161,6 +161,19 @@ and logged here.
 | 2026-12-23 | `s390x/s390x` | The vector fused multiply-add and subtract take the third operand before the second, as the scalar forms do, so the right NaN is passed on; control: no other digest moved | `apply_s390x_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | 360 of HVX's 512 user operations, every integer, move, compare, shift, multiply and predicate form, compute with the extended p-code operations; vector alignment, `if (Ps) vcombine`, the carry forms, `vlut16`, `vshuffe` and others are fixed; control: no other digest moved | `apply_hexagon_hvx_operations.py` |
 | 2026-12-23 | `Hexagon/hexagon` | a `.cur` or `.tmp` vector is a source of its packet's other vector instructions, and a `.new` store can write a `.tmp` one: a packet's vector work runs at its end, between the new sections FORWARD and RESTORE; control: no other digest moved | `apply_hexagon_hvx_forwarding.py` |
+| 2026-12-23 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | #2592 |
+| 2026-12-23 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions and the general-register XOP forms (TBM, `BEXTR` imm, LWP) (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | #2592 |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | Require `reg_opcode=0` on `:INC^lockx` m8/m16/m32/m64 (`lockable.sinc`, `scripts/sleigh/apply_x86_inc_reg_opcode.py`): FE /2-/7 and FF /7 are invalid (#UD) per Intel SDM Vol. 2 opcode map groups 4 and 5; closes `x86_64 accepts rexrex+inc` (#2888) and the `inc` / `i386 lock+*` baseline entries; no other digest moved | #2888 |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Advanced SIMD user ops pass the operands the instruction reads (accumulator, lane size, complex pair, the source of a scalar narrow) and name the right operation and destination; the by-element SUDOT/USDOT/BFDOT forms lift; control: the unchanged source passed all digests first and no other digest moved | `apply_aarch64_neon_operands.py` |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | `SQABS` saturates (p-code for a scalar, the new `NEON_sqabs` user op for a vector); the fixed-point `.4H`/`.8H` `SCVTF`/`UCVTF` read their own shift and the fixed-point `UCVTF` passes `fbits` in 4 bytes; control: no other digest moved | `apply_aarch64_neon_sat_abs_int_to_fp.py` |
+| 2026-12-25 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | A user op writing a B, H, S, D or 64-bit vector destination (NEON and SVE), and the W-register destinations of the SVE scalar and FEAT_CSSC forms, zero the rest of the register as plain p-code forms do; control: no other digest moved | `apply_aarch64_userop_dest_zero_extend.py` |
+| 2026-12-25 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | NEON saturating shifts lifted as plain shifts, half-precision and VFP fixed-point VCVT and `vcvt.f16.{s32,u32}` lifted wrongly; control: no other digest moved | `apply_arm_neon_shift_vcvt.py` |
+| 2026-12-25 | `Hexagon/hexagon` | Circular addressing passes CS0/CS1 and computes the whole I increment; `decbin` writes P0; control: no other digest moved | `apply_hexagon_circular_and_decbin.py` |
+| 2026-12-25 | `Sparc/SparcV9_{32,64}` | VIS reads and writes GSR, `pdist` reads rd, `edge*` set the condition codes, and the instructions with an integer destination (`alignaddr[l]`, `array*`, `edge*`, `fpcmp*`) discard a write to `%g0`; control: no other digest moved | `apply_sparc_vis_state.py` |
+| 2026-12-25 | `MIPS/*` (6) | microMIPS `eret`/`eretnc`/`deret` were empty; control: no other digest moved | `apply_mips_micro_exception_return.py` |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only (one `masked_store` or `compress_store` userop per vector instruction), the register forms and compressed displacements of those families that were wrong, register `VPCOMPRESSB/W`/`VPEXPANDB/W` that dropped their merge value and `VSQRTSD/SS/SH` that ignored `{z}` (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
+| 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
+| 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -220,6 +233,27 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   build a new flag table, `thSBIT_SCZN`, whose `s` form also does `CY = shift_carry`, so the
   forms without S keep upstream's p-code exactly. Re-apply with
   `scripts/sleigh/apply_thumb2_logical_carry.py`. Upstream: NationalSecurityAgency/ghidra#10274.
+- `x86/ia.sinc`, `x86/fma.sinc`, `x86/avx512.sinc` (and the two compiled `x86*.sla`): four decode gaps found by
+  decoding system x86-64 libraries with Fission and iced-x86 side by side (about 2.5M instructions; lengths agreed
+  on every compiler-emitted instruction). `PREFETCHNTA/T0/T1/T2` (`0F 18 /0..3`) were shadowed by the reserved
+  `NOP rm32`; a REX followed by a REX failed to decode; AMD FMA4 was missing; and EVEX `VPBROADCAST{B,W,D,Q}` from a
+  general register had no source operand and an empty pcodeop. Re-apply with
+  `scripts/sleigh/apply_x86_decode_gaps.py`. Encodings are checked against GNU as/objdump and iced-x86; the FMA4
+  semantics (scalar forms clear the destination above the result) follow the AMD APM and GCC's `fma4i_vmfmadd` and
+  were not run on FMA4 hardware. Scalar VEX instructions (`VADDSD`, `VSQRTSS`, `VCOMISD`, `VCVTSI2SD`, ...) now ignore VEX.L, as the SDM's VEX.LIG
+  says, through `avx.sinc` (same script). AMD XOP's vector instructions are new: the `8F` prefix goes in `ia.sinc`, the
+  instructions in the generated `xop.sinc` (`scripts/sleigh/apply_x86_xop.py`; the encoding table is iced-x86's opcode
+  info, checked against GNU as/objdump, because Ghidra has no XOP). `VPCMOV`, `VPROT*`/`VPSHL*`/`VPSHA*`, `VPCOM*`,
+  `VPHADD*`/`VPHSUB*` and the lane-wise `VPMACSWW`/`VPMACSDD` have explicit p-code; `VPPERM`, `VFRCZ*` and the
+  saturating or lane-selecting `VPMACS*`/`VPMADCS*` are opaque user ops that take every input. `VPCOM*` takes its
+  predicate from imm8[2:0] (AMD APM Vol. 4); the upper bits are ignored, as Bochs does. The general-register
+  XOP forms are explicit too: the nine TBM instructions (`BLCFILL`...`BLCI`; CF is the carry/borrow of the +1/-1 in
+  the formula, ZF/SF from the result, OF cleared, taken from the AMD APM and not run on TBM hardware) and `BEXTR` with an
+  immediate. LWP (`LLWPCB`, `SLWPCB`, `LWPINS`, `LWPVAL`) is opaque: the control block is machine state this spec
+  does not model. The `8F` prefix sets `vexMode=3`, so a VEX `C4` prefix with the reserved maps 8-10 selects no XOP
+  constructor. FMA4 and XOP p-code was not run on hardware; FMA4, like the FMA3 macros, rounds the product and the sum
+  separately (#1809).
+  Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
 - `x86/x86-64-swift.cspec` and its `<compiler id="swift">` entry in `x86/x86.ldefs`:
   Ghidra 12.2 removed them (Swift moved to cspec extensions under
   `Ghidra/Features/Swift/data/extensions`). They are kept from 12.0.4 so Swift x86-64
@@ -481,6 +515,38 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   sizes of `DUP` and of every `LD1*` (and the `LD1W` gather and `.D` forms) keep their
   old-destination argument; the other `WHILE*`
   families (`WHILEGE`, SVE2) do not exist in 12.2.
+- `AARCH64/AARCH64neon.sinc` (and the three `AARCH64*` digests in `compiled.sha256`):
+  Advanced SIMD user ops have no p-code body, so their operand list is the only record of
+  what the instruction reads (Arm ARM C7.2). `SDOT`, `UDOT`, `FCMLA`, `BFDOT` and the
+  `.8H`/`.4S` `UQRSHRN2` read `Vd`; `SUDOT`, `USDOT` and `BFDOT` by element pass the
+  4-byte element group (upstream passed a subtable with no export, so they did not lift)
+  and their Q=0 forms write 64 bits; `FCMLA` passes its arrangement's lane size, and by
+  element the whole complex pair; `URHADD .2S` passes 4; `UQRSHRN2 .4S`, `SQRSHRN .8B`,
+  `SMAXP .16B` and `FMAXP Dd, Vn.2D` call their own user op; `SRHADD` writes `Vd`, not
+  `Vn`; `FRSQRTS Hd` reads `Hm`; the scalar `SQSHRN`/`SQSHRUN` forms read `Vn`, not `Vd`;
+  `URSHR Dd` takes the 64-bit shift immediate, so the emulator's `shift + 64` workaround
+  is gone. Upstream has these too; the declarations of the user ops are unchanged.
+  Re-apply with `scripts/sleigh/apply_aarch64_neon_operands.py`.
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
+  `AARCH64*` digests in `compiled.sha256`): `SQABS` lifted as the wrapping `MP_INT_ABS`
+  user op, so the most negative value stayed negative. A scalar form is now p-code that
+  saturates and a vector form calls `NEON_sqabs` with the lane size (FPSR.QC is not
+  modelled). The fixed-point `.4H`/`.8H` `SCVTF`/`UCVTF` read their shift with the 32-bit
+  table and got `fbits + 16`, which the emulator handler undid; they use the 16-bit one,
+  and the handler's workaround is gone. The fixed-point `UCVTF` forms passed `fbits` as
+  one byte, the size of a lane size constant, so `ucvtf d0, d1, #2` read like a
+  conversion of 2-byte lanes; it is 4 bytes, as for `SCVTF`. The conversions stay user
+  ops: the decompiler does not put per-lane part writes back into the register, and it
+  prints the p-code forms of the unsigned and fixed-point ones wrongly. Re-apply with
+  `scripts/sleigh/apply_aarch64_neon_sat_abs_int_to_fp.py`.
+- `AARCH64/AARCH64neon.sinc`, `AARCH64/AARCH64sve.sinc` and `AARCH64/AARCH64base.sinc` (and
+  the three `AARCH64*` digests in `compiled.sha256`): a write of `V[d, width]` or
+  `X[d, 32]` zero-extends into the whole register (Arm ARM), which plain p-code forms
+  did and 446 user-op and CSSC constructors did not, so the old upper bits survived in
+  the lift. Each now ends with `zext_zb`/`zext_zh`/`zext_zs`/`zext_zd` or `zext_rs`;
+  `SQRDMLAH`/`SQRDMLSH`, whose one constructor covers several widths, are split on the
+  size field or Q. 128-bit writes still leave the SVE bits 255:128 alone, in user-op and
+  plain forms alike. Re-apply with `scripts/sleigh/apply_aarch64_userop_dest_zero_extend.py`.
 - `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
   sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
   NZCV = 0011; upstream's `op2 f<= op1` is false for a NaN); scalar `VCVT` from a signed or
@@ -528,6 +594,37 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `x86/avx512.sinc`, `x86/avx512_manual.sinc`, `x86/macros.sinc` (and the compiled `x86.sla`,
+  `x86-64.sla`): EVEX memory destinations under an opmask write the enabled elements only (SDM
+  Vol. 1, 15.6.1). Upstream stored every element of `VMOVDQ{A,U}*`, `VMOVS{D,H}`,
+  `VPCOMPRESS*` and `VPMOVUSQD` destinations (or a userop's result, or what memory held), and
+  merged the others by reading and rewriting the whole destination. Each of the 120
+  constructors with an opmask and a memory destination is split: with `k0` it is what it was
+  (except `VMOVSD`, `VPMOVUSQD m64` and `VPMOVQD xmm`, which were wrong), with a mask it reads
+  no memory: a scalar stores its element under an intra-instruction branch, and more elements
+  are one user operation, `masked_store` or `compress_store` (address, value, mask, element
+  bytes; contract in `macros.sinc`), which the decompiler prints as one statement and
+  `fission-emulator` expands into one guarded store per element. Both memory
+  forms say `mod!=3`, because the split makes them overlap the register form of the opcode
+  otherwise. The same script corrects the compressed displacements of `VPCOMPRESSB/W`,
+  `VMOVSH` and `VEXTRACT*32X4/32X8/64X4`, and the register forms of these families that ignored
+  the mask, decoded ZMM as XMM or wrote the wrong register or width. Register forms of
+  `VPCOMPRESSB/W` and `VPEXPANDB/W` did not read their destination, so their userop now takes
+  it (zero under `{z}`) after the mask, and `VSQRTSD/SS/SH` under `{z}` kept the old element
+  instead of zeroing it. Truncations, compresses into registers, extracts and `VCVTPS2PH` still
+  take their value from the userop, and register `VPCOMPRESS{D,Q,PS,PD}` still applies the mask
+  by element position, which is right only for a full or empty mask. No AVX-512 hardware was
+  available: the evidence is the SDM and the emulator tests `evex_masked_store`.
+  Re-apply with `scripts/sleigh/apply_x86_evex_masked_stores.py`.
+- `x86/ia.sinc`, `x86/pclmulqdq.sinc`, `x86/avx2.sinc` (and the compiled `x86.sla`, `x86-64.sla`):
+  constructors for instructions that did not decode. VEX.256 `VAESENC`, `VAESENCLAST`,
+  `VAESDEC` and `VAESDECLAST` run the 128-bit forms' userop on each lane; VEX.256
+  `VPCLMULQDQ` multiplies both lanes in one loop; the VEX (AVX-IFMA) `VPMADD52LUQ` and
+  `VPMADD52HUQ` (128 and 256 bits) add the low or high 52 bits of the 104-bit product to the
+  destination (SDM Vol. 2C). All clear the register above the result. AES and carry-less
+  multiply were compared with an x86-64 host run natively and the published vectors; no
+  AVX-IFMA host was available, so `VPMADD52*` is checked against the SDM's operation. Re-apply
+  with `scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`.
 - `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
   compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
   logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
@@ -616,7 +713,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   exists beside `stdcx.` (only where `ppc_isa.sinc`, which has its own, is not included), and `stwcx.`/`stdcx.` store RS, set CR0 and clear the reservation;
   `mfxer`/`mtxer` read and write the SO, OV and CA flags; `lhbrx`/`lwbrx` reverse in little-endian
   mode too; the FP record forms put OX in CR1, not CR3. Not changed: arithmetic does not compute OV32
-  and CA32, and `lbarx`/`lharx`/`stbcx.`/`sthcx.` still store a user op's result. Re-apply with
+  and CA32. (`lbarx`/`lharx`/`stbcx.`/`sthcx.` became p-code with
+  `apply_powerpc_vsx_operations.py`, below.) Re-apply with
   `scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py`.
 - `MIPS/{mips,mips32Instructions,mips64Instructions,mipsfloat}.sinc`: `clz`/`clo` count in the low
   word; `drotrv` complements the shift against 64; `c.cond.{s,d}`, `bc1{f,t}[l]`, `mov{f,t}` use the
@@ -643,7 +741,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `tableidx*`, `packhl`, `mem{b,ub}h`, the float conversions and others are fixed (the script lists
   them). Checked against QEMU 8.2.2 only (`qemu_differential::hexagon`): the manual was not
   available. Not changed: `decbin`, `sfrecipa`, `sfinvsqrta`, `sffixup*`, the `:scale` products,
-  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation. Re-apply with
+  `dfmpy{fix,ll,lh,hh}`, circular addressing and USR.OVF of vector saturation (`decbin`'s
+  predicate and circular addressing were fixed later, below). Re-apply with
   `scripts/sleigh/apply_hexagon_lane_operations.py`.
 - `PowerPC/{altivec,vsx,ppc_isa,FPRC,ppc_common,ppc_instructions}.sinc`, `ppc_64_{be,le}.slaspec` and
   the new `ppc_lanes.sinc`: AltiVec, VSX and the instructions since ISA 2.05 are p-code with Fission's
@@ -692,6 +791,54 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   packet runs FORWARD (the register takes the loaded value), EXEC (the vector instructions read and
   compute) and RESTORE (a `.tmp` register takes back what it held), then the sections it had.
   Re-apply with `scripts/sleigh/apply_hexagon_hvx_forwarding.py`, after the script above.
+- `ARM/{ARMneon,ARMv8}.sinc`: VQSHL and VQRSHL (register), VQSHL (immediate) and VQSHLU are
+  saturating lane operations (ADR 0036). Upstream gave all but VQRSHL the user op of VSHL, so
+  saturation was lost, and modelled VQRSHL (register) with the immediate tables, so its count came
+  out of the instruction bits instead of `Vn` and the 8-bit forms with `Vn` below d8 did not decode.
+  The half-precision fixed-point VCVT forms say their lane size, the VFP forms their half precision;
+  every unsigned fixed to floating-point VFP form lifted in the other direction; the Q-register
+  `.f16.{s16,u16}` patterns matched VSHR's opcode, so `vshr.{s,u}32 qd,qm,#imm` lifted as a
+  conversion; and `vcvt.f16.{s32,u32}` converted only the low half of the integer. The Q-register
+  saturating shifts make their all-ones lanes with `~` on a 16-byte zero: `sext(-1:8)` printed as
+  a 64-bit mask, zero in the upper half. The saturating
+  shifts and `vcvt.f16.{s32,u32}` are checked against qemu-arm 8.2 (`arm_neon_semantics`, its
+  recorded values); the fixed-point VCVT forms are pinned by their lifted operands
+  (`arm_spec_defects`), not executed. Not changed: FPSCR.QC, the rounding modes, `vrshl`/`vrshr`,
+  whose user ops drop the signedness, and the fixed-point VCVT forms stay user ops the emulator does
+  not execute. Re-apply with `scripts/sleigh/apply_arm_neon_shift_vcvt.py`.
+- `Hexagon/{hexagon.sinc,hexagon.slaspec}`: `circularAdd` takes the circular start register
+  (`circularAdd(Rx, inc, Mu, CSu)`, which the emulator now executes), the `++I:circ(Mu)` increment
+  is the signed, scaled I of the PRM instead of its low byte, and `decbin` writes P0 through
+  `decbinPredicate`. Circular addressing is checked against QEMU 8.2.2
+  (`qemu_differential::hexagon`); the manual was not available. QEMU 8.2.2 writes P0 (0 or 1) on
+  `decbin`; the emulator does not execute `decbin`, so the values are not compared. Re-apply with
+  `scripts/sleigh/apply_hexagon_circular_and_decbin.py`.
+- `Sparc/SparcVIS.sinc`: `alignaddr[l]` is p-code that writes GSR.align; `faligndata`,
+  `fpack16`, `fpack32` and `fpackfix` take GSR, `pdist` takes the `rd` it adds to, and
+  `edge{8,16,32}[l]` set icc and xcc. `faligndata` stays a user op, which the emulator executes:
+  its p-code is a logical shift right of a doubleword, and the decompiler prints that as `>>` on a
+  signed value. `alignaddr[l]`, `array{8,16,32}`, `edge*` and `fpcmp*` write their destination
+  through `RD`, so a write to `%g0` is discarded (upstream wrote the `rd` field, which stored into
+  it). The alignment instructions are checked against QEMU 8.2.2 (`qemu_differential::sparc64`);
+  the state the others now name follows the VIS definitions of those instructions and nothing here
+  executes them. The other VIS operations stay user ops. Re-apply with
+  `scripts/sleigh/apply_sparc_vis_state.py`.
+- `MIPS/mipsmicro.sinc`: microMIPS `eret`, `eretnc` and `deret`, which were empty, return through
+  EPC or DEPC as the MIPS32 `eret` does. Re-apply with
+  `scripts/sleigh/apply_mips_micro_exception_return.py`.
+- `RISCV/riscv.{reg,table,rv32f,rv32d,rv32q,rvv}.sinc`: `fclass.{s,d,q}` write the one-bit class
+  mask as p-code (a single that is not NaN-boxed is the canonical NaN) and `fcvt.d.q` writes a
+  double; `vsetvli` and `vsetvl`, which were `unimpl`, and `vsetivli`, which had no constructor,
+  write `rd`, `vl`, `vtype` and `vstart`. The granted length is implementation-defined, so it comes
+  from the user operation `vsetvl(avl, vtype)`, and what `vtype` reads back (`vill` for an
+  unsupported setting) from `vsetvl_vtype(vtype)`; the emulator answers as QEMU does
+  (`vl = min(AVL, VLMAX)`, VLEN of the 256-bit vector registers, ELEN 64). The CSRs `vstart`, `vl`,
+  `vtype` and `vlenb` are named. Checked against QEMU 8.2.2 (`qemu_differential::riscv64`;
+  `risc_isa_semantics` holds the expected values); the manual was read from memory, not the PDF. Not changed: every other vector instruction
+  is still `unimpl`; `riscv.rv32q.sinc` belongs to no language (every entry has `FPSIZE` 64) and
+  does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
+  `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
+  `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

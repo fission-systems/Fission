@@ -138,42 +138,45 @@ pub(super) fn inline_single_use_in_stmts(
             // The single function-wide use must also lie in this linear
             // suffix; a use before the definition or after the enclosing
             // statement is not an inline target.
-            let uses_after: usize = stmts[i + 1..]
-                .iter()
-                .map(|s| count_uses_in_stmt(s, &name))
-                .sum();
-            if uses_after == 1 {
-                // Find the unique use site in the linear suffix; only inline when
-                // it is an adjacent pure consumer (return / assign) without a
-                // redefinition of a dependency in between. For presentation we
-                // allow a short pure-assign gap only when the use is still 1.
-                if let Some(target) = find_single_use_target(stmts, i + 1, &name) {
-                    // `rbx = rax; …; rax = g(); rax += rbx` must not become
-                    // `rax += rax` — refuse inline if any free var of the RHS
-                    // is redefined before the use.
-                    // A load may be moved to its use only across a span that
-                    // writes no memory; a pure expression needs no such check.
-                    let reads_memory =
-                        !expr_is_presentation_pure(&rhs) || expr_reads_global(&rhs, globals);
-                    if reads_memory && memory_clobbered_between(stmts, i + 1, target, globals) {
-                        i += 1;
-                        continue;
-                    }
-                    if pure_expr_free_var_redefined_before(stmts, i + 1, target, &rhs) {
-                        i += 1;
-                        continue;
-                    }
-                    // A loop test runs again after the body: the read would
-                    // cross every iteration, not just the span above.
-                    if reads_memory && loop_retest_may_write_memory(&stmts[target], globals) {
-                        i += 1;
-                        continue;
-                    }
-                    replace_var_in_stmt(&mut stmts[target], &name, &rhs);
-                    stmts.remove(i);
-                    changed = true;
+            //
+            // Find the unique use site in the linear suffix; only inline when
+            // it is an adjacent pure consumer (return / assign) without a
+            // redefinition of a dependency in between. For presentation we
+            // allow a short pure-assign gap only when the use is still 1.
+            //
+            // A target is the one statement of the suffix that uses the name,
+            // so its uses are the uses of the whole suffix. Counting those
+            // over the rest of the list first read a long body to its end
+            // once per assignment in it; the search for the target stops at
+            // the first statement that rules one out.
+            if let Some(target) = find_single_use_target(stmts, i + 1, &name)
+                && count_uses_in_stmt(&stmts[target], &name) == 1
+            {
+                // `rbx = rax; …; rax = g(); rax += rbx` must not become
+                // `rax += rax` — refuse inline if any free var of the RHS
+                // is redefined before the use.
+                // A load may be moved to its use only across a span that
+                // writes no memory; a pure expression needs no such check.
+                let reads_memory =
+                    !expr_is_presentation_pure(&rhs) || expr_reads_global(&rhs, globals);
+                if reads_memory && memory_clobbered_between(stmts, i + 1, target, globals) {
+                    i += 1;
                     continue;
                 }
+                if pure_expr_free_var_redefined_before(stmts, i + 1, target, &rhs) {
+                    i += 1;
+                    continue;
+                }
+                // A loop test runs again after the body: the read would
+                // cross every iteration, not just the span above.
+                if reads_memory && loop_retest_may_write_memory(&stmts[target], globals) {
+                    i += 1;
+                    continue;
+                }
+                replace_var_in_stmt(&mut stmts[target], &name, &rhs);
+                stmts.remove(i);
+                changed = true;
+                continue;
             }
         }
         i += 1;

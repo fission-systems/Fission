@@ -33,3 +33,8 @@ crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
 # endings: core.autocrlf=true on Windows would otherwise embed CRLF and fail
 # the digest check.
 crates/fission-resources/data/** -text
+# Digest-pinned FKB generation test fixtures: generation.json verifies exact
+# byte SHA-256 digests, so Windows checkouts (core.autocrlf=true) must not
+# convert LF to CRLF.
+crates/fission-knowledge/tests/fixtures/** -text
+crates/fission-cli/tests/fixtures/fkb-list-len-generation/** -text

@@ -29,7 +29,31 @@ pub struct CfgFactCache {
     postdom_tree: PostDomTree,
     imm_postdom_tree: ImmPostDomTree,
     scc_analysis: SccAnalysis,
+    follow_blocks: FollowBlocksMemo,
 }
+
+/// The follow blocks first asked of a [`CfgFactCache`], with the CFG they
+/// were asked about. Every copy of the facts reads the same memo.
+#[derive(Debug, Clone, Default)]
+struct FollowBlocksMemo(std::sync::Arc<std::sync::OnceLock<FollowBlocks>>);
+
+#[derive(Debug)]
+struct FollowBlocks {
+    successors: Vec<Vec<usize>>,
+    predecessors: Vec<Vec<usize>>,
+    total_blocks: usize,
+    follow: std::sync::Arc<[Option<usize>]>,
+}
+
+/// A memo is derived from the facts and holds nothing of its own, so two
+/// caches are equal whatever either has computed so far.
+impl PartialEq for FollowBlocksMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FollowBlocksMemo {}
 
 impl CfgFactCache {
     pub fn analyze(successors: &[Vec<usize>], predecessors: &[Vec<usize>]) -> Self {
@@ -42,7 +66,37 @@ impl CfgFactCache {
             postdom_tree: PostDomTree::analyze(successors, predecessors),
             imm_postdom_tree: ImmPostDomTree::compute(successors, predecessors),
             scc_analysis: SccAnalysis::analyze(successors, predecessors),
+            follow_blocks: FollowBlocksMemo::default(),
         }
+    }
+
+    /// [`compute_follow_blocks`] for the CFG these facts describe, computed
+    /// once and then shared by every copy of the facts.
+    ///
+    /// The driver asks for the follow blocks of the whole function each time
+    /// it structures one of its regions. The answer depends only on the
+    /// arguments and the facts, so it is kept with the CFG it was computed
+    /// for. A question about any other CFG (edges changed without analyzing
+    /// the facts again) is computed for that CFG and not kept.
+    pub fn follow_blocks(
+        &self,
+        successors: &[Vec<usize>],
+        predecessors: &[Vec<usize>],
+        total_blocks: usize,
+    ) -> std::sync::Arc<[Option<usize>]> {
+        let known = self.follow_blocks.0.get_or_init(|| FollowBlocks {
+            successors: successors.to_vec(),
+            predecessors: predecessors.to_vec(),
+            total_blocks,
+            follow: compute_follow_blocks(successors, predecessors, self, total_blocks).into(),
+        });
+        if known.total_blocks == total_blocks
+            && known.successors.as_slice() == successors
+            && known.predecessors.as_slice() == predecessors
+        {
+            return std::sync::Arc::clone(&known.follow);
+        }
+        compute_follow_blocks(successors, predecessors, self, total_blocks).into()
     }
 
     pub fn edges(&self) -> &CfgAnalysis {

@@ -17,6 +17,8 @@ pub(crate) const START_ADDRESS_RECORD_ORIGIN: &str = "start-address-record";
 mod builder_methods;
 #[path = "types/discovery.rs"]
 mod discovery;
+#[path = "types/fingerprint.rs"]
+mod fingerprint;
 #[path = "types/patching.rs"]
 mod patching;
 #[path = "types/storage_token.rs"]
@@ -641,6 +643,9 @@ pub struct LoadedBinaryInner {
     /// discovery from pattern context; read through
     /// [`LoadedBinary::runs_in_low_bit_mode`].
     pub low_bit_mode_starts: Vec<u64>,
+    /// `[start, end)` ranges the object file marks as data inside its code (ELF
+    /// `$d` mapping symbols), ascending. Empty when the image carries none.
+    pub mapped_data_ranges: Vec<(u64, u64)>,
 }
 
 /// Parsed binary information with O(1), allocation-free cloning.
@@ -773,21 +778,10 @@ impl LoadedBinary {
         let detection = crate::detector::detect(self);
         let is_pe = self.format.to_ascii_uppercase().starts_with("PE");
         detection.compiler().map(|d| {
-            // DIE's DetectIt Easy signature DB (compiled into the binary from `fission-resources`) recognizes
-            // ~50 distinct compilers/languages by name (see the `meta("compiler", ...)`
-            // declaration in each .sg detection script) -- this used to collapse
-            // everything outside msvc/gcc/clang straight to "default", silently
-            // discarding compiler_id values that downstream consumers
-            // (fission_signatures::load_ghidra_patterns's borlandcpp/borlanddelphi
-            // branches, in particular) already know how to use. The mapping below
-            // targets real Ghidra compiler-spec IDs where one exists
-            // (x86borland/x86delphi/x86-*-golang -- confirmed against the .cspec
-            // files Ghidra ships) and a plain lowercased language tag otherwise
-            // (rust/zig/nim/swift have no distinct Ghidra cspec -- they use the
-            // standard C ABI cspec for their target -- but the tag still lets
-            // e.g. a future GDT/struct-corpus selector match on it).
+            // These are names of the detector's compiler rules, mapped to the
+            // compiler IDs `fission_signatures::load_ghidra_patterns` knows.
             match d.name.to_lowercase().as_str() {
-                "microsoft visual c++" | "msvc" => "windows".to_string(),
+                "microsoft visual c++" => "windows".to_string(),
                 "gcc" | "mingw" => {
                     if is_pe {
                         "windows".to_string()
@@ -797,12 +791,7 @@ impl LoadedBinary {
                 }
                 "clang" => "clang".to_string(),
                 "borland c++" => "borlandcpp".to_string(),
-                "borland delphi" | "borland kylix" => "borlanddelphi".to_string(),
-                "go" => "golang".to_string(),
-                "rust" => "rust".to_string(),
-                "zig" => "zig".to_string(),
-                "nim" => "nim".to_string(),
-                "swift" => "swift".to_string(),
+                "borland delphi" => "borlanddelphi".to_string(),
                 _ => "default".to_string(),
             }
         })
@@ -858,6 +847,15 @@ impl LoadedBinary {
             .is_ok()
     }
 
+    /// The parts of `[start, end)` the object file marks as data.
+    pub fn mapped_data_in_range(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        self.mapped_data_ranges
+            .iter()
+            .copied()
+            .filter(|&(from, to)| from < end && to > start)
+            .collect()
+    }
+
     /// Record `address` (mode bit ignored) as a low-bit-mode function entry.
     pub fn mark_low_bit_mode_start(&mut self, address: u64) {
         let address = address & !1;
@@ -891,7 +889,7 @@ impl std::ops::Deref for LoadedBinary {
 impl std::ops::DerefMut for LoadedBinary {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.inner)
+        self.inner_mut()
     }
 }
 
@@ -899,6 +897,8 @@ impl std::ops::DerefMut for LoadedBinary {
 pub struct LoadedBinaryBuilder {
     path: String,
     hash: String,
+    /// BLAKE3 of `data`, the bytes `hash` spells in hex.
+    content_digest: [u8; 32],
     data: DataBuffer,
     arch_spec: String,
     load_spec: Option<BinaryLoadSpec>,
@@ -923,4 +923,5 @@ pub struct LoadedBinaryBuilder {
     inferred_types: Vec<InferredTypeInfo>,
     cfg_label_leaders: Vec<u64>,
     low_bit_mode_starts: Vec<u64>,
+    mapped_data_ranges: Vec<(u64, u64)>,
 }

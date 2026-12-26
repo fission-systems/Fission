@@ -234,6 +234,25 @@ impl<'a> PreviewBuilder<'a> {
         Some(binding.name)
     }
 
+    /// Whether some operation input holds `value`.
+    ///
+    /// Asked of every register definition that reaches a two-way join, so it
+    /// is answered from the reverse def-use index: walking the function's
+    /// inputs each time was about a twentieth of all decompile CPU.
+    pub(super) fn ssa_value_has_operation_reader(&self, value: SsaValueId) -> bool {
+        let read = !self.ssa_use_index().readers(value).is_empty();
+        #[cfg(any(test, debug_assertions))]
+        debug_assert_eq!(
+            read,
+            self.scalar_ssa
+                .operation_inputs
+                .values()
+                .any(|pieces| pieces.iter().any(|piece| piece.value == value)),
+            "the use index must list what a walk over every input finds"
+        );
+        read
+    }
+
     pub(super) fn merge_binding_name_from_dominating_phi_operand(
         &self,
         block_idx: usize,
@@ -285,12 +304,7 @@ impl<'a> PreviewBuilder<'a> {
             // Only needed when an explicit operation reads the merged phi
             // output; implicit ABI call-arg reads recover their own select
             // expression directly.
-            let phi_has_explicit_use = self
-                .scalar_ssa
-                .operation_inputs
-                .values()
-                .any(|pieces| pieces.iter().any(|piece| piece.value == phi.output));
-            if !phi_has_explicit_use {
+            if !self.ssa_value_has_operation_reader(phi.output) {
                 continue;
             }
             if !phi

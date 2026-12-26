@@ -171,9 +171,50 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
     assert_eq!(linux.targets[0].data_model, "LP64");
     assert_eq!(linux.targets[0].abi_ref, "abi:sysv-amd64");
 
-    // No positive language marker still uses C consumer syntax; an explicit
-    // non-C marker defers FKB application.
-    assert!(
+    // AArch64 Linux ELF uses the AAPCS64 target published for names images.
+    for (processor, arch_spec, bitness, endian, abi) in [
+        (
+            Some("AARCH64"),
+            "AARCH64:LE:64:v8A",
+            Some(64),
+            Some("LE"),
+            "default",
+        ),
+        (Some("aarch64"), "AARCH64:LE:64:v8A", Some(64), None, "gcc"),
+        (None, "AARCH64:LE:64:v8A", None, Some("little"), "clang"),
+    ] {
+        let aarch64 = consumer_context_from_binary_facts(&BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec,
+            processor,
+            bitness,
+            endian,
+            abi: Some(abi),
+            os: Some("linux"),
+            language: Some("c"),
+        })
+        .unwrap_or_else(|| panic!("linux aarch64 context for {abi}"));
+        assert_eq!(
+            aarch64
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
+        let target = &aarch64.targets[0];
+        assert_eq!(target.architecture, "aarch64");
+        assert_eq!(target.os, "linux");
+        assert_eq!(target.binary_format, "elf");
+        assert_eq!(target.endianness, "little");
+        assert_eq!(target.pointer_width, 64);
+        assert_eq!(target.data_model, "LP64");
+        assert_eq!(target.abi_ref, "abi:aapcs64");
+    }
+
+    // Detection markers map to the canonical language names used by FKB
+    // applicability. No positive marker still uses C consumer syntax.
+    let linux_with_language = |language| {
         consumer_context_from_binary_facts(&BinaryTargetFacts {
             format: "ELF64",
             arch_spec: "x86:LE:64:default",
@@ -182,36 +223,100 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
             endian: Some("LE"),
             abi: Some("gcc"),
             os: Some("linux"),
-            language: None,
+            language,
         })
-        .is_some()
-    );
-    for language in ["C++", "Rust", "Go"] {
+    };
+    let no_marker = linux_with_language(None).expect("unmarked Linux program");
+    assert_eq!(no_marker.languages.iter().collect::<Vec<_>>(), ["c"]);
+    for (language, expected) in [
+        (Some("c"), "c"),
+        (Some("C"), "c"),
+        (Some("C++"), "cpp"),
+        (Some("cpp"), "cpp"),
+        (Some("cpp_rtti"), "cpp"),
+        (Some("Rust"), "rust"),
+        (Some("rust"), "rust"),
+        (Some("rust_vtable"), "rust"),
+        (Some("Go"), "go"),
+        (Some("go"), "go"),
+        (Some("golang"), "go"),
+    ] {
+        let context = linux_with_language(language).expect("Linux language context");
+        assert_eq!(
+            context.languages.iter().collect::<Vec<_>>(),
+            [expected],
+            "{language:?}"
+        );
+    }
+    for language in [
+        "Swift",
+        "swift",
+        "objc",
+        "Objective-C",
+        "Python",
+        "multi",
+        "Delphi/C++ Builder",
+    ] {
         assert!(
-            consumer_context_from_binary_facts(&BinaryTargetFacts {
-                format: "ELF64",
-                arch_spec: "x86:LE:64:default",
-                processor: Some("x86"),
-                bitness: Some(64),
-                endian: Some("LE"),
-                abi: Some("gcc"),
-                os: Some("linux"),
-                language: Some(language),
-            })
-            .is_none()
+            linux_with_language(Some(language)).is_none(),
+            "unsupported language marker must defer: {language}"
         );
     }
 
-    // Fail closed on unsupported formats, unknown OS/ABI, and other targets.
-    for facts in [
-        BinaryTargetFacts {
-            format: "PE32+",
+    // Windows x86-64 programs get the PE target for the same languages.
+    let windows = |language| {
+        consumer_context_from_binary_facts(&BinaryTargetFacts {
+            format: "PE",
             arch_spec: "x86:LE:64:default",
             processor: Some("x86"),
             bitness: Some(64),
             endian: Some("LE"),
             abi: Some("windows"),
             os: Some("windows"),
+            language,
+        })
+    };
+    for (language, expected) in [
+        (None, "c"),
+        (Some("c"), "c"),
+        (Some("C++"), "cpp"),
+        (Some("cpp_rtti"), "cpp"),
+        (Some("Rust"), "rust"),
+        (Some("rust_vtable"), "rust"),
+        (Some("Go"), "go"),
+    ] {
+        let context = windows(language).expect("windows x86-64 context");
+        assert_eq!(context.languages.iter().collect::<Vec<_>>(), [expected]);
+        let target = &context.targets[0];
+        assert_eq!(target.os, "windows");
+        assert_eq!(target.binary_format, "pe");
+        assert_eq!(target.data_model, "LLP64");
+        assert_eq!(target.abi_ref, "abi:ms-x64");
+    }
+    for language in ["Swift", "objc", "Python", "multi"] {
+        assert!(windows(Some(language)).is_none(), "{language}");
+    }
+
+    // Fail closed on unsupported formats, unknown OS/ABI, and other targets.
+    for facts in [
+        BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "x86:LE:32:default",
+            processor: Some("x86"),
+            bitness: Some(32),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: Some("windows"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "x86:LE:64:default",
+            processor: Some("x86"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: None,
             language: Some("c"),
         },
         BinaryTargetFacts {
@@ -255,12 +360,52 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
             language: Some("c"),
         },
         BinaryTargetFacts {
+            format: "PE",
+            arch_spec: "AARCH64:LE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: Some("windows"),
+            os: Some("windows"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:BE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("BE"),
+            abi: Some("default"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:LE:32:ilp32",
+            processor: Some("AARCH64"),
+            bitness: Some(32),
+            endian: Some("LE"),
+            abi: Some("default"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
             format: "ELF64",
             arch_spec: "AARCH64:LE:64:v8A",
             processor: Some("AARCH64"),
             bitness: Some(64),
             endian: Some("LE"),
-            abi: Some("gcc"),
+            abi: Some("sysv-amd64"),
+            os: Some("linux"),
+            language: Some("c"),
+        },
+        BinaryTargetFacts {
+            format: "ELF64",
+            arch_spec: "AARCH64:LE:64:v8A",
+            processor: Some("AARCH64"),
+            bitness: Some(64),
+            endian: Some("LE"),
+            abi: None,
             os: Some("linux"),
             language: Some("c"),
         },

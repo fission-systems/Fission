@@ -137,8 +137,8 @@ fn command_name(child_args: &[OsString]) -> String {
 }
 
 /// Help anywhere, or the program version. `--version` names the program's
-/// version only before the subcommand: after it, `fid build --version 2.41`
-/// is that command's own value flag and must run under the supervisor.
+/// version only before the subcommand: after it, it belongs to that command
+/// and must run under the supervisor.
 fn wants_help(child_args: &[OsString]) -> bool {
     let mut before_command = true;
     child_args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
@@ -426,6 +426,33 @@ fn data_warnings(data: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// One `lift_incomplete` warning for each function whose lift left
+/// instructions out (`incomplete_lift`), wherever the command puts its function
+/// rows: a list, a list under `functions`, or the data object itself. A reader
+/// that checks only the envelope still learns that a body is partial.
+fn incomplete_lift_warnings(data: &Value) -> Vec<Value> {
+    let rows = match data {
+        Value::Array(rows) => rows.as_slice(),
+        _ => match data.get("functions").and_then(Value::as_array) {
+            Some(rows) => rows.as_slice(),
+            None => std::slice::from_ref(data),
+        },
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let incomplete = row.get("incomplete_lift")?;
+            let detail = incomplete
+                .as_str()
+                .or_else(|| incomplete.get("message").and_then(Value::as_str))?;
+            let message = match row.get("address").and_then(Value::as_str) {
+                Some(address) => format!("{address}: incomplete function: {detail}"),
+                None => format!("incomplete function: {detail}"),
+            };
+            Some(json!({ "code": "lift_incomplete", "message": message }))
+        })
+        .collect()
+}
+
 fn build_success_envelope(
     command: &str,
     data: Value,
@@ -443,25 +470,30 @@ fn build_success_envelope(
     let mut map = base_with_elapsed(command, true, elapsed);
     let mut warnings = child_warnings;
     warnings.extend(data_warnings(&data));
+    let partial_lifts = incomplete_lift_warnings(&data);
+    let partly_lifted = !partial_lifts.is_empty();
+    warnings.extend(partial_lifts);
     map.insert("warnings".into(), Value::Array(warnings));
     map.insert("schema_version".into(), json!(1));
+    let mut outcome = None;
     if let Some((total, failed)) = counts {
         map.insert(
             "summary".into(),
             json!({ "total": total, "succeeded": total - failed, "failed": failed }),
         );
-        let outcome = if total > 0 && failed == total {
-            Some(("all_items_failed", "every requested item failed"))
+        if total > 0 && failed == total {
+            outcome = Some(("all_items_failed", "every requested item failed"));
         } else if failed > 0 && (fail_on_partial || command == "skill") {
-            Some(("partial_failure", "some requested items failed"))
-        } else {
-            None
-        };
-        if let Some((code, message)) = outcome {
-            map.insert("ok".into(), json!(false));
-            map.insert("data".into(), data);
-            return build_error_envelope(map, code, message, Value::Null, None);
+            outcome = Some(("partial_failure", "some requested items failed"));
         }
+    }
+    if outcome.is_none() && partly_lifted && fail_on_partial {
+        outcome = Some(("partial_failure", "some functions were only partly lifted"));
+    }
+    if let Some((code, message)) = outcome {
+        map.insert("ok".into(), json!(false));
+        map.insert("data".into(), data);
+        return build_error_envelope(map, code, message, Value::Null, None);
     }
     map.insert("data".into(), data);
     (map, 0)
@@ -775,6 +807,42 @@ mod tests {
     }
 
     #[test]
+    fn a_partly_lifted_row_warns_and_fails_on_partial() {
+        let row = json!({
+            "address": "0x401000",
+            "error": null,
+            "incomplete_lift": { "cause": "decode_error", "message": "stopped at 0x401005" }
+        });
+        let whole = json!({ "address": "0x401010", "error": null });
+        let warning = json!({
+            "code": "lift_incomplete",
+            "message": "0x401000: incomplete function: stopped at 0x401005"
+        });
+        let shapes = [
+            json!([row.clone(), whole.clone()]),
+            json!({ "_meta": {}, "functions": [row.clone()] }),
+            row,
+        ];
+        for data in shapes {
+            let (map, exit) =
+                build_success_envelope("decomp", data.clone(), Vec::new(), false, Duration::ZERO);
+            assert_eq!((map["ok"].as_bool(), exit), (Some(true), 0), "{data}");
+            assert_eq!(map["warnings"], json!([warning.clone()]), "{data}");
+
+            let (map, exit) =
+                build_success_envelope("decomp", data.clone(), Vec::new(), true, Duration::ZERO);
+            assert_eq!(map["ok"], json!(false), "{data}");
+            assert_eq!(map["error"]["code"], json!("partial_failure"), "{data}");
+            assert_eq!(map["data"], data);
+            assert_eq!(exit, 4, "{data}");
+        }
+        let (map, exit) =
+            build_success_envelope("decomp", json!([whole]), Vec::new(), true, Duration::ZERO);
+        assert_eq!((map["ok"].as_bool(), exit), (Some(true), 0));
+        assert_eq!(map["warnings"], json!([]));
+    }
+
+    #[test]
     fn ndjson_stdout_becomes_an_array() {
         let value = parse_stdout("{\"a\":1}\n{\"a\":2}\n").expect("ndjson parses");
         assert_eq!(value, json!([{ "a": 1 }, { "a": 2 }]));
@@ -795,13 +863,9 @@ mod tests {
         assert!(wants_help(&os(&["-V"])));
         assert!(wants_help(&os(&["decomp", "--help"])));
         assert!(!wants_help(&os(&[
-            "fid",
-            "build",
-            "a.a",
-            "-o",
-            "out",
+            "decomp",
+            "a.exe",
             "--version",
-            "2.41",
             "--json"
         ])));
     }

@@ -26,6 +26,8 @@ pub enum DebugBackendKind {
     /// Pure-Rust gdb Remote Serial Protocol (`gdb-remote://`) client.
     #[serde(rename = "gdb_remote")]
     GdbRemote,
+    /// A provider process serving `debug/1` (RFC 0001).
+    Provider,
     /// A third-party backend that has not declared its identity.
     Unknown,
 }
@@ -331,11 +333,7 @@ impl DebugBackendCapabilities {
     /// Mark an operation unsupported for `reason`, whatever it was reported
     /// as: the backend has the operation in general but not in this build or
     /// on this host.
-    pub(crate) fn unsupporting(
-        mut self,
-        operation: DebugOperation,
-        reason: CapabilityReason,
-    ) -> Self {
+    pub fn unsupporting(mut self, operation: DebugOperation, reason: CapabilityReason) -> Self {
         if let Some(capability) = self
             .operations
             .iter_mut()

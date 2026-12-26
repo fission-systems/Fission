@@ -81,7 +81,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(ran, ["vscode", "setup-action", "asdf"])
 
     def test_old_release_never_moves_a_latest_tracking_target(self):
-        for name in ["studio", "homebrew", "homepage", "profile", "integrations", "orca", "scoop", "mcp-registry"]:
+        for name in ["studio", "homebrew", "homepage", "profile", "integrations", "orca", "scoop", "mcp-registry", "npm"]:
             reason = self.run_case(name, tag="v1.1.0", force=True)
             self.assertIn("stale", reason)
         self.assertIsNone(self.run_case("setup-action", tag="v1.1.0"))
@@ -101,6 +101,13 @@ class ProbeTest(unittest.TestCase):
         self.assertFalse(ds.registry_lists(other, "v1.2.0"))
         self.assertFalse(ds.registry_lists(None, "v1.2.0"))
         self.assertFalse(ds.registry_lists({"server": {"version": "1.2.0"}}, "v1.2.0"))
+
+    def test_npm_lists(self):
+        entry = {"name": "@fission-systems/cli", "version": "1.2.0"}
+        self.assertTrue(ds.npm_lists(entry, "v1.2.0"))
+        self.assertFalse(ds.npm_lists(entry, "v1.3.0"))
+        self.assertFalse(ds.npm_lists(None, "v1.2.0"))
+        self.assertFalse(ds.npm_lists({"error": "Not found"}, "v1.2.0"))
 
     def test_json_version(self):
         self.assertEqual(ds.json_version('{"version": "1.2.0", "bin": "x"}'), "1.2.0")

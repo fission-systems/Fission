@@ -1,0 +1,46 @@
+[package]
+name = "fission-workspace-hack"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Unifies third-party dependency features so every package selection builds them the same way"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+build = "build.rs"
+
+# Features only, no code (ADR 0042). Each entry is a feature that some member
+# turns on and another package selection would leave off, so that Cargo would
+# build the dependency, and everything above it, a second time.
+# `python3 scripts/check/feature_unification.py` says what is missing.
+#
+# wasm32 is left alone: fission-wasm reaches this crate through fission-core.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aho-corasick = { version = "1", default-features = false, features = ["default", "std"] }
+bitflags = { version = "2", default-features = false, features = ["std"] }
+crc32fast = { version = "1", default-features = false, features = ["default"] }
+fission-kb = { workspace = true, features = ["writer"] }
+indexmap = { version = "2", default-features = false, features = ["default", "std"] }
+libc = { version = "0.2", default-features = false, features = ["default", "extra_traits", "std"] }
+once_cell = { version = "1", default-features = false, features = ["portable-atomic"] }
+regex-automata = { version = "0.4", default-features = false, features = [
+    "dfa-build", "dfa-onepass", "dfa-search", "hybrid", "meta", "nfa-backtrack", "nfa-pikevm", "perf-inline",
+    "perf-literal", "perf-literal-multisubstring", "perf-literal-substring", "std", "unicode",
+    "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl",
+    "unicode-script", "unicode-segment", "unicode-word-boundary",
+] }
+regex-syntax = { version = "0.8", default-features = false, features = ["default"] }
+serde = { version = "1", default-features = false, features = ["rc"] }
+smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new", "union"] }
+tracing-core = { version = "0.1", default-features = false, features = ["default"] }
+
+# Procedural macros and build scripts resolve their features apart from
+# the rest; build.rs exists so that Cargo builds these.
+[target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
+proc-macro2 = { version = "1", default-features = false, features = ["default"] }
+quote = { version = "1", default-features = false, features = ["default"] }
+syn = { version = "2", default-features = false, features = ["default", "derive", "extra-traits", "full", "visit-mut"] }
+syn3 = { package = "syn", version = "3", default-features = false, features = ["default", "full"] }
+
+[lints]
+workspace = true

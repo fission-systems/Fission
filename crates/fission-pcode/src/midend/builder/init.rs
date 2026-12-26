@@ -25,6 +25,40 @@ pub(super) fn op_is_lifted_return(block: &crate::PcodeBasicBlock, op_idx: usize)
         .is_some_and(|next| next.opcode == PcodeOpcode::Return)
 }
 
+/// Whether `op` is a `CALLOTHER` that enters the kernel (`syscall`, `svc`,
+/// ...). Like a call, it leaves a result in the integer return register that
+/// none of its p-code names. The kernel preserves the float registers.
+pub(super) fn op_is_supervisor_call(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op.output.is_none()
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| fission_pcode_ir::is_supervisor_call_userop(name))
+}
+
+/// Whether `op` is a `CALLOTHER` of a user operation that only writes memory
+/// (a masked vector store).
+pub(super) fn op_is_memory_only_userop(
+    options: &crate::midend::MlilPreviewOptions,
+    op: &PcodeOp,
+) -> bool {
+    op.opcode == PcodeOpcode::CallOther
+        && op
+            .inputs
+            .first()
+            .and_then(super::expr::callother_index)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| options.userops.get(&index))
+            .is_some_and(|name| crate::midend::pure_userops::writes_only_memory(name))
+}
+
 /// The registers a call's result is defined in: the primary integer return
 /// register (one spelling), and separately every seen width of the
 /// floating-point return register. Floating-point views are a call's result
@@ -259,6 +293,15 @@ impl<'a> PreviewBuilder<'a> {
                             &mut defs,
                         );
                     }
+                } else if op_is_supervisor_call(options, op) {
+                    for vn in &primary_result_registers {
+                        record(
+                            VarnodeKey::from(vn),
+                            &mut block_def_map,
+                            &mut def_sites,
+                            &mut defs,
+                        );
+                    }
                 }
             }
             block_defs.push(block_def_map);
@@ -403,7 +446,7 @@ impl<'a> PreviewBuilder<'a> {
                 );
             }
         }
-        let mut b = Self {
+        let b = Self {
             pcode,
             options,
             binary,
@@ -430,6 +473,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            composed_reads: super::ssa_composed_reads::ComposedReads::default(),
             join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
@@ -452,7 +496,7 @@ impl<'a> PreviewBuilder<'a> {
             temps: BTreeMap::new(),
             used_param_local_names: HashSet::default(),
             temp_next_id: 0,
-            materialized_vns: HashMap::default(),
+            materialized_vns: MaterializedVarnodeNames::default(),
             early_named_definitions: HashSet::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
@@ -460,6 +504,7 @@ impl<'a> PreviewBuilder<'a> {
             x86_32_block_definitions: std::cell::RefCell::new(HashMap::default()),
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
+            global_name_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
@@ -479,7 +524,8 @@ impl<'a> PreviewBuilder<'a> {
                 memory::param_width_evidence::FUNCTION_VISIT_BUDGET,
             ),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
-            register_param_use_index: std::cell::OnceCell::new(),
+            register_param_use_index: Default::default(),
+            sole_input_pieces: Default::default(),
             x86_32_call_sights_cache: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,
@@ -530,21 +576,32 @@ impl<'a> PreviewBuilder<'a> {
             register_namer_cache: std::cell::OnceCell::from(register_namer),
             incidental_copy_rotation_cache: std::cell::OnceCell::new(),
             block_redefinition_index: Default::default(),
+            key_block_events: Default::default(),
+            reaching_use_index: Default::default(),
+            forward_distances: Default::default(),
+            alias_writer_index: Default::default(),
+            outside_use_index: Default::default(),
+            addr_seq_index: Default::default(),
+            independent_lane_access: Default::default(),
+            param_register_names: Default::default(),
+            accessed_storage_set: Default::default(),
             pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
                 &pcode.blocks,
             )),
             sese_region_proof_calls: std::cell::Cell::new(0),
             loop_carried_proof_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
+            block_key_scans: Default::default(),
             structuring_total_work_units: std::rc::Rc::new(std::cell::Cell::new(0)),
             resource_usage: std::rc::Rc::default(),
             active_loop_heads: Vec::new(),
             varnode_redirect_depth: 0,
             varnode_lowering_work: 0,
-            phi_operand_values: None,
+            phi_operand_values: Default::default(),
             explicit_def_sites: None,
             diamond_select_depth: 0,
         };
+        let mut b = b;
         // Before any isolated builder is forked from this one: each fork
         // allocates temps from the shared counter, so a name first handed
         // out inside a fork can be handed out again by its sibling.

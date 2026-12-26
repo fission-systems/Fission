@@ -40,7 +40,7 @@ cli="$root/bin/fission_cli"
 [ -x "$cli" ] || { echo "smoke: no bin/fission_cli in $archive" >&2; exit 1; }
 # Nothing beside the binary is needed, so nothing beside it ships.
 [ ! -e "$root/share" ] || { echo "smoke: the archive still ships share/" >&2; exit 1; }
-for f in LICENSE NOTICE README.md THIRD_PARTY.md resources.lock; do
+for f in LICENSE NOTICE README.md THIRD_PARTY.md; do
   [ -f "$root/$f" ] || { echo "smoke: $f missing from the archive" >&2; exit 1; }
 done
 cp "$fixture" "$work/cwd/"

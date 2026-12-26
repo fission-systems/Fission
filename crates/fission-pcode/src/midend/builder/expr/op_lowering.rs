@@ -88,7 +88,13 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             false
         };
-        let result = self.lower_def_op_inner(op, visiting);
+        let result = if op.opcode == PcodeOpcode::Copy
+            && let Some(address) = self.stack_local_address_expr(op)
+        {
+            Ok(address)
+        } else {
+            self.lower_def_op_inner(op, visiting)
+        };
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
@@ -228,7 +234,9 @@ impl<'a> PreviewBuilder<'a> {
                 // When this load's only consumers are float ops (or copies into
                 // float ops), recover float element type instead of uint-by-size.
                 let load_ty = self.memory_load_type_for_output(op, out);
-                if let Some((slot_name, _)) =
+                if let Some(extract) = self.try_covering_stack_slot_load(op, &load_ty) {
+                    Ok(extract)
+                } else if let Some((slot_name, _)) =
                     self.try_stack_slot_lvalue_for_memory_op(op, &op.inputs[1], load_ty.clone())
                 {
                     Ok(PreHirExpr::Var(slot_name))
@@ -237,14 +245,30 @@ impl<'a> PreviewBuilder<'a> {
                 } else if let Some(teb_expr) = self.try_teb_field_var(&op.inputs[1]) {
                     Ok(teb_expr)
                 } else if let Some(global) = self.resolve_relocated_load_pointer(op, 16) {
-                    Ok(if global.byte_offset == 0 {
-                        PreHirExpr::AddressOfGlobal(global.name)
+                    // A pointer-width load through a relocated slot (e.g. a GOT
+                    // or literal-pool entry) yields the symbol's address, but a
+                    // narrower load reads the scalar object directly (e.g. a
+                    // 4-byte TLS `R_X86_64_TPOFF32` load `%fs:[tls_b]`).
+                    if out.size == self.options.pointer_size {
+                        Ok(if global.byte_offset == 0 {
+                            PreHirExpr::AddressOfGlobal(global.name)
+                        } else {
+                            PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
+                                offset: global.byte_offset,
+                            }
+                        })
+                    } else if global.byte_offset == 0 {
+                        Ok(PreHirExpr::Var(global.name))
                     } else {
-                        PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
-                            offset: global.byte_offset,
-                        }
-                    })
+                        Ok(PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
+                                offset: global.byte_offset,
+                            }),
+                            ty: load_ty,
+                        })
+                    }
                 } else if let Some(addr) = self.resolve_global_address(&op.inputs[1], 16)
                     && let Some(value) = self.read_readonly_scalar_from_binary(addr, out.size)
                 {
@@ -292,10 +316,31 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                let in_size = op.inputs[0].size;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                // P-code INT2FLOAT always reads its integer input as signed
+                // two's complement. Preserve that signedness explicitly so a
+                // variable or wide literal defaulted to unsigned (e.g. x87 fild
+                // of a signed dword) does not convert as a large positive value.
+                let in_bits = in_size.saturating_mul(8);
+                let non_negative_literal = in_bits > 0
+                    && in_bits <= 64
+                    && matches!(
+                        expr,
+                        PreHirExpr::Const(v, _)
+                            if v >= 0 && (v as u64) < (1u64 << (in_bits - 1))
+                    );
+                let signed_expr = if non_negative_literal || in_size == 0 || in_size > 16 {
+                    expr
+                } else {
+                    PreHirExpr::Cast {
+                        ty: type_from_size(in_size, true),
+                        expr: Box::new(expr),
+                    }
+                };
                 Ok(PreHirExpr::Cast {
                     ty: float_type_from_size(output.size),
-                    expr: Box::new(expr),
+                    expr: Box::new(signed_expr),
                 })
             }
             PcodeOpcode::FloatFloat2Float => {
@@ -367,20 +412,26 @@ impl<'a> PreviewBuilder<'a> {
                     .as_ref()
                     .map(|out| float_type_from_size(out.size))
                     .unwrap_or(NirType::Unknown);
-                // libm names the single-precision operation apart; spelling
-                // it as the `double` one says the operand was converted.
-                let single = op.output.as_ref().is_some_and(|out| out.size <= 4);
-                let name = match (op.opcode, single) {
-                    (PcodeOpcode::FloatAbs, false) => "fabs",
-                    (PcodeOpcode::FloatAbs, true) => "fabsf",
-                    (PcodeOpcode::FloatSqrt, false) => "sqrt",
-                    (PcodeOpcode::FloatSqrt, true) => "sqrtf",
-                    (PcodeOpcode::FloatCeil, false) => "ceil",
-                    (PcodeOpcode::FloatCeil, true) => "ceilf",
-                    (PcodeOpcode::FloatFloor, false) => "floor",
-                    (PcodeOpcode::FloatFloor, true) => "floorf",
-                    (PcodeOpcode::FloatRound, false) => "round",
-                    (PcodeOpcode::FloatRound, true) => "roundf",
+                // libm names the single- and extended-precision operations
+                // apart; spelling them as the `double` one says the operand
+                // was converted.
+                let size = op.output.as_ref().map_or(8, |out| out.size);
+                let name = match (op.opcode, size) {
+                    (PcodeOpcode::FloatAbs, ..=4) => "fabsf",
+                    (PcodeOpcode::FloatAbs, 5..=8) => "fabs",
+                    (PcodeOpcode::FloatAbs, _) => "fabsl",
+                    (PcodeOpcode::FloatSqrt, ..=4) => "sqrtf",
+                    (PcodeOpcode::FloatSqrt, 5..=8) => "sqrt",
+                    (PcodeOpcode::FloatSqrt, _) => "sqrtl",
+                    (PcodeOpcode::FloatCeil, ..=4) => "ceilf",
+                    (PcodeOpcode::FloatCeil, 5..=8) => "ceil",
+                    (PcodeOpcode::FloatCeil, _) => "ceill",
+                    (PcodeOpcode::FloatFloor, ..=4) => "floorf",
+                    (PcodeOpcode::FloatFloor, 5..=8) => "floor",
+                    (PcodeOpcode::FloatFloor, _) => "floorl",
+                    (PcodeOpcode::FloatRound, ..=4) => "roundf",
+                    (PcodeOpcode::FloatRound, 5..=8) => "round",
+                    (PcodeOpcode::FloatRound, _) => "roundl",
                     _ => unreachable!(),
                 };
                 self.lower_intrinsic_call(op, visiting, name, ty)
@@ -658,20 +709,26 @@ impl<'a> PreviewBuilder<'a> {
         // Only a 16-byte object qualifies, so every candidate has the same
         // size and "narrowest first" reduces to lowest base, then name.
         const OPAQUE_SIZE: u32 = 16;
+        // One index per binary: it reads nothing but the symbol tables, and a
+        // builder is made for every function and every callee preview.
+        static OPAQUE_GLOBALS: fission_midend_core::ir::DerivedTables<Vec<(u64, String)>> =
+            fission_midend_core::ir::DerivedTables::new();
         self.opaque_global_index.get_or_init(|| {
-            let mut globals: Vec<(u64, String)> = self
-                .options
-                .global_names
-                .iter()
-                .filter(|(base, _)| {
-                    self.options.global_sizes.get(base).is_some_and(|&size| {
-                        size == u64::from(OPAQUE_SIZE) && base.checked_add(size).is_some()
+            let options = self.options;
+            OPAQUE_GLOBALS.get_or_build(&[&options.global_names, &options.global_sizes], || {
+                let mut globals: Vec<(u64, String)> = options
+                    .global_names
+                    .iter()
+                    .filter(|(base, _)| {
+                        options.global_sizes.get(base).is_some_and(|&size| {
+                            size == u64::from(OPAQUE_SIZE) && base.checked_add(size).is_some()
+                        })
                     })
-                })
-                .map(|(base, name)| (*base, name.clone()))
-                .collect();
-            globals.sort();
-            globals.into()
+                    .map(|(base, name)| (*base, name.clone()))
+                    .collect();
+                globals.sort();
+                globals
+            })
         })
     }
 
@@ -744,10 +801,19 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
-        let Some(size) = self.opaque_aggregate_binding_size(expr_name) else {
+        // Only an opaque aggregate binding gets a scalar view, and reading
+        // all of it is the value itself. A narrower read needs a definition
+        // as wide as the aggregate, emitted under the same name, around it:
+        // the index answers that first, so the walk over every binding below
+        // runs for the rare operand that has one instead of for each integer
+        // operand of each lowered op.
+        if input.size == OPAQUE_AGGREGATE_BYTES {
+            return expr;
+        }
+        let Some(base) = self.opaque_aggregate_binding_base(expr_name, input) else {
             return expr;
         };
-        let Some(base) = self.opaque_aggregate_binding_base(expr_name, input, size) else {
+        let Some(size) = self.opaque_aggregate_binding_size(expr_name) else {
             return expr;
         };
         let name = expr_name.clone();
@@ -828,7 +894,10 @@ impl<'a> PreviewBuilder<'a> {
 
     fn opaque_aggregate_binding_size(&self, name: &str) -> Option<u32> {
         let opaque_size = |ty: &NirType| match ty {
-            NirType::Aggregate { size: 16, fields } if fields.is_empty() => Some(16),
+            NirType::Aggregate {
+                size: OPAQUE_AGGREGATE_BYTES,
+                fields,
+            } if fields.is_empty() => Some(OPAQUE_AGGREGATE_BYTES),
             _ => None,
         };
         // Every integer operand of every lowered op comes through here, and
@@ -860,32 +929,17 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    fn opaque_aggregate_binding_base(&self, name: &str, input: &Varnode, size: u32) -> Option<u64> {
-        if input.size == size {
+    /// Where the opaque aggregate emitted as `name` starts, for an `input`
+    /// that reads part of it.
+    fn opaque_aggregate_binding_base(&self, name: &str, input: &Varnode) -> Option<u64> {
+        if input.size == OPAQUE_AGGREGATE_BYTES {
             return Some(input.offset);
         }
         let input_end = input.offset.checked_add(u64::from(input.size))?;
-        let mut candidates = self
-            .materialized_vns
-            .iter()
-            .filter_map(|(key, binding_name)| {
-                let varnode = &key.varnode;
-                if binding_name != name
-                    || varnode.space_id != input.space_id
-                    || varnode.is_constant
-                    || varnode.size != size
-                {
-                    return None;
-                }
-                let end = varnode.offset.checked_add(u64::from(varnode.size))?;
-                (varnode.offset <= input.offset && input_end <= end).then_some(varnode.offset)
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_unstable();
-        candidates.dedup();
         // The nearest enclosing materialized value is the narrowest known
         // storage owner for this alias.
-        candidates.into_iter().max()
+        self.materialized_vns
+            .nearest_wide_cover(name, input.space_id, input.offset, input_end)
     }
 
     fn opaque_integer_scalar_view(
@@ -961,9 +1015,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         // x86 CDQ + IDIV: dividend is Piece(sign_fill(L), L). Use signed L alone.
         if matches!(op.opcode, PcodeOpcode::IntSRem | PcodeOpcode::IntSDiv)
-            && let Some(low) = self.try_cdq_signed_dividend_low(&op.inputs[0])
+            && let Some((low, read_at)) = self.try_cdq_signed_dividend_low(&op.inputs[0])
         {
-            let lhs = self.lower_varnode(&low, visiting)?;
+            // Read the low half where the dividend read it, not where the
+            // quotient or remainder is consumed: `idiv` writes the quotient
+            // over it before it takes the remainder.
+            let lhs =
+                self.with_lowering_site(read_at, |this| this.lower_varnode(&low, visiting))?;
             let rhs = self.lower_varnode(&op.inputs[1], visiting)?;
             let output = op
                 .output
@@ -1264,24 +1322,25 @@ impl<'a> PreviewBuilder<'a> {
     /// - `IntOr(IntLeft(H, k), L')` with `k == 8*sizeof(L)`, `L'` zero/copy of `L`,
     ///   and `H` the high half of `IntSExt(L)` (SubPiece) or other CDQ sign-fill
     ///
-    /// Returns `L` so SRem/SDiv lower as C signed `%`/`/` on that half-width.
-    fn try_cdq_signed_dividend_low(&self, dividend: &Varnode) -> Option<Varnode> {
+    /// Returns `L`, so SRem/SDiv lower as C signed `%`/`/` on that half-width,
+    /// with the site of the operation that read it.
+    fn try_cdq_signed_dividend_low(&self, dividend: &Varnode) -> Option<(Varnode, LoweringSite)> {
         // Peel Copy/Cast wrappers on the dividend itself (some templates stage
         // the wide Or into a unique via Copy before SRem).
         let mut current = dividend.clone();
         for _ in 0..6 {
-            let (_, def) = self.lookup_def_site(&current)?;
+            let (site, def) = self.lookup_def_site(&current)?;
             match def.opcode {
                 PcodeOpcode::Copy | PcodeOpcode::Cast => {
                     current = def.inputs.first()?.clone();
                     continue;
                 }
-                PcodeOpcode::IntSExt => return def.inputs.first().cloned(),
+                PcodeOpcode::IntSExt => return Some((def.inputs.first()?.clone(), site)),
                 PcodeOpcode::Piece if def.inputs.len() >= 2 => {
                     let high = &def.inputs[0];
                     let low = &def.inputs[1];
                     return if self.varnode_is_sign_fill_of(high, low) {
-                        Some(low.clone())
+                        Some((low.clone(), site))
                     } else {
                         None
                     };
@@ -1289,9 +1348,13 @@ impl<'a> PreviewBuilder<'a> {
                 // SLEIGH idiv form: (ZExt(hi) << 32) | ZExt(lo) via IntOr/IntLeft.
                 PcodeOpcode::IntOr if def.inputs.len() >= 2 => {
                     return self
-                        .try_cdq_low_from_or_shl_dividend(&def.inputs[0], &def.inputs[1])
+                        .try_cdq_low_from_or_shl_dividend(&def.inputs[0], &def.inputs[1], site)
                         .or_else(|| {
-                            self.try_cdq_low_from_or_shl_dividend(&def.inputs[1], &def.inputs[0])
+                            self.try_cdq_low_from_or_shl_dividend(
+                                &def.inputs[1],
+                                &def.inputs[0],
+                                site,
+                            )
                         });
                 }
                 _ => return None,
@@ -1307,9 +1370,10 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         shifted_high: &Varnode,
         low_ext: &Varnode,
-    ) -> Option<Varnode> {
+        combine_site: LoweringSite,
+    ) -> Option<(Varnode, LoweringSite)> {
         // High arm may be ZExt/Copy of the IntLeft result in some SLEIGH paths.
-        let left_vn = self.peel_cdq_width_ext(shifted_high)?;
+        let (left_vn, _) = self.peel_cdq_width_ext(shifted_high, combine_site)?;
         let (_, left_def) = self.lookup_def_site(&left_vn)?;
         if left_def.opcode != PcodeOpcode::IntLeft || left_def.inputs.len() < 2 {
             return None;
@@ -1321,7 +1385,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let shift_amt = shift.constant_val as u32;
         // Peel ZExt/Copy/Cast on the low side to the machine-width half.
-        let low = self.peel_cdq_width_ext(low_ext)?;
+        let (low, read_at) = self.peel_cdq_width_ext(low_ext, combine_site)?;
         let low_bits = u32::from(low.size.saturating_mul(8));
         if shift_amt != low_bits && shift_amt != 32 && shift_amt != 64 {
             return None;
@@ -1329,24 +1393,39 @@ impl<'a> PreviewBuilder<'a> {
         if !self.varnode_is_sign_fill_of(high, &low) {
             return None;
         }
-        Some(low)
+        Some((low, read_at))
     }
 
-    /// Peel ZExt / Copy / Cast wrappers (width promotion of the low/high half).
-    fn peel_cdq_width_ext(&self, vn: &Varnode) -> Option<Varnode> {
+    /// Peel ZExt / Copy / Cast wrappers (width promotion of the low/high half),
+    /// returning the peeled value and the site of the operation that reads it.
+    ///
+    /// Only a temporary is followed to what wrote it. A register is the value
+    /// the machine read: what an earlier instruction copied into it from may
+    /// have been written again since, a temporary's offset in particular, which
+    /// the next instruction's operand load reuses.
+    fn peel_cdq_width_ext(
+        &self,
+        vn: &Varnode,
+        reader: LoweringSite,
+    ) -> Option<(Varnode, LoweringSite)> {
         let mut current = vn.clone();
+        let mut read_at = reader;
         for _ in 0..6 {
-            let Some((_, op)) = self.lookup_def_site(&current) else {
-                return Some(current);
+            if !is_unique_space_id(current.space_id) {
+                break;
+            }
+            let Some((site, op)) = self.lookup_def_site_at(&current, Some(read_at)) else {
+                break;
             };
             match op.opcode {
                 PcodeOpcode::IntZExt | PcodeOpcode::Copy | PcodeOpcode::Cast => {
                     current = op.inputs.first()?.clone();
+                    read_at = site;
                 }
-                _ => return Some(current),
+                _ => break,
             }
         }
-        Some(current)
+        Some((current, read_at))
     }
 
     /// True when `high` is CDQ-class **arithmetic** sign-fill of `low`.
@@ -1582,6 +1661,144 @@ mod opaque_operand_view_tests {
         assert_eq!(builder.opaque_aggregate_binding_size(""), None);
     }
 
+    fn storage(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn empty_function() -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: Vec::new(),
+                successors: Vec::new(),
+            }],
+        }
+    }
+
+    /// An operand that reads part of an opaque 16-byte binding is given the
+    /// bits it reads. The definition as wide as the aggregate, emitted under
+    /// the binding's name, places the read in it. A read of all sixteen
+    /// bytes, a read no such definition lies around, and a binding that is
+    /// not an opaque aggregate stay as they are.
+    #[test]
+    fn a_partial_read_of_an_opaque_binding_is_viewed_through_its_wide_definition() {
+        const SPACE: u64 = 7;
+        let pcode = empty_function();
+        let options = MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.temps.insert("a".into(), opaque_binding("wide"));
+        builder.temps.insert("b".into(), plain_binding("narrow"));
+        let emitted_as = |builder: &mut PreviewBuilder<'_>, offset: u64, name: &str| {
+            builder.materialized_vns.insert(
+                MaterializedVarnodeKey {
+                    varnode: VarnodeKey::from(&storage(SPACE, offset, 16)),
+                    def_addr: 0x1000,
+                    def_seq: 0,
+                },
+                name.to_string(),
+            );
+        };
+        emitted_as(&mut builder, 0x1200, "wide");
+        emitted_as(&mut builder, 0x1300, "narrow");
+
+        let var = |name: &str| PreHirExpr::Var(name.to_string());
+        let view = |name: &str, offset: u64, size: u32| {
+            builder.opaque_integer_operand_view(
+                var(name),
+                &storage(SPACE, offset, size),
+                PcodeOpcode::IntAdd,
+            )
+        };
+        // The bits a view takes: `(shift, width)` of `(uintN)(wide >> shift)`.
+        let lane = |view: PreHirExpr| -> (i64, u32) {
+            let PreHirExpr::Cast {
+                ty: NirType::Int { bits, .. },
+                expr,
+            } = view
+            else {
+                panic!("not a scalar view: {view:?}");
+            };
+            match *expr {
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shr,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    assert_eq!(*lhs, var("wide"));
+                    let PreHirExpr::Const(shift, _) = *rhs else {
+                        panic!("the shift is a constant");
+                    };
+                    (shift, bits)
+                }
+                base => {
+                    assert_eq!(base, var("wide"));
+                    (0, bits)
+                }
+            }
+        };
+        assert_eq!(lane(view("wide", 0x1200, 4)), (0, 32));
+        assert_eq!(lane(view("wide", 0x1204, 4)), (32, 32));
+        assert_eq!(lane(view("wide", 0x1208, 8)), (64, 64));
+        assert_eq!(lane(view("wide", 0x120f, 1)), (120, 8));
+
+        // All sixteen bytes are the value itself.
+        assert_eq!(view("wide", 0x1200, 16), var("wide"));
+        // No definition of `wide` lies around these reads.
+        assert_eq!(view("wide", 0x1304, 4), var("wide"));
+        assert_eq!(view("wide", 0x1210, 4), var("wide"));
+        assert_eq!(view("wide", 0x11fc, 8), var("wide"));
+        // A definition does, but the binding is no opaque aggregate.
+        assert_eq!(view("narrow", 0x1304, 4), var("narrow"));
+        // And a name nothing was emitted under.
+        assert_eq!(view("other", 0x1204, 4), var("other"));
+    }
+
+    /// The opaque-object index is kept per pair of symbol tables. Option
+    /// sets that share one table and differ in the other describe different
+    /// objects, and each builder has to find its own.
+    #[test]
+    fn the_opaque_global_index_follows_both_symbol_tables() {
+        let pcode = empty_function();
+        let mut wide = MlilPreviewOptions::default();
+        wide.global_names.insert(0x2000, "first".to_string());
+        wide.global_sizes.insert(0x2000, 16);
+        let mut narrow = wide.clone();
+        narrow.global_sizes = [(0x2000, 8)].into();
+        let mut renamed = wide.clone();
+        renamed.global_names = [(0x2000, "second".to_string())].into();
+        assert!(narrow.global_names.shares_storage_with(&wide.global_names));
+        assert!(renamed.global_sizes.shares_storage_with(&wide.global_sizes));
+
+        let lane = storage(3, 0x2004, 4);
+        let containing = |options: &MlilPreviewOptions| {
+            let builder = PreviewBuilder::new(&pcode, options, None);
+            builder
+                .opaque_global_containing(&lane)
+                .map(|(name, base, size)| (name.to_string(), base, size))
+        };
+        for round in 0..2 {
+            assert_eq!(
+                containing(&wide),
+                Some(("first".to_string(), 0x2000, 16)),
+                "round {round}"
+            );
+            assert_eq!(containing(&narrow), None, "round {round}");
+            assert_eq!(
+                containing(&renamed),
+                Some(("second".to_string(), 0x2000, 16)),
+                "round {round}"
+            );
+        }
+    }
+
     #[test]
     fn opaque_integer_operand_view_handles_empty_globals_and_prefixed_names() {
         let pcode = PcodeFunction {
@@ -1643,5 +1860,67 @@ mod opaque_operand_view_tests {
             PcodeOpcode::IntAdd,
         );
         assert_ne!(view, PreHirExpr::Var("tmp_2004".to_string()));
+    }
+
+    #[test]
+    fn float_int2float_preserves_signed_integer_semantics() {
+        let pcode = crate::pcode::PcodeFunction { blocks: Vec::new() };
+        let opts = MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &opts, None);
+        let op = crate::pcode::PcodeOp {
+            address: 0x1000,
+            seq_num: 0,
+            opcode: PcodeOpcode::FloatInt2Float,
+            output: Some(Varnode {
+                space_id: 2,
+                offset: 0,
+                size: 10,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            inputs: vec![Varnode::constant(u32::MAX as i64, 4)],
+            asm_mnemonic: None,
+        };
+        let lowered = builder
+            .lower_def_op_inner(&op, &mut HashSet::default())
+            .expect("lower FloatInt2Float");
+        assert_eq!(
+            lowered,
+            PreHirExpr::Cast {
+                ty: float_type_from_size(10),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: type_from_size(4, true),
+                    expr: Box::new(PreHirExpr::Const(u32::MAX as i64, type_from_size(4, false))),
+                }),
+            }
+        );
+
+        let pos_op = crate::pcode::PcodeOp {
+            inputs: vec![Varnode::constant(42, 4)],
+            ..op
+        };
+        let pos_lowered = builder
+            .lower_def_op_inner(&pos_op, &mut HashSet::default())
+            .expect("lower positive FloatInt2Float");
+        assert_eq!(
+            pos_lowered,
+            PreHirExpr::Cast {
+                ty: float_type_from_size(10),
+                expr: Box::new(PreHirExpr::Const(42, type_from_size(4, false))),
+            }
+        );
+
+        let round_op = crate::pcode::PcodeOp {
+            opcode: PcodeOpcode::FloatRound,
+            inputs: vec![Varnode::constant(0, 10)],
+            ..pos_op
+        };
+        let round_lowered = builder
+            .lower_def_op_inner(&round_op, &mut HashSet::default())
+            .expect("lower 80-bit FloatRound");
+        assert!(
+            matches!(round_lowered, PreHirExpr::Call { ref target, .. } if target == "roundl"),
+            "{round_lowered:?}"
+        );
     }
 }

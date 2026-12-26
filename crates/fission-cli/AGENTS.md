@@ -17,7 +17,7 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Static views | `info`, `list`, `disasm`, `strings`, `hex`, `search`, `xrefs`, `callgraph`, `whatis`, `types` | `fission-loader`, `fission-analysis-db`, `fission-static` |
 | Decompilation | `decomp` | `fission-decompiler` |
 | IR diagnostics | `raw-pcode`, `pcode-stages`, `nir-stats`, `pcode-topology` | `fission-sleigh`, `fission-pcode` |
-| Signatures | `identify`, `similar`, `api` | `fission-decompiler::fid`, `fission-signatures` |
+| Signatures | `identify`, `similar`, `api` | `fission-decompiler::functiondb`, `fission-signatures` |
 | Changes and decisions | `patch`, `db` | CLI (`patch`), `fission-project` (`db`) |
 | Batch | `inventory {program-metadata, function-facts, preview-candidates}` | `fission-static`, `fission-analysis-db` |
 | Dynamic | `sandbox`, `call`, `debug` (+ `debug session`), `verify` | `fission-emulator`, `fission-dynamic`, `fission-dir` |

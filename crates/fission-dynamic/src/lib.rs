@@ -8,13 +8,16 @@
 //!
 //! | Build | Purpose |
 //! |-------|---------|
-//! | `--no-default-features` | Baseline: [`runtime_status()`] and the portable [`debug`] layer -- the emulator backend, traits, types, timeline -- with no live debugger (builds for wasm32-wasip1). |
-//! | `--features interactive_runtime` | Full interactive stack (runtime event bus, app context, OS helpers): **`nix` on Linux**, **`windows` on Windows**. Expect longer builds. |
-//! | `--features windows_native_debugger` | Interactive runtime plus the live Win32 debugger (Windows targets only). |
+//! | `--no-default-features` | Baseline: [`runtime_status()`] and the portable [`debug`] layer -- the emulator backend, traits, types, timeline (builds for wasm32-wasip1). |
+//! | `--features interactive_runtime` | Adds the runtime event bus, app context and `debug::DebugSession`. |
+//!
+//! This crate has no OS dependency and no `unsafe` code: debugging a live
+//! process is `fission-debug-native` (ADR 0041).
 //!
 //! Canonical decompiler crates (`fission-pcode`, `fission-decompiler`, `fission-sleigh`) must not depend on this crate.
 
 #![allow(clippy::style, clippy::complexity, clippy::perf)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 pub mod decode;
 mod runtime_status;

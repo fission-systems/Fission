@@ -85,6 +85,16 @@ pub enum FunctionDbError {
     Json(#[from] serde_json::Error),
 }
 
+/// Bytes outside its relocation fields that a record needs before a byte match
+/// says which function it is.
+///
+/// Shorter code is shared by unrelated functions: an empty body, `return 0`, a
+/// call handed on to one other function. In a set of open-source x86-64
+/// programs, all 41 bodies under 32 bytes that two projects shared had
+/// different names there. (`fission-kb` asks as much of code with
+/// relocations; without any it takes 8 bytes, which `return 0` at -O0 has.)
+const MIN_IDENTIFYING_BYTES: u64 = 32;
+
 /// One loaded FunctionDB FPK table with lookup indexes.
 pub struct FunctionDatabase {
     source_path: String,
@@ -93,6 +103,18 @@ pub struct FunctionDatabase {
     by_normalized: HashMap<String, Vec<usize>>,
     by_size: HashMap<u64, Vec<usize>>,
     by_symbol: HashMap<String, Vec<usize>>,
+}
+
+impl FunctionDbRecord {
+    /// Whether the record's bytes tell its function apart from unrelated ones.
+    fn identifies_by_bytes(&self) -> bool {
+        let masked: u64 = self
+            .relocations
+            .iter()
+            .map(|relocation| u64::from(relocation.width))
+            .sum();
+        self.size.saturating_sub(masked) >= MIN_IDENTIFYING_BYTES
+    }
 }
 
 impl FunctionDatabase {
@@ -226,7 +248,8 @@ impl FunctionDatabase {
     /// Raw bytes are tried first; otherwise every same-size record's relocation
     /// mask is applied to the supplied bytes and the normalized SHA-256 is
     /// compared. This covers a linked copy of an object-file function whose
-    /// relocation fields were resolved by the linker.
+    /// relocation fields were resolved by the linker. Code too short to tell
+    /// functions apart matches nothing.
     pub fn identify_bytes(&self, bytes: &[u8]) -> Vec<&FunctionDbRecord> {
         let mut hits: Vec<usize> = Vec::new();
         let raw_hash = hex_bytes(&sha256(bytes));
@@ -247,7 +270,10 @@ impl FunctionDatabase {
         }
         hits.sort_unstable();
         hits.dedup();
-        hits.into_iter().map(|index| &self.records[index]).collect()
+        hits.into_iter()
+            .map(|index| &self.records[index])
+            .filter(|record| record.identifies_by_bytes())
+            .collect()
     }
 }
 
@@ -323,8 +349,8 @@ mod tests {
 
     #[test]
     fn identifies_raw_and_relocation_normalized_function_bytes() {
-        let raw = b"abcdefgh";
-        let mut normalized = *b"abcdefgh";
+        let raw = b"abcdefgh0123456789ABCDEFGHIJKLMNOPQR";
+        let mut normalized = *raw;
         normalized[2..6].fill(0);
         let json = record_json(raw, &normalized, "[{\"offset\":2,\"type\":4,\"width\":4}]");
         let db = FunctionDatabase::from_bytes(pack_one(&json, FUNCTION_FPK_KIND), "test.fpk")
@@ -333,14 +359,53 @@ mod tests {
         assert_eq!(db.find_by_symbol("sample").len(), 1);
         assert_eq!(db.identify_bytes(raw).len(), 1);
         // Linked bytes: call displacement changed in the relocation field.
-        assert_eq!(db.identify_bytes(b"abXYZ!gh").len(), 1);
+        let mut linked = *raw;
+        linked[2..6].copy_from_slice(b"XYZ!");
+        assert_eq!(db.identify_bytes(&linked).len(), 1);
         assert_eq!(
             db.find_by_normalized_hash(&hex_bytes(&sha256(&normalized)))
                 .len(),
             1
         );
-        assert!(db.identify_bytes(b"short").is_empty());
-        assert!(db.identify_bytes(b"abXYZ!gX").is_empty());
+        assert!(db.identify_bytes(&raw[..32]).is_empty());
+        linked[7] = b'X';
+        assert!(db.identify_bytes(&linked).is_empty());
+    }
+
+    /// Whether a table holding `code`, its first `masked` bytes in a
+    /// relocation field, names a function with the same bytes.
+    fn names_itself(code: &[u8], masked: usize) -> bool {
+        let mut normalized = code.to_vec();
+        normalized[..masked].fill(0);
+        let relocations = match masked {
+            0 => "[]".to_string(),
+            width => format!("[{{\"offset\":0,\"type\":4,\"width\":{width}}}]"),
+        };
+        let json = record_json(code, &normalized, &relocations);
+        let db = FunctionDatabase::from_bytes(pack_one(&json, FUNCTION_FPK_KIND), "test.fpk")
+            .expect("open FunctionDB pack");
+        !db.identify_bytes(code).is_empty()
+    }
+
+    /// An empty -O0 body (`push rbp; mov rbp,rsp; nop; pop rbp; ret`) and one
+    /// that returns 0 are the same bytes in every program, whatever they are
+    /// called there.
+    #[test]
+    fn code_too_short_to_tell_functions_apart_names_none() {
+        assert!(!names_itself(
+            &[0x55, 0x48, 0x89, 0xe5, 0x90, 0x5d, 0xc3],
+            0
+        ));
+        assert!(!names_itself(
+            &[0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3],
+            0
+        ));
+        let code: Vec<u8> = (1..=36).collect();
+        assert!(!names_itself(&code[..31], 0));
+        assert!(names_itself(&code[..32], 0));
+        // A relocation field is not compared, so it tells nothing apart.
+        assert!(!names_itself(&code[..35], 4));
+        assert!(names_itself(&code, 4));
     }
 
     #[test]

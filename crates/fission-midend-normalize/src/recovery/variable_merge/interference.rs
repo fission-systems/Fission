@@ -19,13 +19,24 @@
 //! whole groups: `a = b; c = b;` puts `a` and `c` into one variable although no
 //! copy joins them.
 //!
+//! A copy between two widths cuts or extends the value, so it does not leave the
+//! two names equal.
+//!
 //! A temporary holds no value until something assigns it, so before that it cannot
-//! be overwritten either. A register or a stack slot does hold one: the caller's.
+//! be overwritten either. Every other name, a register of any processor or a
+//! stack slot, may hold one: the caller's. A declaration with a value assigns it
+//! before the body runs.
 
 use super::copy_aliases::sorted_var_pair;
+use super::merge_eligibility::is_numbered_temporary_name;
+use super::merge_types::{Width, declared_widths, same_width};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
+
+/// Rounds over one body. A chain of `n` backward `goto`s needs `n + 1`; the
+/// longest walk over 13,166 measured functions settled after 33.
+const MAX_WALKS: usize = 64;
 
 /// A square bit relation over the names of one group.
 #[derive(Clone, PartialEq, Eq)]
@@ -175,8 +186,12 @@ struct Interference<'a> {
     /// Group and position within it, by name.
     place: HashMap<&'a str, (usize, usize)>,
     groups: Vec<Vec<&'a str>>,
+    widths: HashMap<&'a str, Width>,
     labels: HashMap<&'a str, State>,
     exits: Vec<Exits>,
+    /// Per loop statement, the state it was last entered with and the head
+    /// state that reached.
+    heads: HashMap<usize, (State, State)>,
     found: HashSet<(String, String)>,
 }
 
@@ -217,7 +232,9 @@ impl<'a> Interference<'a> {
             return;
         };
         let source = match rhs {
-            PreHirExpr::Var(source) => self.place.get(source.as_str()),
+            PreHirExpr::Var(source) if same_width(&self.widths, name, source) => {
+                self.place.get(source.as_str())
+            }
             _ => None,
         };
         let source = source.filter(|(group, _)| *group == g).map(|(_, w)| *w);
@@ -263,7 +280,7 @@ impl<'a> Interference<'a> {
                     state = self.stmt(init, state);
                 }
                 return match Loop::of(stmt) {
-                    Some(parts) => self.repeat(state, parts),
+                    Some(parts) => self.repeat(std::ptr::from_ref(stmt) as usize, state, parts),
                     None => state,
                 };
             }
@@ -302,35 +319,53 @@ impl<'a> Interference<'a> {
         None
     }
 
-    /// Goes round until that adds nothing.
-    fn repeat(&mut self, entry: State, parts: Loop<'a>) -> State {
-        let Loop {
-            before,
-            after,
-            body,
-            update,
-        } = parts;
-        let mut head = entry;
+    /// Where a loop entered with `entry` starts going round: there, or also at
+    /// the head an earlier visit that brought no more had reached.
+    fn head_from(&self, key: usize, entry: &State) -> State {
+        let mut head = entry.clone();
+        if let Some((was, reached)) = self.heads.get(&key) {
+            let mut both = entry.clone();
+            join(&mut both, was);
+            if both == *entry {
+                join(&mut head, reached);
+            }
+        }
+        head
+    }
+
+    /// One pass from `head`: what leaves the loop, and what comes back round.
+    fn round(&mut self, head: &State, parts: &Loop<'a>) -> (State, State) {
+        if let Some(cond) = parts.before {
+            self.read_expr(cond, head);
+        }
+        let mut out = parts.before.and(head.clone());
+        self.exits.push(Exits::default());
+        let mut end = self.list(parts.body, head.clone());
+        let exits = self.exits.pop().unwrap_or_default();
+        join(&mut end, &exits.continues);
+        join(&mut out, &exits.breaks);
+        if let Some(update) = parts.update {
+            end = self.stmt(update, end);
+        }
+        if let Some(cond) = parts.after {
+            self.read_expr(cond, &end);
+            join(&mut out, &end);
+        }
+        (out, end)
+    }
+
+    /// Goes round until that adds nothing. An enclosing loop or a `goto` comes
+    /// here again with at least what it brought before, and then the head it
+    /// reached is where to start: without that each level of nesting doubles
+    /// the work.
+    fn repeat(&mut self, key: usize, entry: State, parts: Loop<'a>) -> State {
+        let mut head = self.head_from(key, &entry);
         loop {
-            if let Some(cond) = before {
-                self.read_expr(cond, &head);
-            }
-            let mut out = before.and(head.clone());
-            self.exits.push(Exits::default());
-            let mut end = self.list(body, head.clone());
-            let exits = self.exits.pop().unwrap_or_default();
-            join(&mut end, &exits.continues);
-            join(&mut out, &exits.breaks);
-            if let Some(update) = update {
-                end = self.stmt(update, end);
-            }
-            if let Some(cond) = after {
-                self.read_expr(cond, &end);
-                join(&mut out, &end);
-            }
+            let (out, end) = self.round(&head, &parts);
             let mut again = head.clone();
             join(&mut again, &end);
             if again == head {
+                self.heads.insert(key, (entry, head));
                 return out;
             }
             head = again;
@@ -393,39 +428,94 @@ fn copy_groups<'a>(copies: &'a HashSet<(String, String)>) -> Vec<Vec<&'a str>> {
     groups
 }
 
+/// The names among `locals` that hold nothing until they are assigned.
+fn empty_at_entry(locals: &[PreHirBinding]) -> HashSet<&str> {
+    let is_temporary = |local: &&PreHirBinding| {
+        matches!(
+            local.origin,
+            Some(NirBindingOrigin::Temp | NirBindingOrigin::TempPreserved)
+        ) && is_numbered_temporary_name(&local.name)
+    };
+    (locals.iter())
+        .filter(is_temporary)
+        .map(|local| local.name.as_str())
+        .collect()
+}
+
+impl<'a> Interference<'a> {
+    fn over(groups: Vec<Vec<&'a str>>, widths: HashMap<&'a str, Width>) -> Self {
+        let mut place = HashMap::default();
+        for (g, group) in groups.iter().enumerate() {
+            place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));
+        }
+        Self {
+            place,
+            groups,
+            widths,
+            labels: HashMap::default(),
+            exits: Vec::new(),
+            heads: HashMap::default(),
+            found: HashSet::default(),
+        }
+    }
+
+    /// The state the body starts in: what arrives holding a value, then what
+    /// the declarations write.
+    fn entry(&mut self, locals: &[PreHirBinding]) -> State {
+        let empty = empty_at_entry(locals);
+        let holds = |name: &&str| !empty.contains(*name);
+        let groups = self.groups.iter();
+        let mut entry = Some(
+            groups
+                .map(|group| GroupState::entry(group.iter().map(holds).collect()))
+                .collect(),
+        );
+        for local in locals {
+            if let Some(value) = &local.initializer {
+                let declared = PreHirLValue::Var(local.name.clone());
+                self.assign(&declared, value, &mut entry);
+            }
+        }
+        entry
+    }
+
+    /// Walks the body until the labels settle: a `goto` back to one already
+    /// passed needs another round. Each round costs the whole body, so a body
+    /// that has not settled after [`MAX_WALKS`] keeps all its names apart.
+    fn walk(&mut self, stmts: &'a [PreHirStmt], entry: State) {
+        for _ in 0..MAX_WALKS {
+            let before = self.labels.clone();
+            self.list(stmts, entry.clone());
+            if self.labels == before {
+                return;
+            }
+        }
+        self.part_every_pair();
+    }
+
+    fn part_every_pair(&mut self) {
+        for group in &self.groups {
+            for (i, a) in group.iter().enumerate() {
+                let later = group[i + 1..].iter();
+                self.found.extend(later.map(|b| sorted_var_pair(a, b)));
+            }
+        }
+    }
+}
+
 /// The pairs, among names `copies` connects, that one variable cannot hold.
-/// `empty_at_entry` names the ones that hold nothing until they are assigned.
+/// `locals` says which of them hold nothing until they are assigned.
 pub(super) fn collect_interfering_pairs(
     stmts: &[PreHirStmt],
     copies: &HashSet<(String, String)>,
-    empty_at_entry: &HashSet<String>,
+    locals: &[PreHirBinding],
+    is_64bit: bool,
 ) -> HashSet<(String, String)> {
-    let groups = copy_groups(copies);
-    let mut place = HashMap::default();
-    for (g, group) in groups.iter().enumerate() {
-        place.extend(group.iter().enumerate().map(|(i, &name)| (name, (g, i))));
+    let widths = declared_widths(locals, is_64bit);
+    let mut analysis = Interference::over(copy_groups(copies), widths);
+    if !analysis.groups.is_empty() {
+        let entry = analysis.entry(locals);
+        analysis.walk(stmts, entry);
     }
-    let holds = |name: &&str| !empty_at_entry.contains(*name);
-    let entry: Vec<_> = groups
-        .iter()
-        .map(|group| GroupState::entry(group.iter().map(holds).collect()))
-        .collect();
-    let mut analysis = Interference {
-        place,
-        groups,
-        labels: HashMap::default(),
-        exits: Vec::new(),
-        found: HashSet::default(),
-    };
-    if analysis.groups.is_empty() {
-        return analysis.found;
-    }
-    // A `goto` back to a label already passed needs another round.
-    loop {
-        let before = analysis.labels.clone();
-        analysis.list(stmts, Some(entry.clone()));
-        if analysis.labels == before {
-            return analysis.found;
-        }
-    }
+    analysis.found
 }

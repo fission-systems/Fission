@@ -19,7 +19,7 @@ class SharedDebugCliTests(unittest.TestCase):
             "schema": 1, "repository": "example/repo", "run_id": "123",
             "source_sha": "a" * 40, "profile": "debug", "features": "default",
             "os": "Linux", "arch": "x86_64",
-            "cargo_lock_sha256": "b" * 64, "resources_lock_sha256": "c" * 64,
+            "cargo_lock_sha256": "b" * 64,
         }
         seal(self.directory, self.expected)
 

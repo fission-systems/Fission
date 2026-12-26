@@ -1821,6 +1821,28 @@ pub fn seed_nir_render_options(binary: &fission_loader::loader::LoadedBinary) ->
     options
 }
 
+/// A namer that tells `binary`'s stack and frame registers from the others by
+/// the language's register model alone.
+///
+/// It answers for them as one made from [`seed_nir_render_options`] does, may
+/// name a part of a vector register differently, and knows no parameter or
+/// return registers. Those options take, and keep, a copy of the image's
+/// symbols and strings and of the register map.
+pub fn register_namer_for_binary(binary: &fission_loader::loader::LoadedBinary) -> RegisterNamer {
+    let language_id = binary
+        .load_spec()
+        .map(|spec| spec.pair.language_id.as_str().to_string())
+        .or_else(|| binary.sleigh_language_id().map(str::to_string));
+    RegisterNamer::from_options(&NirRenderOptions {
+        calling_convention: NirRenderOptions::calling_convention_of(binary),
+        language_id,
+        is_64bit: binary.is_64bit,
+        pointer_size: if binary.is_64bit { 8 } else { 4 },
+        is_big_endian: !binary.is_little_endian(),
+        ..NirRenderOptions::default()
+    })
+}
+
 type SeededOptions = (
     std::sync::Weak<fission_loader::loader::types::LoadedBinaryInner>,
     std::sync::Arc<NirRenderOptions>,
@@ -1830,6 +1852,55 @@ type SeededOptions = (
 const SEEDED_OPTIONS_KEPT: usize = 4;
 
 static SEEDED_OPTIONS: std::sync::Mutex<Vec<SeededOptions>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+mod register_namer_tests {
+    use super::*;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+    use fission_pcode_ir::Varnode;
+    use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+
+    /// The register model alone says as much about the stack and frame
+    /// registers as the seeded options do.
+    #[test]
+    fn a_binarys_namer_tells_the_registers_the_seeded_one_does() {
+        for (language, is_64bit) in [
+            ("x86:LE:64:default", true),
+            ("x86:LE:32:default", false),
+            ("AARCH64:LE:64:v8A", true),
+            ("ARM:LE:32:v8", false),
+        ] {
+            let binary = LoadedBinaryBuilder::new("namer.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .arch_spec(language)
+                .is_64bit(is_64bit)
+                .build()
+                .expect("fixture should build");
+            let seeded = RegisterNamer::from_options(&seed_nir_render_options(&binary));
+            let namer = register_namer_for_binary(&binary);
+            let model = register_model_for_language(language).expect("register model");
+            let (mut stack, mut frame) = (0, 0);
+            for (offset, own_size) in model.to_offset_map().into_keys() {
+                for size in [1, 2, 4, 8, own_size] {
+                    let vn = Varnode {
+                        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    };
+                    let is_stack = namer.is_stack_pointer_varnode(&vn);
+                    let is_frame = namer.is_frame_pointer_varnode(&vn);
+                    assert_eq!(is_stack, seeded.is_stack_pointer_varnode(&vn), "{vn:?}");
+                    assert_eq!(is_frame, seeded.is_frame_pointer_varnode(&vn), "{vn:?}");
+                    stack += usize::from(is_stack);
+                    frame += usize::from(is_frame);
+                }
+            }
+            assert!(stack > 0 && frame > 0, "{language}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod seeded_options_tests {

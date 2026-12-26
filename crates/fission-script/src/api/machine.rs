@@ -650,11 +650,14 @@ fn event_map(event: &DebugEvent) -> Map {
             set("event", Dynamic::from("watchpoint_hit".to_string()));
             set("address", Dynamic::from(*address as i64));
             set("size", Dynamic::from(*size as i64));
-            set("write", Dynamic::from(*write));
+            set("write", write.map_or(Dynamic::UNIT, Dynamic::from));
             set("pc", Dynamic::from(*pc as i64));
         }
         DebugEvent::SingleStep { .. } => {
             set("event", Dynamic::from("single_step".to_string()));
+        }
+        DebugEvent::Interrupted { .. } => {
+            set("event", Dynamic::from("interrupted".to_string()));
         }
         DebugEvent::OutputString { message } => {
             set("event", Dynamic::from("output".to_string()));

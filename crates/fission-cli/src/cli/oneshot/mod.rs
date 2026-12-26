@@ -12,17 +12,19 @@ mod debug;
 mod debug_bundle_extra;
 mod debug_decomp;
 #[cfg(feature = "debugger")]
+mod debug_provider;
+#[cfg(feature = "debugger")]
 mod debug_session;
 mod disasm;
 pub mod embed;
 mod evidence;
-mod fid;
 mod function_select;
 mod functions;
 mod fuzz;
 mod hex;
 mod identify;
 mod inventory;
+mod kept_output;
 mod languages;
 mod leads;
 mod load;
@@ -79,10 +81,9 @@ use script::execute_script;
 use std::fs;
 use std::io;
 
-/// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
-/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
-/// confidence.
+/// Print a one-time stderr warning when the detectors (`fission_loader::detect`,
+/// which includes the loader's packing analysis) find a Packer/Protector/SFX on
+/// this binary at Medium+ confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli
 /// info --detections` has always been able to show it), but nothing
@@ -181,6 +182,15 @@ fn run() -> Result<()> {
         fission_core::resource_roots::validate_user_signature_dirs()
             .map_err(|message| anyhow::anyhow!(message))?;
     }
+    // Answers that only change with the program, this executable or its
+    // resources are kept between runs (`docs/ANALYSIS_CACHE.md`).
+    crate::cli::analysis_cache::begin(&parsed);
+    let result = dispatch(parsed);
+    crate::cli::analysis_cache::finish();
+    result
+}
+
+fn dispatch(parsed: ParsedInvocation) -> Result<()> {
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
             match crate::cli::resources::print_resources_notices(json) {
@@ -272,7 +282,6 @@ fn run() -> Result<()> {
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
-        ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
@@ -301,6 +310,11 @@ fn run_oneshot_inner(cli: OneShotArgs) -> Result<()> {
             Some(context) => error.context(context),
             None => error,
         });
+    }
+    if cli.verbose {
+        if let Some(summary) = crate::cli::analysis_cache::summary() {
+            eprintln!("[*] Analysis cache: {summary}");
+        }
     }
     Ok(())
 }
@@ -536,6 +550,9 @@ pub(super) fn verify_function_value(
         out.insert("name".into(), func.name.clone().into());
     }
     let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
+    let mut surface_names = std::collections::BTreeMap::new();
+    // Why no tier may call this function equivalent, whatever its runs found.
+    let mut vacuous = None;
     let named_func = rust_decomp::with_render_name(func);
     match fission_dir::decompile_one(binary, facts, &named_func) {
         Err(err) => {
@@ -553,7 +570,16 @@ pub(super) fn verify_function_value(
             ));
         }
         Ok(pair) => {
-            let reads = fission_dir::undefined_reads(&pair.hir);
+            // The report names variables as the printed code does.
+            surface_names = pair.surface_names.clone();
+            vacuous = pair.agreement_is_vacuous();
+            if let Some(incomplete) = &pair.incomplete_lift {
+                if !batch && !args.json {
+                    println!("incomplete_lift: {}", incomplete.message);
+                }
+                out.insert("incomplete_lift".into(), serde_json::json!(incomplete));
+            }
+            let reads = printed_undefined_reads(&pair);
             totals.undefined_reads.add(reads.as_deref());
             if !batch && !args.json {
                 println!(
@@ -675,7 +701,10 @@ pub(super) fn verify_function_value(
                     &tiers,
                     harness.as_mut(),
                 );
-                out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                out.insert(
+                    "mutation".into(),
+                    kill_matrix_fields(&matrix, &surface_names),
+                );
                 totals.kill.merge(&matrix);
             }
         }
@@ -709,8 +738,14 @@ pub(super) fn verify_function_value(
         }
         out.insert("oracle_cross".into(), fields);
     }
+    if let Some(why) = &vacuous {
+        withhold_agreement(&mut tiers, why);
+    }
     let mut structured = serde_json::Map::new();
-    for (tier, category, desc, reason, fields) in tiers {
+    for (tier, category, desc, reason, mut fields) in tiers {
+        let desc = spell_quoted_names(&desc, &surface_names);
+        let reason = spell_quoted_names(&reason, &surface_names);
+        spell_quoted_names_in(&mut fields, &surface_names);
         let mut tier_obj = serde_json::Map::new();
         tier_obj.insert("category".into(), category.clone().into());
         tier_obj.insert("detail".into(), desc.clone().into());
@@ -745,6 +780,94 @@ pub(super) fn verify_function_value(
         out.insert("seed".into(), args.seed.into());
     }
     Ok(out)
+}
+
+/// Turn every `equivalent` and `inconclusive` verdict into `inconclusive` for
+/// `why`, for a pair whose agreement says nothing about the function: both
+/// trees come from one lift, so instructions it left out are missing from
+/// both. `inconclusive` is among them because a partial sampled agreement is
+/// reported that way. A difference between the trees is still a difference,
+/// and a tier that refused claims nothing.
+fn withhold_agreement(tiers: &mut [(&str, String, String, String, serde_json::Value)], why: &str) {
+    for (_, category, desc, reason, fields) in tiers {
+        if !matches!(category.as_str(), "equivalent" | "inconclusive") {
+            continue;
+        }
+        *category = "inconclusive".to_string();
+        *desc = format!("Inconclusive({why})");
+        *reason = why.to_string();
+        // What samples did agree, they agreed on less than the function.
+        if let Some(status) = fields.get_mut("sample_status")
+            && matches!(
+                status.as_str(),
+                Some("complete_sampled_agreement" | "partial_sampled_agreement")
+            )
+        {
+            *status = "incomplete_lift".into();
+        }
+        if let Some(proved) = fields.get_mut("proved") {
+            *proved = false.into();
+        }
+    }
+}
+
+/// `fission_dir::undefined_reads` of `pair`, naming variables as the printed
+/// code does.
+fn printed_undefined_reads(
+    pair: &fission_dir::PreHirHirPair,
+) -> Option<Vec<fission_dir::UndefinedRead>> {
+    let mut reads = fission_dir::undefined_reads(&pair.hir)?;
+    for read in &mut reads {
+        if let Some(spelled) = pair.surface_names.get(&read.name) {
+            read.name.clone_from(spelled);
+        }
+    }
+    Some(reads)
+}
+
+/// `text` with every `'name'` or `"name"` that `surface_names` spells
+/// differently in the printed code spelled that way.
+fn spell_quoted_names(
+    text: &str,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find(['\'', '"']) {
+        let (before, quoted) = rest.split_at(open + 1);
+        out.push_str(before);
+        rest = quoted;
+        let quote = char::from(before.as_bytes()[open]);
+        if let Some((name, after)) = quoted.split_once(quote)
+            && let Some(spelled) = surface_names.get(name)
+        {
+            out.push_str(spelled);
+            out.push(quote);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn spell_quoted_names_in(
+    value: &mut serde_json::Value,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) {
+    match value {
+        serde_json::Value::String(text) => *text = spell_quoted_names(text, surface_names),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                spell_quoted_names_in(item, surface_names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `--mutate`: run every tier that called this function equivalent again on
@@ -854,8 +977,11 @@ fn verify_mutation_matrix(
 }
 
 /// One function's `mutation` object: per tier, per operator, the counts, and
-/// every mutant that survived.
-fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::Value {
+/// every mutant that survived, its variables spelled as printed.
+fn kill_matrix_fields(
+    matrix: &fission_dir::mutate::KillMatrix,
+    surface_names: &std::collections::BTreeMap<String, String>,
+) -> serde_json::Value {
     let mut tiers = serde_json::Map::new();
     for ((tier, operator), counts) in &matrix.cells {
         let entry = tiers
@@ -885,8 +1011,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
-                "before": s.before,
-                "after": s.after,
+                "before": spell_quoted_names(&s.before, surface_names),
+                "after": spell_quoted_names(&s.after, surface_names),
             })
         })
         .collect();
@@ -1882,6 +2008,10 @@ fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
 
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
     if cli.verbose {
+        eprintln!(
+            "[*] Analysis cache: {}",
+            crate::cli::analysis_cache::describe()
+        );
         eprintln!("[*] Loading binary: {}", cli.binary.display());
     }
 
@@ -2245,7 +2375,54 @@ fn print_help() {
 
 #[cfg(test)]
 mod verify_fields_tests {
-    use super::verify_outcome_fields;
+    use super::{
+        kill_matrix_fields, spell_quoted_names, spell_quoted_names_in, verify_outcome_fields,
+    };
+
+    /// Verification runs on the builder's names; what it reports is spelled
+    /// as the printed code spells the same variables.
+    #[test]
+    fn reported_variables_are_spelled_as_the_printed_code_does() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("param_1", "a1"), ("local_8", "v1")]
+                .map(|(old, new)| (old.to_string(), new.to_string()))
+                .into();
+        assert_eq!(
+            spell_quoted_names("can't read 'local_8' or 'param_1', 'other'", &names),
+            "can't read 'v1' or 'a1', 'other'"
+        );
+        let mut fields = serde_json::json!({"reason": "'local_8'", "runs": [2, "'param_1'"]});
+        spell_quoted_names_in(&mut fields, &names);
+        assert_eq!(
+            fields,
+            serde_json::json!({"reason": "'v1'", "runs": [2, "'a1'"]})
+        );
+    }
+
+    /// A surviving mutant is shown as the tree's `Debug` text, which quotes
+    /// names with `"`.
+    #[test]
+    fn a_surviving_mutant_is_spelled_as_the_printed_code_is() {
+        let names: std::collections::BTreeMap<String, String> =
+            [("local_8".to_string(), "v1".to_string())].into();
+        let matrix = fission_dir::mutate::KillMatrix {
+            survivors: vec![fission_dir::mutate::Survivor {
+                tier: "concrete".into(),
+                operator: fission_dir::mutate::MutationOperator::DropStore,
+                site: 0,
+                address: None,
+                before: r#"Assign { lhs: Var("local_8"), rhs: AddressOfGlobal("\"%d\"") }"#.into(),
+                after: r#"Var("local_8")"#.into(),
+            }],
+            ..Default::default()
+        };
+        let fields = kill_matrix_fields(&matrix, &names);
+        assert_eq!(
+            fields["survivors"][0]["before"],
+            r#"Assign { lhs: Var("v1"), rhs: AddressOfGlobal("\"%d\"") }"#
+        );
+        assert_eq!(fields["survivors"][0]["after"], r#"Var("v1")"#);
+    }
 
     /// A divergence reaches the JSON as fields, every side's result included,
     /// instead of only inside the `Debug` text of `detail`.
@@ -2348,6 +2525,82 @@ mod verify_fields_tests {
         assert_eq!(empty_fields["proved"], false);
         assert_eq!(empty_fields["sample_status"], "no_comparable_evidence");
         assert_eq!(empty_fields["samples"]["requested"], 0);
+    }
+
+    #[test]
+    fn a_partial_lift_is_never_reported_equivalent() {
+        let tier = |name, category: &str, fields| {
+            (
+                name,
+                category.to_string(),
+                category.to_string(),
+                String::new(),
+                fields,
+            )
+        };
+        let mut tiers = vec![
+            tier(
+                "concrete",
+                "equivalent",
+                serde_json::json!({ "checked": 7, "sample_status": "complete_sampled_agreement" }),
+            ),
+            tier(
+                "symbolic",
+                "equivalent",
+                serde_json::json!({ "proved": true }),
+            ),
+            tier("ground_truth", "diverged", serde_json::json!({})),
+        ];
+        super::withhold_agreement(&mut tiers, "incomplete lift: stopped at 0x10");
+        for (name, category, desc, reason, fields) in &tiers[..2] {
+            assert_eq!(category, "inconclusive", "{name}");
+            assert_eq!(desc, "Inconclusive(incomplete lift: stopped at 0x10)");
+            assert_eq!(reason, "incomplete lift: stopped at 0x10");
+            assert_ne!(fields["proved"], serde_json::json!(true));
+        }
+        assert_eq!(tiers[0].4["sample_status"], "incomplete_lift");
+        assert_eq!(tiers[2].1, "diverged");
+    }
+
+    /// Some samples agreeing is agreement too: on a partial lift it says as
+    /// little as all of them agreeing.
+    #[test]
+    fn a_partial_lift_reports_no_sampled_agreement() {
+        let why = "incomplete lift: stopped at 0x10";
+        let partial = "partial sampled agreement: 3 of 5 samples agreed";
+        let mut tiers = vec![
+            (
+                "concrete",
+                "inconclusive".to_string(),
+                format!("Inconclusive({partial})"),
+                partial.to_string(),
+                serde_json::json!({ "checked": 3, "sample_status": "partial_sampled_agreement" }),
+            ),
+            (
+                "ground_truth",
+                "inconclusive".to_string(),
+                format!("Inconclusive({partial})"),
+                partial.to_string(),
+                serde_json::json!({ "checked": 3 }),
+            ),
+            (
+                "symbolic",
+                "unsupported".to_string(),
+                "Unsupported(loops)".to_string(),
+                "loops".to_string(),
+                serde_json::json!({}),
+            ),
+        ];
+        super::withhold_agreement(&mut tiers, why);
+        for (name, category, desc, reason, _) in &tiers[..2] {
+            assert_eq!(category, "inconclusive", "{name}");
+            assert_eq!(desc, &format!("Inconclusive({why})"), "{name}");
+            assert_eq!(reason, why, "{name}");
+        }
+        assert_eq!(tiers[0].4["sample_status"], "incomplete_lift");
+        // A refusal claims nothing and keeps its own reason.
+        assert_eq!(tiers[2].1, "unsupported");
+        assert_eq!(tiers[2].3, "loops");
     }
 
     #[test]

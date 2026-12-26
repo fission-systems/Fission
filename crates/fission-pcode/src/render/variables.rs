@@ -228,7 +228,7 @@ pub(crate) fn recovered_return_type(
 }
 
 /// `_names` is the proof that the type names are spelled the way the code
-/// beside them spells them (see `layered::with_printed_aggregate_names`).
+/// beside them spells them (see `layered::PreparedPrint::with_aggregate_names`).
 pub(crate) fn recovered_variables_with_instruction_addresses(
     func: &HirFunction,
     addresses_by_name: &HashMap<String, Vec<u64>>,

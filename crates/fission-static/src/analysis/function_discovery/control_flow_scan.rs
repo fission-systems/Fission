@@ -6,6 +6,7 @@ use fission_sleigh::runtime::{
 
 use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, DecodeCache, MAX_RUN_BYTES, MAX_SWEPT_ROWS, SweptInstruction, SweptRun,
+    literal_words,
 };
 use super::discovery_diag_enabled;
 use super::ranges::{executable_ranges, is_in_executable_ranges};
@@ -46,6 +47,9 @@ pub(super) struct SweptDataFacts {
     /// Executable-section addresses an instruction reads as data through a
     /// PC-relative operand: literal-pool slots.
     pub(super) literal_slots: Vec<u64>,
+    /// Further words of literal pools that loads read
+    /// ([`literal_words`]), for the extent walk.
+    pub(super) literal_words: Vec<u64>,
     /// Conditional branches as `(destination, branch address)`.
     pub(super) conditional_branches: Vec<(u64, u64)>,
     /// Direct unconditional jumps as `(end of the jump, destination)`.
@@ -55,9 +59,28 @@ pub(super) struct SweptDataFacts {
 impl SweptDataFacts {
     fn append(&mut self, other: &mut Self) {
         self.literal_slots.append(&mut other.literal_slots);
+        self.literal_words.append(&mut other.literal_words);
         self.conditional_branches
             .append(&mut other.conditional_branches);
         self.jumps.append(&mut other.jumps);
+    }
+
+    /// Record the literal-pool words `instruction`, at the start of `bytes`,
+    /// reads beyond its slot.
+    fn collect_literal_words(
+        &mut self,
+        binary: &LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
+        instruction: &DecodedInstruction,
+        bytes: &[u8],
+        context: Option<PackedContextOverride>,
+        executable_ranges: &[(u64, u64)],
+    ) {
+        self.literal_words.extend(
+            literal_words(binary, frontend, instruction, bytes, context)
+                .into_iter()
+                .filter(|&word| is_in_executable_ranges(word, executable_ranges)),
+        );
     }
 
     /// Record what `instruction` says. A branch names its destination; a
@@ -275,6 +298,7 @@ pub(super) fn scan_executable_sections(
 
     let decodes = DecodeCache::new(sweep_context, runs, issued)
         .with_literal_slots(facts.literal_slots)
+        .with_literal_words(facts.literal_words)
         .with_branches(facts.conditional_branches, facts.jumps);
     if discovery_diag_enabled() {
         eprintln!(
@@ -349,6 +373,14 @@ fn scan_section_references(
                         let input = remaining.as_ptr() as usize + batch_bytes;
                         run.push(instruction.address, input, prefix, &swept);
                     }
+                    facts.collect_literal_words(
+                        binary,
+                        frontend,
+                        instruction,
+                        remaining.get(batch_bytes..).unwrap_or_default(),
+                        sweep_context,
+                        executable_ranges,
+                    );
                     batch_bytes += instruction.length;
                     resync.absorb(instruction.length);
                     collect_instruction_targets(
@@ -380,6 +412,14 @@ fn scan_section_references(
                     jump_edges,
                 );
                 facts.collect(binary, &instruction, executable_ranges);
+                facts.collect_literal_words(
+                    binary,
+                    frontend,
+                    &instruction,
+                    remaining,
+                    sweep_context,
+                    executable_ranges,
+                );
                 decoded_count += 1;
                 offset = offset.saturating_add(step);
                 current = current.saturating_add(step as u64);

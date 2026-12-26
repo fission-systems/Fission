@@ -226,3 +226,13 @@ fb.l: fcmpd %fcc0, %f0, %f2; nop; fbl 1f; nop; add %o2, 1, %o2; 1: nop
 fmovdl: fcmpd %fcc1, %f0, %f2; fmovdl %fcc1, %f4, %f0
 rdy: umul %o0, %o1, %o0; rd %y, %o1
 rdccr: addcc %o0, %o1, %g0; rd %ccr, %o0
+
+# VIS alignment: alignaddr and alignaddrl write GSR.align, faligndata reads it.
+alignaddr: wr %g0, 0, %asr19; alignaddr %o0, %o1, %o2; rd %asr19, %o3
+alignaddrl: wr %g0, 0, %asr19; alignaddrl %o0, %o1, %o2; rd %asr19, %o3
+alignaddr.g0: wr %g0, 0, %asr19; alignaddr %o0, %g0, %o2; rd %asr19, %o3
+alignaddr.keep: wr %o3, 0, %asr19; alignaddr %o0, %o1, %o2; rd %asr19, %o3
+faligndata: alignaddr %o0, %o1, %g1; faligndata %f0, %f2, %f4
+faligndata.l: alignaddrl %o0, %o1, %g1; faligndata %f0, %f2, %f4
+faligndata.gsr: wr %o0, 0, %asr19; faligndata %f0, %f2, %f4
+faligndata.twice: alignaddr %o0, %o1, %g1; faligndata %f0, %f0, %f4

@@ -83,12 +83,12 @@ fn a_bundle_without_a_manifest_is_reported_missing() {
 }
 
 #[test]
-fn installed_fid_packs_are_not_a_bundle_missing_its_manifest() {
-    // Where install-resources.sh puts the FID packs: a signatures tree and
-    // nothing a release bundle ships. The binary still reads its own
-    // resources, so the state is `embedded`, as the release smokes require.
+fn a_signatures_tree_alone_is_not_a_bundle_missing_its_manifest() {
+    // A signatures tree and nothing a release bundle ships. The binary still
+    // reads its own resources, so the state is `embedded`, as the release
+    // smokes require.
     let root = fission_util::tempdir::tempdir().expect("temp dir");
-    std::fs::create_dir_all(root.path().join("signatures").join("fid")).expect("fid");
+    std::fs::create_dir_all(root.path().join("signatures").join("typeinfo")).expect("typeinfo");
     let manifest = status(root.path())["resource_manifest"].clone();
     assert_eq!(manifest["state"], "embedded", "{manifest}");
 }

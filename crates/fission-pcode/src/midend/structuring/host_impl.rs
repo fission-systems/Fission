@@ -1,6 +1,7 @@
 //! `StructuringHost` implementation for `PreviewBuilder`.
 
 use super::*;
+use crate::midend::builder::surface_scalar_type;
 use fission_midend_structuring::StructuringHost;
 use fission_midend_structuring::cfg_analysis::{CfgFactCache, DomTree};
 use fission_midend_structuring::loop_analysis::LoopBody;
@@ -10,6 +11,7 @@ fn commit_isolated_semantic_identities<'a>(
     isolated: PreviewBuilder<'a>,
 ) {
     target.absorb_join_web_fork(&isolated);
+    target.absorb_assigned_names(&isolated);
     for (index, binding) in isolated.params {
         target.params.entry(index).or_insert(binding);
     }
@@ -31,7 +33,7 @@ fn commit_isolated_semantic_identities<'a>(
         .used_param_local_names
         .extend(isolated.used_param_local_names);
     for (key, name) in isolated.materialized_vns {
-        target.materialized_vns.entry(key).or_insert(name);
+        target.materialized_vns.insert_if_absent(key, name);
     }
     target
         .load_address_bindings
@@ -78,6 +80,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &self.predecessors
     }
     fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+        self.successors_changed();
         &mut self.successors
     }
     fn predecessors_mut(&mut self) -> &mut Vec<Vec<usize>> {
@@ -93,9 +96,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         &mut self.cfg_facts
     }
     fn refresh_cfg_fact_cache(&mut self) {
-        let facts = CfgFactCache::analyze(&self.successors, &self.predecessors);
-        self.dom_tree = facts.dominators().clone();
-        self.cfg_facts = facts;
+        PreviewBuilder::refresh_cfg_fact_cache(self)
     }
     fn dom_tree(&self) -> &DomTree {
         &self.dom_tree
@@ -529,8 +530,33 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             .get(pcode_idx)
             .is_some_and(|block| block.ops.iter().all(|op| op.output.is_none()))
     }
+    /// The declared width of the temporary or parameter `name`. A stack slot is
+    /// not answered for: accesses of several sizes can share it. Neither is a
+    /// name with two declarations, a type that is no integer or pointer (a
+    /// `bool` does not keep the low bits of what it is assigned), or an integer
+    /// printed by a type name that is not known to be as wide.
     fn variable_bits(&self, name: &str) -> Option<u32> {
-        PreviewBuilder::variable_bits(self, name)
+        if self.locals.values().any(|slot| slot.name == name) {
+            return None;
+        }
+        let temp = self.temps.get(name);
+        let mut params = self.params.values().filter(|param| param.name == name);
+        let (binding, None) = (temp.or_else(|| params.next())?, params.next()) else {
+            return None;
+        };
+        let bits = |ty: &NirType| match ty {
+            NirType::Int { bits, .. } => Some(*bits),
+            NirType::Ptr(_) => Some(8 * self.options.pointer_size),
+            _ => None,
+        };
+        let own = bits(&binding.ty)?;
+        let surface = binding.surface_type_name.as_deref();
+        let printed = surface.map(|surface| surface_scalar_type(surface).map(|ty| bits(&ty)));
+        match (printed, &binding.ty) {
+            (None, _) | (Some(None), NirType::Ptr(_)) => Some(own),
+            (Some(Some(printed)), _) if printed == Some(own) => Some(own),
+            _ => None,
+        }
     }
     fn block_only_computes(&self, block_idx: usize) -> bool {
         let pcode_idx = PreviewBuilder::pcode_block_idx(self, block_idx);
@@ -785,6 +811,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         body: &[PreHirStmt],
         idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<
         Result<
             fission_midend_structuring::guarded_tail::GuardedTailTrial,
@@ -792,7 +819,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         >,
     > {
         fission_midend_structuring::guarded_tail::try_build_guarded_tail_trial(
-            self, body, idx, referenced,
+            self, body, idx, referenced, index,
         )
     }
     fn verify_guarded_tail_trial(
@@ -1003,7 +1030,21 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         ty: fission_midend_core::ir::NirType,
         origin: Option<fission_midend_core::ir::NirBindingOrigin>,
     ) -> String {
-        let name = self.next_unused_temp_binding_name(&ty);
+        use fission_midend_core::ir::NirType;
+        let prefix = match &ty {
+            NirType::Bool => "bVar",
+            NirType::Int {
+                bits: 32,
+                signed: true,
+            } => "iVar",
+            NirType::Int {
+                bits: 32,
+                signed: false,
+            } => "uVar",
+            _ => "xVar",
+        };
+        let name = format!("{prefix}{}", self.temp_next_id);
+        self.temp_next_id = self.temp_next_id.saturating_add(1);
         self.temps.insert(
             name.clone(),
             fission_midend_prehir::ir::PreHirBinding {
@@ -1022,6 +1063,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         anchor_idx: usize,
         terminal_label_idx: usize,
         referenced: &HashMap<String, usize>,
+        index: &fission_midend_structuring::guarded_tail::GuardedTailBodyIndex<'_>,
         trace_enabled: bool,
     ) -> Option<(String, usize)> {
         fission_midend_structuring::guarded_tail::find_earliest_owned_join_label_with_diag(
@@ -1030,6 +1072,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
             anchor_idx,
             terminal_label_idx,
             referenced,
+            index,
             trace_enabled,
         )
     }

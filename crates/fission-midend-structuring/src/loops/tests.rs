@@ -826,6 +826,7 @@ impl StructuringHost for MockRotatedLoopHost {
         _body: &[PreHirStmt],
         _idx: usize,
         _referenced: &crate::HashMap<String, usize>,
+        _index: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
     ) -> Option<
         Result<
             crate::guarded_tail::types::GuardedTailTrial,
@@ -938,6 +939,7 @@ impl StructuringHost for MockRotatedLoopHost {
         _anchor_idx: usize,
         _terminal_label_idx: usize,
         _referenced: &crate::HashMap<String, usize>,
+        _index: &crate::guarded_tail::GuardedTailBodyIndex<'_>,
         _trace_enabled: bool,
     ) -> Option<(String, usize)> {
         None

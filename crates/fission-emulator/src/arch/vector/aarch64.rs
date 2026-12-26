@@ -23,6 +23,7 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_fpmulsub"
             | "NEON_scvtf"
             | "NEON_ucvtf"
+            | "NEON_sqabs"
             | "NEON_sqadd"
             | "NEON_uqadd"
             | "NEON_sqsub"
@@ -126,8 +127,16 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 .filter(|r| r.len() == out.size as usize)
                 .is_some_and(|r| write_neon_result(emu, out, &r))
         }
-        "NEON_scvtf" => answer_scvtf(emu, op, out, nargs),
-        "NEON_ucvtf" => answer_ucvtf(emu, op, out, nargs),
+        "NEON_scvtf" => answer_cvtf(emu, op, out, true),
+        "NEON_ucvtf" => answer_cvtf(emu, op, out, false),
+        "NEON_sqabs" => {
+            let (Ok(rn), Some(esize)) = (read_bytes(emu, op, 1), read_const_u64(op, 2)) else {
+                return false;
+            };
+            neon_sqabs(&rn, esize as usize)
+                .filter(|r| r.len() == out.size as usize)
+                .is_some_and(|r| write_neon_result(emu, out, &r))
+        }
         "NEON_fmov" => answer_fmov(emu, op, out),
         "NEON_fcvtxn" => answer_fcvtxn(emu, op, out),
         "NEON_bfcvt" => answer_bfcvt(emu, op, out),
@@ -204,14 +213,7 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
                 return false;
             };
             let (esize, shift) = if nargs == 2 {
-                // Scalar `urshr Rd_FPR64, Rn_FPR64, Imm_shr_imm32` in AArch64neon.sinc
-                // passes `(true_shift - 64) as u8` because it used Imm_shr_imm32 instead of imm64.
-                let s = if name == "NEON_urshr" {
-                    u32::from((shift_raw as u8).wrapping_add(64))
-                } else {
-                    shift_raw as u32
-                };
-                (out.size as usize, s)
+                (out.size as usize, shift_raw as u32)
             } else {
                 let Some(e) = read_const_u64(op, 3) else {
                     return false;
@@ -817,108 +819,80 @@ fn answer_fjcvtzs(emu: &mut Emulator, op: &PcodeOp, out: &Varnode) -> bool {
     write_neon_result(emu, out, &pair)
 }
 
-fn answer_scvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
+/// `SCVTF`/`UCVTF` from a SIMD&FP source. The operand lists are `(Vn)` for a
+/// scalar UCVTF, `(Vn, lane size)` for a vector form, `(Vn, fbits)` for a
+/// scalar fixed-point form and `(Vn, fbits, lane size)` for a vector one.
+/// A lane size is one byte wide and `fbits` four, which tells the two-operand
+/// lists apart.
+fn answer_cvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, signed: bool) -> bool {
     let Ok(rn) = read_bytes(emu, op, 1) else {
         return false;
     };
-    let (fbits, esize) = match nargs {
+    let (fbits, esize) = match op.inputs.len().saturating_sub(1) {
+        1 => (0, u64::from(out.size)),
         2 => {
-            let Some(vn2) = op.inputs.get(2) else {
+            let (Some(operand), Some(value)) = (op.inputs.get(2), read_const_u64(op, 2)) else {
                 return false;
             };
-            let Some(val) = read_const_u64(op, 2) else {
-                return false;
-            };
-            if vn2.size == 1 {
-                (0u32, val as usize)
+            if operand.size == 1 {
+                (0, value)
             } else {
-                (val as u32, out.size as usize)
+                (value, u64::from(out.size))
             }
         }
         3 => {
-            let (Some(fb), Some(es)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
+            let (Some(fbits), Some(esize)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
                 return false;
-            };
-            let esize = es as usize;
-            // Fixed-point 4H/8H uses Imm_shr_imm32 (64 - immh:immb), adding 32 to fracbits.
-            let fbits = if esize == 2 && fb > 32 {
-                (fb - 32) as u32
-            } else {
-                fb as u32
             };
             (fbits, esize)
         }
         _ => return false,
     };
-    neon_cvtf(&rn, esize, fbits, true)
+    neon_cvtf(&rn, esize as usize, fbits as u32, signed)
         .filter(|r| r.len() == out.size as usize)
         .is_some_and(|r| write_neon_result(emu, out, &r))
 }
 
-fn answer_ucvtf(emu: &mut Emulator, op: &PcodeOp, out: &Varnode, nargs: usize) -> bool {
-    let Ok(rn) = read_bytes(emu, op, 1) else {
-        return false;
-    };
-    let (fbits, esize) = match nargs {
-        1 => (0u32, out.size as usize),
-        2 => {
-            let Some(val) = read_const_u64(op, 2) else {
-                return false;
-            };
-            if out.size == 16 || (out.size == 8 && (val == 2 || val == 4)) {
-                (0u32, val as usize)
-            } else {
-                (val as u32, out.size as usize)
-            }
-        }
-        3 => {
-            let (Some(fb), Some(es)) = (read_const_u64(op, 2), read_const_u64(op, 3)) else {
-                return false;
-            };
-            let esize = es as usize;
-            let fbits = if esize == 2 && fb > 32 {
-                (fb - 32) as u32
-            } else {
-                fb as u32
-            };
-            (fbits, esize)
-        }
-        _ => return false,
-    };
-    neon_cvtf(&rn, esize, fbits, false)
-        .filter(|r| r.len() == out.size as usize)
-        .is_some_and(|r| write_neon_result(emu, out, &r))
-}
-
+/// Each integer lane of `rn`, scaled by `2^-fbits` and rounded once to the
+/// floating-point format of the lane's width (to nearest; FPCR is not
+/// modelled).
 fn neon_cvtf(rn: &[u8], esize: usize, fbits: u32, signed: bool) -> Option<Vec<u8>> {
     if rn.is_empty() || rn.len() % esize != 0 || !matches!(esize, 2 | 4 | 8) {
         return None;
     }
-    let scale = if fbits == 0 {
-        1.0
-    } else {
-        2.0f64.powi(-(fbits as i32))
-    };
-    let lanes = rn.len() / esize;
+    // Exact: fbits is at most the lane width.
+    let scale = 2.0f64.powi(-(fbits as i32));
     let mut out = vec![0u8; rn.len()];
-    for i in 0..lanes {
+    for i in 0..rn.len() / esize {
         let raw = read_elem_u64(rn, i, esize);
-        let float_val = if signed {
-            (sign_extend_esize(raw, esize) as f64) * scale
+        // A lane narrower than 8 bytes is exact in f64 and rounds once below;
+        // an 8-byte one rounds once here, to the format it keeps.
+        let value = if signed {
+            sign_extend_esize(raw, esize) as f64
         } else {
-            let unsigned = match esize {
-                2 => raw as u16 as u64,
-                4 => raw as u32 as u64,
-                _ => raw,
-            };
-            (unsigned as f64) * scale
-        };
+            raw as f64
+        } * scale;
         let encoded = match esize {
-            2 => u64::from(f64_to_f16(float_val)),
-            4 => u64::from((float_val as f32).to_bits()),
-            _ => float_val.to_bits(),
+            2 => u64::from(f64_to_f16(value)),
+            4 => u64::from((value as f32).to_bits()),
+            _ => value.to_bits(),
         };
         write_elem_u64(&mut out, i, esize, encoded);
+    }
+    Some(out)
+}
+
+/// `SQABS`: the absolute value of each signed lane, saturated, so the minimum
+/// gives the maximum (FPSR.QC is not modelled).
+fn neon_sqabs(rn: &[u8], esize: usize) -> Option<Vec<u8>> {
+    if rn.is_empty() || rn.len() % esize != 0 || !matches!(esize, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    let max = u64::MAX >> (65 - 8 * esize);
+    let mut out = vec![0u8; rn.len()];
+    for i in 0..rn.len() / esize {
+        let value = sign_extend_esize(read_elem_u64(rn, i, esize), esize);
+        write_elem_u64(&mut out, i, esize, value.unsigned_abs().min(max));
     }
     Some(out)
 }

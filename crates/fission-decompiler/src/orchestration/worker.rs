@@ -957,7 +957,7 @@ mod supervise {
         struct ProcessTree {
             child: Child,
             #[cfg(windows)]
-            job: Option<job::Job>,
+            job: Option<fission_util::job::Job>,
             reaped: Option<ExitStatus>,
             threads: Vec<JoinHandle<()>>,
             cleanup_grace: Duration,
@@ -1019,7 +1019,7 @@ mod supervise {
                 .spawn()
                 .map_err(spawn_failure)?;
             #[cfg(windows)]
-            let job = job::Job::contain(&child).ok();
+            let job = fission_util::job::Job::contain(&child).ok();
             let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
             let mut tree = ProcessTree {
                 child,
@@ -1153,74 +1153,6 @@ mod supervise {
                 stderr: diagnostics.unwrap_or_else(|| StderrCapture::new(0)),
                 stdin_error: stdin_result.flatten(),
             })
-        }
-
-        /// Windows Job Object: every process the worker creates joins the job
-        /// (no breakaway is granted), so one TerminateJobObject -- or closing
-        /// the last handle, via KILL_ON_JOB_CLOSE -- ends the whole tree and
-        /// with it every inherited pipe handle.
-        #[cfg(windows)]
-        mod job {
-            use std::io;
-            use std::os::windows::io::AsRawHandle;
-            use std::process::Child;
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows_sys::Win32::System::JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject,
-            };
-
-            pub(super) struct Job(HANDLE);
-
-            impl Job {
-                pub(super) fn contain(child: &Child) -> io::Result<Self> {
-                    // SAFETY: null attributes/name create an anonymous job.
-                    let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-                    if handle.is_null() {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let job = Self(handle);
-                    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                    // SAFETY: `info` is a valid JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-                    // of the size passed, for the matching information class.
-                    let ok = unsafe {
-                        SetInformationJobObject(
-                            job.0,
-                            JobObjectExtendedLimitInformation,
-                            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                        )
-                    };
-                    if ok == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    // SAFETY: both handles are valid and owned for this call.
-                    let ok = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
-                    if ok == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(job)
-                }
-
-                pub(super) fn terminate(&self) {
-                    // SAFETY: valid job handle owned by `self`.
-                    unsafe {
-                        TerminateJobObject(self.0, 1);
-                    }
-                }
-            }
-
-            impl Drop for Job {
-                fn drop(&mut self) {
-                    // SAFETY: closing the handle we created; KILL_ON_JOB_CLOSE
-                    // ends any process still in the job.
-                    unsafe {
-                        CloseHandle(self.0);
-                    }
-                }
-            }
         }
     }
 }

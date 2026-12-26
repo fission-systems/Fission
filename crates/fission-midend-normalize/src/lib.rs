@@ -78,6 +78,7 @@ pub use types::{BindingTypeEvidence, binding_type_evidence};
 pub use types::{api_param_string_literal_width, is_known_api_signature};
 
 pub use analysis::defuse::constant_folding_pass;
+pub use arith::fold_unordered_predicates;
 pub use cleanup::canonicalize_extension_binding_casts_over_variables;
 /// Pure `x = x` / adjacent-duplicate assign cleanup (nested Block/If safe).
 pub use cleanup::eliminate_redundant_var_assigns;

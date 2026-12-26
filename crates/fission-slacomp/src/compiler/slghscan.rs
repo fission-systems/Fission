@@ -260,6 +260,8 @@ pub struct SleighScanner {
     ifstack: Vec<i32>,
     /// Depth at which a `@if` evaluated false (`negative_if`, slghscan.l:46).
     negative_if: i32,
+    /// Where the last token returned lies in `buffer`, for diagnostics.
+    lexeme: std::ops::Range<usize>,
 }
 
 /// Compiler callbacks for source locations, includes, preprocessing and symbol
@@ -267,6 +269,13 @@ pub struct SleighScanner {
 pub trait ScannerHost {
     /// Advance the current-file line counter (`slgh->nextLine()`).
     fn next_line(&mut self);
+    /// How many files and macro expansions are open, for
+    /// [`Self::end_directive`].
+    fn source_depth(&self) -> usize;
+    /// Count the line of the `@` directive just handled, in the file at
+    /// `depth`: an `@include` has pushed another. A failed directive is not
+    /// counted and what it pushed is dropped, so that its error names it.
+    fn end_directive(&mut self, depth: usize);
     /// Finalize the context layout (`slgh->calcContextLayout()`), triggered by
     /// `attach`/`with`.
     fn calc_context_layout(&mut self);
@@ -357,6 +366,7 @@ impl SleighScanner {
             filebuffers: Vec::new(),
             ifstack: Vec::new(),
             negative_if: -1,
+            lexeme: 0..0,
         }
     }
 
@@ -366,6 +376,12 @@ impl SleighScanner {
         self.buffer = contents;
         self.pos = 0;
         self.at_line_start = true;
+    }
+
+    /// The source text of the last token returned; empty at end of input and
+    /// after a preprocessor error.
+    pub fn lexeme(&self) -> &[u8] {
+        self.buffer.get(self.lexeme.clone()).unwrap_or_default()
     }
 
     /// Set the active start-condition (flex `BEGIN(state)`).
@@ -401,6 +417,7 @@ impl SleighScanner {
     /// preprocessor as the flex rules do.  Returns [`TokenKind::Eof`] at end of
     /// the outermost file.  `host` receives the embedded `slgh->...` side effects.
     pub fn next_token(&mut self, host: &mut dyn ScannerHost) -> SlaResult<Token> {
+        self.lexeme = 0..0;
         loop {
             if let Some(error) = host.take_preproc_error() {
                 return Err(error);
@@ -422,11 +439,13 @@ impl SleighScanner {
             // Try the rule set for the current start-condition; an action that
             // returns Some(token) yields it, None means "matched but no token"
             // (whitespace / comment / preprocessor / macro expansion) -> loop.
+            let start = self.pos;
             let token = self.scan_one(host);
             if let Some(error) = host.take_preproc_error() {
                 return Err(error);
             }
             if let Some(tok) = token {
+                self.lexeme = start..self.pos;
                 return Ok(tok);
             }
         }
@@ -472,8 +491,9 @@ impl SleighScanner {
         };
         let directive = text.to_vec();
         self.consume(total);
-        host.next_line();
+        let depth = host.source_depth();
         let next = self.preprocess(host, &directive, cur_state, ScanState::Preproc);
+        host.end_directive(depth);
         self.begin(next);
         true
     }
@@ -1020,7 +1040,7 @@ impl SleighScanner {
     /// `preproc` erasure rules (slghscan.l:660-661): consume whole lines until a
     /// directive (`^@`) flips the state back.
     fn scan_preproc(&mut self, host: &mut dyn ScannerHost) -> Option<Token> {
-        // <preproc>^@.*\n?   -> nextLine(); BEGIN(preprocess(preproc,preproc))
+        // <preproc>^@.*\n?   -> BEGIN(preprocess(preproc,preproc)); nextLine()
         if self.at_line_start && self.rest().first() == Some(&b'@') {
             // `@.*\n?` : the `.` here is flex's (no-newline) dot, so up to \n.
             let rest = self.rest();
@@ -1031,8 +1051,9 @@ impl SleighScanner {
             };
             let directive = text.to_vec();
             self.consume(total);
-            host.next_line();
+            let depth = host.source_depth();
             let next = self.preprocess(host, &directive, ScanState::Preproc, ScanState::Preproc);
+            host.end_directive(depth);
             self.begin(next);
             return None;
         }

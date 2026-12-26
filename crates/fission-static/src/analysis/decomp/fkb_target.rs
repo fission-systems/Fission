@@ -46,12 +46,15 @@ fn detected_language(binary: &LoadedBinary) -> Option<String> {
 pub fn fkb_consumer_context(binary: &LoadedBinary) -> Option<ConsumerContext> {
     let inner = binary.inner();
     let note = elf_note_abi_tag(binary);
-    let os = if inner.format.trim().to_ascii_uppercase().starts_with("ELF") {
+    let format = inner.format.trim().to_ascii_uppercase();
+    let os = if format.starts_with("ELF") {
         elf_linux_os(
             inner.data.as_slice(),
             note,
             inner.symbol_version_names.values().map(String::as_str),
         )
+    } else if format.starts_with("PE") {
+        Some("windows")
     } else {
         None
     };
@@ -71,4 +74,118 @@ pub fn fkb_consumer_context(binary: &LoadedBinary) -> Option<ConsumerContext> {
         language: language.as_deref(),
     };
     consumer_context_from_binary_facts(&facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_core::architecture::ArchitectureDescriptor;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    fn linux_elf64(arch_spec: &str, processor: &str, abi: &str, osabi: u8) -> LoadedBinary {
+        let mut bytes = vec![0u8; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2; // 64-bit
+        bytes[5] = 1; // little-endian
+        bytes[6] = 1; // EV_CURRENT
+        bytes[7] = osabi;
+        LoadedBinaryBuilder::new("fixture.elf".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF64")
+            .arch_spec(arch_spec)
+            .architecture(ArchitectureDescriptor::new(
+                processor,
+                "little",
+                64,
+                "default",
+                Some(abi.to_string()),
+                processor,
+            ))
+            .is_64bit(true)
+            .build()
+            .expect("synthetic ELF64")
+    }
+
+    #[test]
+    fn aarch64_linux_elf_gets_an_aapcs64_consumer_context() {
+        let binary = linux_elf64("AARCH64:LE:64:v8A", "AARCH64", "default", 3);
+        let context = fkb_consumer_context(&binary).expect("aarch64 Linux context");
+        assert_eq!(
+            context
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
+        let target = &context.targets[0];
+        assert_eq!(target.architecture, "aarch64");
+        assert_eq!(target.os, "linux");
+        assert_eq!(target.binary_format, "elf");
+        assert_eq!(target.endianness, "little");
+        assert_eq!(target.pointer_width, 64);
+        assert_eq!(target.data_model, "LP64");
+        assert_eq!(target.abi_ref, "abi:aapcs64");
+    }
+
+    #[test]
+    fn aarch64_without_linux_evidence_defers() {
+        let binary = linux_elf64("AARCH64:LE:64:v8A", "AARCH64", "default", 0);
+        assert!(fkb_consumer_context(&binary).is_none());
+    }
+
+    fn with_inferred_source(mut binary: LoadedBinary, source: &str) -> LoadedBinary {
+        binary
+            .inner_mut()
+            .inferred_types
+            .push(fission_loader::loader::InferredTypeInfo {
+                name: "Fixture".to_string(),
+                mangled_name: String::new(),
+                kind: "struct".to_string(),
+                source: source.to_string(),
+                fields: Vec::new(),
+                size: 0,
+                metadata_address: 0,
+                vtables: Vec::new(),
+                bases: Vec::new(),
+            });
+        binary
+    }
+
+    #[test]
+    fn detected_language_markers_map_to_fkb_language_names() {
+        for (source, expected) in [("cpp_rtti", "cpp"), ("rust_vtable", "rust"), ("go", "go")] {
+            let binary =
+                with_inferred_source(linux_elf64("x86:LE:64:default", "x86", "gcc", 3), source);
+            let context =
+                fkb_consumer_context(&binary).unwrap_or_else(|| panic!("context for {source}"));
+            assert_eq!(
+                context
+                    .languages
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        let mut go = linux_elf64("x86:LE:64:default", "x86", "gcc", 3);
+        go.go_version = Some("go1.22.3".into());
+        let context = fkb_consumer_context(&go).expect("go version context");
+        assert_eq!(
+            context
+                .languages
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["go"]
+        );
+
+        for source in ["swift", "objc"] {
+            let binary =
+                with_inferred_source(linux_elf64("x86:LE:64:default", "x86", "gcc", 3), source);
+            assert!(
+                fkb_consumer_context(&binary).is_none(),
+                "unsupported source {source}"
+            );
+        }
+    }
 }

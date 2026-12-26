@@ -17,6 +17,8 @@ mod slot_bindings;
 mod stack_address;
 mod thread_context;
 
+pub(in crate::midend::builder) use fixed_frame::FixedFrameWalkMemo;
+
 #[cfg(test)]
 use slot_bindings::is_slot_param_name;
 use slot_bindings::stack_slot_byte_size;

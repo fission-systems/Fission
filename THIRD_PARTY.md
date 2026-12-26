@@ -77,16 +77,6 @@ Do **not** copy RetDec logic into production paths to “paper over” semantic 
 
 ---
 
-## Detect It Easy (signatures)
-
-| Item | Location | Upstream | License (summary) | Runtime vs reference |
-|------|-----------|----------|-------------------|----------------------|
-| DiE database / rules (subtree) | [`crates/fission-resources/data/signatures/die/detect-it-easy/`](./crates/fission-resources/data/signatures/die/detect-it-easy/) | [Detect It Easy](https://github.com/horsicq/Detect-It-Easy) | MIT (see bundled [`LICENSE`](./crates/fission-resources/data/signatures/die/detect-it-easy/LICENSE)) | **Runtime detector resource** where integrated; treat as versioned corpus data. |
-
-**Update procedure:** Refresh the subtree from upstream, re-run signature/die integration tests if present, and note the upstream tag or commit in the PR.
-
----
-
 ## Cargo dependencies
 
 Rust crates are declared in workspace `Cargo.toml` files. Automated update proposals may arrive via [Dependabot](.github/dependabot.yml); release hygiene is described in [`docs/RELEASE.md`](docs/RELEASE.md).

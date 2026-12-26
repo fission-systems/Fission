@@ -46,7 +46,7 @@ runs:
         exit 1
     - name: Restore the packages
       id: cache
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/debs
         key: decode-oracles-llvm-18.1.3-1-binutils-2.42-4ubuntu2-${{ runner.os }}-${{ runner.arch }}-24c6a9d7-826621c8-a120cd57
@@ -115,11 +115,11 @@ runs:
         } >> "$GITHUB_STEP_SUMMARY"
         echo "llvm-mc=$DIR/bin/llvm-mc" >> "$GITHUB_OUTPUT"
         echo "objdump=$DIR/bin/objdump" >> "$GITHUB_OUTPUT"
-    # Saved only once the hashes passed, and not from a merge-queue ref
-    # (deleted after the merge; nothing could restore it).
+    # Saved only once the hashes passed, and only from main or workflow_dispatch
+    # so PRs cannot push the repository cache over its 10 GB cap.
     - name: Save the packages
-      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      if: steps.cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/debs
         key: decode-oracles-llvm-18.1.3-1-binutils-2.42-4ubuntu2-${{ runner.os }}-${{ runner.arch }}-24c6a9d7-826621c8-a120cd57

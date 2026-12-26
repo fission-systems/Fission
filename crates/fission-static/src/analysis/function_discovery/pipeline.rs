@@ -8,8 +8,12 @@ use super::candidate_validation::{
     validate_subroutine_candidate, validate_subroutine_candidate_in_context,
 };
 use super::control_flow_scan::{ControlFlowReferences, scan_executable_sections};
+use super::coverage_decode::DecodeCache;
 use super::data_references::scan_data_code_pointers;
 use super::discovery_diag_enabled;
+use super::extent::{
+    StatedExtents, WalkContext, Walls, compute_extents, publish_extents, publishes_sizes,
+};
 use super::ghidra_patterns::scan_ghidra_patterns;
 use super::instruction_boundaries::{
     InstructionCoverage, is_plausible_function_boundary_for_candidate,
@@ -19,7 +23,7 @@ use super::tail_calls::scan_tail_call_targets;
 use super::targets::{
     ThunkAbi, discovery_candidate_targets, import_thunk_slot, is_target_no_return,
 };
-use super::thumb::decode_context_for_address;
+use super::thumb::{decode_context_for_address, has_settled_mode};
 use super::types::FunctionDiscoveryReport;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use crate::analysis::runtime_callback::{
@@ -27,6 +31,14 @@ use crate::analysis::runtime_callback::{
 };
 
 pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDiscoveryReport {
+    super::persisted::discover_or_replay(
+        fission_core::analysis_cache::active(),
+        binary,
+        discover_functions_uncached,
+    )
+}
+
+fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryReport {
     let mut report = FunctionDiscoveryReport::default();
     let Some(load_spec) = runtime_load_spec_for(binary) else {
         report.unsupported_runtime = true;
@@ -121,6 +133,11 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
 
     let known_function_addresses: HashSet<u64> =
         binary.functions.iter().map(|f| f.address).collect();
+    // Heuristic scanners (`data_refs`, pattern hits, tail calls) can pick up
+    // switch-case targets of absolute jump tables that lie strictly inside a
+    // known sized function (e.g. Go `pclntab` functions whose indirect dispatch
+    // stops the coverage walk). Exclude those interior addresses up front.
+    let sized_function_ranges = build_sized_function_ranges(&binary.functions);
     let mut coverage_seeds = known_function_addresses.clone();
     coverage_seeds.extend(call_targets.iter().copied());
     if let Some(main_addr) = entry_runtime_main {
@@ -267,7 +284,9 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     all_references.extend(data_starts.iter().map(|start| start.address));
     let mut data_refs: Vec<u64> = Vec::with_capacity(data_starts.len());
     for start in data_starts {
-        if coverage.covers(start.address) {
+        if coverage.covers(start.address)
+            || is_strictly_inside_sized_function(start.address, &sized_function_ranges)
+        {
             continue;
         }
         if start.low_bit_mode {
@@ -404,6 +423,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         &executable_ranges,
         &decodes,
     ));
+    xml_hits.retain(|&addr| !is_strictly_inside_sized_function(addr, &sized_function_ranges));
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: xml_hits={}", xml_hits.len());
     }
@@ -412,7 +432,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     all_known.extend(xml_hits);
 
     if !jump_edges.is_empty() {
-        let tail_call_targets = scan_tail_call_targets(
+        let mut tail_call_targets = scan_tail_call_targets(
             binary,
             &frontend,
             &jump_edges,
@@ -421,6 +441,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
             &all_references,
             &decodes,
         );
+        tail_call_targets
+            .retain(|&addr| !is_strictly_inside_sized_function(addr, &sized_function_ranges));
         if discovery_diag_enabled() {
             eprintln!("SCANNER_STATS: tail_calls={}", tail_call_targets.len());
         }
@@ -534,6 +556,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         binary.rebuild_function_indices();
     }
 
+    (report.extent_closed_count, report.extent_open_count) =
+        publish_function_sizes(binary, &frontend, &decodes, &executable_ranges);
     report.decode_count = decodes.decode_count();
     if discovery_diag_enabled() {
         eprintln!("DISCOVERY_DIAG: tail_stage={:?}", tail_start.elapsed());
@@ -543,6 +567,65 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         );
     }
     report
+}
+
+/// Walk the functions that may take a size for where their control flow ends
+/// and publish the sizes that are proven. Returns how many walks closed and how
+/// many stayed open.
+fn publish_function_sizes(
+    binary: &mut LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    decodes: &DecodeCache,
+    executable_ranges: &[(u64, u64)],
+) -> (usize, usize) {
+    let isa_verified = publishes_sizes(binary);
+    if !isa_verified {
+        return (0, 0);
+    }
+    let stated = StatedExtents::of(&binary.functions);
+    let mut starts: Vec<u64> = binary
+        .functions
+        .iter()
+        .filter(|function| {
+            stated.may_take_size(function) && has_settled_mode(binary, frontend, function.address)
+        })
+        .map(|function| function.address)
+        .collect();
+    if starts.is_empty() {
+        return (0, 0);
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut walkable = Vec::new();
+    let (mut firm, mut inferred) = (Vec::new(), Vec::new());
+    for function in &binary.functions {
+        if function.is_scan_inferred() {
+            inferred.push(function.address);
+        } else {
+            firm.push(function.address);
+        }
+        if !function.is_import && has_settled_mode(binary, frontend, function.address) {
+            walkable.push(function.address);
+        }
+    }
+    firm.sort_unstable();
+    inferred.sort_unstable();
+    walkable.sort_unstable();
+    let walks = compute_extents(
+        &WalkContext {
+            binary,
+            frontend,
+            decodes,
+            executable_ranges,
+            walls: Walls {
+                firm: &firm,
+                inferred: &inferred,
+            },
+        },
+        &starts,
+        &walkable,
+    );
+    publish_extents(&mut binary.functions, &walks, isa_verified)
 }
 
 fn discover_entry_runtime_main(
@@ -668,5 +751,69 @@ fn split_import_identity(name: &str) -> (Option<String>, String) {
             (Some(library.to_string()), symbol.to_string())
         }
         _ => (None, name.to_string()),
+    }
+}
+
+fn build_sized_function_ranges(functions: &[FunctionInfo]) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = functions
+        .iter()
+        .filter(|f| f.size > 0 && !f.is_import && !f.is_thunk_like)
+        .map(|f| (f.address, f.address.saturating_add(f.size)))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start < last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+fn is_strictly_inside_sized_function(address: u64, ranges: &[(u64, u64)]) -> bool {
+    let idx = ranges.partition_point(|&(start, _)| start < address);
+    idx > 0 && address < ranges[idx - 1].1
+}
+
+#[cfg(test)]
+mod sized_range_tests {
+    use super::*;
+
+    #[test]
+    fn interior_addresses_of_sized_functions_are_excluded_but_boundaries_are_kept() {
+        let funcs = vec![
+            FunctionInfo {
+                name: "runtime.typehash".to_string(),
+                address: 0x401000,
+                size: 0x200,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "import_thunk".to_string(),
+                address: 0x402000,
+                size: 0x40,
+                is_import: true,
+                is_thunk_like: true,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "unsized".to_string(),
+                address: 0x403000,
+                size: 0,
+                ..Default::default()
+            },
+        ];
+        let ranges = build_sized_function_ranges(&funcs);
+        assert_eq!(ranges, vec![(0x401000, 0x401200)]);
+        assert!(!is_strictly_inside_sized_function(0x401000, &ranges));
+        assert!(is_strictly_inside_sized_function(0x401050, &ranges));
+        assert!(is_strictly_inside_sized_function(0x4011ff, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x401200, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x402010, &ranges));
+        assert!(!is_strictly_inside_sized_function(0x403010, &ranges));
     }
 }

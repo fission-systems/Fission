@@ -173,8 +173,11 @@ mod tests {
                 }],
                 function_hints: None,
                 struct_types: std::collections::HashMap::new(),
-                function_type_aliases: std::collections::HashMap::new(),
+                function_type_aliases: std::collections::HashMap::new().into(),
                 pointer_type_aliases: std::collections::HashMap::new(),
+                typedef_aliases: std::collections::HashMap::new(),
+                database_typedefs: Default::default(),
+                caller_observes_return: false,
             },
             language_id: Some("x86:LE:64:default".to_string()),
         };
@@ -334,7 +337,7 @@ mod tests {
         facts.ingest_name_fact(
             0x401000,
             "RenamedTarget".to_string(),
-            fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+            fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb,
         );
 
         let context = build_nir_type_context_from_facts(&binary, &facts, 0x401000);
@@ -643,8 +646,11 @@ mod tests {
             }],
             function_hints: None,
             struct_types: std::collections::HashMap::new(),
-            function_type_aliases: std::collections::HashMap::new(),
+            function_type_aliases: std::collections::HashMap::new().into(),
             pointer_type_aliases: std::collections::HashMap::new(),
+            typedef_aliases: std::collections::HashMap::new(),
+            database_typedefs: Default::default(),
+            caller_observes_return: false,
         };
 
         let request = make_nir_request(

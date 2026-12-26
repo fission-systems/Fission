@@ -1,5 +1,5 @@
 use fission_loader::loader::{
-    DataBuffer, FunctionCandidateInfo, FunctionInfo, LoadedBinaryBuilder, SectionInfo,
+    DataBuffer, FunctionCandidateInfo, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
 };
 use fission_sleigh::runtime::{DecodedInstruction, DecodedReference, RuntimeSleighFrontend};
 use std::sync::{Mutex, OnceLock};
@@ -12,14 +12,14 @@ use crate::analysis::function_discovery::targets::{
 
 /// Serialize tests that construct `RuntimeSleighFrontend`; parallel harness runs have flaked
 /// when multiple threads initialize/use the same x86-64 decode path concurrently.
-fn sleigh_runtime_discovery_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn sleigh_runtime_discovery_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn pe64_executable_shell() -> fission_loader::LoadedBinary {
+pub(super) fn pe64_executable_shell() -> fission_loader::LoadedBinary {
     LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0xcc; 0x1000]))
         .format("PE")
         .image_base(0x400000)
@@ -800,6 +800,64 @@ fn a_thumb_pattern_hit_in_a_stripped_mixed_image_is_found_and_recorded_as_thumb(
 }
 
 #[test]
+fn a_stripped_thumb_entry_image_finds_its_other_functions_as_thumb() {
+    // An ARMv7-A image with a Thumb entry and no symbols: nothing marks its
+    // other functions. Read as ARM, the calls between them are never seen.
+    const TEXT: u64 = 0x10000;
+    let mut code = [0u16; 32];
+    // 0x10000: push {r4,lr}; bl 0x10010; b .
+    code[0..4].copy_from_slice(&[0xb510, 0xf000, 0xf805, 0xe7fe]);
+    // 0x10010: push {r4,lr}; bl 0x10020; movs r0,#0; pop {r4,pc}
+    code[8..13].copy_from_slice(&[0xb510, 0xf000, 0xf805, 0x2000, 0xbd10]);
+    // 0x10020: movs r0,#7; movs r1,#1; adds r0,r0,r1; bx lr
+    code[16..20].copy_from_slice(&[0x2007, 0x2101, 0x1840, 0x4770]);
+    let bytes: Vec<u8> = code.iter().flat_map(|half| half.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let mut binary =
+        LoadedBinaryBuilder::new("thumb-entry.bin".to_string(), DataBuffer::Heap(bytes))
+            .format("ELF")
+            .entry_point(TEXT | 1)
+            .arch_spec("ARM:LE:32:v8")
+            .architecture(fission_core::architecture::ArchitectureDescriptor {
+                processor: "ARM".into(),
+                endian: "little".into(),
+                bitness: 32,
+                variant: "v8".into(),
+                abi: None,
+                raw_machine: "EM_ARM".into(),
+            })
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: TEXT,
+                virtual_size: size,
+                file_offset: 0,
+                file_size: size,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("synthetic ARM binary");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    discover_functions_with_runtime(&mut binary);
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("ARM runtime");
+    let found: Vec<u64> = binary.functions.iter().map(|f| f.address).collect();
+    for address in [TEXT + 0x10, TEXT + 0x20] {
+        assert!(
+            found.contains(&address),
+            "{address:#x} was not discovered: {found:x?}"
+        );
+        assert_eq!(
+            crate::analysis::decode_context_for_address(&binary, &frontend, address, None),
+            frontend.low_bit_code_mode_override(),
+            "{address:#x} does not decode as Thumb"
+        );
+    }
+}
+
+#[test]
 fn a_symbol_marked_thumb_function_decodes_as_thumb_not_as_arm() {
     // thumb_a at 0x20188: the same bytes read as ARM are nonsense (this is what
     // decompiled to calls into unmapped addresses before the mode was kept).
@@ -1420,6 +1478,100 @@ fn a_run_that_sets_an_argument_register_before_the_jump_is_not_a_thunk() {
     assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
     assert_eq!(import_thunk_slot_at(&binary, 0x10014), Some(0x11020));
+}
+
+/// `push rbp; mov rbp, rsp; nop; nop; ret` at 0x401000 and a thunk to `puts`,
+/// `jmp [0x401020]`, at 0x401010.
+fn x86_function_and_thunk() -> LoadedBinary {
+    let mut code = vec![0x55, 0x48, 0x89, 0xe5, 0x90, 0x90, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([0xff, 0x25, 0x0a, 0x00, 0x00, 0x00]);
+    code.resize(0x40, 0xcc);
+    LoadedBinaryBuilder::new("thunk.bin".to_string(), DataBuffer::Heap(code))
+        .format("ELF")
+        .entry_point(0x40_1000)
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x40_1000,
+            virtual_size: 0x40,
+            file_offset: 0,
+            file_size: 0x40,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x40_1020, "puts".to_string())
+        .build()
+        .expect("synthetic binary")
+}
+
+/// The import slots of the thunks at `addresses`, asked for twice, and how many
+/// instructions each time decoded.
+fn ask_for_thunks_twice(
+    binary: &LoadedBinary,
+    addresses: [u64; 2],
+    swept: bool,
+) -> ([Option<u64>; 2], [usize; 2]) {
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("frontend");
+    let abi = super::targets::ThunkAbi::for_binary(binary);
+    let decodes = if swept {
+        super::control_flow_scan::scan_executable_sections(binary, &frontend).decodes
+    } else {
+        super::coverage_decode::DecodeCache::empty()
+    };
+    let ask = || {
+        let before = decodes.decode_count();
+        let slots = addresses.map(|address| {
+            super::targets::import_thunk_slot(binary, &frontend, &abi, address, &decodes)
+                .map(|(slot, _)| slot)
+        });
+        (slots, decodes.decode_count() - before)
+    };
+    let ((first, lifted), (second, again)) = (ask(), ask());
+    assert_eq!(first, second);
+    (first, [lifted, again])
+}
+
+/// Several stages of discovery ask about one address, and most of what they
+/// ask about is no thunk.
+#[test]
+fn an_address_that_is_no_thunk_is_lifted_once() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = x86_function_and_thunk();
+    let (slots, [first, again]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000], false);
+    assert_eq!(slots, [None, None]);
+    assert!(first > 0);
+    assert_eq!(again, 0);
+    let (slots, _) = ask_for_thunks_twice(&binary, [0x40_1010, 0x40_1010], false);
+    assert_eq!(slots, [Some(0x40_1020); 2]);
+}
+
+/// A start found meanwhile can change the mode an ARM address is read in first,
+/// so no answer is kept.
+#[test]
+fn a_thunk_of_a_two_mode_image_is_lifted_again() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let (slots, [first, again]) =
+        ask_for_thunks_twice(&arm_plt_shell(0x10000), [0x10000, 0x10010], false);
+    assert_eq!(slots, [Some(0x1100c), None]);
+    assert!(first > 0);
+    assert_eq!(again, first);
+}
+
+/// What the sweep decoded says that no jump follows an ordinary function's
+/// first instructions. Only the thunk is lifted.
+#[test]
+fn a_swept_run_without_a_jump_is_not_lifted_as_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = x86_function_and_thunk();
+    let (slots, lifted) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1000], true);
+    assert_eq!((slots, lifted), ([None, None], [0, 0]));
+    let (slots, [first, _]) = ask_for_thunks_twice(&binary, [0x40_1000, 0x40_1010], true);
+    assert_eq!(slots, [None, Some(0x40_1020)]);
+    assert!(first > 0);
 }
 
 #[test]

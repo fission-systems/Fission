@@ -38,7 +38,7 @@ when all acceptance criteria are verified. -->
 - [ ] **Decompilation orchestration / Rust-Sleigh** (`crates/fission-decompiler/`)
 - [ ] **Loader / binary parsing / metadata** (`crates/fission-loader/`, `crates/fission-analysis-db/`, `crates/fission-signatures/`)
 - [ ] **Verification / solver** (`crates/fission-dir/`, `crates/fission-solver/`)
-- [ ] **Emulator / dynamic / TTD** (`crates/fission-emulator/`, `crates/fission-dynamic/`, `crates/fission-ttd/`)
+- [ ] **Emulator / dynamic / TTD** (`crates/fission-emulator/`, `crates/fission-dynamic/`, `crates/fission-debug-native/`, `crates/fission-ttd/`)
 - [ ] **CLI / JSON contract** (`crates/fission-cli/`)
 - [ ] **Benchmark scripts** (`scripts/quality/`; see [`docs/BENCHMARK_FRESHBENCH.md`](../docs/BENCHMARK_FRESHBENCH.md))
 - [ ] **Docs / process only** (no semantic code paths)

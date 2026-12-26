@@ -49,8 +49,8 @@ cargo bench --profile quick-release -p fission-slacomp
   an in-memory source reader: `preprocessor_errors` (include cycles,
   unknown directives, an unmatched `@elif`, self-expanding macros, parsing
   again after a failure) and `spec_error_contract` (a spec that does not
-  compile returns `CompileError` with its diagnostics). Two of the latter
-  are `#[ignore]`d until #2346 is fixed.
+  compile returns `CompileError` with its diagnostics, which name the file
+  and line).
 
 ## Verification obligations
 
@@ -139,7 +139,7 @@ added to the ported `slgh_compile` (now `slgh_compile/entry.rs`), and `encode_to
 
 ## Where it deliberately differs from the C++ compiler
 
-Both differences exist so the output matches what Ghidra's Java compiler
+The first two exist so the output matches what Ghidra's Java compiler
 built, because that is what the checked-in files are.
 
 1. **`log` is fdlibm's** (`src/sleigh/fdlibm_log.rs`). The decision-tree
@@ -154,6 +154,11 @@ built, because that is what the checked-in files are.
    Every `.sla` Fission had checked in is exactly zlib level 6, and other deflate
    implementations (flate2's default miniz_oxide among them) pick different
    matches and blocks.
+
+3. **A parse error says where it is.** The error that ends a parse is reported
+   as `file:line - ERROR message (at `text`)`, `text` being the source of the
+   last token read. A preprocessor error names its directive's line, not the
+   next one. It changes no output.
 
 ## Re-syncing from kuna
 

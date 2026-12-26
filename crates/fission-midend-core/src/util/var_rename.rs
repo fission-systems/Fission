@@ -309,24 +309,43 @@ fn rewrite_field_access_names_in_expr(
 }
 
 fn apply_field_rename(
-    base: &HirExpr,
+    base: &mut HirExpr,
     offset: u32,
     field_name: &mut String,
     renames: &std::collections::HashMap<(String, u32), String>,
 ) {
-    let mut base = base;
+    let mut name_holder: &HirExpr = base;
     let base_name = loop {
-        match base {
+        match name_holder {
             HirExpr::Var(base_name) => break base_name,
             HirExpr::Cast {
                 expr,
                 ty: NirType::Ptr(_),
-            } => base = expr,
+            } => name_holder = expr,
             _ => return,
         }
     };
-    if let Some(new_name) = renames.get(&(base_name.clone(), offset)) {
-        *field_name = new_name.clone();
+    let Some(new_name) = renames.get(&(base_name.clone(), offset)) else {
+        return;
+    };
+    *field_name = new_name.clone();
+    rename_cast_fields(base, offset, new_name);
+}
+
+/// A cast on the way to the binding names the struct the member is looked up
+/// in, so that struct has to declare it under the same name.
+fn rename_cast_fields(mut base: &mut HirExpr, offset: u32, new_name: &str) {
+    while let HirExpr::Cast {
+        expr,
+        ty: NirType::Ptr(inner),
+    } = base
+    {
+        if let NirType::Aggregate { fields, .. } = inner.as_mut() {
+            for field in fields.iter_mut().filter(|field| field.offset == offset) {
+                field.name = new_name.to_string();
+            }
+        }
+        base = expr;
     }
 }
 
@@ -378,6 +397,66 @@ mod tests {
         assert_eq!(
             local_expr,
             HirExpr::AddressOfLocal("renamed_local".to_string())
+        );
+    }
+
+    #[test]
+    fn a_renamed_field_is_renamed_in_the_cast_that_looks_it_up() {
+        // `((struct s64 *)strm)->field_38`: the member is looked up in the
+        // cast's struct, so that struct has to declare the new name.
+        let field = |name: &str| crate::ir::StructField {
+            offset: 56,
+            ty: NirType::Unknown,
+            name: name.to_string(),
+        };
+        let cast = |name: &str| HirExpr::Cast {
+            ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 64,
+                fields: vec![field(name)],
+            })),
+            expr: Box::new(HirExpr::Var("strm".to_string())),
+        };
+        let access = |name: &str| HirExpr::FieldAccess {
+            base: Box::new(cast(name)),
+            field_name: name.to_string(),
+            offset: 56,
+            ty: NirType::Unknown,
+        };
+        let mut stmts = vec![
+            HirStmt::Return(Some(access("field_38")), Default::default()),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::FieldAccess {
+                    base: Box::new(cast("field_38")),
+                    field_name: "field_38".to_string(),
+                    offset: 56,
+                    ty: NirType::Unknown,
+                },
+                rhs: HirExpr::Var("x".to_string()),
+            },
+        ];
+
+        rewrite_field_access_names_in_stmts(
+            &mut stmts,
+            &std::collections::HashMap::from([(("strm".to_string(), 56), "state".to_string())]),
+        );
+
+        assert_eq!(
+            stmts[0],
+            HirStmt::Return(Some(access("state")), Default::default())
+        );
+        let HirStmt::Assign {
+            lhs: HirLValue::FieldAccess {
+                base, field_name, ..
+            },
+            ..
+        } = &stmts[1]
+        else {
+            panic!("{:?}", stmts[1]);
+        };
+        assert_eq!(
+            (field_name.as_str(), base.as_ref()),
+            ("state", &cast("state"))
         );
     }
 }

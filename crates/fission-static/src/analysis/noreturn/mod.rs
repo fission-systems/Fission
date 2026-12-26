@@ -20,7 +20,6 @@
 pub(crate) mod scoped_decode;
 
 use std::collections::BTreeSet;
-use std::collections::hash_map::HashMap as StdHashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, OnceLock};
 
@@ -30,7 +29,7 @@ use fission_core::core::ghidra_no_return::{
 use fission_loader::loader::LoadedBinary;
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{
-    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse, RawDecodeSeed,
+    DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse,
     RuntimeSleighFrontend,
 };
 use fission_util::lru::LruCache;
@@ -91,7 +90,7 @@ pub(crate) fn no_return_scan_max_bytes_indexed(
 }
 
 /// Generous per-function instruction budget for the structural CFG check --
-/// same rationale as `decomp::facts::FID_INSTRUCTION_LIMIT`, not a tuning knob.
+/// a decode safety valve, not a tuning knob.
 const NORETURN_INSTRUCTION_LIMIT: usize = 4000;
 
 const CACHE_CAPACITY: usize = 8;
@@ -142,26 +141,35 @@ fn noreturn_cache_key(binary: &LoadedBinary) -> NoReturnCacheKey {
 /// Cached per `(binary.hash, functions_digest)` and validated against storage,
 /// mirroring `control_flow_facts_for`'s cache.
 pub fn no_return_functions_for(binary: &LoadedBinary) -> BTreeSet<u64> {
-    no_return_functions_with_seeds(binary, None, None)
+    no_return_functions_reusing(binary, None)
 }
-
-pub(crate) type DecodeSeeds = StdHashMap<u64, RawDecodeSeed>;
 
 /// `reuse`, when given, also collects the instructions a cold computation
 /// lifted, for the control-flow-facts sweep that follows it. A warm cache hit
 /// lifts nothing and leaves it empty.
-pub(crate) fn no_return_functions_with_seeds(
+pub(crate) fn no_return_functions_reusing(
     binary: &LoadedBinary,
-    seeds: Option<&mut DecodeSeeds>,
+    reuse: Option<&mut InstructionReuse>,
+) -> BTreeSet<u64> {
+    no_return_functions_in(fission_core::analysis_cache::active(), binary, reuse)
+}
+
+/// Namespace and payload layout of the set kept between processes.
+const PERSISTED: (&str, u32) = ("no-return-functions", 2);
+
+/// [`no_return_functions_reusing`] against a given persistent store.
+///
+/// A set read from the store is a warm hit like one from the in-process
+/// cache: nothing is lifted, and `reuse` stays empty.
+fn no_return_functions_in(
+    store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
+    binary: &LoadedBinary,
     reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
     let key = noreturn_cache_key(binary);
-    // Warm hits intentionally skip transient `seeds` capture (FID preparation
-    // only reuses leftover traces from a cold noreturn sweep; see
-    // `transient_decode_seeds_do_not_recompute_warm_no_return_or_ordinary_cf`).
     // Keying on `functions_digest` and validating `LoadedBinaryStorageToken`
     // ensures pre-discovery or pre-patch state cannot shadow post-discovery
-    // noreturn sets or cold seed capture.
+    // noreturn sets.
     if let Ok(mut cache) = noreturn_cache().lock()
         && let Some(cached) = cache.get(&key)
         && cached.storage.matches(binary)
@@ -169,7 +177,28 @@ pub(crate) fn no_return_functions_with_seeds(
         return cached.set.clone();
     }
 
-    let set = compute_no_return_functions(binary, seeds, reuse);
+    let entry = store.and_then(|store| {
+        crate::analysis::persisted::slot_in(store, binary, PERSISTED.0, PERSISTED.1)
+    });
+    let restored = entry.as_ref().and_then(|entry| {
+        entry.load(|input| {
+            Some(
+                crate::analysis::persisted::decode_addresses(input)?
+                    .into_iter()
+                    .collect::<BTreeSet<u64>>(),
+            )
+        })
+    });
+    let set = match restored {
+        Some(set) => set,
+        None => {
+            let set = compute_no_return_functions(binary, reuse);
+            if let Some(entry) = &entry {
+                entry.store(|out| crate::analysis::persisted::encode_addresses(out, set.iter()));
+            }
+            set
+        }
+    };
 
     if let Ok(mut cache) = noreturn_cache().lock() {
         cache.put(
@@ -185,7 +214,6 @@ pub(crate) fn no_return_functions_with_seeds(
 
 fn compute_no_return_functions(
     binary: &LoadedBinary,
-    mut seeds: Option<&mut DecodeSeeds>,
     mut reuse: Option<&mut InstructionReuse>,
 ) -> BTreeSet<u64> {
     let mut no_return: BTreeSet<u64> = BTreeSet::new();
@@ -221,9 +249,8 @@ fn compute_no_return_functions(
 
     // Control-flow facts can initialize under a OnceLock. A Rayon wait
     // there could steal another caller waiting on the same slot. Use the
-    // bounded scoped queue for both ordinary preparation and FID capture:
+    // bounded scoped queue:
     // its workers decode immutable inputs and its joins cannot steal jobs.
-    let capture = seeds.is_some();
     // Records only from a frontend that decodes as the sweep's does.
     reuse = reuse.filter(|reuse| reuse.serves(&frontend));
     let record = reuse.is_some();
@@ -246,7 +273,7 @@ fn compute_no_return_functions(
         let bytes = binary.view_bytes(decode_address, max_bytes)?;
         let memory_context = DecodeMemoryContext::default();
         let contract = DecodeContract::decomp_function(NORETURN_INSTRUCTION_LIMIT);
-        let (decoded, seed, records) = if capture || record {
+        let (decoded, records) = if record {
             frontend
                 .lift_raw_pcode_function_recording(
                     bytes,
@@ -254,7 +281,6 @@ fn compute_no_return_functions(
                     contract,
                     &memory_context,
                     context_override,
-                    capture,
                 )
                 .ok()?
         } else {
@@ -267,12 +293,11 @@ fn compute_no_return_functions(
                     context_override,
                 )
                 .ok()?;
-            (decoded, None, InstructionRecords::default())
+            (decoded, InstructionRecords::default())
         };
         Some((
             f.address,
             NoReturnFlow::from_function(&decoded.function),
-            seed,
             records,
         ))
     };
@@ -286,12 +311,12 @@ fn compute_no_return_functions(
     let mut callers_of: rustc_hash::FxHashMap<u64, Vec<usize>> = rustc_hash::FxHashMap::default();
     let mut lifted = Vec::with_capacity(if record { rows.len() } else { 0 });
     let mut row_targets: Vec<u64> = Vec::new();
-    for (address, flow, seed, records) in rows {
+    for (address, flow, records) in rows {
         let row_idx = decoded.len();
         row_targets.clear();
         for block in &flow.blocks {
             for event in &block.events {
-                if let NoReturnEvent::Target(target) = *event {
+                if let NoReturnEvent::Target(target) | NoReturnEvent::MayLeave(target) = *event {
                     row_targets.push(target);
                 }
             }
@@ -304,9 +329,6 @@ fn compute_no_return_functions(
             callers_of.entry(target).or_default().push(row_idx);
         }
         decoded.push((address, flow));
-        if let (Some(seeds), Some(seed)) = (seeds.as_deref_mut(), seed) {
-            seeds.insert(address, seed);
-        }
         if record {
             lifted.push(records);
         }
@@ -448,10 +470,56 @@ struct NoReturnBlock {
 #[derive(Debug)]
 enum NoReturnEvent {
     Return,
+    /// An unconditional call or branch: the path ends here when the target
+    /// never returns.
     Target(u64),
+    /// A branch out of the function taken only sometimes: a way back unless
+    /// the target never returns.
+    MayLeave(u64),
+    /// A conditional indirect branch: nothing says where it goes.
+    MayLeaveUnknown,
 }
+
+/// The address `vn` names as a branch target; `None` for a target inside the
+/// instruction's own p-code.
+fn branch_address(vn: &Varnode) -> Option<u64> {
+    (!vn.is_constant && vn.space_id != 0).then_some(vn.offset)
+}
+
+/// Whether the op at `index` runs only sometimes: an earlier conditional
+/// branch of the same instruction skips past it, as a predicated call's does.
+fn is_guarded(ops: &[PcodeOp], index: usize) -> bool {
+    let address = ops[index].address;
+    ops[..index]
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, op)| op.address == address)
+        .any(|(from, op)| {
+            op.opcode == PcodeOpcode::CBranch
+                && op.inputs.first().is_some_and(|target| {
+                    // A relative target counts ops; an address leaves the
+                    // instruction altogether.
+                    branch_address(target).is_some()
+                        || (target.offset as i64) > (index - from) as i64
+                })
+        })
+}
+
 impl NoReturnFlow {
     fn from_function(function: &PcodeFunction) -> Self {
+        let inside: BTreeSet<u64> = function
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+            })
+            .collect();
+        let may_leave = |target: Option<u64>| {
+            target
+                .filter(|to| !inside.contains(to))
+                .map(NoReturnEvent::MayLeave)
+        };
         Self {
             blocks: function
                 .blocks
@@ -461,17 +529,32 @@ impl NoReturnFlow {
                         .ops
                         .iter()
                         .enumerate()
-                        .filter_map(|(index, op)| match op.opcode {
-                            PcodeOpcode::Return => Some(NoReturnEvent::Return),
-                            PcodeOpcode::Call | PcodeOpcode::Branch => {
-                                op.inputs.first().map(|v| NoReturnEvent::Target(v.offset))
+                        .filter_map(|(index, op)| {
+                            let guarded = is_guarded(&block.ops, index);
+                            match op.opcode {
+                                PcodeOpcode::Return => Some(NoReturnEvent::Return),
+                                PcodeOpcode::CBranch => {
+                                    may_leave(op.inputs.first().and_then(branch_address))
+                                }
+                                PcodeOpcode::Branch if guarded => {
+                                    may_leave(op.inputs.first().and_then(branch_address))
+                                }
+                                PcodeOpcode::BranchInd if guarded => {
+                                    Some(NoReturnEvent::MayLeaveUnknown)
+                                }
+                                PcodeOpcode::Call | PcodeOpcode::CallInd if guarded => None,
+                                PcodeOpcode::Call | PcodeOpcode::Branch => {
+                                    op.inputs.first().map(|v| NoReturnEvent::Target(v.offset))
+                                }
+                                PcodeOpcode::CallInd | PcodeOpcode::BranchInd => op
+                                    .inputs
+                                    .first()
+                                    .and_then(|target| {
+                                        memory_slot_before(&block.ops, index, target, 4)
+                                    })
+                                    .map(NoReturnEvent::Target),
+                                _ => None,
                             }
-                            PcodeOpcode::CallInd | PcodeOpcode::BranchInd => op
-                                .inputs
-                                .first()
-                                .and_then(|target| memory_slot_before(&block.ops, index, target, 4))
-                                .map(NoReturnEvent::Target),
-                            _ => None,
                         })
                         .collect(),
                     successors: block.successors.clone(),
@@ -505,7 +588,8 @@ impl NoReturnFlow {
             let mut terminated = false;
             for event in &block.events {
                 match event {
-                    NoReturnEvent::Return => return false,
+                    NoReturnEvent::Return | NoReturnEvent::MayLeaveUnknown => return false,
+                    NoReturnEvent::MayLeave(target) if !no_return.contains(target) => return false,
                     NoReturnEvent::Target(target) if no_return.contains(target) => {
                         terminated = true;
                         break;
@@ -626,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_no_return_preparation_matches_serial_facts_and_complete_seeded_decodes() {
+    fn scoped_no_return_preparation_matches_serial_facts() {
         use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
         let base = 0x401000u64;
         let abort = base + 0x1000;
@@ -691,48 +775,12 @@ mod tests {
             .num_threads(4)
             .build()
             .unwrap();
-        let serial = serial_pool.install(|| compute_no_return_functions(&binary, None, None));
+        let serial = serial_pool.install(|| compute_no_return_functions(&binary, None));
         assert!(serial.contains(&abort));
         assert_eq!(
-            parallel_pool.install(|| compute_no_return_functions(&binary, None, None)),
+            parallel_pool.install(|| compute_no_return_functions(&binary, None)),
             serial
         );
-        let mut seeds = DecodeSeeds::new();
-        assert_eq!(
-            parallel_pool.install(|| compute_no_return_functions(&binary, Some(&mut seeds), None)),
-            serial
-        );
-        assert_eq!(seeds.len(), 16);
-        let frontend =
-            RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().unwrap()).unwrap();
-        for function in binary.functions.iter().filter(|f| !f.is_import) {
-            let bytes = binary
-                .view_bytes(function.address, function.size as usize)
-                .unwrap();
-            let context = DecodeMemoryContext::default();
-            let contract = DecodeContract::decomp_function(NORETURN_INSTRUCTION_LIMIT);
-            let expected = frontend
-                .lift_raw_pcode_function_with_context_and_memory_context(
-                    bytes,
-                    function.address,
-                    contract,
-                    &context,
-                    None,
-                )
-                .unwrap();
-            let actual = frontend
-                .lift_raw_pcode_function_with_seed(
-                    bytes,
-                    function.address,
-                    contract,
-                    &context,
-                    None,
-                    seeds.remove(&function.address),
-                )
-                .unwrap();
-            assert_eq!(actual, expected);
-        }
-        assert!(seeds.is_empty());
     }
 
     #[test]
@@ -1032,7 +1080,7 @@ mod tests {
         };
 
         // 1. Pre-discovery warm call with empty functions must not poison post-discovery
-        //    noreturn analysis or cold seed capture.
+        //    noreturn analysis.
         let bin_empty = make_binary(&[0xc3, 0x90], Vec::new());
         assert!(no_return_functions_for(&bin_empty).is_empty());
 
@@ -1053,17 +1101,112 @@ mod tests {
             },
         ];
         let bin_with_funcs = make_binary(&[0xc3, 0x90], post_discovery_funcs.clone());
-        let mut seeds = DecodeSeeds::new();
-        let detected = no_return_functions_with_seeds(&bin_with_funcs, Some(&mut seeds), None);
+        let frontend =
+            RuntimeSleighFrontend::new_for_load_spec(bin_with_funcs.load_spec().unwrap()).unwrap();
+        let mut reuse = InstructionReuse::new(&frontend);
+        let detected = no_return_functions_reusing(&bin_with_funcs, Some(&mut reuse));
         assert!(detected.contains(&0x2000));
         assert!(!detected.contains(&0x1000));
-        assert!(seeds.contains_key(&0x1000));
+        assert!(!reuse.is_empty(), "a cold computation lifted");
 
         // 2. Identical hash and function table but mutated underlying storage (ret -> self-loop
         //    `jmp 0x1000`) must invalidate the cache via `LoadedBinaryStorageToken`.
         let bin_patched = make_binary(&[0xeb, 0xfe], post_discovery_funcs);
         let detected_patched = no_return_functions_for(&bin_patched);
         assert!(detected_patched.contains(&0x1000));
+    }
+
+    /// `cmp r0,#0; blne abort; bx lr; abort: b .`: the call runs only when
+    /// `r0` is not zero, so the function returns and its callers go on.
+    #[test]
+    fn a_conditional_call_does_not_end_the_function() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let words: [u32; 4] = [0xe350_0000, 0x1b00_0000, 0xe12f_ff1e, 0xeaff_fffe];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x1000,
+            "ARM:LE:32:v8",
+            "default",
+            "test",
+        );
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let binary = LoadedBinaryBuilder::new("blne.elf".into(), DataBuffer::Heap(code.clone()))
+            .format("ELF")
+            .load_spec(load_spec)
+            .add_function(function("check", 0x1000, 0xc))
+            .add_function(function("abort", 0x100c, 4))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("fixture");
+
+        let no_return = compute_no_return_functions(&binary, None);
+        assert!(no_return.contains(&0x100c), "{no_return:x?}");
+        assert!(!no_return.contains(&0x1000), "{no_return:x?}");
+    }
+
+    /// `cmp r0,#0; bne other; bl abort; other: bx lr; abort: b .`: one path
+    /// leaves for a function that returns.
+    #[test]
+    fn a_conditional_branch_to_a_function_that_returns_is_a_way_back() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let words: [u32; 5] = [
+            0xe350_0000,
+            0x1a00_0000,
+            0xeb00_0000,
+            0xe12f_ff1e,
+            0xeaff_fffe,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let load_spec = fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x1000,
+            "ARM:LE:32:v8",
+            "default",
+            "test",
+        );
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.to_string(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let binary = LoadedBinaryBuilder::new("bne.elf".into(), DataBuffer::Heap(code.clone()))
+            .format("ELF")
+            .load_spec(load_spec)
+            .add_function(function("check", 0x1000, 0xc))
+            .add_function(function("other", 0x100c, 4))
+            .add_function(function("abort", 0x1010, 4))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("fixture");
+
+        let no_return = compute_no_return_functions(&binary, None);
+        assert!(no_return.contains(&0x1010), "{no_return:x?}");
+        assert!(!no_return.contains(&0x1000), "{no_return:x?}");
     }
 
     #[test]
@@ -1201,5 +1344,96 @@ mod tests {
         assert!(worklist_set.contains(&0x400));
         assert!(!worklist_set.contains(&0x500));
         assert!(!worklist_set.contains(&0x700));
+    }
+
+    /// `wrapper` calls `abort` and nothing else, so it does not return
+    /// either; `plain` returns.
+    fn abort_wrapper_program(label: &str) -> LoadedBinary {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let base = 0x401000u64;
+        let abort = base + 0x40;
+        let mut bytes = vec![0x90u8; 0x80];
+        // wrapper: call abort
+        bytes[0] = 0xe8;
+        bytes[1..5].copy_from_slice(&((abort as i64 - base as i64 - 5) as i32).to_le_bytes());
+        // plain: ret
+        bytes[0x10] = 0xc3;
+        let function = |name: &str, address: u64, size: u64| FunctionInfo {
+            name: name.into(),
+            address,
+            size,
+            ..Default::default()
+        };
+        let mut binary =
+            LoadedBinaryBuilder::new("abort-wrapper.elf".into(), DataBuffer::Heap(bytes))
+                .format("ELF")
+                .arch_spec("x86:LE:64:default")
+                .is_64bit(true)
+                .image_base(0x400000)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: base,
+                    virtual_size: 0x80,
+                    file_offset: 0,
+                    file_size: 0x80,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .add_function(function("wrapper", base, 5))
+                .add_function(function("plain", base + 0x10, 1))
+                .add_function(function("abort", abort, 1))
+                .build()
+                .expect("fixture");
+        binary.hash = label.into();
+        binary
+    }
+
+    #[test]
+    fn the_no_return_set_is_restored_for_the_same_program_state_only() {
+        use crate::analysis::persisted::{encode_addresses, slot_in, test_support::temp_store};
+
+        let label = "persisted-no-return-fixture";
+        let computed = no_return_functions_in(None, &abort_wrapper_program(label), None);
+        assert!(computed.contains(&0x401040), "abort is no-return by name");
+
+        let (_dir, store) = temp_store();
+        let first = abort_wrapper_program(label);
+        assert_eq!(
+            no_return_functions_in(Some(store.clone()), &first, None),
+            computed
+        );
+        assert_eq!(store.counters().stores, 1);
+
+        // Replace the stored set with one no computation would produce, so a
+        // set read from the store cannot be mistaken for a recomputed one.
+        let mut planted = computed.clone();
+        planted.insert(0xdead_0000);
+        slot_in(store.clone(), &first, PERSISTED.0, PERSISTED.1)
+            .expect("slot")
+            .store(|out| encode_addresses(out, planted.iter()));
+
+        // A fresh load of the same program, as another process holds it.
+        let second = abort_wrapper_program(label);
+        let hits = store.counters().hits;
+        assert_eq!(
+            no_return_functions_in(Some(store.clone()), &second, None),
+            planted,
+            "read from the store, not computed"
+        );
+        assert_eq!(store.counters().hits, hits + 1);
+
+        // One more function: another program state, so another entry.
+        let mut grown = abort_wrapper_program(label);
+        grown.functions.push(fission_loader::loader::FunctionInfo {
+            name: "later".into(),
+            address: 0x401020,
+            size: 1,
+            ..Default::default()
+        });
+        grown.rebuild_function_indices();
+        let fresh = no_return_functions_in(Some(store.clone()), &grown, None);
+        assert!(!fresh.contains(&0xdead_0000));
+        assert_eq!(fresh, computed);
     }
 }

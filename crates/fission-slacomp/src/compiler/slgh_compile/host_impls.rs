@@ -86,6 +86,18 @@ impl ScannerHost for SleighCompile {
     fn next_line(&mut self) {
         SleighCompile::next_line(self)
     }
+    fn source_depth(&self) -> usize {
+        self.lineno.len()
+    }
+    fn end_directive(&mut self, depth: usize) {
+        if self.scanner_error.is_some() {
+            self.filename.truncate(depth);
+            self.relpath.truncate(depth);
+            self.lineno.truncate(depth);
+        } else if let Some(line) = self.lineno[..depth].last_mut() {
+            *line += 1;
+        }
+    }
     fn calc_context_layout(&mut self) {
         SleighCompile::calc_context_layout(self)
     }

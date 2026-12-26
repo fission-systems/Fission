@@ -75,6 +75,8 @@ check "workspace tests, debug profile" ok \
   cargo test --workspace --no-run --locked
 check "fission-dynamic +interactive_runtime" ok \
   cargo check -p fission-dynamic --features interactive_runtime --all-targets --locked
+check "fission-debug-native" ok \
+  cargo check -p fission-debug-native --all-targets --locked
 check "fission-script +emulator" ok \
   cargo check -p fission-script --features emulator --all-targets --locked
 check "fission-cli, no default features" ok \
@@ -88,9 +90,9 @@ check "fission-cli +allocator-jemallocator" ok \
 # finishes the port this script says "UNEXPECTEDLY OK" rather than staying
 # silent about a feature nobody builds.
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* || "${OS:-}" == "Windows_NT" ]]; then
-  check "fission-dynamic +windows_native_debugger" broken \
-    cargo check -p fission-dynamic \
-      --features interactive_runtime,windows_native_debugger --all-targets --locked
+  check "fission-debug-native +windows_native_debugger" broken \
+    cargo check -p fission-debug-native \
+      --features windows_native_debugger --all-targets --locked
 fi
 
 if [[ "${ALL}" -eq 1 ]]; then
@@ -104,9 +106,11 @@ if [[ "${ALL}" -eq 1 ]]; then
     check "fission-dynamic +interactive_runtime" ok \
       cargo check -p fission-dynamic --features interactive_runtime \
         --target x86_64-pc-windows-gnu --locked
+    check "fission-debug-native" ok \
+      cargo check -p fission-debug-native --target x86_64-pc-windows-gnu --locked
     check "  ...+windows_native_debugger" broken \
-      cargo check -p fission-dynamic \
-        --features interactive_runtime,windows_native_debugger \
+      cargo check -p fission-debug-native \
+        --features windows_native_debugger \
         --target x86_64-pc-windows-gnu --locked
   else
     echo "  skipped: no x86_64-w64-mingw32-gcc (brew install mingw-w64)"
@@ -128,6 +132,8 @@ if [[ "${ALL}" -eq 1 ]]; then
       docker_check "cargo check -p fission-cli --all-targets --locked"
     check "fission-dynamic +interactive_runtime" ok \
       docker_check "cargo check -p fission-dynamic --features interactive_runtime --all-targets --locked"
+    check "fission-debug-native" ok \
+      docker_check "cargo check -p fission-debug-native --all-targets --locked"
   else
     echo "  skipped: no running docker"
   fi

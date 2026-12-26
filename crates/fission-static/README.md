@@ -51,10 +51,8 @@ cargo bench --profile quick-release -p fission-static
   `every_file_is_a_module` fails when a file there is not declared in
   `main.rs`.
 - `fixtures/` holds `armv7m_thumb_leaf.elf`, a Cortex-M image with one leaf
-  function and no `push` prologue. The FID decode-cache test in
-  `src/analysis/decomp/facts/tests.rs` reads it (it returns early when no FID packs
-  are installed), and so does a Thumb decode test in `fission-decompiler`
-  (`src/pipeline/rust_sleigh/decode.rs`).
+  function and no `push` prologue. A Thumb decode test in `fission-decompiler`
+  (`src/pipeline/rust_sleigh/decode.rs`) reads it.
 - `fixtures/x64_cfg_facts.elf` is assembled from `x64_cfg_facts.S` beside it
   (the build command is in the source). Its expected control-flow facts
   follow from the assembly alone; `tests/integration/fact_coverage_fixtures.rs`

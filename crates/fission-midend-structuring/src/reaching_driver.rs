@@ -1293,13 +1293,173 @@ fn find_acyclic_region_filtered(
     graph: &CollapseGraph,
     block_frontier_only: bool,
 ) -> Option<AcyclicRegion> {
+    let (found, _steps) = search_acyclic_region(graph, block_frontier_only);
+    #[cfg(any(test, debug_assertions))]
+    debug_assert_eq!(
+        found,
+        find_acyclic_region_exhaustive(graph, block_frontier_only),
+        "the bounded search must select the region the exhaustive one does"
+    );
+    found
+}
+
+/// The region [`find_acyclic_region_filtered`] returns, and how many nodes
+/// its walks reached.
+///
+/// A head's candidates are the nodes it reaches short of each block on its
+/// postdominator chain, nearest first, and the head offers the first of them
+/// that has two members and a single entry. The graph is acyclic and each
+/// frontier postdominates the one before it, so those member sets only grow
+/// along the chain, and an edge that enters one of them from outside enters
+/// every later one too: its source would otherwise lie beyond a frontier it
+/// leads back in front of. Two things follow. A set with a side entry ends
+/// the head's chain, since no later set can be single-entry. And a set
+/// already too large to replace the best region so far ends it as well, since
+/// the later ones are larger; the walk stops as soon as it is that large.
+fn search_acyclic_region(
+    graph: &CollapseGraph,
+    block_frontier_only: bool,
+) -> (Option<AcyclicRegion>, usize) {
+    let compact = compact_live_cfg(graph);
+    let Some(order) = topological_order(&compact.successors) else {
+        return (None, 0);
+    };
+    let postdom = ImmPostDomTree::compute(&compact.successors, &compact.predecessors);
+    let mut walk = RegionWalk::new(compact.nodes.len());
+    // Head, frontier and members of the best region so far. Regions are
+    // ranked by member count, then by head.
+    let mut best: Option<(usize, CommonPostdominator, Vec<usize>)> = None;
+
+    // Reverse topological order approximates angr's deterministic DFS
+    // postorder and exposes the innermost region before its parents.
+    for &head in order.iter().rev() {
+        if compact.successors[head].is_empty() {
+            continue;
+        }
+        let mut frontier = postdom.immediate_postdominator_target(head);
+        while let Some(target) = frontier {
+            let stop = match target {
+                CommonPostdominator::Block(block) => Some(block),
+                CommonPostdominator::VirtualExit => None,
+            };
+            // The most members a region of this head may have and still
+            // rank ahead of the best one.
+            let limit = match &best {
+                None => usize::MAX,
+                Some((best_head, _, members)) if head < *best_head => members.len(),
+                Some((_, _, members)) => members.len() - 1,
+            };
+            if !walk.reach(&compact.successors, head, stop, limit) {
+                break;
+            }
+            if walk.members.len() >= 2 {
+                if !walk.is_single_entry(&compact.predecessors, head) {
+                    break;
+                }
+                // Not foldable here, and the postdominator chain ends at
+                // the virtual exit -- move to the next head rather than
+                // abandoning the whole search.
+                if block_frontier_only && target == CommonPostdominator::VirtualExit {
+                    break;
+                }
+                best = Some((head, target, walk.members.clone()));
+                break;
+            }
+            frontier = match target {
+                CommonPostdominator::Block(block) => postdom.immediate_postdominator_target(block),
+                CommonPostdominator::VirtualExit => None,
+            };
+        }
+    }
+    let region = best.map(|(head, frontier, members)| AcyclicRegion {
+        head: compact.nodes[head],
+        frontier: match frontier {
+            CommonPostdominator::Block(block) => AcyclicRegionFrontier::Block(compact.nodes[block]),
+            CommonPostdominator::VirtualExit => AcyclicRegionFrontier::VirtualExit,
+        },
+        members: members.iter().map(|&dense| compact.nodes[dense]).collect(),
+    });
+    (region, walk.steps)
+}
+
+/// Scratch for the walks of one [`search_acyclic_region`]: nothing is cleared
+/// or allocated between them.
+struct RegionWalk {
+    /// `seen[n] == round` marks `n` reached by the walk in progress.
+    seen: Vec<usize>,
+    round: usize,
+    stack: Vec<usize>,
+    /// What the last walk reached, in the order it did.
+    members: Vec<usize>,
+    /// Nodes reached by all walks together.
+    steps: usize,
+}
+
+impl RegionWalk {
+    fn new(node_count: usize) -> Self {
+        Self {
+            seen: vec![0; node_count],
+            round: 0,
+            stack: Vec::new(),
+            members: Vec::new(),
+            steps: 0,
+        }
+    }
+
+    /// Collect in `members` what `start` reaches without passing `stop`.
+    /// Returns `false`, with `members` incomplete, once there are more than
+    /// `limit` of them.
+    fn reach(
+        &mut self,
+        successors: &[Vec<usize>],
+        start: usize,
+        stop: Option<usize>,
+        limit: usize,
+    ) -> bool {
+        self.round += 1;
+        self.members.clear();
+        self.stack.clear();
+        self.stack.push(start);
+        while let Some(n) = self.stack.pop() {
+            if Some(n) == stop || self.seen[n] == self.round {
+                continue;
+            }
+            self.seen[n] = self.round;
+            self.members.push(n);
+            self.steps += 1;
+            if self.members.len() > limit {
+                return false;
+            }
+            self.stack.extend(successors[n].iter().copied());
+        }
+        true
+    }
+
+    /// Whether every edge into a member other than `head` comes from a
+    /// member: [`CollapseGraph::check_single_entry`] over the last walk.
+    fn is_single_entry(&self, predecessors: &[Vec<usize>], head: usize) -> bool {
+        self.members.iter().all(|&member| {
+            member == head
+                || predecessors[member]
+                    .iter()
+                    .all(|&pred| self.seen[pred] == self.round)
+        })
+    }
+}
+
+/// [`find_acyclic_region_filtered`] by its definition: every head, every
+/// frontier on its chain, every member set walked in full. Debug builds and
+/// tests hold the bounded search to it.
+#[cfg(any(test, debug_assertions))]
+fn find_acyclic_region_exhaustive(
+    graph: &CollapseGraph,
+    block_frontier_only: bool,
+) -> Option<AcyclicRegion> {
     let compact = compact_live_cfg(graph);
     let order = topological_order(&compact.successors)?;
     let postdom = ImmPostDomTree::compute(&compact.successors, &compact.predecessors);
     let mut best: Option<AcyclicRegion> = None;
 
-    // Reverse topological order approximates angr's deterministic DFS
-    // postorder and exposes the innermost region before its parents.
     for &head_dense in order.iter().rev() {
         if compact.successors[head_dense].is_empty() {
             continue;
@@ -1331,9 +1491,6 @@ fn find_acyclic_region_filtered(
                         }
                         CommonPostdominator::VirtualExit => AcyclicRegionFrontier::VirtualExit,
                     };
-                    // Not foldable here, and the postdominator chain ends at
-                    // the virtual exit -- move to the next head rather than
-                    // abandoning the whole search.
                     if block_frontier_only && frontier == AcyclicRegionFrontier::VirtualExit {
                         break;
                     }
@@ -1366,6 +1523,7 @@ fn find_acyclic_region_filtered(
     best
 }
 
+#[cfg(any(test, debug_assertions))]
 fn reachable_without_dense(
     successors: &[Vec<usize>],
     start: usize,
@@ -1822,3 +1980,7 @@ mod tests {
         assert!(returning_nodes(&[0, 1], &bodies).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "reaching_driver_region_search_tests.rs"]
+mod region_search_tests;

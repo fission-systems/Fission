@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI and dependency hygiene that nothing else enforces.
 
-Three checks, standard library only (the files are read as text, not parsed as YAML):
+Four checks, standard library only (YAML and Rust files are read as text, not parsed):
 
 workflow-concurrency
     Every workflow a person or an event can start (anything but a `workflow_call`-only
@@ -25,11 +25,24 @@ no-scratch
     home directory in it; scratch work belongs in the gitignored `/scratch/` or in a
     session's own scratchpad, not in the tree. A file such as `scratch_liveness.rs` is fine.
 
+manifest-dir
+    Library code does not bake its checkout's path in with `env!("CARGO_MANIFEST_DIR")`
+    (or `option_env!`, or `CARGO_MANIFEST_PATH`). A compile cache shared between
+    worktrees (sccache with SCCACHE_BASEDIRS_GIT_ROOT) strips the checkout root before
+    hashing, so one worktree can be handed a library that another one compiled, with
+    the other checkout's path inside. Read the variable at run time, or name the file
+    relative to the source file (`include_str!("../data/x")`). The rule is textual: in
+    a `src/` file outside binaries and test files, the read must come after the file's
+    test module (`#[cfg(test)] mod .. {` or `#[cfg(all(test, ..))] mod .. {` at the
+    start of a line, or `#![cfg(test)]`). Test modules end a file by convention: code
+    after one is not checked.
+
 Usage:  scripts/check/ci_hygiene.py [--check NAME ...] [--root DIR]
 Exit:   1 if anything was found.
 """
 import argparse
 import fnmatch
+import os
 import re
 import subprocess
 import sys
@@ -220,10 +233,83 @@ def scratch_dirs(path):
     return ["/".join(parts[: i + 1]) for i, part in enumerate(parts) if part == "scratch"]
 
 
+# --- manifest-dir -----------------------------------------------------------------------
+
+# `option_env!` ends in `env!`, so one pattern finds both.
+BAKED_PATH = re.compile(r'env!\s*[(\[{]\s*"(CARGO_MANIFEST_(?:DIR|PATH))"')
+# A test module ends a file. A gate on one item (`#[cfg(test)] use ..`, `mod helpers;`)
+# leaves the rest of the file in the library. `any(test, ..)` and `not(test)` also build
+# without tests.
+TEST_GATE = re.compile(
+    r"^#!\[cfg\(\s*(?:all\(\s*)?test\b"
+    r"|^#\[cfg\(\s*(?:all\(\s*)?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{",
+    re.M,
+)
+# The run-time read with the compile-time value as its fallback, which only a binary
+# started without cargo uses. Excused only in these files, and only where the run-time
+# read is just before it.
+BAKED_PATH_ALLOWED = {"crates/fission-causal/src/eval.rs"}
+RUN_TIME_READ = 'var_os("CARGO_MANIFEST_DIR")'
+FALLBACK_REACH = 100  # characters: the same expression
+
+
+def is_library_source(rel):
+    parts = rel.split("/")
+    name = parts[-1]
+    if not name.endswith(".rs") or name in ("main.rs", "build.rs", "tests.rs") or name.endswith("_tests.rs"):
+        return False
+    if "src" not in parts:
+        return False
+    below_src = parts[parts.index("src") + 1:-1]
+    return not {"bin", "tests"} & set(below_src)
+
+
+def baked_paths(source, fallback_allowed=False):
+    """(line, variable) of each path baked into code that builds without tests."""
+    gate = TEST_GATE.search(source)
+    for match in BAKED_PATH.finditer(source[:gate.start()] if gate else source):
+        line_start = source.rfind("\n", 0, match.start()) + 1
+        if source[line_start:match.start()].lstrip().startswith("//"):
+            continue
+        if fallback_allowed and RUN_TIME_READ in source[max(0, match.start() - FALLBACK_REACH):match.start()]:
+            continue
+        yield source.count("\n", 0, match.start()) + 1, match[1]
+
+
+def xtask_library(root):
+    """xtask's binary modules may bake the path; only what lib.rs declares is shared."""
+    lib = root / "xtask/src/lib.rs"
+    if not lib.is_file():
+        return set()
+    modules = re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", lib.read_text(), re.M)
+    return {"xtask/src/lib.rs"} | {f"xtask/src/{m}{end}" for m in modules for end in (".rs", "/mod.rs")}
+
+
+def check_manifest_dir(root, tracked):
+    problems = []
+    xtask = xtask_library(root)
+    for rel in tracked:
+        in_library = rel in xtask or rel.startswith("crates/") and is_library_source(rel)
+        if not in_library:
+            continue
+        source = root / rel
+        if not source.is_file():  # deleted, not yet staged
+            continue
+        text = source.read_text(errors="replace")
+        for line, name in baked_paths(text, rel in BAKED_PATH_ALLOWED):
+            problems.append(
+                f'{rel}:{line}: env!("{name}") in library code bakes this checkout\'s path into the '
+                "crate; read it at run time, or move it into the file's test module"
+            )
+    return problems
+
+
 CHECKS = {
     "workflow-concurrency": check_workflow_concurrency,
     "dependabot": check_dependabot,
     "no-scratch": check_no_scratch,
+    "manifest-dir": check_manifest_dir,
 }
 
 

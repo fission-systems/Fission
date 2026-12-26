@@ -1,5 +1,6 @@
 mod byte_indices;
 mod copy_constraints;
+mod fixed_rounds;
 mod home_slot_widths;
 mod integer_constraints;
 mod pointer_roles;

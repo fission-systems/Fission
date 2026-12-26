@@ -27,17 +27,20 @@ mod reaching_returns;
 mod return_type;
 
 mod pointer_roles;
-pub(super) use pointer_roles::{
-    ScalarInductionEvidence, collect_offset_temp_bases, pointer_compare_peer_promotions,
-    pointer_compare_peer_promotions_with_evidence, scalar_induction_evidence,
-    transitive_address_pointer_locals, transitive_address_pointer_locals_with_dependencies,
-    transitive_address_pointer_locals_with_evidence,
-};
+#[cfg(test)]
+pub(super) use pointer_roles::CONTRIBUTOR_WALKS;
 use pointer_roles::{
-    apply_address_contributor_param_pointer_types, apply_address_role_pointer_override_for_locals,
-    apply_pointer_compare_peer_override_for_locals, apply_scalar_role_override_for_pointer_locals,
-    apply_transitive_address_pointer_override_for_locals,
+    BodyFacts, apply_address_contributor_param_pointer_types,
+    apply_pointer_compare_peer_override_for_locals,
+    apply_transitive_address_pointer_override_for_locals, apply_use_role_overrides_for_locals,
     promote_signed_neutral_word_load_pointees, rewrite_scalar_zero_alias_assignments,
+};
+pub(super) use pointer_roles::{
+    PointerParamAddressContributors, ScalarInductionEvidence, collect_offset_temp_bases,
+    pointer_compare_peer_promotions, pointer_compare_peer_promotions_with_evidence,
+    scalar_induction_evidence, transitive_address_pointer_locals,
+    transitive_address_pointer_locals_among, transitive_address_pointer_locals_with_dependencies,
+    transitive_address_pointer_locals_with_evidence,
 };
 /// Collect the first assignment expression type for each named variable in the
 /// body.  We store `(NirType, Option<String>)` where the Option carries the
@@ -53,6 +56,7 @@ fn scan_def_types(stmts: &[PreHirStmt], defs: &mut HashMap<String, DefEntry>) {
 
 /// Either a concrete type inferred from the expression, or the name of another
 /// variable whose type we still need to chase (for `x = y` patterns).
+#[derive(Debug, PartialEq)]
 enum DefEntry {
     Known(NirType),
     Alias(String),
@@ -287,10 +291,11 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
 
     // Re-derive the return type (no lifetime conflict — defs owns its data).
     let prev_return_type = func.return_type.clone();
-    return_type::rederive_return_type(
+    let rederived_int = return_type::rederive_return_type(
         &mut func.return_type,
         &func.surface_return_type_name,
         &func.body,
+        &func.params,
         &defs,
         &known_binding_types,
     );
@@ -303,21 +308,31 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
     );
     changed |= func.return_type != prev_return_type;
 
-    changed |= return_type::narrow_zero_extended_return_width(func, &defs, &known_binding_types);
+    let narrowed_return = return_type::narrow_zero_extended_return_width(
+        func,
+        &defs,
+        &known_binding_types,
+        rederived_int,
+    );
+    changed |= narrowed_return;
     changed |= return_type::promote_sub32_abi_return_width(func, &defs, &known_binding_types);
     changed |= return_type::promote_narrow_returned_temps_for_abi_return(func);
     changed |= return_type::strip_zero_extended_casts_to_declared_return_width(func);
-    changed |= apply_scalar_role_override_for_pointer_locals(func, &scalar_induction);
-    changed |= apply_address_role_pointer_override_for_locals(func);
+    changed |= apply_use_role_overrides_for_locals(func, &scalar_induction);
     changed |= apply_pointer_compare_peer_override_for_locals(func, &scalar_induction);
-    changed |= rewrite_scalar_zero_alias_assignments(func);
-    let address_binding_types = collect_known_binding_types(func);
-    changed |= apply_address_contributor_param_pointer_types(
-        func,
-        &defs,
-        &dependencies,
-        &address_binding_types,
-    );
+    let rewrote_zero_aliases = rewrite_scalar_zero_alias_assignments(func);
+    changed |= rewrote_zero_aliases;
+    // `defs` and `dependencies` describe the assignments this pass started
+    // from. Of the steps since, these two rewrite an assignment, and each
+    // reports when it has. Stripping the casts off `return` expressions
+    // rewrites statements too, but no definition fact reads a `return`; the
+    // other steps set binding and return types only.
+    let facts = if narrowed_return || rewrote_zero_aliases {
+        BodyFacts::MayBeStale
+    } else {
+        BodyFacts::Current
+    };
+    changed |= apply_address_contributor_param_pointer_types(func, &defs, &dependencies, facts);
     changed |= apply_transitive_address_pointer_override_for_locals(
         func,
         &dependencies,
@@ -331,6 +346,10 @@ pub fn apply_type_inference_pass(func: &mut PreHirFunction) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
+
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
 
     fn make_assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
@@ -1035,6 +1054,75 @@ mod tests {
         assert_eq!(func.params[0].ty, i32_ty);
     }
 
+    /// The type `param_1`, declared `param_ty`, has after type inference over
+    /// `byte = *(base + (cast_ty)param_1)` with `base` a word-sized integer.
+    fn param_type_after_casted_load(
+        is_64bit: bool,
+        param_ty: NirType,
+        cast_ty: NirType,
+    ) -> NirType {
+        let word_ty = int_ty(if is_64bit { 64 } else { 32 }, false);
+        let body = vec![make_assign(
+            "byte",
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".into())),
+                    rhs: Box::new(PreHirExpr::Cast {
+                        ty: cast_ty,
+                        expr: Box::new(PreHirExpr::Var("param_1".into())),
+                    }),
+                    ty: word_ty.clone(),
+                }),
+                ty: int_ty(8, false),
+            },
+        )];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("base", word_ty, NirBindingOrigin::Temp),
+                make_binding("byte"),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        func.is_64bit = is_64bit;
+        func.params = vec![make_param("param_1", param_ty)];
+        super::apply_type_inference_pass(&mut func);
+        func.params.remove(0).ty
+    }
+
+    #[test]
+    fn extended_index_is_judged_by_the_pointer_width_of_the_target() {
+        let ptr_ty = NirType::Ptr(Box::new(int_ty(8, false)));
+        // Narrower than a pointer: every widening cast yields an index.
+        for (is_64bit, param_bits, word_bits) in [(true, 32, 64), (true, 16, 64), (false, 16, 32)] {
+            for signed in [true, false] {
+                let param_ty = int_ty(param_bits, signed);
+                assert_eq!(
+                    param_type_after_casted_load(
+                        is_64bit,
+                        param_ty.clone(),
+                        int_ty(word_bits, signed)
+                    ),
+                    param_ty,
+                    "64-bit target: {is_64bit}"
+                );
+            }
+        }
+        // As wide as a pointer: a change of sign hides no address.
+        for (is_64bit, word_bits) in [(true, 64), (false, 32)] {
+            assert_eq!(
+                param_type_after_casted_load(
+                    is_64bit,
+                    int_ty(word_bits, false),
+                    int_ty(word_bits, true)
+                ),
+                ptr_ty,
+                "64-bit target: {is_64bit}"
+            );
+        }
+    }
+
     #[test]
     fn casted_cursor_load_keeps_parameter_pointer_despite_end_pointer_add() {
         let u8_ty = NirType::Int {
@@ -1312,7 +1400,6 @@ mod tests {
         idx.ty = u64_ty.clone();
         let mut func = make_func(vec![limit, idx], body, NirType::Unknown);
         func.params = vec![make_param("param_1", u64_ty.clone())];
-        let binding_types = super::collect_known_binding_types(&func);
         let dependencies = super::DefinitionDependencyMap::build(&func.body);
         assert!(!super::apply_address_contributor_param_pointer_types(
             &mut func,
@@ -1323,7 +1410,7 @@ mod tests {
             .into_iter()
             .collect::<HashMap<_, _>>(),
             &dependencies,
-            &binding_types,
+            super::BodyFacts::MayBeStale,
         ));
         assert_eq!(func.params[0].ty, u64_ty);
     }
@@ -1607,6 +1694,58 @@ mod tests {
         ];
         super::apply_type_inference_pass(&mut func);
         assert_eq!(func.return_type, u32_ty);
+    }
+
+    /// `rax` first holds the 16-bit mask of a masked store, then the 64-bit
+    /// accumulator of the loop around it; the other return is a constant. The
+    /// candidates disagree, and the first write must not narrow the result.
+    #[test]
+    fn disagreeing_return_candidates_are_as_wide_as_the_writes_that_reach_them() {
+        let int = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        let load = PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Var("param_1".to_owned())),
+            ty: int(64),
+        };
+        let add = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("rax".to_owned())),
+            rhs: Box::new(load),
+            ty: int(64),
+        };
+        let mut func = make_func(
+            // The register binding is typed at register width, as the builder
+            // types it.
+            vec![make_typed_binding("rax", int(64), NirBindingOrigin::Temp)],
+            vec![
+                make_assign("rax", PreHirExpr::Var("param_2".to_owned())),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("param_2".to_owned()),
+                    then_body: std::rc::Rc::new(vec![
+                        make_assign("rax", PreHirExpr::Const(0, int(64))),
+                        make_assign("rax", add),
+                        PreHirStmt::Return(
+                            Some(PreHirExpr::Var("rax".to_owned())),
+                            Default::default(),
+                        ),
+                    ]),
+                    else_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(0, int(32))),
+                        Default::default(),
+                    )]),
+                },
+            ],
+            NirType::Unknown,
+        );
+        func.params = vec![
+            make_param("param_1", NirType::Ptr(Box::new(int(64)))),
+            make_param("param_2", int(16)),
+        ];
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int(64));
     }
 
     #[test]
@@ -3682,10 +3821,6 @@ mod tests {
         func
     }
 
-    fn int_ty(bits: u32, signed: bool) -> NirType {
-        NirType::Int { bits, signed }
-    }
-
     fn cast_to_i32_of_x() -> PreHirExpr {
         PreHirExpr::Cast {
             ty: int_ty(32, true),
@@ -3760,20 +3895,31 @@ mod tests {
     }
 
     /// `long long find(..)` returning an element or -1: `mov rax, -1` sets all
-    /// 64 bits, so no narrower type holds it, whereas `mov eax, -1` (the
-    /// register image 4294967295) fits 32 bits.
+    /// 64 bits, so no narrower type holds it. A 32-bit register image does fit
+    /// 32 bits.
     #[test]
     fn rederive_return_type_does_not_narrow_a_negative_64_bit_literal() {
         let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
         assert_eq!(
             return_type_in_both_orders(load_of(int_ty(8, false)), minus_one),
-            int_ty(64, false)
+            int_ty(64, true)
         );
-        let eax_minus_one = PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        let eax_minus_one = PreHirExpr::Const(4_294_967_295, int_ty(32, false));
         assert_eq!(
             return_type_in_both_orders(load_of(int_ty(8, false)), eax_minus_one),
-            int_ty(32, false)
+            int_ty(32, true)
         );
+    }
+
+    /// `long long f(..)` returning a byte or 0xffffffff: beside a byte the
+    /// 64-bit literal is no evidence that the register was written at 32 bits,
+    /// so it keeps its vote and is not cut to an `int`.
+    #[test]
+    fn rederive_return_type_does_not_cut_a_64_bit_literal_to_an_int_beside_a_byte() {
+        let literal = PreHirExpr::Const(4_294_967_295, int_ty(64, false));
+        let mut func = two_return_func(literal, load_of(int_ty(8, false)));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
     }
 
     #[test]
@@ -3796,7 +3942,7 @@ mod tests {
         let minus_one = PreHirExpr::Const(-1, int_ty(64, false));
         assert_eq!(
             return_type_in_both_orders(flag, minus_one),
-            int_ty(64, false)
+            int_ty(64, true)
         );
     }
 
@@ -3823,11 +3969,10 @@ mod tests {
         assert_eq!(func.return_type, int_ty(64, false));
     }
 
-    /// Among returns that disagree, a literal that fits 32 bits leaves the
-    /// sub-register choice to the ABI passes: an `int` function with
-    /// `return -5` must not become `uint`.
+    /// Among returns that disagree too, an `int` function with `return -5`
+    /// must not become `uint`.
     #[test]
-    fn rederive_return_type_leaves_a_sub_register_choice_to_the_abi_passes() {
+    fn rederive_return_type_reads_a_negative_literal_as_signed_among_returns_that_disagree() {
         let mut func = make_func(
             vec![],
             vec![
@@ -4016,6 +4161,7 @@ mod tests {
             &mut func.return_type,
             &func.surface_return_type_name,
             &func.body,
+            &func.params,
             &defs,
             &known,
         );
@@ -4076,6 +4222,384 @@ mod tests {
         rederive_only(&mut func);
 
         assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    /// `int` functions with `mov eax, -5` on a path: the literal is a register
+    /// image, printed as the `int` it is.
+    #[test]
+    fn a_32_bit_negative_literal_is_returned_as_a_signed_int() {
+        for (other, bits) in [
+            (load_of(int_ty(8, false)), 32),
+            (cast_to_i32_of_x(), 32),
+            (cast_to_i32_of_x(), 64),
+        ] {
+            let image = PreHirExpr::Const(4_294_967_291, int_ty(bits, false));
+            let mut func = two_return_func(other, image);
+            super::apply_type_inference_pass(&mut func);
+            assert_eq!(func.return_type, int_ty(32, true));
+            let PreHirStmt::If { else_body, .. } = &func.body[0] else {
+                unreachable!()
+            };
+            assert_eq!(
+                else_body[0],
+                return_expr(PreHirExpr::Const(-5, int_ty(32, true)))
+            );
+        }
+    }
+
+    /// `r = *p; if (c) return 0; r = f(); return r;`: `defs` types `r` by the
+    /// byte load, but the call result is what reaches `return r`. Without the
+    /// literal's vote the function would hand back a part of it. A byte beside
+    /// `return 0` alone makes an `int`.
+    #[test]
+    fn a_call_result_that_reaches_a_return_is_not_cut_to_an_earlier_byte() {
+        let returned_with = |later: PreHirExpr| {
+            let mut func = make_func(
+                vec![make_typed_binding(
+                    "r",
+                    int_ty(64, false),
+                    NirBindingOrigin::Temp,
+                )],
+                vec![
+                    assign_var("r", load_of(int_ty(8, false))),
+                    if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                    assign_var("r", later),
+                    return_expr(PreHirExpr::Var("r".into())),
+                ],
+                NirType::Unknown,
+            );
+            rederive_only(&mut func);
+            func.return_type
+        };
+        assert_eq!(returned_with(u64_call()), int_ty(64, false));
+        assert_eq!(returned_with(load_of(int_ty(8, false))), int_ty(32, true));
+    }
+
+    /// `r = *p; if (c) { r = f(); return r; } return 0;`: the same with the call
+    /// result returned first. A value not shown to fit keeps the literal's width
+    /// whichever return comes first.
+    #[test]
+    fn a_call_result_returned_before_a_literal_is_not_cut_to_an_int() {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "r",
+                int_ty(64, false),
+                NirBindingOrigin::Temp,
+            )],
+            vec![
+                assign_var("r", load_of(int_ty(8, false))),
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var("c".into()),
+                    origin: Default::default(),
+                    then_body: vec![
+                        assign_var("r", u64_call()),
+                        return_expr(PreHirExpr::Var("r".into())),
+                    ]
+                    .into(),
+                    else_body: vec![].into(),
+                },
+                return_expr(PreHirExpr::Const(0, int_ty(64, false))),
+            ],
+            NirType::Unknown,
+        );
+        rederive_only(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// The pass runs more than once. The narrowing step reads the first
+    /// assignment of `r` as a byte too, and gives up on a body with `goto` when
+    /// it looks for wider writes. It must not cut, on any run, what was kept
+    /// wide because the call result may not fit.
+    #[test]
+    fn a_return_kept_wide_is_not_narrowed_afterwards() {
+        let mut func = make_func(
+            vec![make_typed_binding(
+                "r",
+                int_ty(64, false),
+                NirBindingOrigin::Temp,
+            )],
+            vec![
+                assign_var("r", load_of(int_ty(8, false))),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: vec![PreHirStmt::Goto("out".into())].into(),
+                    else_body: vec![].into(),
+                },
+                assign_var("r", u64_call()),
+                return_expr(PreHirExpr::Var("r".into())),
+                PreHirStmt::Label("out".into()),
+                return_expr(PreHirExpr::Const(0, int_ty(64, false))),
+            ],
+            NirType::Unknown,
+        );
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// `return *p; ... r = 4294967291; return r;`: a literal reached
+    /// through a variable widens the type like one returned directly.
+    #[test]
+    fn a_literal_reached_through_a_variable_widens_a_byte() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                assign_var("q", u64_call()),
+                assign_var("q", load_of(int_ty(8, false))),
+                if_c_return(PreHirExpr::Var("q".into())),
+                assign_var("r", load_of(int_ty(8, false))),
+                assign_var("r", PreHirExpr::Const(4_294_967_291, int_ty(32, false))),
+                return_expr(PreHirExpr::Var("r".into())),
+            ],
+            NirType::Unknown,
+        );
+        rederive_only(&mut func);
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    /// Only what reaches a return has to fit: `r = f(); r = *p; return r;`
+    /// returns the byte.
+    #[test]
+    fn a_value_overwritten_before_the_return_does_not_have_to_fit() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                assign_var("r", u64_call()),
+                assign_var("r", load_of(int_ty(8, false))),
+                if_c_return(PreHirExpr::Var("r".into())),
+                return_expr(load_of(int_ty(8, false))),
+            ],
+            NirType::Unknown,
+        );
+        rederive_only(&mut func);
+        assert_eq!(func.return_type, int_ty(32, true));
+    }
+
+    /// `if (c) return 0; if (c) p = *q; return p;` with a parameter `p`: the
+    /// argument itself can be returned, so the byte load does not decide.
+    #[test]
+    fn an_argument_that_reaches_a_return_is_not_cut_to_a_byte_assigned_over_it() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: vec![assign_var("p", load_of(int_ty(8, false)))].into(),
+                    else_body: vec![].into(),
+                },
+                return_expr(PreHirExpr::Var("p".into())),
+            ],
+            NirType::Unknown,
+        );
+        func.params = vec![make_typed_binding(
+            "p",
+            int_ty(64, false),
+            NirBindingOrigin::Temp,
+        )];
+        rederive_only(&mut func);
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// `r = 4294967291; if (c) { r = (ulong)loaded; return (uint)r; } return r;`
+    /// after the type pass, with a byte variable `b` in scope.
+    fn literal_or_loaded(loaded: PreHirExpr) -> PreHirFunction {
+        let zext = |bits, expr| PreHirExpr::Cast {
+            ty: int_ty(bits, false),
+            expr: Box::new(expr),
+        };
+        let r = || PreHirExpr::Var("r".into());
+        let mut func = make_func(
+            vec![
+                make_typed_binding("r", int_ty(64, false), NirBindingOrigin::Temp),
+                make_typed_binding("b", int_ty(8, false), NirBindingOrigin::Temp),
+            ],
+            vec![
+                assign_var("b", load_of(int_ty(8, false))),
+                assign_var("r", PreHirExpr::Const(4_294_967_291, int_ty(64, false))),
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: vec![
+                        assign_var("r", zext(64, loaded)),
+                        return_expr(zext(32, r())),
+                    ]
+                    .into(),
+                    else_body: vec![].into(),
+                },
+                return_expr(r()),
+            ],
+            NirType::Unknown,
+        );
+        func.is_64bit = true;
+        super::apply_type_inference_pass(&mut func);
+        func
+    }
+
+    /// Once the function is an `int`, the temporary it returns is one too and
+    /// holds -5.
+    #[test]
+    fn a_temporary_holding_a_negative_literal_is_narrowed_with_the_return() {
+        let func = literal_or_loaded(load_of(int_ty(32, false)));
+        assert_eq!(func.return_type, int_ty(32, true));
+        assert_eq!(func.locals[0].ty, int_ty(32, true));
+        assert_eq!(
+            func.body[1],
+            assign_var("r", PreHirExpr::Const(-5, int_ty(32, true)))
+        );
+    }
+
+    /// `movzx eax, byte [p]` beside `mov eax, -5` in an `int` function: a cast
+    /// to a wider signed type sign-extends, so the byte keeps an unsigned one.
+    /// `(int)(char)*p` would hand back -128 for 0x80.
+    #[test]
+    fn narrowing_a_return_keeps_a_zero_extended_byte_zero_extended() {
+        for byte in [load_of(int_ty(8, false)), PreHirExpr::Var("b".into())] {
+            let func = literal_or_loaded(byte.clone());
+            assert_eq!(func.return_type, int_ty(32, true));
+            let PreHirStmt::If { then_body, .. } = &func.body[2] else {
+                unreachable!()
+            };
+            let kept = PreHirExpr::Cast {
+                ty: int_ty(32, false),
+                expr: Box::new(byte),
+            };
+            assert_eq!(then_body[0], assign_var("r", kept));
+        }
+    }
+
+    /// `r = f(); if (c) return 0; r = 4294967274; return r;`: only the literal
+    /// reaches `return r`, so the wide call result says nothing about it.
+    #[test]
+    fn a_return_that_only_a_32_bit_literal_reaches_does_not_keep_the_function_wide() {
+        let literal = |value| PreHirExpr::Const(value, int_ty(64, false));
+        let return_of = |first: PreHirExpr, reaching: PreHirExpr| {
+            let mut func = make_func(
+                vec![make_typed_binding(
+                    "r",
+                    int_ty(64, false),
+                    NirBindingOrigin::Temp,
+                )],
+                vec![
+                    assign_var("r", u64_call()),
+                    if_c_return(first),
+                    assign_var("r", reaching),
+                    return_expr(PreHirExpr::Var("r".into())),
+                ],
+                int_ty(64, false),
+            );
+            func.is_64bit = true;
+            super::apply_type_inference_pass(&mut func);
+            func.return_type
+        };
+        let (int, wide) = (int_ty(32, true), int_ty(64, false));
+        let negative = || literal(4_294_967_274);
+        assert_eq!(return_of(literal(0), negative()), int);
+        assert_eq!(return_of(negative(), literal(0)), int);
+        // Without a negative literal it may be an address in a 64-bit register.
+        assert_eq!(return_of(literal(0), literal(0x0056_41c0)), wide);
+        assert_eq!(return_of(negative(), literal(1 << 32)), wide);
+        assert_eq!(return_of(negative(), u64_call()), wide);
+    }
+
+    /// `tmp = p2 / 128; tmp = (T)tmp; rax = p2 ? tmp + 1 : p2 ^ 7; return rax`:
+    /// zero-extending `tmp` in place adds nothing, but `cdqe` adds sign bits
+    /// that are part of the result.
+    #[test]
+    fn a_register_sign_extended_in_place_stays_as_wide_as_it_was_made() {
+        for (signed, bits) in [(true, 64), (false, 32)] {
+            let mut func = join_return_func(int_ty(32, false));
+            func.locals.push(make_typed_binding(
+                "tmp",
+                int_ty(64, signed),
+                NirBindingOrigin::Temp,
+            ));
+            let PreHirStmt::Assign { rhs, .. } = &mut func.body[1] else {
+                unreachable!()
+            };
+            let PreHirExpr::Select { then_expr, ty, .. } = rhs else {
+                unreachable!()
+            };
+            *ty = int_ty(64, signed);
+            **then_expr = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("tmp".into())),
+                rhs: Box::new(PreHirExpr::Const(1, int_ty(32, false))),
+                ty: int_ty(64, signed),
+            };
+            let PreHirStmt::Assign { rhs: quotient, .. } = func.body[0].clone() else {
+                unreachable!()
+            };
+            let widened = PreHirExpr::Cast {
+                ty: int_ty(64, signed),
+                expr: Box::new(PreHirExpr::Var("tmp".into())),
+            };
+            func.body.insert(0, assign_var("tmp", quotient));
+            func.body.insert(1, assign_var("tmp", widened));
+
+            super::apply_type_inference_pass(&mut func);
+
+            assert!(
+                matches!(func.return_type, NirType::Int { bits: b, .. } if b == bits),
+                "signed {signed}: {:?}",
+                func.return_type
+            );
+        }
+    }
+
+    /// A return whose type is unknown can be as wide as the literals: they keep
+    /// their vote, as on the first assignment reading.
+    #[test]
+    fn rederive_return_type_keeps_the_literal_vote_beside_an_untyped_return() {
+        let mut func = make_func(
+            vec![],
+            vec![
+                if_c_return(PreHirExpr::Const(0, int_ty(64, false))),
+                if_c_return(load_of(int_ty(8, false))),
+                return_expr(PreHirExpr::Var("untyped".into())),
+            ],
+            NirType::Unknown,
+        );
+
+        rederive_only(&mut func);
+
+        assert_eq!(func.return_type, int_ty(64, false));
+    }
+
+    /// `if (c) { x = f(); return; } x = *p; if (c) return x; return (uint)y;`:
+    /// the byte that reaches `return x` is written first, and must not cut `y`.
+    #[test]
+    fn a_reaching_assignment_does_not_cut_what_another_return_hands_back() {
+        let early = vec![
+            assign_var("x", u64_call()),
+            PreHirStmt::Return(None, Default::default()),
+        ];
+        let mut func = make_func(
+            vec![],
+            vec![
+                PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".into()),
+                    then_body: early.into(),
+                    else_body: vec![].into(),
+                },
+                assign_var("x", load_of(int_ty(8, false))),
+                if_c_return(PreHirExpr::Var("x".into())),
+                return_expr(PreHirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(PreHirExpr::Var("y".into())),
+                }),
+            ],
+            NirType::Unknown,
+        );
+
+        rederive_only(&mut func);
+
+        assert_eq!(func.return_type, int_ty(32, false));
     }
 
     #[test]

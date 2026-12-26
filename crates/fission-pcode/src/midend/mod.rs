@@ -46,6 +46,7 @@ mod support;
 mod tail_wrapper;
 #[cfg(test)]
 mod tests;
+mod type_overlay;
 mod var_rename;
 mod vsa;
 

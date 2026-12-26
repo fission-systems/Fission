@@ -140,10 +140,10 @@ pub(super) fn print_callable_target(
     return_ty: &NirType,
     ctx: Option<&PrintCtx<'_>>,
 ) -> String {
-    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT
+    if let Some(surface) = fission_midend_core::labels::value_marker_surface(target)
         && ctx.is_some_and(|ctx| matches!(ctx.profile, PrintProfile::Hir))
     {
-        return fission_midend_core::labels::UNRECOVERED_ARGUMENT_SURFACE.to_string();
+        return surface.to_string();
     }
     let Some(target_expr) = target
         .strip_prefix("((code *)")

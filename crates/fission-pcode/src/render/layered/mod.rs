@@ -11,9 +11,9 @@ use super::printer::has_unknown_arity_declaration;
 use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, C_TYPE_KEYWORDS,
     aggregate_shape_key, aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name,
-    c_surface_type_name, call_argument_type, is_aggregate_type_name, is_output_declared_type,
-    print_inferred_extern, print_unknown_arity_extern, surface_type_alias_name,
-    surface_type_definition_source, type_byte_size,
+    c_surface_type_name, call_argument_type, is_aggregate_type_name, is_implementation_type_name,
+    is_output_declared_type, print_inferred_extern, print_unknown_arity_extern,
+    surface_type_alias_name, surface_type_definition_source, type_byte_size,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -34,9 +34,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod aggregate_layouts;
 mod aggregate_typedefs;
 mod c_layout;
+mod declaration_gate;
 mod externs;
 mod global_decls;
 mod globals_printed;
+mod positional;
 mod print;
 mod surface_types;
 mod type_prelude;
@@ -45,10 +47,12 @@ mod variant_casts;
 pub(crate) use self::aggregate_layouts::*;
 pub(crate) use self::aggregate_typedefs::*;
 pub(crate) use self::c_layout::*;
+pub(crate) use self::declaration_gate::{PrintedFunction, compare_printed_accesses};
 pub(crate) use self::externs::*;
 pub(crate) use self::global_decls::*;
 pub use self::globals_printed::PrintedGlobal;
 pub(crate) use self::globals_printed::*;
+pub(crate) use self::positional::{SurfaceInput, positional_surface};
 pub(crate) use self::print::*;
 pub(crate) use self::surface_types::*;
 use self::type_prelude::{TypePrelude, ordinary_names};
@@ -82,6 +86,14 @@ pub(crate) fn render_pseudocode_with_provenance(
 /// tree, not `hir`: presentation folds, inlines and deletes assignments, so a
 /// fault it introduces is in the text and not in `hir`.
 pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) -> HirFunction {
+    printed_hir_tree_with_renames(hir, options).0
+}
+
+/// [`printed_hir_tree`], and the semantic renames it carries as `(old, new)`.
+pub(crate) fn printed_hir_tree_with_renames(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (HirFunction, Vec<(String, String)>) {
     let mut hir_tree = hir.clone();
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
@@ -91,14 +103,13 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     let candidates = collect_candidate_global_var_names(hir, false);
     let mut global_names = HashSet::new();
     if !candidates.is_empty() && !options.global_names.is_empty() {
-        for name in options.global_names.values() {
-            if candidates.contains(name.as_str()) {
-                global_names.insert(name.clone());
-                if global_names.len() == candidates.len() {
-                    break;
-                }
-            }
-        }
+        let symbols = fission_midend_core::ir::GlobalNameIndex::of(&options.global_names);
+        global_names.extend(
+            candidates
+                .iter()
+                .filter(|name| symbols.contains(name))
+                .map(|name| name.to_string()),
+        );
     }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being
@@ -107,8 +118,8 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     // the write back in reach of the dead-assignment pass -- which is the
     // whole reason the set exists.
     collect_address_named_globals(hir, options, &mut global_names);
-    apply_hir_presentation_with_globals(&mut hir_tree, &global_names);
-    hir_tree
+    let renames = apply_hir_presentation_with_globals(&mut hir_tree, &global_names);
+    (hir_tree, renames)
 }
 
 /// Test helper: the mechanical print next to the final surface, so the

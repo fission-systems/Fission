@@ -2,6 +2,13 @@
 
 Dynamic analysis / interactive runtime / unpacker engine for Fission.
 
+This crate is the portable half of debugging: traits, types, capability reports,
+`DebugSession`, the timeline, and the emulator and GDB remote backends. Debugging
+a live process on this host (`ptrace`, Mach, Win32) and rr are in
+[`fission-debug-native`](../fission-debug-native)
+([ADR 0041](../../docs/adr/0041-native-debugger-provider.md)). This crate has no
+OS dependency and forbids `unsafe` outside tests.
+
 ## Smoke API (always built)
 
 - **`runtime_status()`** — compile-time feature flags + host OS (`std::env::consts::OS`). See crate-level docs in [`src/lib.rs`](src/lib.rs).
@@ -15,10 +22,7 @@ cargo test -p fission-dynamic --no-default-features
 
 | Feature | Notes |
 |---------|--------|
-| `interactive_runtime` | Heavy stack (runtime event bus, app context, OS helpers). **`nix`** on Linux; **`windows`** on Windows. **`cargo check --features interactive_runtime`** succeeds on macOS (verified in development); expect longer builds. |
-| `windows_native_debugger` | Enables the live Win32 debugger on Windows (x86-64 processes and x86 processes under WOW64). The feature implies `interactive_runtime`. `fission-cli` turns it on by default; it compiles nothing on other hosts. Windows CI runs `tests/compatibility/windows_live.rs` against x64 and x86 targets it builds. |
-
-The emulator backend remains available independently of the native Win32 debugger feature.
+| `interactive_runtime` | Runtime event bus, app context and `debug::DebugSession`. Adds no OS dependency. |
 
 ## Memory Read Semantics and Sparse Coverage
 
@@ -37,24 +41,22 @@ A `SparseMemoryCapture` can only be built through the fallible `SparseMemoryCapt
 ```bash
 cargo nextest run -p fission-dynamic                                  # portable layer
 cargo nextest run -p fission-dynamic --features interactive_runtime   # what CI runs
-scripts/macos/run-live-debugger-tests.sh                              # macOS live tests (signed binary)
 ```
 
 Unit tests that need private items stay beside the code in `src/`. The
-`tests/` directory holds three binaries:
+`tests/` directory holds two binaries:
 
 | Binary | Holds | Why it is its own binary |
 |---|---|---|
-| `integration` (`tests/integration/main.rs`) | one module per former test file: the static/dynamic `dependency_boundary` (canonical decompiler crates never reach this crate, read from the manifests), debug capabilities, emulator and Windows-PE debug sessions, the event bus, forensic memory evidence, live acquisition epochs. All but `dependency_boundary` need `interactive_runtime`. | the shared binary |
-| `compatibility` (`tests/compatibility/main.rs`) | the live debugger against the host's own debug interface: `linux_debug_launch` (`ptrace`), `macos_live` (Mach task port, `#[ignore]`d until run from a signed copy), `windows_live` (Win32, x64 and WOW64 targets). Each module compiles only on its host. | CI selects it by name on each host (the `platform-debugger` job in `.github/workflows/reusable-premerge.yml`); the macOS script signs it |
+| `integration` (`tests/integration/main.rs`) | one module per former test file: the static/dynamic `dependency_boundary` (canonical decompiler crates never reach this crate, read from the manifests), emulator capabilities, emulator and Windows-PE debug sessions, the event bus, forensic memory evidence, live acquisition epochs. All but `dependency_boundary` need `interactive_runtime`. | the shared binary |
 | `invariants` (`tests/invariants.rs`) | provenance is built as spans, never one record per output byte, measured as the peak heap of one PE reconstruction | installs a counting global allocator, which would apply to every test in a shared binary |
 
 ## Verification obligations
 
 | Level | Applies as |
 |---|---|
-| L0 | `cargo fmt --check`, `cargo clippy -p fission-dynamic` (with and without `--features interactive_runtime`), `cargo check`; Windows CI also checks `--features windows_native_debugger` |
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-dynamic` (with and without `--features interactive_runtime`), `cargo check` |
 | L1 | unit tests in `src/`, `tests/integration/`, `tests/invariants.rs`; the `runtime_status` example |
 | L2 | `benches/` (runtime status serialization, Sleigh decoding, session JSON; counting allocator) |
-| L3 | no fuzz target; the native backends call OS debug APIs through `unsafe`, each block documented (`undocumented_unsafe_blocks`) |
-| L4 | `tests/compatibility/` against real processes on Linux, macOS and Windows; through its callers, `fission-cli`'s `debug` command tests |
+| L3 | no fuzz target; no `unsafe` (`forbid(unsafe_code)` outside tests) |
+| L4 | through its callers: `fission-cli`'s `debug` command tests, and `fission-debug-native`'s tests against real processes |

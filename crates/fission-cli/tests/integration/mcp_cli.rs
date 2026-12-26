@@ -99,11 +99,16 @@ fn an_mcp_session_answers_what_the_cli_answers() {
         call(7, "info", json!({"binary": FIXTURE})),
         call(8, "info", json!({"binary": "no-such-file.elf"})),
         call(9, "decompile", json!({"binary": FIXTURE})),
+        call(
+            10,
+            "decompile",
+            json!({"binary": FIXTURE, "address": PICK, "details": true}),
+        ),
     ]);
     // Every request is answered once, and the notification is not.
     let mut ids: Vec<&String> = replies.keys().collect();
     ids.sort();
-    assert_eq!(ids, ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    assert_eq!(ids, ["1", "10", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
     assert_eq!(replies["1"]["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(
@@ -140,7 +145,8 @@ fn an_mcp_session_answers_what_the_cli_answers() {
         assert!(!tools.contains(&tool), "{tool} must not be a tool");
     }
 
-    // decompile: the contract call's data, without the two telemetry fields,
+    // decompile: the contract call's data, without the two telemetry fields
+    // and, unless `details` is asked, without the variable and line metadata;
     // and the same C the plain command prints.
     let (decompiled, is_error) = envelope(&replies, 3);
     assert!(!is_error, "{decompiled}");
@@ -160,6 +166,14 @@ fn an_mcp_session_answers_what_the_cli_answers() {
         let item = item.as_object_mut().unwrap();
         assert!(item.remove("preview_build_stats").is_some());
         item.remove("preview_hint_stats");
+    }
+    let (detailed, is_error) = envelope(&replies, 10);
+    assert!(!is_error, "{detailed}");
+    assert_eq!(detailed["data"], direct["data"]);
+    for item in direct["data"].as_array_mut().unwrap() {
+        let item = item.as_object_mut().unwrap();
+        assert!(item.remove("variables").is_some());
+        item.remove("line_mappings");
     }
     assert_eq!(decompiled["data"], direct["data"]);
     let plain = cli(&["--no-db", "decomp", FIXTURE, "--addr", PICK, "--no-header"]);

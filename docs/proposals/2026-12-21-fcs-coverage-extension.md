@@ -10,6 +10,15 @@ spec; section numbers below without a file are that spec's) and
 (Accepted) puts these stages into one architecture, roadmap P1 to P4. Sections 2 to 4 still describe each construct. The admission percentages
 of section 1 leave out the planner's 12-block limit, which that ADR is about.
 
+**What is in `main`:** the structurer's stages for branches out of the function
+(section 1.1), per-edge `return` (stage 1) and `switch` (stage 2), behind
+`FISSION_FCS`. The global-storage condition fold of section 1.1 is in `main`
+for a body FCS nested only. The default-path repairs recorded below (edge copies,
+selects at a merge, carriers, stale reads), and the other fixes to the host
+builder and to `fission-midend-normalize` that the stage results name, are **not
+merged**: they are in PR #2689. Every number below was measured on that branch,
+with them.
+
 ## 0. Why, and what "replace" has to mean
 
 The owner's goal is that FCS replaces the existing structuring. Today it cannot
@@ -265,15 +274,16 @@ first version gave each edge its own leaf node. It grew the graph, and a random
   move registers, and a value containing a call with side effects.
 
 **The stop gate fired, and three `equivalent` -> `diverged` were traced.** Two
-defects, neither in the structure FCS chose:
+defects, neither in the structure FCS chose. Neither fix in the table is merged
+(PR #2689), so in `main` FCS can still hit both:
 
 | Cause | Owner | Fix |
 |---|---|---|
 | Two variables live at the same time became one: the merge looked for conflicts only after the copy, and never between names joined through a third | `variable_merge` in `fission-midend-normalize` | a may-analysis over the structured body (`interference.rs`), and every cross pair of two groups is checked before they join |
 | An edge that last wrote only `al` returned those 8 bits where the other edge returned 32 | `lower_return_join_expr_for_predecessor` in `fission-pcode` | the whole register is lowered at that predecessor |
 
-Each has a test that fails without its fix. **Both fixes also change default
-output.**
+On that branch each has a test that fails without its fix, and both fixes also
+change default output.
 
 **After the fixes**, twelve x86-64 binaries, against the build before this
 stage, `verify --tier ground-truth --runs 32` on every function whose output
@@ -311,6 +321,8 @@ claim): lines 45,064 -> 44,449, summed indentation 34,062 -> 32,479, gotos
 Not measured: the M1 corpus, and any ISA other than x86-64.
 
 ### Edge copies: the PHI half of P1 (2026-12-22)
+
+*Not merged: in PR #2689, as are the next three sections.*
 
 **Cause.** A join's reader uses the join's name. That name is chosen while the
 incoming writes are lowered, one block at a time. A write lowered before the name

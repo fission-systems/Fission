@@ -12,9 +12,9 @@ The Issue #1171 baseline scan recorded 237 `unsafe` blocks/items across non-test
 | Tier | Primary Modules | Reachability | Ownership & Invariants |
 |---|---|---|---|
 | **Tier 1 (Untrusted Guest Bytes)** | `crates/fission-emulator` | Lifting and interpreting arbitrary analyzed binaries | **No `unsafe`.** The crate is `#![cfg_attr(not(test), forbid(unsafe_code))]`. Guest bytes are decoded by SLEIGH and executed by the p-code interpreter over `MachineState`; there is no compiled code, executable memory, or raw-pointer callback. |
-| **Tier 2 (Live Process)** | `crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}` | Active debugging sessions | Native OS debugging APIs (`mach`, Win32 debug/memory APIs, `ptrace`). 104 sites counted: 100 under `windows/`, 4 in `linux/debugger.rs`; `macos/mach.rs` is not counted (section 1.1) |
+| **Tier 2 (Live Process)** | `crates/fission-debug-native/src/{macos/mach.rs, windows/**, linux/debugger.rs}` | Active debugging sessions | Native OS debugging APIs (`mach`, Win32 debug/memory APIs, `ptrace`). 104 sites counted: 100 under `windows/`, 4 in `linux/debugger.rs`; `macos/mach.rs` is not counted (section 1.1) |
 | **Tier 3 (Host CLI / Internal Helpers)** | `crates/fission-cli/src/cli/{output.rs, interrupt.rs, oneshot/debug.rs, oneshot/debug/process_identity.rs, oneshot/rust_decomp/output.rs}` (17), `crates/fission-decompiler/src/orchestration/worker.rs` (14), `crates/fission-wasm/src/lib.rs` (11), `crates/fission-util/src/{dirs.rs, tempdir.rs}` (8), `crates/fission-signatures/src/{api_types.rs, fpk.rs}` (6), `crates/fission-mcp/src/lib.rs` (1) | Local terminal queries, process and signal handling, worker supervision, the wasm host boundary, internal fast paths | libc/Win32 calls (`fcntl`/`dup2`, `sigaction`, `waitid`/`killpg`/`poll`, `getpwuid_r`, `geteuid`, `getrusage`, `OpenProcess`, `SHGetKnownFolderPath`, `SetConsoleCtrlHandler`); an `mmap` of a signature pack; `unsafe impl Send/Sync` and raw-pointer reads over an arena in `ApiTypeDatabase`; `extern "C"` exports taking host pointers and lengths (`fission_call`, `fission_free`) |
-| **Compiler-forbidden** | 29 crates (counted 2026-12-21 over `crates/*/src/{lib,main}.rs`), including `fission-pcode`, `fission-midend-{core,prehir,normalize,structuring,ssa}`, `fission-loader`, `fission-sleigh`, `fission-solver`, `fission-dir`, `fission-analysis-db` | The decompiler, lifter, verifier and loader paths | `#![forbid(unsafe_code)]` (`cfg_attr(not(test), ...)` in `fission-emulator`, `fission-sleigh`, `fission-core`, `fission-midend-normalize`), so a new `unsafe` there fails to compile. `fission-pcode` and `fission-midend-*` appeared in this table's Tier 3 until 2026-12-15; they hold no `unsafe`. |
+| **Compiler-forbidden** | 29 crates (counted 2026-12-21 over `crates/*/src/{lib,main}.rs`), including `fission-pcode`, `fission-midend-{core,prehir,normalize,structuring,ssa}`, `fission-loader`, `fission-sleigh`, `fission-solver`, `fission-dir`, `fission-analysis-db`; `fission-dynamic` since ADR 0041 | The decompiler, lifter, verifier and loader paths | `#![forbid(unsafe_code)]` (`cfg_attr(not(test), ...)` in `fission-emulator`, `fission-sleigh`, `fission-core`, `fission-midend-normalize`), so a new `unsafe` there fails to compile. `fission-pcode` and `fission-midend-*` appeared in this table's Tier 3 until 2026-12-15; they hold no `unsafe`. |
 
 Hardening in #1171 made the JIT's callbacks sound (raw-pointer self-borrows,
 `&mut Emulator` aliasing across chained blocks, unwind across `extern "C"`,
@@ -34,6 +34,10 @@ plugin FFI. The 237 baseline above predates both removals.
 
 ### 1.1 How the 161 were counted (2026-12-15)
 
+The Tier 2 sites moved from `fission-dynamic` to `fission-debug-native` on
+2026-12-25 (ADR 0041). The figures are the 2026-12-15 ones under the new crate
+name; they were not measured again.
+
 Counts are compiler diagnostics, not text matches: a text search finds `unsafe`
 inside string literals (`fission-pcode`'s Rust renderer emits `unsafe extern`
 text) and in comments, and over-counts. Production code only (`--lib --bins`, so
@@ -42,13 +46,13 @@ union of two targets:
 
 ```bash
 cargo clippy --workspace --lib --bins --keep-going --message-format=json -- -W unsafe_code
-cargo clippy --workspace --lib --bins --features fission-dynamic/windows_native_debugger \
+cargo clippy --workspace --lib --bins --features fission-debug-native/windows_native_debugger \
   --target x86_64-pc-windows-gnu --keep-going --message-format=json -- -W unsafe_code
 ```
 
 | Crate | Sites | Only on the Windows target |
 |---|---|---|
-| `fission-dynamic` | 104 | 100 |
+| `fission-debug-native` | 104 | 100 |
 | `fission-cli` | 17 | 6 |
 | `fission-decompiler` | 14 | 5 |
 | `fission-wasm` | 11 | 0 |
@@ -59,7 +63,7 @@ cargo clippy --workspace --lib --bins --features fission-dynamic/windows_native_
 What this does not measure:
 
 - **macOS.** Code under `cfg(target_os = "macos")` is not compiled by either
-  target, so `fission-dynamic/src/debug/platform/macos/mach.rs` and the
+  target, so `fission-debug-native/src/macos/mach.rs` and the
   `proc_pidinfo` call in `process_identity.rs` are in no figure. The real total
   is higher by an unmeasured amount.
 - `unsafe_code` may not count a bare `unsafe extern "C" { ... }` block (an
@@ -77,7 +81,7 @@ without an adjacent `// SAFETY:` comment. As of 2026-12-15 it reports **0** on
 `x86_64-pc-windows-gnu`. Before the comments were written the count was 103 in
 production code (`fission-util`, `fission-cli`, `fission-wasm`: 8; the
 Windows debugger, memory, PE, module, PEB/TEB, anti-debug, SEH, import and
-memory-map code and the Linux ptrace code in `fission-dynamic`: 95) and 52 more
+memory-map code and the Linux ptrace code, then in `fission-dynamic`: 95) and 52 more
 in tests, examples and `cfg(test)` modules (`GlobalAlloc` counters, env-var and
 file-descriptor tests, signal tests).
 
@@ -89,7 +93,7 @@ Windows-target command by hand. macOS-only code is not measured.
 ## 2. Verification Tooling Scope
 
 - **Miri**: can run the emulator's pure-Rust paths; the remaining unsafe
-  surface is the dynamic crate's OS FFI, which Miri cannot run.
+  surface is `fission-debug-native`'s OS FFI, which Miri cannot run.
 
 ## 3. Mandatory Safety-Review Checklist for New `unsafe` Code
 

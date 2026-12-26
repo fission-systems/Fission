@@ -11,7 +11,7 @@
 //! - `refuse`: the case must be refused as non-deterministic.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -651,8 +651,15 @@ pub fn cases() -> Vec<CaseSpec> {
     ]
 }
 
+/// This crate's `fixtures/`. `CARGO_MANIFEST_DIR` is read at run time: a
+/// compile cache shared between worktrees can hand this library to a checkout
+/// other than the one that compiled it. cargo and nextest set the variable to
+/// this package for its tests, benches and examples; a binary started without
+/// them uses the path it was built with.
 pub fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+        .join("fixtures")
 }
 
 /// One method's explanation scored against the truth.

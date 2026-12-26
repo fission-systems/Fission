@@ -44,9 +44,17 @@ fn recorder_preserves_outcomes_and_rejects_unsafe_routes() {
     let no = denied.to_str().unwrap();
 
     assert!(
-        run(&["record", "--out", ok, "--", "resources", "check"])
-            .status
-            .success()
+        run(&[
+            "record",
+            "--out",
+            ok,
+            "--",
+            "docs",
+            "check",
+            "--anchors-only"
+        ])
+        .status
+        .success()
     );
     assert_eq!(
         run(&[
@@ -65,9 +73,17 @@ fn recorder_preserves_outcomes_and_rejects_unsafe_routes() {
     );
     let before = std::fs::read(success.join("result.json")).unwrap();
     assert_eq!(
-        run(&["record", "--out", ok, "--", "resources", "check"])
-            .status
-            .code(),
+        run(&[
+            "record",
+            "--out",
+            ok,
+            "--",
+            "docs",
+            "check",
+            "--anchors-only"
+        ])
+        .status
+        .code(),
         Some(1)
     );
     assert_eq!(std::fs::read(success.join("result.json")).unwrap(), before);
@@ -119,7 +135,7 @@ registry, plan = map(json.loads, sys.argv[1:])
 names = [spec['name'] for spec in registry['commands']]
 assert names == sorted(set(names))
 assert set(['bench', 'preflight', 'doctor', 'deps', 'docs', 'setup', 'record', 'impact', 'regress', 'contract', 'ci', 'arch', 'workspace', 'cache', 'qualify', 'dashboard', 'repro']) <= set(names)
-assert len(names) == 36
+assert len(names) == 35
 assert 'formal' in names
 assert plan['status'] == 'plan_only'
 assert plan['argv'] == ['deps', '-p', 'fission-solver']
@@ -293,8 +309,8 @@ assert 'synthetic compiler diagnostic' not in json.dumps(diag)
 fn delivery_and_workspace_commands_separate_usage_errors_from_failures() {
     // A bad command line exits 2 and prints the usage; a failed run exits 1.
     for args in [
-        &["resources", "verify", "fid"][..],
-        &["resources", "list", "extra"],
+        &["coverage", "summary"][..],
+        &["coverage", "nope"],
         &["docs", "check", "--anchors-only", "stray"],
         &["dist", "plan", "--target", "x86_64-unknown-linux-gnu"],
         &["deps", "--nope"],
@@ -310,6 +326,6 @@ fn delivery_and_workspace_commands_separate_usage_errors_from_failures() {
     }
     let unknown = run(&["deps", "-p", "no-such-package"]);
     assert_eq!(unknown.status.code(), Some(1));
-    let valid = run(&["resources", "check"]);
+    let valid = run(&["docs", "check", "--anchors-only"]);
     assert_eq!(valid.status.code(), Some(0));
 }

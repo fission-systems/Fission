@@ -1,7 +1,7 @@
 //! Binding address witness tests.
 use super::*;
 #[test]
-fn fid_binding_discarded_checked_overflow_prevents_retention() {
+fn binding_witness_discarded_checked_overflow_prevents_retention() {
     let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
     let mut discarded = CompiledInstructionContext::parse(&[0x57], u64::MAX).unwrap();
     discarded.cursor = 1;
@@ -16,7 +16,7 @@ fn fid_binding_discarded_checked_overflow_prevents_retention() {
     assert!(witness.allows_reuse_at(0x1000));
 }
 #[test]
-fn fid_binding_inst_start_export_and_expression_are_observed() {
+fn binding_witness_inst_start_export_and_expression_are_observed() {
     let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
     let ctx = CompiledInstructionContext::parse(&[0x57], 0x1000).unwrap();
     let selection = candidate_selections(&compiled, &ctx, ctx.address)

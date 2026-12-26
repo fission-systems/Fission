@@ -64,6 +64,9 @@ fn search(target: &Target, machine: &FissionMachine) -> Directed {
     }
     let mut prefix = |next: &mut dyn FnMut() -> u64| (target.directed_prefix)(next);
     s.search(&mut prefix, ATTEMPTS, ROUNDS);
+    if let Some(late) = target.directed_late_prefix {
+        s.search(&mut |next| late(next), ATTEMPTS, ROUNDS);
+    }
     Directed {
         found: s.found().clone(),
         unselectable: s.unselectable(),

@@ -5,8 +5,8 @@ use super::super::utils::{
 };
 use super::binding_liveness::stmt_defines_var;
 use super::binding_recovery::collect_all_body_names_expr;
-use crate::HashSet;
 use crate::prelude::*;
+use crate::{HashMap, HashSet};
 
 pub(super) fn count_uses_until_redef(stmts: &[PreHirStmt], def_idx: usize, name: &str) -> usize {
     let mut total = 0usize;
@@ -17,6 +17,212 @@ pub(super) fn count_uses_until_redef(stmts: &[PreHirStmt], def_idx: usize, name:
         total = total.saturating_add(count_var_uses_in_stmt(stmt, name));
     }
     total
+}
+
+/// The statements of one list, by the names they mention: every variable an
+/// expression of the statement reads or takes the address of, and the
+/// variable a top-level assignment writes.
+///
+/// [`count_uses_until_redef`] walks every statement after a definition, and
+/// the inliner asks it once for each pure copy its budget can still admit: a
+/// list of `n` statements holding `m` such copies costs `n * m` statement
+/// walks. A statement that does not mention the name neither ends that walk
+/// nor adds to its count, so [`Self::count_uses_until_redef`] visits the
+/// listed statements only and returns the same number.
+///
+/// A name's list may hold a statement that no longer mentions it (a
+/// substitution removed the last mention); recounting that statement gives
+/// zero. It never lacks a statement that does: [`Self::note_stmt`] is called
+/// for a statement once it has been rewritten.
+pub(super) struct MentionIndex {
+    by_name: HashMap<String, Vec<usize>>,
+}
+
+impl MentionIndex {
+    /// A list this short is walked directly; the index would cost more than
+    /// the walks it saves. Both ways give the same count.
+    pub(super) const MIN_STMTS: usize = 32;
+
+    pub(super) fn build(stmts: &[PreHirStmt]) -> Self {
+        let mut index = Self {
+            by_name: HashMap::default(),
+        };
+        for (idx, stmt) in stmts.iter().enumerate() {
+            index.note_stmt(idx, stmt);
+        }
+        index
+    }
+
+    /// Lists `stmt`, the statement at `idx`, under every name it mentions.
+    pub(super) fn note_stmt(&mut self, idx: usize, stmt: &PreHirStmt) {
+        if let PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        } = stmt
+        {
+            self.note(idx, name);
+        }
+        for_each_var_use_in_stmt(stmt, &mut |name| self.note(idx, name));
+    }
+
+    fn note(&mut self, idx: usize, name: &str) {
+        let list = match self.by_name.get_mut(name) {
+            Some(list) => list,
+            None => self.by_name.entry(name.to_string()).or_default(),
+        };
+        match list.last() {
+            Some(&last) if last == idx => {}
+            Some(&last) if last > idx => {
+                if let Err(at) = list.binary_search(&idx) {
+                    list.insert(at, idx);
+                }
+            }
+            _ => list.push(idx),
+        }
+    }
+
+    /// [`count_uses_until_redef`] of the list this index describes.
+    pub(super) fn count_uses_until_redef(
+        &self,
+        stmts: &[PreHirStmt],
+        def_idx: usize,
+        name: &str,
+    ) -> usize {
+        let Some(list) = self.by_name.get(name) else {
+            return 0;
+        };
+        let mut total = 0usize;
+        for &idx in &list[list.partition_point(|&idx| idx <= def_idx)..] {
+            let stmt = &stmts[idx];
+            if stmt_redefines_temp(stmt, name) {
+                break;
+            }
+            total = total.saturating_add(count_var_uses_in_stmt(stmt, name));
+        }
+        total
+    }
+}
+
+/// Calls `f` with the name of every variable use `count_var_uses_in_stmt`
+/// counts in `stmt`, once per use.
+fn for_each_var_use_in_stmt(stmt: &PreHirStmt, f: &mut impl FnMut(&str)) {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => for_each_var_use_in_expr(ptr, f),
+                PreHirLValue::Index { base, index, .. } => {
+                    for_each_var_use_in_expr(base, f);
+                    for_each_var_use_in_expr(index, f);
+                }
+                PreHirLValue::FieldAccess { base, .. } => for_each_var_use_in_expr(base, f),
+            }
+            for_each_var_use_in_expr(rhs, f);
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            for_each_var_use_in_expr(expr, f);
+        }
+        PreHirStmt::VaStart { va_list, .. } => for_each_var_use_in_expr(va_list, f),
+        PreHirStmt::Block(body) => {
+            for stmt in body.iter() {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            for_each_var_use_in_expr(expr, f);
+            for stmt in cases.iter().flat_map(|case| case.body.iter()) {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+            for stmt in default.iter() {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            for_each_var_use_in_expr(cond, f);
+            for stmt in then_body.iter().chain(else_body.iter()) {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+        }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            for_each_var_use_in_expr(cond, f);
+            for stmt in body.iter() {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(init) = init {
+                for_each_var_use_in_stmt(init, f);
+            }
+            if let Some(cond) = cond {
+                for_each_var_use_in_expr(cond, f);
+            }
+            if let Some(update) = update {
+                for_each_var_use_in_stmt(update, f);
+            }
+            for stmt in body.iter() {
+                for_each_var_use_in_stmt(stmt, f);
+            }
+        }
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
+    }
+}
+
+fn for_each_var_use_in_expr(expr: &PreHirExpr, f: &mut impl FnMut(&str)) {
+    match expr {
+        PreHirExpr::Var(var)
+        | PreHirExpr::AddressOfGlobal(var)
+        | PreHirExpr::AddressOfLocal(var) => f(var),
+        PreHirExpr::Const(_, _) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. } => for_each_var_use_in_expr(expr, f),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            for_each_var_use_in_expr(lhs, f);
+            for_each_var_use_in_expr(rhs, f);
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            for_each_var_use_in_expr(base, f);
+            for_each_var_use_in_expr(index, f);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                for_each_var_use_in_expr(arg, f);
+            }
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            for_each_var_use_in_expr(cond, f);
+            for_each_var_use_in_expr(then_expr, f);
+            for_each_var_use_in_expr(else_expr, f);
+        }
+    }
 }
 
 pub(super) fn expr_is_pure_copy_rhs(expr: &PreHirExpr) -> bool {
@@ -515,5 +721,247 @@ pub(super) fn expr_prefers_stable_materialization(expr: &PreHirExpr) -> bool {
                 | PreHirBinaryOp::SLt
                 | PreHirBinaryOp::SLe
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::utils::replace_var_in_stmt;
+    use super::*;
+
+    /// Names the generated statements read, write, take the address of, and
+    /// also use where a name is not a variable use (call targets, fields,
+    /// labels).
+    const NAMES: [&str; 5] = ["xVar0", "xVar1", "xVar2", "p", "q"];
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % bound
+        }
+
+        fn name(&mut self) -> String {
+            NAMES[self.below(NAMES.len())].to_string()
+        }
+    }
+
+    fn int() -> NirType {
+        NirType::Int {
+            bits: 32,
+            signed: true,
+        }
+    }
+
+    fn expr(rng: &mut Rng, depth: usize) -> PreHirExpr {
+        let kinds = if depth == 0 { 4 } else { 14 };
+        let sub = |rng: &mut Rng| Box::new(expr(rng, depth.saturating_sub(1)));
+        match rng.below(kinds) {
+            0 => PreHirExpr::Var(rng.name()),
+            1 => PreHirExpr::AddressOfGlobal(rng.name()),
+            2 => PreHirExpr::AddressOfLocal(rng.name()),
+            3 => PreHirExpr::Const(rng.below(9) as i64, int()),
+            4 => PreHirExpr::Cast {
+                ty: int(),
+                expr: sub(rng),
+            },
+            5 => PreHirExpr::Unary {
+                op: PreHirUnaryOp::Neg,
+                expr: sub(rng),
+                ty: int(),
+            },
+            6 => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: sub(rng),
+                rhs: sub(rng),
+                ty: int(),
+            },
+            7 => PreHirExpr::Select {
+                cond: sub(rng),
+                then_expr: sub(rng),
+                else_expr: sub(rng),
+                ty: int(),
+            },
+            8 => PreHirExpr::Call {
+                origin: None,
+                target: rng.name(),
+                args: vec![*sub(rng), *sub(rng)],
+                ty: int(),
+            },
+            9 => PreHirExpr::Load {
+                ptr: sub(rng),
+                ty: int(),
+            },
+            10 => PreHirExpr::PtrOffset {
+                base: sub(rng),
+                offset: 8,
+            },
+            11 => PreHirExpr::Index {
+                base: sub(rng),
+                index: sub(rng),
+                elem_ty: int(),
+            },
+            12 => PreHirExpr::FieldAccess {
+                base: sub(rng),
+                field_name: rng.name(),
+                offset: 4,
+                ty: int(),
+            },
+            _ => PreHirExpr::AggregateCopy {
+                src: sub(rng),
+                size: 16,
+            },
+        }
+    }
+
+    fn body(rng: &mut Rng, depth: usize) -> Vec<PreHirStmt> {
+        (0..rng.below(3)).map(|_| stmt(rng, depth)).collect()
+    }
+
+    fn stmt(rng: &mut Rng, depth: usize) -> PreHirStmt {
+        let origin = Default::default();
+        let kinds = if depth == 0 { 10 } else { 16 };
+        let inner = depth.saturating_sub(1);
+        match rng.below(kinds) {
+            0 | 1 => PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(rng.name()),
+                rhs: expr(rng, 2),
+                origin,
+            },
+            2 => PreHirStmt::Assign {
+                lhs: PreHirLValue::Deref {
+                    ptr: Box::new(expr(rng, 1)),
+                    ty: int(),
+                },
+                rhs: expr(rng, 1),
+                origin,
+            },
+            3 => PreHirStmt::Assign {
+                lhs: PreHirLValue::Index {
+                    base: Box::new(expr(rng, 1)),
+                    index: Box::new(expr(rng, 1)),
+                    elem_ty: int(),
+                },
+                rhs: expr(rng, 1),
+                origin,
+            },
+            4 => PreHirStmt::Assign {
+                lhs: PreHirLValue::FieldAccess {
+                    base: Box::new(expr(rng, 1)),
+                    field_name: rng.name(),
+                    offset: 0,
+                    ty: int(),
+                },
+                rhs: expr(rng, 1),
+                origin,
+            },
+            5 => PreHirStmt::Expr(expr(rng, 2), origin),
+            6 => PreHirStmt::Return(Some(expr(rng, 1)), origin),
+            7 => PreHirStmt::VaStart {
+                va_list: expr(rng, 1),
+                last_named_param: rng.name(),
+            },
+            8 => PreHirStmt::Label(rng.name()),
+            9 => match rng.below(4) {
+                0 => PreHirStmt::Goto(rng.name()),
+                1 => PreHirStmt::Return(None, origin),
+                2 => PreHirStmt::Break,
+                _ => PreHirStmt::Continue,
+            },
+            10 => PreHirStmt::Block(body(rng, inner).into()),
+            11 => PreHirStmt::If {
+                cond: expr(rng, 1),
+                then_body: body(rng, inner).into(),
+                else_body: body(rng, inner).into(),
+                origin,
+            },
+            12 => PreHirStmt::While {
+                cond: expr(rng, 1),
+                body: body(rng, inner).into(),
+                origin,
+            },
+            13 => PreHirStmt::DoWhile {
+                body: body(rng, inner).into(),
+                cond: expr(rng, 1),
+                origin,
+            },
+            14 => PreHirStmt::For {
+                init: Some(Box::new(stmt(rng, 0))),
+                cond: Some(expr(rng, 1)),
+                update: Some(Box::new(stmt(rng, 0))),
+                body: body(rng, inner).into(),
+                origin,
+            },
+            _ => PreHirStmt::Switch {
+                expr: expr(rng, 1),
+                cases: vec![PreHirSwitchCase {
+                    values: vec![1],
+                    body: body(rng, inner).into(),
+                }],
+                default: body(rng, inner).into(),
+                origin,
+            },
+        }
+    }
+
+    /// Asks the index and the walk every question the list has. Returns how
+    /// many counts were not zero and how many walks a redefinition ended.
+    fn compare_index_with_walk(
+        index: &MentionIndex,
+        stmts: &[PreHirStmt],
+        when: &str,
+    ) -> (usize, usize) {
+        let (mut counted, mut ended) = (0, 0);
+        for def_idx in 0..stmts.len() {
+            for name in NAMES.into_iter().chain(["never_mentioned"]) {
+                let walked = count_uses_until_redef(stmts, def_idx, name);
+                assert_eq!(
+                    index.count_uses_until_redef(stmts, def_idx, name),
+                    walked,
+                    "{when}: uses of {name} after statement {def_idx} of\n{stmts:#?}"
+                );
+                counted += usize::from(walked > 0);
+                ended += usize::from(
+                    stmts[def_idx + 1..]
+                        .iter()
+                        .any(|stmt| stmt_redefines_temp(stmt, name)),
+                );
+            }
+        }
+        (counted, ended)
+    }
+
+    #[test]
+    fn mention_index_counts_uses_until_a_redefinition_as_the_walk_does() {
+        let (mut counted, mut ended) = (0, 0);
+        for seed in 0..60 {
+            let mut rng = Rng(seed);
+            let len = 4 + rng.below(40);
+            let mut stmts: Vec<PreHirStmt> = (0..len).map(|_| stmt(&mut rng, 2)).collect();
+            let mut index = MentionIndex::build(&stmts);
+            let (c, e) = compare_index_with_walk(&index, &stmts, "as built");
+            counted += c;
+            ended += e;
+            // What the inliner does to a list: one variable's reads in one
+            // statement become an expression over other names.
+            for _ in 0..5 {
+                let target = rng.below(stmts.len());
+                let replaced = NAMES[rng.below(NAMES.len())];
+                let replacement = expr(&mut rng, 1);
+                replace_var_in_stmt(&mut stmts[target], replaced, &replacement);
+                index.note_stmt(target, &stmts[target]);
+                let (c, e) = compare_index_with_walk(&index, &stmts, "after a substitution");
+                counted += c;
+                ended += e;
+            }
+        }
+        assert!(
+            counted > 5_000 && ended > 5_000,
+            "the generated lists must exercise both: {counted} counts, {ended} redefinitions"
+        );
     }
 }

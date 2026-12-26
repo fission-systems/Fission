@@ -29,7 +29,8 @@ fn check(body: &str) {
     let _ = std::fs::remove_dir_all(&dir);
     match result {
         None => {}
-        Some(Ok(stdout)) => assert_eq!(stdout, "ok\n", "{body}"),
+        // CPython writes CRLF on Windows.
+        Some(Ok(stdout)) => assert_eq!(stdout.replace("\r\n", "\n"), "ok\n", "{body}"),
         Some(Err(stderr)) => panic!("runtime check failed:\n{stderr}\nscript:\n{body}"),
     }
 }
@@ -219,5 +220,22 @@ fn python_rt_frame_slots_and_strings_never_meet() {
          try:\n    frame.slot(16 << 20)\nexcept MemoryError:\n    pass\nelse:\n    raise AssertionError('frame grew into the strings')\n\
          frame.reset()\n\
          assert frame.slot(16) == 0xBFF00000 - 16",
+    );
+}
+
+#[test]
+fn python_rt_carry_scarry_and_sborrow_match_pcode_overflow_semantics() {
+    check(
+        "assert carry(0xffffffff, 1, 32) is True\n\
+         assert carry(0xfffffffe, 1, 32) is False\n\
+         assert carry(0xff, 1, 8) is True\n\
+         assert scarry(0x7fffffff, 1, 32) is True\n\
+         assert scarry(0x7ffffffe, 1, 32) is False\n\
+         assert scarry(-0x80000000, -1, 32) is True\n\
+         assert scarry(127, 1, 8) is True\n\
+         assert sborrow(-0x80000000, 1, 32) is True\n\
+         assert sborrow(0x7fffffff, -1, 32) is True\n\
+         assert sborrow(5, 10, 32) is False\n\
+         assert sborrow(-128, 1, 8) is True",
     );
 }

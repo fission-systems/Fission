@@ -135,6 +135,37 @@ dead `x`).
   homes/temps).
 - Do **not** retarget semantic case scores or official rankings onto HIR text.
 
+### 8. Positional variable names
+
+A parameter or local that no symbol, debug record or user named is printed by
+position: parameters `a1`, `a2`, ... and locals `v1`, `v2`, ... in
+declaration order. Readers pay for `param_1` and `uVar3` by the token and learn
+nothing from them that the declaration does not say.
+
+- **Where.** Last, on the printed tree, after every pass that reads a name
+  (`fission-presentation/src/positional_names.rs`). Passes in normalize,
+  structuring and presentation branch on spellings such as `param_` and `uVar`,
+  so none of them sees the new names. The tree `verify` evaluates keeps the
+  builder's names; its reports are translated to the printed ones.
+- **What it may change.** A relabelling: declarations, reads, writes, `&name`
+  and variables spelled inside a call target change together, all at once, and
+  nothing else does. No new name is one the function already spells for a kept
+  variable, a global, a call target, a member, a label or a type, and none is a
+  symbol of the binary.
+- **What stays.** Names from debug information, symbols and the user (signature
+  or sidecar), globals, functions, types, members and labels. Locals that
+  presentation named after their use (`i`, `len`, `ptr`) stay; a parameter
+  named that way does not, so that a parameter's name always says its position.
+  A name a local copied from a callee's library signature (`__stream`,
+  `__format`) is none of these and is replaced.
+- **A variable spelled like a symbol.** A binary may name a function or a
+  global like a register. The printed tree spells that object and a variable of
+  the same name alike, so renaming one would rename the other: the name is
+  kept. The same holds for any function the tree calls by name (a call through
+  a variable is opaque or a `((code *)...)` cast, never a bare name).
+- **What reads the names.** `code`, `variables`, `line_mappings`, `frame` and
+  `verify` reports use one spelling. `--prehir` output keeps the builder's.
+
 ## Consequences
 
 **Positive**

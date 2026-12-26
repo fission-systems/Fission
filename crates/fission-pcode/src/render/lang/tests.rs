@@ -122,8 +122,8 @@ fn c_backend_is_byte_identical_to_the_printer_it_wraps() {
         PrintProfile::Hir,
         &definitions,
     );
-    let rendered =
-        render_final_surface(&function, &options, None, &definitions).expect("C is available");
+    let rendered = render_final_surface_of_tree(&function, &options, None, &definitions)
+        .expect("C is available");
     assert_eq!(rendered, expected);
 }
 
@@ -135,7 +135,7 @@ fn a_language_this_build_cannot_print_is_an_error_not_c() {
             output_language: language,
             ..Default::default()
         };
-        let rendered = render_final_surface(&function, &options, None, &HashMap::new());
+        let rendered = render_final_surface_of_tree(&function, &options, None, &HashMap::new());
         if output_language_available(language) {
             assert!(rendered.is_ok(), "{language:?}");
         } else {
@@ -410,7 +410,7 @@ fn explicit_vector_types_print_the_lane_shape_or_refuse_scalar_languages() {
     };
     let definitions = HashMap::new();
     let options = MlilPreviewOptions::default();
-    let (code, _) = render_final_surface(&function, &options, None, &definitions).unwrap();
+    let (code, _) = render_final_surface_of_tree(&function, &options, None, &definitions).unwrap();
     assert!(
         code.contains("float __attribute__((vector_size(16)))"),
         "{code}"
@@ -427,7 +427,7 @@ fn explicit_vector_types_print_the_lane_shape_or_refuse_scalar_languages() {
             ..Default::default()
         };
         assert_eq!(
-            render_final_surface(&function, &options, None, &definitions),
+            render_final_surface_of_tree(&function, &options, None, &definitions),
             Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
                 language
             )))

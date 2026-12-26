@@ -70,6 +70,7 @@ crates/fission-sleigh/
 │               ├── strategy.rs # Compiled-table decode strategy (common spine only)
 │               ├── selection.rs # SLA decision traversal and terminal verification
 │               ├── walker/    # ParserWalker-style binding (drive, operands, context_pattern, export_handle, subtable, checks)
+│               ├── root_bindings.rs # One kept root binding per frequent encoding, shared by decodes; its key is the context plus the bytes read, so a new input to a root bind must enter the key or `binding_address_use`
 │               ├── handles.rs # Fixed/exported handle materialization
 │               ├── token.rs   # SLA token field reads (canonical operand bit extraction)
 │               ├── display.rs # Display rendering

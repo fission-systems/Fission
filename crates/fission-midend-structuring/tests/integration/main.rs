@@ -12,6 +12,16 @@
 //!   comparisons and tables they stand for;
 //! - `fcs_host`: the FCS host adapter over a mock `StructuringHost`
 //!   (admission, decline, emission, and an interpreter-based trace check);
+//! - `fcs_large`: FCS on graphs with more blocks, or a `switch` with more arms,
+//!   than fit a bit set;
+//! - `fcs_loops`: FCS certificates of graphs with cycles and several entries,
+//!   judged by running them;
+//! - `fcs_planner`: the one-pass FCS planner: shapes, random graphs with and
+//!   without cycles, the nesting limit, long functions, and its `goto`s against
+//!   the exhaustive search and, on cyclic graphs, against PR #2842;
+//! - `fcs_run`: what those tests share: an interpreter of emitted statements, a
+//!   walk over the graph to compare it with, a one-line print, and random
+//!   programs with their graphs;
 //! - `virtual_goto_soundness`: regression tests for virtualized `Cond` and
 //!   `Fallthrough` edges across `collapse_driver` and `reaching_driver`.
 
@@ -19,4 +29,8 @@ mod collapse_graph_property;
 mod fcs;
 mod fcs_dispatch;
 mod fcs_host;
+mod fcs_large;
+mod fcs_loops;
+mod fcs_planner;
+mod fcs_run;
 mod virtual_goto_soundness;

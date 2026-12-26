@@ -186,10 +186,10 @@ pub fn create_decoder(language: &str) -> FissionResult<Box<dyn InstructionDecode
 mod tests {
     use super::*;
 
-    /// The x86-64 `.sla` is committed under `utils/`, so a decoder that does
+    /// The x86-64 specs are compiled into the binary, so a decoder that does
     /// not build is a failure, not an absent input.
     fn sleigh() -> SleighDecoder {
-        SleighDecoder::new("x86-64").expect("x86-64 Sleigh decoder from the committed utils/ specs")
+        SleighDecoder::new("x86-64").expect("x86-64 Sleigh decoder from the compiled-in specs")
     }
 
     #[test]

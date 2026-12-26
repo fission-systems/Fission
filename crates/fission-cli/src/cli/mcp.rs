@@ -36,7 +36,7 @@ Start with list_functions, then decompile by address or name, and follow callers
 The C is an estimate: confirm an answer-critical branch, width or loop bound with verify or the disassembly before relying on it. \
 Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain read; \
 call, sandbox and fuzz run guest code ONLY inside Fission's emulator, never natively, under an instruction budget; patch writes a new file and never overwrites one. \
-`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, db and fid writes).";
+`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script and db writes).";
 
 /// [`INSTRUCTIONS`] for `mcp --tools static`: it names only the tools that
 /// server offers.
@@ -55,6 +55,17 @@ Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph,
 /// to 1,194; an agent pays for every byte in its context and has no use for
 /// them.
 const DECOMP_TELEMETRY_FIELDS: &[&str] = &["preview_build_stats", "preview_hint_stats"];
+
+/// What `decompile` leaves out unless the call asks for `details`: the
+/// telemetry, and the per-variable and per-line metadata. The latter two were
+/// two thirds of the tokens of twelve responses measured on a static x86-64
+/// binary, and reading the C does not need them.
+const DECOMP_DEFAULT_DROPPED_FIELDS: &[&str] = &[
+    "preview_build_stats",
+    "preview_hint_stats",
+    "variables",
+    "line_mappings",
+];
 
 mod tools;
 use tools::*;
@@ -329,6 +340,8 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
                 }
             }
             push_string(&mut argv, &args, "lang", "lang")?;
+            // Shapes the result, not the command: see `dropped_item_fields`.
+            args.flag("details")?;
             if let Some(timeout) = args.integer("timeout_ms")? {
                 argv.push(flag("timeout-ms", timeout));
             }
@@ -796,13 +809,20 @@ impl ToolRunner for FissionTools {
         Some(Value::Object(envelope))
     }
 
-    /// Only `decompile` is touched, and only to drop the telemetry fields;
-    /// every other result is the CLI's stdout.
-    fn dropped_item_fields(&self, tool: &str) -> &'static [&'static str] {
-        if tool == "decompile" {
+    /// Only `decompile` is touched, and only to drop fields: the telemetry
+    /// always, the metadata unless `details` is true. Every other result is
+    /// the CLI's stdout.
+    fn dropped_item_fields(
+        &self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+    ) -> &'static [&'static str] {
+        if tool != "decompile" {
+            &[]
+        } else if arguments.get("details").and_then(Value::as_bool) == Some(true) {
             DECOMP_TELEMETRY_FIELDS
         } else {
-            &[]
+            DECOMP_DEFAULT_DROPPED_FIELDS
         }
     }
 

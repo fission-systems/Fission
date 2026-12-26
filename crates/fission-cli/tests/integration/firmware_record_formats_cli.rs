@@ -245,7 +245,7 @@ fn uf2_decompiles_under_a_language_at_a_thumb_address() {
     ]);
     assert!(decomp.status.success(), "{decomp:?}");
     let code = String::from_utf8_lossy(&decomp.stdout);
-    assert!(code.contains("param_1 + param_2"), "{code}");
+    assert!(code.contains("a1 + a2"), "{code}");
 }
 
 #[test]

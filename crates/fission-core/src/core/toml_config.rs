@@ -2,9 +2,12 @@
 //!
 //! Loads configuration from external TOML files with the following search order:
 //! 1. `FISSION_CONFIG` environment variable path
-//! 2. `./fission.toml` (current directory)
-//! 3. `~/.config/fission/fission.toml` (user config)
-//! 4. Built-in defaults
+//! 2. `<config_dir>/fission/fission.toml` (user config directory)
+//! 3. Built-in defaults
+//!
+//! Current-directory and ancestor-directory `fission.toml` files are never
+//! loaded implicitly, so running inside an untrusted directory cannot alter
+//! analysis results or create log files via `logging.file`.
 
 use serde::Deserialize;
 use std::fs;
@@ -152,9 +155,7 @@ impl Default for TomlUiConfig {
 #[serde(default)]
 pub struct TomlPathsConfig {
     pub workspace_root: String,
-    pub fid_dir: String,
     pub gdt_dir: String,
-    pub die_dir: String,
     pub patterns_dir: String,
 }
 
@@ -191,40 +192,27 @@ impl TomlConfig {
         Self::default()
     }
 
-    /// Find config file in standard locations
+    /// Find config file in standard locations (never cwd or ancestor dirs).
     fn find_config_file() -> Option<PathBuf> {
-        // 1. Environment variable
-        if let Ok(env_path) = std::env::var("FISSION_CONFIG") {
-            let path = PathBuf::from(&env_path);
+        let env_path = std::env::var("FISSION_CONFIG").ok();
+        let config_dir = fission_util::dirs::config_dir();
+        Self::find_config_file_in(env_path.as_deref(), config_dir.as_deref())
+    }
+
+    fn find_config_file_in(env_path: Option<&str>, config_dir: Option<&Path>) -> Option<PathBuf> {
+        // 1. Explicit environment variable
+        if let Some(env_path) = env_path {
+            let path = PathBuf::from(env_path);
             if path.exists() {
                 return Some(path);
             }
         }
 
-        // 2. Current directory
-        let cwd_config = PathBuf::from(CONFIG_FILENAME);
-        if cwd_config.exists() {
-            return Some(cwd_config);
-        }
-
-        // 3. User config directory
-        if let Some(config_dir) = fission_util::dirs::config_dir() {
+        // 2. User config directory
+        if let Some(config_dir) = config_dir {
             let user_config = config_dir.join("fission").join(CONFIG_FILENAME);
             if user_config.exists() {
                 return Some(user_config);
-            }
-        }
-
-        // 4. Search upward from current directory's parent (cwd was already checked in step 2)
-        if let Ok(cwd) = std::env::current_dir() {
-            let mut current = cwd.parent();
-            for _ in 0..4 {
-                let Some(dir) = current else { break };
-                let candidate = dir.join(CONFIG_FILENAME);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-                current = dir.parent();
             }
         }
 
@@ -285,9 +273,7 @@ impl From<TomlConfig> for Config {
             },
             paths: PathsConfig {
                 workspace_root: toml.paths.workspace_root,
-                fid_dir: toml.paths.fid_dir,
                 gdt_dir: toml.paths.gdt_dir,
-                die_dir: toml.paths.die_dir,
                 patterns_dir: toml.paths.patterns_dir,
             },
         }
@@ -334,9 +320,7 @@ num_workers = 0
 
 [paths]
 workspace_root = "/tmp/ws"
-fid_dir = "/tmp/fid"
 gdt_dir = "/tmp/gdt"
-die_dir = "/tmp/die"
 patterns_dir = "/tmp/patterns"
 "#;
         let toml_cfg: TomlConfig = crate::core::toml_lite::from_str(toml_str).expect("parse toml");
@@ -349,9 +333,7 @@ patterns_dir = "/tmp/patterns"
             cfg.paths,
             PathsConfig {
                 workspace_root: "/tmp/ws".to_string(),
-                fid_dir: "/tmp/fid".to_string(),
                 gdt_dir: "/tmp/gdt".to_string(),
-                die_dir: "/tmp/die".to_string(),
                 patterns_dir: "/tmp/patterns".to_string(),
             }
         );
@@ -406,5 +388,29 @@ normalize_work = 42
 structuring_total_wrok = 1000
 "#;
         assert!(crate::core::toml_lite::from_str::<TomlConfig>(toml_str).is_err());
+    }
+
+    #[test]
+    fn config_discovery_checks_only_env_and_user_config_dir() {
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
+        let explicit = dir.path().join("explicit.toml");
+        let user_cfg_dir = dir.path().join("config");
+        let user_cfg = user_cfg_dir.join("fission").join(CONFIG_FILENAME);
+        std::fs::create_dir_all(user_cfg.parent().unwrap()).expect("create user config dir");
+        std::fs::write(&explicit, "").expect("write explicit config");
+        std::fs::write(&user_cfg, "").expect("write user config");
+
+        assert_eq!(
+            TomlConfig::find_config_file_in(Some(explicit.to_str().unwrap()), Some(&user_cfg_dir)),
+            Some(explicit.clone())
+        );
+        assert_eq!(
+            TomlConfig::find_config_file_in(None, Some(&user_cfg_dir)),
+            Some(user_cfg)
+        );
+        assert_eq!(
+            TomlConfig::find_config_file_in(Some("/nonexistent/fission.toml"), None),
+            None
+        );
     }
 }

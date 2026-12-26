@@ -4,16 +4,18 @@
 //! `<mach/i386/thread_status.h>`: one [`MachLayout`] per instruction set, over
 //! the facts of that set's [`DebugIsa`] row. They are data and pure functions
 //! of a word buffer, so both are tested here on every host, without a process.
+//!
+//! Shared with `fission-debug-native`; not a stable API.
 
 use crate::debug::isa::{self, DebugIsa};
 use fission_ttd::RegisterState;
 
 /// 32-bit words in an exception-state buffer, on both machines.
-pub(crate) const EXCEPTION_STATE_WORDS: usize = 4;
+pub const EXCEPTION_STATE_WORDS: usize = 4;
 
 /// A register's place in the thread state.
 #[derive(Debug)]
-pub(crate) struct Field {
+pub struct Field {
     name: &'static str,
     /// Byte offset in the buffer.
     offset: usize,
@@ -31,7 +33,7 @@ const fn reg(name: &'static str, offset: usize) -> Field {
 
 /// The thread, exception and single-step states of one machine.
 #[derive(Debug)]
-pub(crate) struct MachLayout {
+pub struct MachLayout {
     pub isa: &'static DebugIsa,
     /// The Mach flavor that fills the thread state, and its size in words.
     pub thread_state_flavor: i32,
@@ -120,7 +122,7 @@ const X86_64_REGISTERS: &[Field] = &[
 /// `ARM_THREAD_STATE64`, `ARM_EXCEPTION_STATE64` (`far: u64, esr: u32,
 /// exception: u32`) and `ARM_DEBUG_STATE64` (`bvr`, `bcr`, `wvr`, `wcr`: 16
 /// `u64` each, then `mdscr_el1`).
-pub(crate) const AARCH64: MachLayout = MachLayout {
+pub const AARCH64: MachLayout = MachLayout {
     isa: &isa::AARCH64,
     thread_state_flavor: 6,
     state_words: 68,
@@ -137,7 +139,7 @@ pub(crate) const AARCH64: MachLayout = MachLayout {
 
 /// `x86_THREAD_STATE64` and `x86_EXCEPTION_STATE64` (`trapno: u16, cpu: u16,
 /// err: u32, faultvaddr: u64`). The trap flag is in the thread state itself.
-pub(crate) const X86_64: MachLayout = MachLayout {
+pub const X86_64: MachLayout = MachLayout {
     isa: &isa::X86_64,
     thread_state_flavor: 4,
     state_words: 42,
@@ -153,7 +155,7 @@ pub(crate) const X86_64: MachLayout = MachLayout {
 };
 
 /// The layout of the machine this build runs on. macOS runs on these two.
-pub(crate) const fn host() -> &'static MachLayout {
+pub const fn host() -> &'static MachLayout {
     if cfg!(target_arch = "x86_64") {
         &X86_64
     } else {
@@ -189,7 +191,7 @@ impl MachLayout {
             .offset
     }
 
-    pub(crate) fn to_registers(&self, words: &[u32]) -> RegisterState {
+    pub fn to_registers(&self, words: &[u32]) -> RegisterState {
         let mut state = RegisterState::at(self.program_counter(words));
         for field in self.registers {
             state.set(field.name, self.read(words, field));
@@ -201,7 +203,7 @@ impl MachLayout {
     /// read. The program counter is both a named register and the state's
     /// own; the field a caller changed last is the one it set, so honour
     /// either.
-    pub(crate) fn apply_registers(&self, words: &mut [u32], state: &RegisterState) {
+    pub fn apply_registers(&self, words: &mut [u32], state: &RegisterState) {
         for field in self.registers {
             let value = if field.name == self.pc_register {
                 state.get(field.name).unwrap_or(state.pc)
@@ -220,12 +222,12 @@ impl MachLayout {
     }
 
     /// The program counter in a thread-state buffer.
-    pub(crate) fn program_counter(&self, words: &[u32]) -> u64 {
+    pub fn program_counter(&self, words: &[u32]) -> u64 {
         word_at(words, self.pc_offset())
     }
 
     /// Set the program counter in a thread-state buffer.
-    pub(crate) fn set_program_counter(&self, words: &mut [u32], value: u64) {
+    pub fn set_program_counter(&self, words: &mut [u32], value: u64) {
         put_word(words, self.pc_offset(), value);
     }
 
@@ -235,18 +237,18 @@ impl MachLayout {
 
     /// Whether an exception-state buffer says the thread's last trap was a
     /// breakpoint instruction.
-    pub(crate) fn trapped_on_breakpoint(&self, exception_words: &[u32]) -> bool {
+    pub fn trapped_on_breakpoint(&self, exception_words: &[u32]) -> bool {
         self.exception_code(exception_words) == self.isa.breakpoint_exception
     }
 
     /// Whether an exception-state buffer says the thread's last trap was a
     /// single step.
-    pub(crate) fn trapped_on_single_step(&self, exception_words: &[u32]) -> bool {
+    pub fn trapped_on_single_step(&self, exception_words: &[u32]) -> bool {
         self.exception_code(exception_words) == self.isa.step_exception
     }
 
     /// Arm or disarm the single step in a buffer of `single_step_flavor`.
-    pub(crate) fn set_single_step(&self, words: &mut [u32], on: bool) {
+    pub fn set_single_step(&self, words: &mut [u32], on: bool) {
         let bit = self.isa.single_step.mask() as u32;
         if on {
             words[self.single_step_word] |= bit;
