@@ -2,13 +2,137 @@
 
 use crate::cli::build_identity::{build_identity, long_version};
 use anyhow::Result;
-use fission_core::resource_roots::resource_status_snapshot;
+use fission_core::resource_roots::{ResourceStatusSnapshot, resource_status_snapshot};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
-pub fn print_resources_status(json: bool) -> Result<()> {
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+struct PackDigestCheck {
+    path: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn collect_fpk_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_fpk_files(&path, out);
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("fpk"))
+        {
+            let key = std::fs::canonicalize(&path).unwrap_or(path);
+            out.insert(key);
+        }
+    }
+}
+
+fn verify_fpk_dir_digests(dirs: &[PathBuf]) -> Vec<PackDigestCheck> {
+    let mut packs = BTreeSet::new();
+    for dir in dirs {
+        if dir.is_dir() {
+            collect_fpk_files(dir, &mut packs);
+        }
+    }
+    packs
+        .into_iter()
+        .map(|path| {
+            let outcome = fission_signatures::fpk::FpkReader::open(&path)
+                .and_then(|reader| reader.verify_digests());
+            match outcome {
+                Ok(()) => PackDigestCheck {
+                    path: path.display().to_string(),
+                    ok: true,
+                    error: None,
+                },
+                Err(err) => PackDigestCheck {
+                    path: path.display().to_string(),
+                    ok: false,
+                    error: Some(err.to_string()),
+                },
+            }
+        })
+        .collect()
+}
+
+fn verify_fpk_digests(dirs: &[PathBuf]) -> Vec<PackDigestCheck> {
+    let mut checks = verify_fpk_dir_digests(dirs);
+    let mut embedded: Vec<_> = fission_core::resources::embedded_files()
+        .filter(|file| file.describe().to_ascii_lowercase().ends_with(".fpk"))
+        .collect();
+    embedded.sort_by_key(fission_core::resources::ResourceFile::describe);
+    for file in embedded {
+        let outcome = fission_signatures::fpk::FpkReader::open_resource(&file)
+            .and_then(|reader| reader.verify_digests());
+        match outcome {
+            Ok(()) => checks.push(PackDigestCheck {
+                path: file.describe(),
+                ok: true,
+                error: None,
+            }),
+            Err(err) => checks.push(PackDigestCheck {
+                path: file.describe(),
+                ok: false,
+                error: Some(err.to_string()),
+            }),
+        }
+    }
+    checks
+}
+
+fn resolved_fpk_dirs(snap: &ResourceStatusSnapshot) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for root in &snap.resource_roots {
+        if root.exists {
+            dirs.push(PathBuf::from(&root.path));
+        }
+    }
+    let res = &snap.resources;
+    for opt in [
+        res.signatures_base.as_deref(),
+        res.win32_typeinfo_dir.as_deref(),
+        res.functions_dir.as_deref(),
+        res.types_dir.as_deref(),
+        res.patterns_dir.as_deref(),
+    ] {
+        if let Some(path) = opt {
+            dirs.push(PathBuf::from(path));
+        }
+    }
+    dirs
+}
+
+pub fn print_resources_status(json: bool, verify: bool) -> Result<()> {
     let snap = resource_status_snapshot(build_identity());
+    let pack_checks = verify.then(|| verify_fpk_digests(&resolved_fpk_dirs(&snap)));
+    let failed_packs: Vec<&PackDigestCheck> = pack_checks
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|check| !check.ok)
+        .collect();
     if json {
-        println!("{}", serde_json::to_string_pretty(&snap)?);
-        return required_resources_result();
+        if let Some(checks) = &pack_checks {
+            let mut value = serde_json::to_value(&snap)?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "pack_digests_ok".to_owned(),
+                    serde_json::Value::Bool(failed_packs.is_empty()),
+                );
+                obj.insert("pack_digests".to_owned(), serde_json::to_value(checks)?);
+            }
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&snap)?);
+        }
+        required_resources_result()?;
+        return pack_digest_result(&failed_packs);
     }
 
     println!("Build: fission_cli {}", long_version());
@@ -95,7 +219,44 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         res.mac_osx_pipe_text, res.mac_osx_pipe_text_present
     );
 
-    required_resources_result()
+    if let Some(checks) = &pack_checks {
+        println!(
+            "\nPack digests ({} checked, {} failed):",
+            checks.len(),
+            failed_packs.len()
+        );
+        if checks.is_empty() {
+            println!("  (no .fpk packs found on disk)");
+        } else if failed_packs.is_empty() {
+            println!("  all ok");
+        } else {
+            for fail in &failed_packs {
+                println!(
+                    "  FAIL {}: {}",
+                    fail.path,
+                    fail.error.as_deref().unwrap_or("digest mismatch")
+                );
+            }
+        }
+    }
+
+    required_resources_result()?;
+    pack_digest_result(&failed_packs)
+}
+
+fn pack_digest_result(failed: &[&PackDigestCheck]) -> Result<()> {
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let summary = failed
+        .iter()
+        .map(|f| format!("{}: {}", f.path, f.error.as_deref().unwrap_or("corrupt")))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(anyhow::anyhow!(
+        "{} .fpk pack(s) failed digest verification: {summary}",
+        failed.len()
+    ))
 }
 
 /// After the report is printed, a missing required resource fails the
@@ -214,6 +375,61 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
             assert_eq!(notice.text, on_disk, "{}", notice.source);
         }
+    }
+
+    #[test]
+    fn verify_fpk_dir_digests_reports_flipped_payload_byte() {
+        let dir = std::env::temp_dir().join(format!(
+            "fission_verify_fpk_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let good_path = dir.join("good.fpk");
+        let bad_path = dir.join("bad.fpk");
+        let records = vec!["alpha\tbeta".to_owned(), "gamma\tdelta".to_owned()];
+        let bytes = fission_signatures::fpk::pack(&records, 1);
+        std::fs::write(&good_path, &bytes).expect("write good");
+        let mut corrupt = bytes;
+        // Header is 72 bytes; payload starts immediately after it.
+        assert!(corrupt.len() > 72);
+        corrupt[72] ^= 0xff;
+        std::fs::write(&bad_path, &corrupt).expect("write bad");
+
+        let checks = super::verify_fpk_dir_digests(std::slice::from_ref(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        let good = checks
+            .iter()
+            .find(|c| c.path.ends_with("good.fpk"))
+            .expect("good entry");
+        let bad = checks
+            .iter()
+            .find(|c| c.path.ends_with("bad.fpk"))
+            .expect("bad entry");
+        assert!(good.ok, "{good:?}");
+        assert!(good.error.is_none());
+        assert!(!bad.ok, "{bad:?}");
+        assert!(
+            bad.error
+                .as_deref()
+                .is_some_and(|e| e.contains("sha256") || e.contains("corrupt")),
+            "{bad:?}"
+        );
+    }
+
+    #[test]
+    fn embedded_fpk_packs_pass_digest_verification() {
+        let checks = super::verify_fpk_digests(&[]);
+        assert!(!checks.is_empty(), "expected embedded .fpk packs");
+        let failures: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
+        assert!(
+            failures.is_empty(),
+            "embedded digest failures: {failures:?}"
+        );
     }
 
     #[test]

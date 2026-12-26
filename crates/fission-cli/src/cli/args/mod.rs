@@ -81,6 +81,7 @@ pub enum ParsedInvocation {
     ResourcesStatus {
         json: bool,
         verbose: bool,
+        verify: bool,
     },
     /// Licences and notices of Fission and of the data compiled into it
     ResourcesNotices {
@@ -1756,6 +1757,9 @@ struct ResourcesNoticesArgs {
 struct ResourcesStatusArgs {
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
+    /// Verify SHA-256 payload digests of resolved `.fpk` packs
+    #[arg(long)]
+    verify: bool,
 }
 
 #[derive(Args, Debug)]
@@ -2152,6 +2156,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
             ResourcesCommand::Status(s) => ParsedInvocation::ResourcesStatus {
                 json: s.common.json,
                 verbose: s.common.verbose,
+                verify: s.verify,
             },
             ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
         },
@@ -2808,9 +2813,28 @@ mod tests {
     fn canonical_resources_status_parsing() {
         let inv = parse_oneshot_args_from(["fission_cli", "resources", "status", "--json"]);
         match inv {
-            ParsedInvocation::ResourcesStatus { json, verbose } => {
+            ParsedInvocation::ResourcesStatus {
+                json,
+                verbose,
+                verify,
+            } => {
                 assert!(json);
                 assert!(!verbose);
+                assert!(!verify);
+            }
+            _ => panic!("expected ResourcesStatus"),
+        }
+        let inv_verify =
+            parse_oneshot_args_from(["fission_cli", "resources", "status", "--json", "--verify"]);
+        match inv_verify {
+            ParsedInvocation::ResourcesStatus {
+                json,
+                verbose,
+                verify,
+            } => {
+                assert!(json);
+                assert!(!verbose);
+                assert!(verify);
             }
             _ => panic!("expected ResourcesStatus"),
         }
@@ -2834,9 +2858,14 @@ mod tests {
         let inv =
             parse_oneshot_args_from(["fission_cli", "--resource-root", tmp, "resources", "status"]);
         match &inv {
-            ParsedInvocation::ResourcesStatus { json, verbose } => {
+            ParsedInvocation::ResourcesStatus {
+                json,
+                verbose,
+                verify,
+            } => {
                 assert!(!*json);
                 assert!(!*verbose);
+                assert!(!*verify);
             }
             _ => panic!("expected ResourcesStatus, got {inv:?}"),
         }

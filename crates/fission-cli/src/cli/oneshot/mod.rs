@@ -204,7 +204,11 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
                 other => other,
             }
         }
-        ParsedInvocation::ResourcesStatus { json, verbose } => {
+        ParsedInvocation::ResourcesStatus {
+            json,
+            verbose,
+            verify,
+        } => {
             if verbose || std::env::var_os("RUST_LOG").is_some() {
                 let mut logging_options = fission_core::logging::LoggingOptions::from_config(
                     &fission_core::CONFIG.logging,
@@ -214,7 +218,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
                 fission_core::logging::init_with_options(logging_options);
             }
 
-            if let Err(error) = crate::cli::resources::print_resources_status(json) {
+            if let Err(error) = crate::cli::resources::print_resources_status(json, verify) {
                 if error
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
