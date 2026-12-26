@@ -50,6 +50,7 @@ pub struct GuestRuntimeState {
     pub fs_base: u64,
     pub gs_base: u64,
     pub clear_child_tid: u64,
+    pub slept_ns: u64,
     pub current_tid: u64,
     pub signals: crate::os::linux::signal::SignalState,
     pub win_last_error: u32,
@@ -143,6 +144,7 @@ impl GuestRuntimeState {
             fs_base: emu.fs_base,
             gs_base: emu.gs_base,
             clear_child_tid: emu.clear_child_tid,
+            slept_ns: emu.slept_ns,
             current_tid: emu.current_tid,
             signals: emu.signals.clone(),
             win_last_error: emu.win_last_error,
@@ -220,6 +222,7 @@ impl GuestRuntimeState {
             fs_base,
             gs_base,
             clear_child_tid,
+            slept_ns,
             current_tid,
             signals,
             win_last_error,
@@ -259,7 +262,7 @@ impl GuestRuntimeState {
              vfs.next_fd={} vfs.files={files:?} vfs.seeds={seeds:?} vfs.aliases={aliases:?} \
              stdin={stdin_buffer:?} heap_cursor={heap_cursor:#x} scratch={scratch:x?} errno_cell={errno_cell:x?} stdio_block={stdio_block:x?} call_stack={call_stack:x?} \
              image={image_info:?} pe_image={pe_image_info:?} fs={fs_base:#x} gs={gs_base:#x} \
-             clear_child_tid={clear_child_tid:#x} tid={current_tid} signals={signals:?} \
+             clear_child_tid={clear_child_tid:#x} slept_ns={slept_ns} tid={current_tid} signals={signals:?} \
              last_error={win_last_error} cortex_m={cortex_m:?} ticks={tick_count} tsc={tsc_reads} \
              exit={exit_code:?} exit_signal={exit_signal:?} fault={last_fault:?} \
              memory_fault={memory_fault:?}/{memory_fault_guest:?} callother={callother_result:#x} \
@@ -297,6 +300,7 @@ impl GuestRuntimeState {
         emu.fs_base = self.fs_base;
         emu.gs_base = self.gs_base;
         emu.clear_child_tid = self.clear_child_tid;
+        emu.slept_ns = self.slept_ns;
         emu.current_tid = self.current_tid;
         emu.signals = self.signals.clone();
         emu.win_last_error = self.win_last_error;
@@ -346,6 +350,7 @@ impl GuestRuntimeState {
             fs_base,
             gs_base,
             clear_child_tid,
+            slept_ns,
             current_tid,
             signals,
             win_last_error,
@@ -397,6 +402,7 @@ impl GuestRuntimeState {
             && *fs_base == other.fs_base
             && *gs_base == other.gs_base
             && *clear_child_tid == other.clear_child_tid
+            && *slept_ns == other.slept_ns
             && *current_tid == other.current_tid
             && *signals == other.signals
             && *win_last_error == other.win_last_error

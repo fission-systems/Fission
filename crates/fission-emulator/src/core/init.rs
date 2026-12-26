@@ -327,6 +327,7 @@ impl Emulator {
             fs_base: 0,
             gs_base: 0,
             clear_child_tid: 0,
+            slept_ns: 0,
             current_tid: 1000,
             callother_result: 0,
             memory_fault: None,
