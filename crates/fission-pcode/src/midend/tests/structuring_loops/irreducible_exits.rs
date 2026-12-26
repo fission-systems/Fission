@@ -118,8 +118,234 @@ fn irreducible_two_head_cycle_does_not_lower_loops_into_each_other() {
         stats.loop_lowering_reentry_declined_count
     );
     assert!(
-        stats.loop_lowering_reentry_declined_count >= 1,
-        "the cycle between the two heads must be cut by declining a re-entry, not by exhausting the work budget"
+        stats.loop_while_subgraph_lowered_count == 0
+            || stats.loop_lowering_reentry_declined_count >= 1,
+        "the cycle between the two heads must either take linear structuring directly or be cut by \
+         declining a re-entry, not by exhausting the work budget"
+    );
+}
+
+#[test]
+fn two_entry_irreducible_loop_preserves_backedge_and_counter_via_ssa() {
+    let mut options = MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let r = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rdi, edi) = (r(0x38, 8), r(0x38, 4));
+    let (rsi, esi) = (r(0x30, 8), r(0x30, 4));
+    let (rcx, ecx) = (r(0x08, 8), r(0x08, 4));
+    let (rax, eax) = (r(0x00, 8), r(0x00, 4));
+    let t = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num: u32,
+              address: u64,
+              opcode: PcodeOpcode,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    // Mirrors:
+    //   if (a & 1) goto mid;
+    // top: s += 3; s ^= s << 1;
+    // mid: s += a; if (--k > 0) goto top;
+    //   return s;
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1, 2],
+                ops: vec![
+                    op(
+                        0,
+                        0x1000,
+                        PcodeOpcode::Copy,
+                        Some(eax.clone()),
+                        vec![Varnode::constant(0, 4)],
+                    ),
+                    op(
+                        1,
+                        0x1000,
+                        PcodeOpcode::IntZExt,
+                        Some(rax.clone()),
+                        vec![eax.clone()],
+                    ),
+                    op(
+                        2,
+                        0x1002,
+                        PcodeOpcode::Copy,
+                        Some(ecx.clone()),
+                        vec![esi.clone()],
+                    ),
+                    op(
+                        3,
+                        0x1002,
+                        PcodeOpcode::IntZExt,
+                        Some(rcx.clone()),
+                        vec![ecx.clone()],
+                    ),
+                    op(
+                        4,
+                        0x1004,
+                        PcodeOpcode::IntAnd,
+                        Some(t(0x10, 4)),
+                        vec![edi.clone(), Varnode::constant(1, 4)],
+                    ),
+                    op(
+                        5,
+                        0x1004,
+                        PcodeOpcode::IntNotEqual,
+                        Some(t(0x11, 1)),
+                        vec![t(0x10, 4), Varnode::constant(0, 4)],
+                    ),
+                    op(
+                        6,
+                        0x1004,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1020, 8), t(0x11, 1)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                successors: vec![2],
+                ops: vec![
+                    op(
+                        7,
+                        0x1010,
+                        PcodeOpcode::IntAdd,
+                        Some(t(0x20, 4)),
+                        vec![eax.clone(), Varnode::constant(3, 4)],
+                    ),
+                    op(
+                        8,
+                        0x1012,
+                        PcodeOpcode::IntLeft,
+                        Some(t(0x21, 4)),
+                        vec![t(0x20, 4), Varnode::constant(1, 4)],
+                    ),
+                    op(
+                        9,
+                        0x1014,
+                        PcodeOpcode::IntXor,
+                        Some(eax.clone()),
+                        vec![t(0x20, 4), t(0x21, 4)],
+                    ),
+                    op(
+                        10,
+                        0x1014,
+                        PcodeOpcode::IntZExt,
+                        Some(rax.clone()),
+                        vec![eax.clone()],
+                    ),
+                    op(
+                        11,
+                        0x1016,
+                        PcodeOpcode::Copy,
+                        Some(ecx.clone()),
+                        vec![esi.clone()],
+                    ),
+                    op(
+                        12,
+                        0x1016,
+                        PcodeOpcode::IntZExt,
+                        Some(rcx.clone()),
+                        vec![ecx.clone()],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                successors: vec![1, 3],
+                ops: vec![
+                    op(
+                        13,
+                        0x1020,
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), edi],
+                    ),
+                    op(
+                        14,
+                        0x1020,
+                        PcodeOpcode::IntZExt,
+                        Some(rax.clone()),
+                        vec![eax.clone()],
+                    ),
+                    op(
+                        15,
+                        0x1022,
+                        PcodeOpcode::IntSub,
+                        Some(esi.clone()),
+                        vec![ecx.clone(), Varnode::constant(1, 4)],
+                    ),
+                    op(16, 0x1022, PcodeOpcode::IntZExt, Some(rsi), vec![esi]),
+                    op(
+                        17,
+                        0x1024,
+                        PcodeOpcode::IntSLess,
+                        Some(t(0x30, 1)),
+                        vec![Varnode::constant(1, 4), ecx],
+                    ),
+                    op(
+                        18,
+                        0x1024,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1010, 8), t(0x30, 1)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1030,
+                successors: Vec::new(),
+                ops: vec![op(
+                    19,
+                    0x1030,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode::constant(0, 8)],
+                )],
+            },
+        ],
+    };
+    let _ = (rdi, rcx, rax);
+    let output = render_nir_with_context_output(&pcode, "irred", 0x1000, &options, None, None)
+        .expect("render irred");
+    let code = output.code;
+    assert!(
+        code.contains("goto block_1010;") && code.contains("block_1010:"),
+        "irreducible back-edge must be preserved as a goto:\n{code}"
+    );
+    assert!(
+        code.contains("- 1") || code.contains("+= -1") || code.contains("-= 1"),
+        "loop counter decrement must be preserved:\n{code}"
     );
 }
 

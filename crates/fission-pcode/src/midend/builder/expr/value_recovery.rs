@@ -994,12 +994,55 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_varnode(&cond_vn, visiting),
         )?;
+        // `cond` was lowered at `branch_idx`, but the `Select` executes at
+        // the join block after one of the two arms has already run. If either
+        // arm overwrites a variable read by `cond` (for example `test`/`xor`
+        // clobbering `of`/`sf` after a `jge` branch), evaluating `cond` at the
+        // join reads the arm's flags instead of the branch's.
+        if self.expr_reads_var_written_in_block(&cond, true_succ_idx)
+            || self.expr_reads_var_written_in_block(&cond, false_succ_idx)
+        {
+            return Ok(None);
+        }
         Ok(Some(PreHirExpr::Select {
             cond: Box::new(cond),
             then_expr: Box::new(true_expr),
             else_expr: Box::new(false_expr),
             ty: type_from_size(vn.size, false),
         }))
+    }
+
+    fn expr_reads_var_written_in_block(&self, expr: &PreHirExpr, block_idx: usize) -> bool {
+        let mut vars = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut vars);
+        if vars.is_empty() {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(block_idx) else {
+            return false;
+        };
+        let term_idx = self
+            .block_terminator_index(block)
+            .unwrap_or(block.ops.len());
+        block.ops.iter().take(term_idx).any(|op| {
+            let Some(out) = op.output.as_ref() else {
+                return false;
+            };
+            if let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(out, op))
+                && vars.contains(name.as_str())
+            {
+                return true;
+            }
+            if is_register_space_id(out.space_id)
+                && let Some(hw_name) = self.sla_hw_name(out.offset, out.size)
+                && vars.contains(hw_name.as_str())
+            {
+                return true;
+            }
+            false
+        })
     }
 
     pub(in crate::midend::builder) fn find_diamond_branch_for_predecessors(

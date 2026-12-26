@@ -1366,4 +1366,14 @@ mod win32_unpack_support_tests {
             "a refused change keeps the old directory"
         );
     }
+
+    #[test]
+    fn heap_set_information_succeeds_and_pops_four_stdcall_args() {
+        assert_eq!(
+            crate::arch::calling_convention::win32_stdcall_pop_known("HeapSetInformation"),
+            Some(16)
+        );
+        let (mut emu, env) = setup();
+        assert_eq!(call(&mut emu, &env, "HeapSetInformation", &[0, 1, 0, 0]), 1);
+    }
 }

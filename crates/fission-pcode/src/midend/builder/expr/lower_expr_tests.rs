@@ -992,6 +992,91 @@ fn diamond_join_lowers_branch_local_register_defs_as_select() {
     );
 }
 
+/// A diamond select evaluates `branch_idx`'s condition at the join block,
+/// after one of the two arms has already run. When an arm overwrites a
+/// variable read by that condition (for example `test`/`xor` clobbering
+/// `of`/`sf` after a `jge` branch), emitting the select at the join reads
+/// the arm's clobbered flags instead of the branch's.
+#[test]
+fn diamond_select_declines_when_arm_overwrites_branch_condition_var() {
+    let of = register(0x20b, 1);
+    let sf = register(0x207, 1);
+    let cond = Varnode {
+        size: 1,
+        ..varnode(0x80)
+    };
+    let rax = register(0x00, 8);
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![of.clone(), sf.clone()],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(100)]),
+                op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                // Clobber the flags read by block 0's branch condition.
+                op(
+                    4,
+                    PcodeOpcode::Copy,
+                    Some(of.clone()),
+                    vec![constant_sized(0, 1)],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::Copy,
+                    Some(sf.clone()),
+                    vec![constant_sized(1, 1)],
+                ),
+                op(6, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(300)]),
+                op(7, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(0x1030, 3, vec![op(8, PcodeOpcode::Return, None, vec![rax])]),
+    ]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("branch block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("then block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("else block");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+    let result = builder
+        .try_lower_diamond_select_for_varnode(&register(0x00, 8), &mut HashSet::default())
+        .expect("diamond select check");
+    assert_eq!(
+        result, None,
+        "must not emit a join-block select whose condition reads flags overwritten by an arm"
+    );
+}
+
 #[test]
 fn diamond_join_returns_copy_through_join_value_for_each_condition_arm() {
     let cond = varnode(0x80);
@@ -1776,10 +1861,12 @@ fn movzx_after_byte_add_zero_extends_unsigned() {
 
     // AL starts at zero and the load is unsigned. Thus 0 + uchar promotes to
     // int in [0, 255] and already equals the zero-extended byte; a mask/cast is
-    // not required. Keep explicit truncation forms valid as well.
+    // not required. On x64, `narrow_zero_extended_primary_return_source` may
+    // narrow `movzx eax, al` to `uchar`. Keep explicit truncation forms valid.
     assert!(
-        code.contains("\nuint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
-        "expected a 32-bit unsigned result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
+        (code.contains("\nuint byte_add_movzx(") || code.contains("\nuchar byte_add_movzx("))
+            && (promoted_unsigned_byte || explicit_low_byte),
+        "expected an unsigned zero-extended result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
     );
     assert!(
         !return_line.contains("& -1"),
@@ -4976,26 +5063,34 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
         .expect("render high-byte update")
         .code;
 
-    let and_result = code
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.trim().split_once(" = ")?;
-            value.contains("& 223").then_some(name)
-        })
-        .unwrap_or_else(|| panic!("no `and` of the high byte:\n{code}"));
     let store = code
         .lines()
         .map(str::trim)
         .find(|line| line.starts_with('*') && line.contains(" = "))
         .unwrap_or_else(|| panic!("no store:\n{code}"));
-    let lanes_from_and = store
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| *word == and_result)
-        .count();
-    assert_eq!(
-        lanes_from_and, 1,
-        "the and's result is one byte of the stored word, not every lane:\n{code}"
-    );
+    let and_result = code.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let (name, value) = trimmed.split_once(" = ")?;
+        (!name.starts_with('*') && value.contains("& 223")).then_some(name)
+    });
+    if let Some(and_result) = and_result {
+        let lanes_from_and = store
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| *word == and_result)
+            .count();
+        assert_eq!(
+            lanes_from_and, 1,
+            "the and's result is one byte of the stored word, not every lane:\n{code}"
+        );
+    } else {
+        // When the byte `and` is inlined directly instead of sharing the
+        // load's variable, verify it still appears in exactly one lane.
+        assert_eq!(
+            store.matches("& 223").count(),
+            1,
+            "the and's result is one byte of the stored word, not every lane:\n{code}"
+        );
+    }
 }
 
 /// What the same function should produce: the loaded word with bit 13
