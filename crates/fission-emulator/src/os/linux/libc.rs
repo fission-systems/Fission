@@ -1391,10 +1391,6 @@ impl SimProcedure for ErrnoLocation {
     }
 }
 
-/// Minimal printf formatter: `%%`, `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%p`,
-/// plus a single `l` length modifier (`%ld`, `%lu`, `%lx`).
-///
-/// `first_arg` is the argument index of the first conversion value (1 for
 struct PrintfSpec {
     left: bool,
     plus: bool,
@@ -1403,7 +1399,6 @@ struct PrintfSpec {
     zero: bool,
     width: usize,
     precision: Option<usize>,
-    wide: bool,
     signed_mod: SignedMod,
 }
 
@@ -1413,6 +1408,27 @@ enum SignedMod {
     Char,
     Short,
     Wide,
+}
+
+fn printf_number(bytes: &[u8], i: &mut usize) -> usize {
+    let mut n = 0usize;
+    while let Some(&b) = bytes.get(*i).filter(|b| b.is_ascii_digit()) {
+        n = n.saturating_mul(10).saturating_add(usize::from(b - b'0'));
+        *i += 1;
+    }
+    n
+}
+
+fn printf_length(bytes: &[u8], pointer_size: u8) -> (SignedMod, usize) {
+    match bytes {
+        [b'h', b'h', ..] => (SignedMod::Char, 2),
+        [b'h', ..] => (SignedMod::Short, 1),
+        [b'l', b'l', ..] => (SignedMod::Wide, 2),
+        [b'l' | b'j', ..] => (SignedMod::Wide, 1),
+        [b'z' | b't', ..] if pointer_size == 8 => (SignedMod::Wide, 1),
+        [b'z' | b't', ..] => (SignedMod::Default, 1),
+        _ => (SignedMod::Default, 0),
+    }
 }
 
 fn parse_printf_spec(
@@ -1430,7 +1446,6 @@ fn parse_printf_spec(
         zero: false,
         width: 0,
         precision: None,
-        wide: false,
         signed_mod: SignedMod::Default,
     };
     while i < bytes.len() {
@@ -1444,79 +1459,32 @@ fn parse_printf_spec(
         }
         i += 1;
     }
-    if i < bytes.len() && bytes[i] == b'*' {
-        let w = emu.read_arg(*arg_i).unwrap_or(0) as i32;
+    let mut star = || {
+        let value = emu.read_arg(*arg_i).unwrap_or(0) as i32;
         *arg_i += 1;
-        if w < 0 {
-            spec.left = true;
-            spec.width = w.unsigned_abs() as usize;
-        } else {
-            spec.width = w as usize;
-        }
+        value
+    };
+    if bytes.get(i) == Some(&b'*') {
+        let width = star();
+        spec.left |= width < 0;
+        spec.width = width.unsigned_abs() as usize;
         i += 1;
     } else {
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            spec.width = spec
-                .width
-                .saturating_mul(10)
-                .saturating_add((bytes[i] - b'0') as usize);
-            i += 1;
-        }
+        spec.width = printf_number(bytes, &mut i);
     }
-    if i < bytes.len() && bytes[i] == b'.' {
+    if bytes.get(i) == Some(&b'.') {
         i += 1;
-        if i < bytes.len() && bytes[i] == b'*' {
-            let p = emu.read_arg(*arg_i).unwrap_or(0) as i32;
-            *arg_i += 1;
-            if p >= 0 {
-                spec.precision = Some(p as usize);
-            }
+        spec.precision = if bytes.get(i) == Some(&b'*') {
             i += 1;
+            usize::try_from(star()).ok()
         } else {
-            let mut p = 0usize;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                p = p
-                    .saturating_mul(10)
-                    .saturating_add((bytes[i] - b'0') as usize);
-                i += 1;
-            }
-            spec.precision = Some(p);
-        }
+            Some(printf_number(bytes, &mut i))
+        };
     }
-    if i < bytes.len() {
-        match bytes[i] {
-            b'l' => {
-                spec.wide = true;
-                spec.signed_mod = SignedMod::Wide;
-                i += 1;
-                if i < bytes.len() && bytes[i] == b'l' {
-                    i += 1;
-                }
-            }
-            b'h' => {
-                spec.signed_mod = SignedMod::Short;
-                i += 1;
-                if i < bytes.len() && bytes[i] == b'h' {
-                    spec.signed_mod = SignedMod::Char;
-                    i += 1;
-                }
-            }
-            b'z' | b't' | b'j' => {
-                spec.wide = emu.arch.pointer_size == 8 || bytes[i] == b'j';
-                spec.signed_mod = if spec.wide {
-                    SignedMod::Wide
-                } else {
-                    SignedMod::Default
-                };
-                i += 1;
-            }
-            _ => {}
-        }
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    Some((spec, bytes[i], i))
+    let (modifier, skip) = printf_length(&bytes[i..], emu.arch.pointer_size);
+    spec.signed_mod = modifier;
+    i += skip;
+    bytes.get(i).map(|&conv| (spec, conv, i))
 }
 
 fn push_padded(out: &mut String, prefix: &str, body: &str, spec: &PrintfSpec, allow_zero: bool) {
@@ -1600,7 +1568,7 @@ fn format_unsigned_field(out: &mut String, raw: u64, spec: &PrintfSpec, conv: u8
     format_int_field(out, prefix, digits, spec);
 }
 
-/// `printf(fmt, ...)` where arg0 is the format string).
+/// Format guest arguments starting at `first_arg`, after the format string.
 pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<String> {
     let mut out = String::new();
     let mut arg_i = first_arg;
