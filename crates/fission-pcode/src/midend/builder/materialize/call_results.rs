@@ -149,6 +149,34 @@ impl<'a> PreviewBuilder<'a> {
     /// call's result on: it writes the return register somewhere, or jumps to
     /// the same callee elsewhere. Without either, a void call that merely
     /// precedes a `ret` would be turned into a value.
+    /// When `call_idx` is a guarded call inside a same-block forward branch
+    /// (e.g. ARM `mov r0, #50; blgt callee; pop {r4, pc}`), the skip path
+    /// keeps the prior primary-return write live while the taken path replaces
+    /// it with the call's return value.
+    pub(in crate::midend::builder) fn guarded_call_prior_primary_return_def(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<(usize, Varnode)> {
+        let call = block.ops.get(call_idx)?;
+        if !matches!(call.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            return None;
+        }
+        if let Some(target) =
+            super::super::resolve_lifted_direct_call_target(call, self.options, self.type_context)
+            && self.call_result_is_proven_non_source(&target)
+        {
+            return None;
+        }
+        let spans = self.same_block_forward_cmov_spans(block);
+        let branch_idx = spans
+            .iter()
+            .filter(|&&(b, target)| b < call_idx && call_idx < target)
+            .map(|&(b, _)| b)
+            .min()?;
+        self.last_primary_return_def_after_barrier(block, branch_idx)
+    }
+
     fn call_result_can_be_returned(&self, call: &PcodeOp) -> bool {
         self.function_has_primary_return_def() || self.function_tail_calls_callee_of(call)
     }
@@ -188,7 +216,11 @@ impl<'a> PreviewBuilder<'a> {
             // (`f(x); return f();`). Same evidence the successor scan below
             // requires; without it, the checks after the loop decide.
             if candidate.opcode == PcodeOpcode::Return {
-                if self.call_result_can_be_returned(&block.ops[op_idx]) {
+                if self.call_result_can_be_returned(&block.ops[op_idx])
+                    || self
+                        .guarded_call_prior_primary_return_def(block, op_idx)
+                        .is_some()
+                {
                     return true;
                 }
                 break;
@@ -683,6 +715,14 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 }
                 if !self.call_result_is_observed(block, op_idx) {
+                    continue;
+                }
+                // Defer guarded calls with a prior primary-return write so
+                // materialization can reuse the kept path's binding name.
+                if self
+                    .guarded_call_prior_primary_return_def(block, op_idx)
+                    .is_some()
+                {
                     continue;
                 }
                 let resolved_block_idx = self.lowering_block_index(block);

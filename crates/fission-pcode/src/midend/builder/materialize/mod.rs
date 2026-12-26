@@ -559,9 +559,23 @@ impl<'a> PreviewBuilder<'a> {
                                     ))
                                     && this.call_result_is_observed(block, op_idx)
                                 {
-                                    let lhs = PreHirLValue::Var(
-                                        this.ensure_call_result_binding(site, op),
-                                    );
+                                    let binding_name = if let Some((prior_idx, prior_out)) =
+                                        this.guarded_call_prior_primary_return_def(block, op_idx)
+                                        && let Some(prior_name) = this
+                                            .materialized_vns
+                                            .get(&MaterializedVarnodeKey::new(
+                                                &prior_out,
+                                                &block.ops[prior_idx],
+                                            ))
+                                            .cloned()
+                                    {
+                                        this.call_result_bindings.insert(site, prior_name.clone());
+                                        this.call_result_carriers.insert(site, prior_out);
+                                        prior_name
+                                    } else {
+                                        this.ensure_call_result_binding(site, op)
+                                    };
+                                    let lhs = PreHirLValue::Var(binding_name);
                                     Ok(Some(PreHirStmt::Assign {
                                         origin: Default::default(),
                                         lhs,
