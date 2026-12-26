@@ -15,8 +15,7 @@ type Op = (PcodeOpcode, Option<Varnode>, Vec<Varnode>);
 /// One block of `body` and a `ret`, rendered with the userop table `userops`
 /// of `language`, classed when `classify` as the decompiler classes it.
 fn render_with(
-    abi: CallingConvention,
-    language: &str,
+    (abi, language): (CallingConvention, &str),
     userops: &[(u32, &str)],
     body: &[Op],
     classify: bool,
@@ -76,11 +75,16 @@ fn render_with(
 }
 
 fn aarch64(userops: &[(u32, &str)], body: &[Op]) -> String {
-    render_with(CallingConvention::AArch64, AARCH64, userops, body, true)
+    render_with((CallingConvention::AArch64, AARCH64), userops, body, true)
 }
 
 fn x86_64(userops: &[(u32, &str)], body: &[Op]) -> String {
-    render_with(CallingConvention::SystemVAmd64, X86_64, userops, body, true)
+    render_with(
+        (CallingConvention::SystemVAmd64, X86_64),
+        userops,
+        body,
+        true,
+    )
 }
 
 /// AArch64 `x0..`.
@@ -237,7 +241,7 @@ fn a_classed_user_operation_does_not_change_what_a_call_is_passed() {
     let staged = [copy(x(0), 5), copy(x(1), 7), barrier(), call()];
     for body in [&scratch[..], &staged[..]] {
         let classed = aarch64(&table, body);
-        let unclassed = render_with(CallingConvention::AArch64, AARCH64, &table, body, false);
+        let unclassed = render_with((CallingConvention::AArch64, AARCH64), &table, body, false);
         assert_eq!(
             passed_arguments(&classed),
             passed_arguments(&unclassed),
@@ -432,8 +436,8 @@ fn an_unlisted_user_operation_is_still_a_call() {
         ] {
             let table = [(9, name)];
             assert_eq!(
-                render_with(abi, language, &table, &body, true),
-                render_with(abi, language, &table, &body, false),
+                render_with((abi, language), &table, &body, true),
+                render_with((abi, language), &table, &body, false),
                 "{name}"
             );
         }
@@ -573,8 +577,7 @@ fn block_at(index: u32) -> u64 {
 /// userop table `userops` of `language`, classed when `classify` as the
 /// decompiler classes it.
 fn render_blocks(
-    abi: CallingConvention,
-    language: &str,
+    (abi, language): (CallingConvention, &str),
     userops: &[(u32, &str)],
     blocks: Vec<(Vec<u32>, Vec<Op>)>,
     classify: bool,
@@ -685,8 +688,7 @@ fn a_locked_compare_exchange_is_unlocked_on_every_path() {
         ));
         exit.push((PcodeOpcode::Return, None, vec![uniq(0x100, 8)]));
         let code = render_blocks(
-            CallingConvention::SystemVAmd64,
-            X86_64,
+            (CallingConvention::SystemVAmd64, X86_64),
             &[(1, "LOCK"), (2, "UNLOCK")],
             vec![
                 (vec![2, 1], entry),
@@ -756,8 +758,7 @@ fn an_ordered_user_operation_in_a_loop_does_not_change_how_the_loop_reads() {
 
     let render = |classify| {
         render_blocks(
-            CallingConvention::SystemVAmd64,
-            X86_64,
+            (CallingConvention::SystemVAmd64, X86_64),
             &[(1, "clflush")],
             blocks.clone(),
             classify,
