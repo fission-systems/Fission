@@ -3970,3 +3970,170 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
         ],
     ));
 }
+
+#[test]
+fn single_block_narrow_return_write_preserves_upper_shift_bits() {
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let (rax, eax, al) = (x86_register(0, 8), x86_register(0, 4), x86_register(0, 1));
+    let cl = x86_register(8, 1);
+    let rdi = x86_register(0x38, 4);
+    let sil = x86_register(0x30, 1);
+    let rdx = x86_register(0x10, 8);
+    let loaded = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x2000,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let shifted_ops = vec![
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(eax.clone()),
+            inputs: vec![sil.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax.clone()),
+            inputs: vec![eax.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 2,
+            opcode: PcodeOpcode::SubPiece,
+            address: 0x1004,
+            output: Some(cl.clone()),
+            inputs: vec![rdi.clone(), Varnode::constant(0, 4)],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 3,
+            opcode: PcodeOpcode::IntLeft,
+            address: 0x1006,
+            output: Some(eax.clone()),
+            inputs: vec![eax.clone(), cl.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 4,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1006,
+            output: Some(rax.clone()),
+            inputs: vec![eax.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 5,
+            opcode: PcodeOpcode::Load,
+            address: 0x1008,
+            output: Some(loaded.clone()),
+            inputs: vec![Varnode::constant(0, 8), rdx.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 6,
+            opcode: PcodeOpcode::IntOr,
+            address: 0x1008,
+            output: Some(al.clone()),
+            inputs: vec![al.clone(), loaded.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 7,
+            opcode: PcodeOpcode::Return,
+            address: 0x100a,
+            output: None,
+            inputs: vec![Varnode::constant(0, 8)],
+            asm_mnemonic: None,
+        },
+    ];
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: shifted_ops,
+        }],
+    };
+    let code = crate::midend::render_mechanical_preview(&pcode, "shl_or_al", 0x1000, &options)
+        .expect("render shl_or_al");
+    assert!(
+        code.contains("4294967040") || code.contains("0xffffff00"),
+        "expected upper bytes of shifted eax to be preserved:\n{code}"
+    );
+    assert!(
+        code.contains("<<"),
+        "expected shift expression in upper part:\n{code}"
+    );
+
+    // Negative control: movzx eax, sil; or al, [rdx]; ret proves bits 8..31 are
+    // zero, so the narrow byte return needs no upper-byte mask.
+    let zero_upper_ops = vec![
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(eax.clone()),
+            inputs: vec![sil],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax),
+            inputs: vec![eax],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 2,
+            opcode: PcodeOpcode::Load,
+            address: 0x1004,
+            output: Some(loaded.clone()),
+            inputs: vec![Varnode::constant(0, 8), rdx],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 3,
+            opcode: PcodeOpcode::IntOr,
+            address: 0x1004,
+            output: Some(al.clone()),
+            inputs: vec![al, loaded],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 4,
+            opcode: PcodeOpcode::Return,
+            address: 0x1006,
+            output: None,
+            inputs: vec![Varnode::constant(0, 8)],
+            asm_mnemonic: None,
+        },
+    ];
+    let zero_pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: zero_upper_ops,
+        }],
+    };
+    let zero_code =
+        crate::midend::render_mechanical_preview(&zero_pcode, "zext_or_al", 0x1000, &options)
+            .expect("render zext_or_al");
+    assert!(
+        !zero_code.contains("4294967040") && !zero_code.contains("0xffffff00"),
+        "zero-extended upper bytes should not be masked:\n{zero_code}"
+    );
+}

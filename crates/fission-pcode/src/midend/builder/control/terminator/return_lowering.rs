@@ -301,6 +301,253 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(whole)
     }
 
+    /// When a block's final write to the return register is narrower than the
+    /// ABI return register (`movzx eax, sil; shl eax, cl; or al, [rdx]; ret`),
+    /// return the whole register if every path wrote it and bits outside `own`
+    /// are not proven zero.
+    fn single_block_return_register_around_last_write(
+        &self,
+        block_idx: usize,
+        term_idx: usize,
+        own: &Varnode,
+    ) -> Option<Varnode> {
+        let mut whole = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .find(|vn| {
+                vn.size > own.size
+                    && vn.size <= self.options.pointer_size
+                    && Self::varnode_covers(vn, own)
+            })?;
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(whole.offset) {
+            whole.space_id = pcode_reg_space;
+        }
+        let pcode_idx = self.pcode_block_idx(block_idx);
+        self.function_writes_bits_around(&whole, own, pcode_idx, term_idx)
+            .then_some(whole)
+    }
+
+    /// Fallback for single-block narrow return writes when scalar SSA was not
+    /// admitted (e.g. `movzx eax, sil; shl eax, cl; or al, [rdx]; ret`).
+    ///
+    /// Finds the most recent write in the same block (after the last register
+    /// barrier) that covers all of `ret_vn` at a wider register width. If the
+    /// bits outside `ret_vn` are not proven zero, recombines them with the
+    /// narrow return expression.
+    fn compose_narrow_return_with_upper_bytes(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+        ret_op_idx: usize,
+        ret_vn: &Varnode,
+        low_expr: &PreHirExpr,
+    ) -> Option<PreHirExpr> {
+        if self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx) {
+            return None;
+        }
+        let start = self
+            .last_register_barrier(block, term_idx)
+            .map_or(0, |idx| idx + 1);
+        let pcode_idx = self.pcode_block_idx(block_idx);
+        let is_low_part = |part: &Varnode, of: &Varnode| match self.options.is_big_endian {
+            true => part.offset + u64::from(part.size) == of.offset + u64::from(of.size),
+            false => part.offset == of.offset,
+        };
+
+        let mut wide_site: Option<(usize, Varnode)> = None;
+        for op_idx in (start..ret_op_idx).rev() {
+            let op = block.ops.get(op_idx)?;
+            let Some(out) = op.output.as_ref() else {
+                continue;
+            };
+            if out.space_id != ret_vn.space_id {
+                continue;
+            }
+            if !predicate_matching::varnodes_overlap(out, ret_vn)
+                && !(out.offset >= ret_vn.offset
+                    && out.offset < ret_vn.offset + u64::from(self.options.pointer_size))
+            {
+                continue;
+            }
+            // Skip writes strictly inside `ret_vn` itself.
+            if Self::varnode_covers(ret_vn, out) {
+                continue;
+            }
+            // Only accept writes covering `ret_vn` up to pointer width.
+            if out.size <= ret_vn.size
+                || out.size > self.options.pointer_size
+                || !Self::varnode_covers(out, ret_vn)
+            {
+                return None;
+            }
+            // Unwrap `rax = zext(eax)` so we inspect the real producer of `eax`.
+            if op.opcode == PcodeOpcode::IntZExt
+                && let Some(from) = op.inputs.first()
+                && from.space_id == ret_vn.space_id
+                && from.size > ret_vn.size
+                && Self::varnode_covers(out, from)
+                && is_low_part(from, out)
+            {
+                continue;
+            }
+            // Skip same-block cmov bodies; scalar lowering cannot represent them safely here.
+            if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
+                return None;
+            }
+            let site = LoweringSite {
+                block_idx: pcode_idx,
+                op_idx,
+            };
+            if self.writes_zero_above(op, site, ret_vn.size, 8) {
+                return None;
+            }
+            wide_site = Some((op_idx, out.clone()));
+            break;
+        }
+
+        let (wide_op_idx, wide_out) = wide_site?;
+        // Ensure no intervening op between wide_op_idx and ret_op_idx partially
+        // overwrote the upper bytes of wide_out outside ret_vn.
+        for op_idx in (wide_op_idx + 1)..ret_op_idx {
+            let op = block.ops.get(op_idx)?;
+            let Some(out) = op.output.as_ref() else {
+                continue;
+            };
+            if predicate_matching::varnodes_overlap(out, &wide_out)
+                && !Self::varnode_covers(ret_vn, out)
+                && !(op.opcode == PcodeOpcode::IntZExt && Self::varnode_covers(out, &wide_out))
+            {
+                return None;
+            }
+        }
+
+        let wide_op = block.ops.get(wide_op_idx)?;
+        let mat_key = MaterializedVarnodeKey::new(&wide_out, wide_op);
+        let mut clobbered_names: HashSet<String> = block.ops[(wide_op_idx + 1)..=ret_op_idx]
+            .iter()
+            .filter_map(|op| {
+                let out = op.output.as_ref()?;
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(out, op))
+                    .cloned()
+            })
+            .collect();
+        if let PreHirExpr::Var(low_name) = low_expr {
+            clobbered_names.insert(low_name.clone());
+        }
+        let wide_expr = if let Some(name) = self.materialized_vns.get(&mat_key)
+            && !clobbered_names.contains(name)
+        {
+            PreHirExpr::Var(name.clone())
+        } else {
+            if matches!(
+                wide_op.opcode,
+                PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+                    | PcodeOpcode::Store
+            ) {
+                return None;
+            }
+            if wide_op.opcode == PcodeOpcode::Load
+                && block.ops[(wide_op_idx + 1)..ret_op_idx]
+                    .iter()
+                    .any(|op| op.opcode == PcodeOpcode::Store)
+            {
+                return None;
+            }
+            // Temporarily hide materialized names that are overwritten by the
+            // intervening/final narrow write so `lower_def_op_at` does not
+            // read the post-narrow-write value of a reused register variable
+            // (e.g. `movzx eax, sil; shl eax, cl; or al, [rdx]` sharing `uVar0`).
+            let saved_mat: Vec<(MaterializedVarnodeKey, String)> = self
+                .materialized_vns
+                .iter()
+                .filter(|(_, name)| clobbered_names.contains(name.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (k, _) in &saved_mat {
+                self.materialized_vns.remove(k);
+            }
+            let lowered = self
+                .lower_def_op_at(
+                    LoweringSite {
+                        block_idx: pcode_idx,
+                        op_idx: wide_op_idx,
+                    },
+                    wide_op,
+                    &mut HashSet::default(),
+                )
+                .ok();
+            for (k, v) in saved_mat {
+                self.materialized_vns.insert(k, v);
+            }
+            lowered?
+        };
+
+        let rel_offset = ret_vn.offset.checked_sub(wide_out.offset)?;
+        let shift_bytes = if self.options.is_big_endian {
+            u64::from(wide_out.size)
+                .checked_sub(rel_offset)?
+                .checked_sub(u64::from(ret_vn.size))?
+        } else {
+            rel_offset
+        };
+        let shift_bits = shift_bytes * 8;
+        let wide_bits = wide_out.size * 8;
+        let low_bits = ret_vn.size * 8;
+        let full_mask = if wide_bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << wide_bits) - 1
+        };
+        let part_mask = ((1u64 << low_bits) - 1) << shift_bits;
+        let clear_mask = full_mask & !part_mask;
+        let wide_ty = NirType::Int {
+            bits: wide_bits,
+            signed: false,
+        };
+        let low_ty = NirType::Int {
+            bits: low_bits,
+            signed: false,
+        };
+
+        let upper_part = PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: wide_ty.clone(),
+                expr: Box::new(wide_expr),
+            }),
+            rhs: Box::new(PreHirExpr::Const(clear_mask as i64, wide_ty.clone())),
+            ty: wide_ty.clone(),
+        };
+        let low_cast = PreHirExpr::Cast {
+            ty: wide_ty.clone(),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: low_ty,
+                expr: Box::new(low_expr.clone()),
+            }),
+        };
+        let low_part = if shift_bits == 0 {
+            low_cast
+        } else {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(low_cast),
+                rhs: Box::new(PreHirExpr::Const(shift_bits as i64, wide_ty.clone())),
+                ty: wide_ty.clone(),
+            }
+        };
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(upper_part),
+            rhs: Box::new(low_part),
+            ty: wide_ty,
+        })
+    }
+
     /// Whether every path to `end_idx` in `block_idx` writes all of `whole` at
     /// once with no call after that write, and some path leaves bits outside
     /// `part` that are not known to be zero.
@@ -595,6 +842,27 @@ impl<'a> PreviewBuilder<'a> {
                 return Ok(Some(expr));
             }
             let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
+            if !scratch_wide
+                && !self.primary_return_def_is_same_block_cmov_body(block, ret_op_idx)
+                && ret_vn.size < self.options.pointer_size
+                && let Some(whole) =
+                    self.single_block_return_register_around_last_write(idx, term_idx, &ret_vn)
+                && let Some(expr) = self.with_lowering_site(
+                    LoweringSite {
+                        block_idx: idx,
+                        op_idx: term_idx,
+                    },
+                    |this| this.ssa_emitted_read(&whole),
+                )
+            {
+                if preview_builder_diag_enabled() {
+                    eprintln!(
+                        "[DIAG] return recovery: block={} path=local_primary_def_around op_idx={} source={:?} whole={:?} expr={:?}",
+                        idx, ret_op_idx, ret_vn, whole, expr
+                    );
+                }
+                return Ok(Some(expr));
+            }
             let expr = self.with_lowering_site(
                 LoweringSite {
                     block_idx: idx,
@@ -604,6 +872,14 @@ impl<'a> PreviewBuilder<'a> {
             )?;
             let expr = if scratch_wide {
                 self.truncate_wide_primary_return_expr(expr, &ret_vn)
+            } else {
+                expr
+            };
+            let expr = if !scratch_wide && ret_vn.size < self.options.pointer_size {
+                self.compose_narrow_return_with_upper_bytes(
+                    idx, block, term_idx, ret_op_idx, &ret_vn, &expr,
+                )
+                .unwrap_or(expr)
             } else {
                 expr
             };
