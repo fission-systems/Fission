@@ -929,7 +929,13 @@ impl Emulator {
         self.metrics.reg_cache_misses = self.state.reg_cache_misses;
         if self.metrics.exit_reason.is_none() {
             self.metrics.exit_reason = Some(match &outcome {
-                RunOutcome::Halted | RunOutcome::ProcessExited => "halt".into(),
+                RunOutcome::Halted | RunOutcome::ProcessExited => {
+                    if self.exit_signal.is_some() {
+                        "signal".into()
+                    } else {
+                        "halt".into()
+                    }
+                }
                 RunOutcome::SymGate => "sym_gate".into(),
                 RunOutcome::HitBudget => "max_inst".into(),
                 RunOutcome::Returned => "returned".into(),
