@@ -89,6 +89,20 @@ pub enum CspecPentry {
         /// own independent sequence.
         group: Option<usize>,
     },
+    /// `<pentry align="16" maxsize="16000"><addr space="register" offset="0x100000"/></pentry>`
+    /// — a register-space parameter bank stepped by `align` (used by WebAssembly).
+    RegisterRange {
+        /// Starting byte offset within the register space.
+        offset: u64,
+        /// Byte stride between consecutive parameter slots.
+        align: u64,
+        /// Total bank size declared by the parent `<pentry>`.
+        maxsize: u64,
+        /// Optional `metatype` from parent `<pentry>`.
+        metatype: Option<String>,
+        /// Optional `storage` from parent `<pentry>`.
+        storage: Option<String>,
+    },
     /// `<pentry><addr space="stack" offset="8"/></pentry>` — a stack slot.
     Stack {
         /// Signed byte offset within the stack space.
@@ -411,29 +425,55 @@ fn resolve_prototype(
     stack_pointer: Option<&str>,
     reg_map: &SlaRegisterMap,
 ) -> ResolvedPrototype {
-    let int_param_offsets = proto
-        .input
-        .iter()
-        .filter_map(|pentry| {
-            if let CspecPentry::Register {
+    let mut int_param_offsets = Vec::new();
+    for pentry in &proto.input {
+        match pentry {
+            CspecPentry::Register {
                 name,
                 metatype,
                 storage,
                 ..
-            } = pentry
-            {
-                if metatype.as_deref() == Some("float") || storage.as_deref() == Some("float") {
-                    return None;
+            } => {
+                if metatype.as_deref() == Some("float")
+                    || storage.as_deref() == Some("float")
+                    || storage.as_deref() == Some("hiddenret")
+                {
+                    continue;
                 }
-                if storage.as_deref() == Some("hiddenret") {
-                    return None;
+                if let Some(off) = resolve_reg_offset(name, reg_map) {
+                    int_param_offsets.push(off);
                 }
-                resolve_reg_offset(name, reg_map)
-            } else {
-                None
             }
-        })
-        .collect();
+            CspecPentry::RegisterRange {
+                offset,
+                align,
+                maxsize,
+                metatype,
+                storage,
+            } => {
+                if metatype.as_deref() == Some("float")
+                    || storage.as_deref() == Some("float")
+                    || storage.as_deref() == Some("hiddenret")
+                {
+                    continue;
+                }
+                if *align == 0 {
+                    int_param_offsets.push(*offset);
+                    continue;
+                }
+                const MAX_REGISTER_RANGE_SLOTS: u64 = 64;
+                let count = maxsize.div_ceil(*align).clamp(1, MAX_REGISTER_RANGE_SLOTS);
+                for slot in 0..count {
+                    let Some(addr) = slot.checked_mul(*align).and_then(|d| offset.checked_add(d))
+                    else {
+                        break;
+                    };
+                    int_param_offsets.push(addr);
+                }
+            }
+            CspecPentry::Stack { .. } | CspecPentry::OutputJoin { .. } => {}
+        }
+    }
 
     // Float alternatives, dropped from `int_param_offsets` above. When the
     // prototype uses `<group>`, order them by group index so slot i lines up
@@ -533,7 +573,7 @@ fn resolve_prototype(
             CspecPentry::OutputJoin { register_names } => {
                 live_out_names.extend(register_names.iter().map(String::as_str));
             }
-            CspecPentry::Stack { .. } => {}
+            CspecPentry::Stack { .. } | CspecPentry::RegisterRange { .. } => {}
         }
     }
     let return_live_outs = (!live_out_names.is_empty())
@@ -798,6 +838,8 @@ struct CspecParser<'a> {
     cur_callfixup: Option<CspecCallFixup>,
     cur_pentry_metatype: Option<String>,
     cur_pentry_storage: Option<String>,
+    cur_pentry_align: Option<u64>,
+    cur_pentry_maxsize: Option<u64>,
     cur_io: Option<IoKind>,
     cur_group: Option<usize>,
     next_group_id: usize,
@@ -823,6 +865,8 @@ impl<'a> CspecParser<'a> {
             cur_callfixup: None,
             cur_pentry_metatype: None,
             cur_pentry_storage: None,
+            cur_pentry_align: None,
+            cur_pentry_maxsize: None,
             cur_io: None,
             cur_group: None,
             next_group_id: 0,
@@ -897,6 +941,14 @@ impl<'a> CspecParser<'a> {
             "pentry" if matches!(self.state, ParseState::Input | ParseState::Output) => {
                 self.cur_pentry_metatype = attrs.get("metatype").cloned();
                 self.cur_pentry_storage = attrs.get("storage").cloned();
+                self.cur_pentry_align = attrs
+                    .get("align")
+                    .and_then(|v| parse_signed_i64(v))
+                    .and_then(|n| u64::try_from(n).ok());
+                self.cur_pentry_maxsize = attrs
+                    .get("maxsize")
+                    .and_then(|v| parse_signed_i64(v))
+                    .and_then(|n| u64::try_from(n).ok());
                 self.push(ParseState::Pentry);
             }
             "register" if self.state == ParseState::Pentry => {
@@ -930,6 +982,25 @@ impl<'a> CspecParser<'a> {
                                 attrs.get("offset").and_then(|v| parse_signed_i64(v))
                             {
                                 proto.input.push(CspecPentry::Stack { offset });
+                            }
+                        }
+                        (Some(IoKind::Input), Some("register"))
+                            if self.cur_pentry_storage.as_deref() != Some("hiddenret") =>
+                        {
+                            if let Some(offset) = attrs
+                                .get("offset")
+                                .and_then(|v| parse_signed_i64(v))
+                                .and_then(|n| u64::try_from(n).ok())
+                            {
+                                let align = self.cur_pentry_align.unwrap_or(0);
+                                let maxsize = self.cur_pentry_maxsize.unwrap_or(align);
+                                proto.input.push(CspecPentry::RegisterRange {
+                                    offset,
+                                    align,
+                                    maxsize,
+                                    metatype: self.cur_pentry_metatype.clone(),
+                                    storage: self.cur_pentry_storage.clone(),
+                                });
                             }
                         }
                         (Some(IoKind::Output), Some("join")) => {
@@ -1032,6 +1103,8 @@ impl<'a> CspecParser<'a> {
             "pentry" if self.state == ParseState::Pentry => {
                 self.cur_pentry_metatype = None;
                 self.cur_pentry_storage = None;
+                self.cur_pentry_align = None;
+                self.cur_pentry_maxsize = None;
                 self.pop();
             }
             _ => {}
@@ -1672,7 +1745,9 @@ mod arm_stack_pentry_tests {
 
         let stack_pentry = proto.input.iter().find_map(|pentry| match pentry {
             CspecPentry::Stack { offset } => Some(*offset),
-            CspecPentry::Register { .. } | CspecPentry::OutputJoin { .. } => None,
+            CspecPentry::Register { .. }
+            | CspecPentry::RegisterRange { .. }
+            | CspecPentry::OutputJoin { .. } => None,
         });
         assert_eq!(
             stack_pentry,
@@ -2097,5 +2172,36 @@ mod seeded_options_tests {
                 .any(|r| r.name == "q12" && r.bits == 128)
         );
         assert_eq!(resolved.float_param_regs[1][0].name, "f13");
+    }
+
+    #[test]
+    fn parses_register_space_pentry_bank_with_align_and_maxsize() {
+        use crate::{CspecDocument, SlaRegisterMap, resolve_prototype};
+        let xml = r#"
+<compiler_spec>
+  <default_proto>
+    <prototype name="__wasm" extrapop="0" stackshift="0">
+      <input>
+        <pentry minsize="1" maxsize="16000" align="16">
+          <addr offset="0x100000" space="register"/>
+        </pentry>
+      </input>
+      <output>
+        <pentry minsize="1" maxsize="4"><register name="ri0"/></pentry>
+      </output>
+    </prototype>
+  </default_proto>
+</compiler_spec>
+"#;
+        let doc = CspecDocument::parse_str(xml).expect("parse cspec");
+        let proto = doc.default_proto.expect("default_proto");
+        let mut reg_map = SlaRegisterMap::default();
+        reg_map.insert("ri0".to_string(), (0x1000, 4));
+        let resolved = resolve_prototype(&proto, None, None, &reg_map);
+        assert_eq!(resolved.int_param_offsets.len(), 64);
+        assert_eq!(resolved.int_param_offsets[0], 0x100000);
+        assert_eq!(resolved.int_param_offsets[1], 0x100010);
+        assert_eq!(resolved.int_param_offsets[63], 0x100000 + 63 * 16);
+        assert_eq!(resolved.return_offset, Some(0x1000));
     }
 }
