@@ -165,7 +165,7 @@ pub fn lazy_mark_index(addr: u64) -> Option<usize> {
     if addr == PLT_RESOLVER_STUB || addr == PLT_RESOLVER_STUB_32 {
         return None;
     }
-    if addr & 0xFFFF_FFFF_8000_0000 == PLT_LAZY_MARK {
+    if (PLT_LAZY_MARK..PLT_RESOLVER_STUB).contains(&addr) {
         Some(((addr - PLT_LAZY_MARK) >> 3) as usize)
     } else if (PLT_LAZY_MARK_32..PLT_RESOLVER_STUB_32).contains(&addr) {
         Some(((addr - PLT_LAZY_MARK_32) >> 3) as usize)

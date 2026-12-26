@@ -111,6 +111,18 @@ impl IncompleteLift {
         }
     }
 
+    /// A function's straight-line flow falls off its decoded boundary into
+    /// the next function (`target`), which the lift does not include.
+    pub(crate) fn fallthrough_into_function(target: u64) -> Self {
+        Self {
+            cause: IncompleteLiftCause::DecodeLimit,
+            address: Some(target),
+            message: format!(
+                "the function falls through into 0x{target:x}; the continuation is not lifted"
+            ),
+        }
+    }
+
     /// A function of unknown size was still running where the decode window
     /// ends.
     pub(crate) fn window_limit(window: usize) -> Self {
