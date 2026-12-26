@@ -1972,7 +1972,9 @@ that; the rest is <code>utils/</code>, shipped beside it and resolved at run tim
 <li>Packing, unpacking, verification and extraction move from <code>scripts/*.py</code>
      into Rust (<code>fission-signatures</code> binaries, or the data repository's own
      tool).</li>
-<li>Python is not needed to build, read or verify any pack.</li>
+<li>Python is not needed to build, read or verify any pack (open gap:
+     <code>structures.fpk</code>'s <code>win32/structures.json</code> base is not committed; see step
+     4 below).</li>
 <li><strong>Resolution order, per resource kind:</strong></li>
 <li><code>--resource-root</code> / <code>FISSION_RESOURCE_ROOT</code></li>
 <li>the per-user installed bundle</li>
@@ -2000,7 +2002,7 @@ deferred); the name of the data repository and how its releases are hosted.</p>
 <li>After #1675: move spec source into <code>fission-sleigh</code>, embed it, delete
      <code>.sla</code>.</li>
 <li><code>fid build</code> from local libraries.</li>
-<li>Port the Python packers to Rust. <strong>Done</strong>: #2623 (<code>FPK1</code> writer and the
+<li>Port the Python packers to Rust. <strong>Ported; two reproducibility gaps open</strong>: #2623 (<code>FPK1</code> writer and the
      round-trip gate over every shipped pack), #2624 (ordinals), #2625
      (exports), #2626 (golang), #2627 (wdk), #2628 (enum groups), #2629 (GDT
      reader and enums), #2630 (GDT structs and width merge), #2631 (GDT
