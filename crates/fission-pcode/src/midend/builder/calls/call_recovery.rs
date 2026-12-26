@@ -3,6 +3,7 @@ use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 mod arg_merges;
 mod call_args;
+mod passed_through;
 mod reaching_defs;
 mod stack_args;
 mod store_classification;

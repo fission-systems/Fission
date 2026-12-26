@@ -223,7 +223,7 @@ impl<'a> PreviewBuilder<'a> {
     /// where each arm loads a different format string into `rdx`, there is
     /// none, and reading the entry `rdx` instead printed the caller's third
     /// argument where the machine passes the string.
-    fn register_holds_entry_value_at_call(
+    pub(super) fn register_holds_entry_value_at_call(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
@@ -647,6 +647,10 @@ impl<'a> PreviewBuilder<'a> {
             {
                 recovered[param_index] = Some(expr);
             }
+        }
+
+        if exact_slots.is_none() {
+            self.fill_passed_through_slots(block, call_idx, &param_slots, &mut recovered);
         }
 
         // A declared parameter is read by the call whether or not the
