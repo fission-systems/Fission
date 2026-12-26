@@ -1231,6 +1231,19 @@ impl<'a> PreviewBuilder<'a> {
         PreHirExpr::Var(name)
     }
 
+    fn named_global_read(&self, vn: &Varnode) -> Option<PreHirExpr> {
+        if self.output_is_mapped_global_memory(vn)
+            && let Some(name) = self.options.indirect_global_names.get(&vn.offset)
+        {
+            return Some(PreHirExpr::AddressOfGlobal(name.clone()));
+        }
+        self.options
+            .global_names
+            .get(&vn.offset)
+            .cloned()
+            .map(PreHirExpr::Var)
+    }
+
     /// Remember that the printed string literal `literal` stands for the
     /// bytes at `address`. The same text read from a second address makes
     /// it ambiguous: the printed code no longer says which copy it means.
@@ -1801,14 +1814,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     classified
                 }),
-            None if self.output_is_mapped_global_memory(vn)
-                && let Some(name) = self.options.indirect_global_names.get(&vn.offset) =>
-            {
-                Ok(PreHirExpr::AddressOfGlobal(name.clone()))
-            }
-            None if let Some(name) = self.options.global_names.get(&vn.offset) => {
-                Ok(PreHirExpr::Var(name.clone()))
-            }
+            None if let Some(expr) = self.named_global_read(vn) => Ok(expr),
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);
