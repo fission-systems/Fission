@@ -3319,8 +3319,8 @@ fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
 /// branch would name `ecx` after `edx` replaced it.
 #[test]
 fn a_tested_register_rewritten_before_the_branch_is_read_before_the_write() {
-    for branch_first in [false, true] {
-        let (stmts, cond) = test_then_overwrite(branch_first);
+    for (branch_first, in_loop) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (stmts, cond) = test_then_overwrite(branch_first, in_loop);
         let assigned = |matches: &dyn Fn(&PreHirLValue, &PreHirExpr) -> bool| {
             stmts.iter().position(
                 |stmt| matches!(stmt, PreHirStmt::Assign { lhs, rhs, .. } if matches(lhs, rhs)),
@@ -3328,14 +3328,30 @@ fn a_tested_register_rewritten_before_the_branch_is_read_before_the_write() {
         };
         let overwrite = assigned(&|_, rhs| format!("{rhs:?}").contains("\"edx\""))
             .unwrap_or_else(|| panic!("`mov ecx, edx` keeps a statement: {stmts:?}"));
+        let PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(overwritten),
+            ..
+        } = &stmts[overwrite]
+        else {
+            panic!("`mov ecx, edx` assigns a variable: {stmts:?}");
+        };
         let printed = format!("{cond:?}");
-        let read = stmts[..overwrite].iter().any(|stmt| {
-            matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. }
-                if printed.contains(&format!("\"{name}\"")))
-        });
+        let reads = |name: &str| printed.contains(&format!("\"{name}\""));
         assert!(
-            read && !printed.contains("\"ecx\""),
-            "branch_first={branch_first}: the branch reads what `test` read: \
+            !reads(overwritten) && !reads("edx"),
+            "branch_first={branch_first}, in_loop={in_loop}: the branch reads the value written \
+             after the `test`: {cond:?} after {stmts:?}"
+        );
+        // Outside the loop the condition may also be computed again from the
+        // load that gave `ecx` its value.
+        let read = !in_loop
+            || stmts[..overwrite].iter().any(|stmt| {
+                matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. }
+                    if reads(name))
+            });
+        assert!(
+            read && !(in_loop && reads("ecx")),
+            "branch_first={branch_first}, in_loop={in_loop}: the branch reads what `test` read: \
              {cond:?} after {stmts:?}"
         );
     }
@@ -3343,8 +3359,9 @@ fn a_tested_register_rewritten_before_the_branch_is_read_before_the_write() {
 
 /// A loop whose header tests `ecx` and then gives it its next value before the
 /// jump: `test ecx, ecx; mov ecx, edx; jz`. The header's statements and branch
-/// condition, lowered in the given order.
-fn test_then_overwrite(branch_first: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
+/// condition, lowered in the given order. Without the loop, the write gives no
+/// loop variable its next value.
+fn test_then_overwrite(branch_first: bool, in_loop: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
     let (ecx, edx, zf) = (reg(0x4, 4), reg(0x8, 4), reg(0x206, 1));
     // The lifter's own temporary space, as the registers are its own too.
     let tested = Varnode {
@@ -3384,12 +3401,13 @@ fn test_then_overwrite(branch_first: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
             vec![Varnode::constant(0x1030, 8), zf],
         ),
     ];
+    let (after_latch, after_latch_address) = if in_loop { (1, 0x1010) } else { (3, 0x1030) };
     let latch = vec![pop(
         5,
         0x1020,
         PcodeOpcode::Branch,
         None,
-        vec![Varnode::constant(0x1010, 8)],
+        vec![Varnode::constant(after_latch_address, 8)],
     )];
     let exit = vec![pop(
         6,
@@ -3408,7 +3426,7 @@ fn test_then_overwrite(branch_first: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
         blocks: vec![
             block(0, 0x1000, vec![1], entry),
             block(1, 0x1010, vec![3, 2], header),
-            block(2, 0x1020, vec![1], latch),
+            block(2, 0x1020, vec![after_latch], latch),
             block(3, 0x1030, Vec::new(), exit),
         ],
     };
@@ -3433,6 +3451,92 @@ fn test_then_overwrite(branch_first: bool) -> (Vec<PreHirStmt>, PreHirExpr) {
         .expect("lower branch condition")
         .1;
     (stmts, cond)
+}
+
+/// `test dl, 1; mov dl, 1; jne`: the flag describes the old `dl`.
+fn test_bit_then_overwrite_cond(overwrite_dl: bool) -> PreHirExpr {
+    let (dl, masked) = (reg(0x10, 1), uniq(0x81c00, 1));
+    let (zf, taken) = (reg(0x206, 1), uniq(0x25a00, 1));
+    let one = || Varnode::constant(1, 1);
+    let zero = Varnode::constant(0, 1);
+    let mask = vec![dl.clone(), one()];
+    let mut ops = vec![
+        pop(0, 0x1000, PcodeOpcode::IntAnd, Some(masked.clone()), mask),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::IntEqual,
+            Some(zf.clone()),
+            vec![masked, zero],
+        ),
+    ];
+    if overwrite_dl {
+        ops.push(pop(2, 0x1003, PcodeOpcode::Copy, Some(dl), vec![one()]));
+    }
+    let target = Varnode::constant(0x2000, 8);
+    ops.extend([
+        pop(
+            3,
+            0x1006,
+            PcodeOpcode::BoolNegate,
+            Some(taken.clone()),
+            vec![zf],
+        ),
+        pop(4, 0x1006, PcodeOpcode::CBranch, None, vec![target, taken]),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x1008, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower test-then-overwrite branch condition")
+        .1
+}
+
+#[test]
+fn tested_value_overwritten_before_the_branch_is_read_from_the_flags() {
+    let names_the_operand = |cond: &PreHirExpr| {
+        matches!(
+            cond,
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                ..
+            }
+        )
+    };
+    assert!(
+        names_the_operand(&test_bit_then_overwrite_cond(false)),
+        "an intact test must still recover `(dl & 1) != 0`"
+    );
+    // `dl` is rewritten before the jump: the name would hold the new value.
+    let cond = test_bit_then_overwrite_cond(true);
+    assert!(
+        !names_the_operand(&cond),
+        "the branch names `dl` after `mov dl, 1`: {cond:?}"
+    );
+    assert!(
+        format!("{cond:?}").contains("Var("),
+        "the branch depends on the value `dl` came in with: {cond:?}"
+    );
 }
 
 /// A call gives the registers it clobbers their values, so what was done to

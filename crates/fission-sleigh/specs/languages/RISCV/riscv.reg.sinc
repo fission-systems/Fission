@@ -112,7 +112,7 @@ define csreg offset=$(CSR_REG_START) size=$(XLEN) [
 # 0x000
  _       fflags frm     fcsr     _       _       _       _      
 # 0x008
- _       _       _       _       _       _       _       _      
+ vstart  _       _       _       _       _       _       _      
 # 0x010
  _       _       _       _       _       _       _       _      
 # 0x018
@@ -886,7 +886,7 @@ define csreg offset=$(CSR_REG_START) size=$(XLEN) [
 # 0xc18
  _       _       _       _       _       _       _       _
 # 0xc20
- _       _       _       _       _       _       _       _
+ vl      vtype   vlenb   _       _       _       _       _
 # 0xc28
  _       _       _       _       _       _       _       _      
 # 0xc30
@@ -1224,6 +1224,7 @@ define token instr (32)
   csr_F0=(20,26)
   csr_F8=(20,25)
   csr_FC=(20,25)
+  op2029=(20,29)
   op2030=(20,30)
   op2031=(20,31)
   sop2031=(20,31) signed

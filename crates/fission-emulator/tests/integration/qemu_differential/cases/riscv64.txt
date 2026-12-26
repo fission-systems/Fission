@@ -255,3 +255,32 @@ fmv.x.w single: fmv.x.w a0, fa0
 fmv.w.x single: fmv.w.x fa0, a0
 fmv.x.d: fmv.x.d a0, fa0
 fmv.d.x: fmv.d.x fa0, a0
+
+# Classify: every class from raw bits, and a single that is not NaN-boxed.
+fclass.s.bits: fmv.w.x ft0, a0; fclass.s a1, ft0
+fclass.d.bits: fmv.d.x ft0, a0; fclass.d a1, ft0
+fclass.s.unboxed: fclass.s a0, fa0
+
+# Vector configuration (VLEN 256): rd, then vl and vtype read back.
+vsetvli.e8m1: vsetvli a0, a1, e8, m1, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e16m2: vsetvli a0, a1, e16, m2, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e32m4: vsetvli a0, a1, e32, m4, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e64m8: vsetvli a0, a1, e64, m8, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e8mf8: vsetvli a0, a1, e8, mf8, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e16mf4: vsetvli a0, a1, e16, mf4, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e32mf2: vsetvli a0, a1, e32, mf2, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e32mf8: vsetvli a0, a1, e32, mf8, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.e64mf8: vsetvli a0, a1, e64, mf8, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.tu.mu: vsetvli a0, a1, e32, m1, tu, mu; csrr a2, vl; csrr a3, vtype
+vsetvli.vlmax: vsetvli a0, zero, e16, m1, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvli.keep: vsetvli a2, a1, e32, m1, ta, ma; vsetvli zero, zero, e16, mf2, ta, ma; csrr a0, vl; csrr a3, vtype
+vsetvli.rd_zero: vsetvli zero, a1, e32, m2, ta, ma; csrr a0, vl; csrr a3, vtype
+vsetvli.same: vsetvli a1, a1, e32, m8, ta, ma; csrr a2, vl
+vsetivli.17: vsetivli a0, 17, e32, m1, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetivli.31: vsetivli a0, 31, e8, mf2, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetivli.0: vsetivli a0, 0, e64, m1, ta, ma; csrr a2, vl; csrr a3, vtype
+vsetvl.masked: andi t0, a2, 0xff; vsetvl a0, a1, t0; csrr a2, vl; csrr a3, vtype
+vsetvl.raw: vsetvl a0, a1, a2; csrr a2, vl; csrr a3, vtype
+vsetvl.vlmax: andi t0, a2, 0x3f; vsetvl a0, zero, t0; csrr a3, vtype
+vsetvl.rd_rs2: andi a2, a2, 0x1f; vsetvl a2, a1, a2; csrr a0, vl
+vset.vstart: csrw vstart, a1; vsetvli a0, a1, e32, m1, ta, ma; csrr a2, vstart
