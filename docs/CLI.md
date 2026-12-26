@@ -943,7 +943,7 @@ cat request.bin | fission_cli sandbox ./protocol.elf --stdin-file - --json
 ```
 
 A successful CLI process means the sandbox/report command completed. Inspect
-`halt_requested`, the guest `exit_code`, output and quality budgets to determine
+`halt_requested`, the guest `exit_code` or `signal`, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
 input. An instruction-bound run without a guest exit is incomplete.
 
