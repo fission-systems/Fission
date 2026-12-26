@@ -1055,11 +1055,39 @@ impl<'a> PreviewBuilder<'a> {
         // without a p-code write. Prefer the materialize-time call-result binding
         // over a pre-call EAX/RAX write that only staged arguments
         // (apply_binop: `rax = (*(fp))(a,b)` then join must not re-read `a`).
+        // A predicated call (`blgt callee`) still sits behind a same-block
+        // forward skip, so select against what the register held before it.
         if self.register_namer().is_primary_return_register(vn)
-            && let Some(name) =
-                self.live_call_result_binding_in_block_for_return_register(vn, block_idx, end_idx)
+            && let Some((call_site, name)) =
+                self.live_call_result_in_block_for_return_register(vn, block_idx, end_idx)
         {
-            return Ok(BlockValue::Known(PreHirExpr::Var(name)));
+            let spans = self.same_block_forward_cmov_spans(block);
+            let mut skips = Vec::new();
+            for &(branch_idx, target) in spans.iter() {
+                if !(branch_idx < call_site.op_idx
+                    && call_site.op_idx < target
+                    && target <= end_idx)
+                {
+                    continue;
+                }
+                match taken
+                    .and_then(|taken| branch_implied_by_taken(block, &spans, taken, branch_idx))
+                {
+                    Some(true) => {
+                        return self.lower_value_at_skip(block_idx, branch_idx, vn, visiting);
+                    }
+                    Some(false) => {}
+                    None => skips.push(branch_idx),
+                }
+            }
+            return self.wrap_value_with_cmov_skips(
+                block_idx,
+                block,
+                vn,
+                PreHirExpr::Var(name),
+                &skips,
+                visiting,
+            );
         }
         let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
         // If a Call/CallInd occurs after the last register write, that call is the
@@ -1091,6 +1119,31 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         let op = &block.ops[def_idx];
+        // When a predicated instruction was already emitted as an in-place
+        // update to the same variable that holds `vn` on every skipped path
+        // (e.g. `if (!v3) { a3 += 5; }`), reading that variable gives the
+        // post-branch value without re-applying the operation a second time.
+        if !skips.is_empty()
+            && let Some(output) = op.output.as_ref()
+            && let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+                .cloned()
+        {
+            let mut all_in_place = true;
+            for &branch_idx in &skips {
+                match self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)? {
+                    BlockValue::Known(PreHirExpr::Var(kept_name)) if kept_name == name => {}
+                    _ => {
+                        all_in_place = false;
+                        break;
+                    }
+                }
+            }
+            if all_in_place {
+                return Ok(BlockValue::Known(PreHirExpr::Var(name)));
+            }
+        }
         let written = self.lower_def_op_at(
             LoweringSite {
                 block_idx,
@@ -1099,7 +1152,19 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
-        let mut value = self.project_alias_def_expr(vn, op, written);
+        let value = self.project_alias_def_expr(vn, op, written);
+        self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+    }
+
+    fn wrap_value_with_cmov_skips(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        vn: &Varnode,
+        mut value: PreHirExpr,
+        skips: &[usize],
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<BlockValue, MlilPreviewError> {
         for &branch_idx in skips.iter().rev() {
             let BlockValue::Known(kept) =
                 self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)?

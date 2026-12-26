@@ -466,3 +466,41 @@ fn independent_predicated_moves_can_both_be_skipped() {
         "a path that skips both moves is lost:\n{code}"
     );
 }
+
+#[test]
+fn predicated_in_place_self_update_is_not_applied_twice() {
+    let mut pcode = cmov_as_the_last_write_of_one_side();
+    let (r8, r8d) = (reg(0x80, 8), reg(0x80, 4));
+    let zero = reg(0x206, 1);
+    let skip = uniq(0x40, 1);
+    let mut ops = vec![pcode.blocks[1].ops[0].clone()];
+    ops.push(mk(
+        20,
+        0x101c,
+        PcodeOpcode::BoolNegate,
+        Some(skip.clone()),
+        vec![zero],
+    ));
+    ops.push(cbranch(21, 0x101c, 0x1020, skip));
+    ops.push(mk(
+        22,
+        0x101c,
+        PcodeOpcode::IntAdd,
+        Some(r8.clone()),
+        vec![r8.clone(), Varnode::constant(5, 8)],
+    ));
+    ops.extend(pcode.blocks[1].ops.pop());
+    pcode.blocks[1].ops = ops;
+    pcode.blocks[2].ops[0].output = Some(r8);
+    pcode.blocks[3].ops[0].inputs[2] = r8d;
+
+    let code = render_x64(&pcode).expect("render");
+    assert!(
+        code.contains("param_5 += 5;") || code.contains("param_5 = param_5 + 5;"),
+        "expected predicated in-place update:\n{code}"
+    );
+    assert!(
+        !code.contains("? param_5 : param_5 + 5"),
+        "in-place update must not be applied a second time at the join:\n{code}"
+    );
+}

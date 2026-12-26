@@ -361,6 +361,18 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    pub(super) fn live_call_result_in_block_for_return_register(
+        &self,
+        vn: &Varnode,
+        block_idx: usize,
+        before_op_idx: usize,
+    ) -> Option<(LoweringSite, String)> {
+        match self.return_register_in_block(vn, block_idx, before_op_idx) {
+            ReturnRegisterInBlock::CallResult(site, name) => Some((site, name)),
+            ReturnRegisterInBlock::Redefined | ReturnRegisterInBlock::Transparent => None,
+        }
+    }
+
     /// Recursive predecessor-graph walk for the "is the return register still
     /// holding a live call result" check. `memo` is scoped to a single call
     /// of `live_call_result_binding_for_return_register` (not cached across
