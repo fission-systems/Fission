@@ -437,6 +437,7 @@ const KERNEL32_EXPORTS: &[&str] = &[
     "HeapCreate",
     "HeapFree",
     "HeapReAlloc",
+    "HeapSetInformation",
     "HeapSize",
     "InitializeConditionVariable",
     "InitializeCriticalSection",
