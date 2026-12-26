@@ -172,48 +172,78 @@ impl StdinReader {
         conv: u8,
         width: usize,
     ) -> std::result::Result<Option<u64>, ()> {
-        let mut radix = if matches!(conv, b'x' | b'X') { 16 } else { 10 };
-        let mut negative = false;
-        let mut prefix_zero = false;
-        let mut allow_prefix = matches!(conv, b'i' | b'x' | b'X');
-        let mut digits = 0;
-        let mut value = 0u64;
-        for i in 0..width {
-            let Some(b) = self.next(emu) else {
-                if i == 0 {
-                    return Err(());
+        let mut number = ScanInteger::new(conv);
+        for index in 0..width {
+            match self.next(emu) {
+                None if index == 0 => return Err(()),
+                None => break,
+                Some(byte) if number.consume(byte, index == 0) => {}
+                Some(byte) => {
+                    self.unread(byte);
+                    break;
                 }
-                break;
-            };
-            if i == 0 && matches!(b, b'+' | b'-') {
-                negative = b == b'-';
-                continue;
             }
-            if prefix_zero && matches!(b, b'x' | b'X') {
-                radix = 16;
-                digits = 0;
-                prefix_zero = false;
-                continue;
-            }
-            let Some(digit) = char::from(b).to_digit(radix) else {
-                self.unread(b);
-                break;
-            };
-            prefix_zero = allow_prefix && b == b'0';
-            allow_prefix = false;
-            if prefix_zero && conv == b'i' {
-                radix = 8;
-            }
-            value = value
-                .wrapping_mul(u64::from(radix))
-                .wrapping_add(u64::from(digit));
-            digits += 1;
         }
-        Ok((digits != 0).then_some(if negative {
+        Ok(number.finish())
+    }
+}
+
+struct ScanInteger {
+    radix: u32,
+    auto_base: bool,
+    prefix_allowed: bool,
+    leading_zero: bool,
+    negative: bool,
+    value: Option<u64>,
+}
+
+impl ScanInteger {
+    fn new(conv: u8) -> Self {
+        Self {
+            radix: if matches!(conv, b'x' | b'X') { 16 } else { 10 },
+            auto_base: conv == b'i',
+            prefix_allowed: matches!(conv, b'i' | b'x' | b'X'),
+            leading_zero: false,
+            negative: false,
+            value: None,
+        }
+    }
+
+    fn consume(&mut self, byte: u8, first: bool) -> bool {
+        if first && matches!(byte, b'+' | b'-') {
+            self.negative = byte == b'-';
+            return true;
+        }
+        if self.leading_zero && matches!(byte, b'x' | b'X') {
+            self.radix = 16;
+            self.value = None;
+            self.leading_zero = false;
+            return true;
+        }
+        let Some(digit) = char::from(byte).to_digit(self.radix) else {
+            return false;
+        };
+        self.leading_zero = self.prefix_allowed && byte == b'0';
+        self.prefix_allowed = false;
+        if self.leading_zero && self.auto_base {
+            self.radix = 8;
+        }
+        self.value = Some(
+            self.value
+                .unwrap_or(0)
+                .wrapping_mul(u64::from(self.radix))
+                .wrapping_add(u64::from(digit)),
+        );
+        true
+    }
+
+    fn finish(self) -> Option<u64> {
+        let value = self.value?;
+        Some(if self.negative {
             value.wrapping_neg()
         } else {
             value
-        }))
+        })
     }
 }
 
