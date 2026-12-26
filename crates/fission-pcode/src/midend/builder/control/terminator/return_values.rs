@@ -1,14 +1,22 @@
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
-    fn arm32_return_pair_def_after_barrier(
+    /// Return-pair register layout `(low_offset, high_offset, part_bytes, pair_bits)`.
+    fn return_pair_layout(&self) -> Option<(u64, u64, u32, u32)> {
+        match self.options.calling_convention {
+            CallingConvention::Arm32 => Some((0x20, 0x24, 4, 64)),
+            CallingConvention::SystemVAmd64 if self.options.is_64bit => Some((0x0, 0x10, 8, 128)),
+            _ => None,
+        }
+    }
+
+    fn return_pair_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Option<((usize, Varnode), (usize, Varnode))> {
-        if self.options.calling_convention != CallingConvention::Arm32 {
-            return None;
-        }
+        let (low_off, high_off, part_bytes, _) = self.return_pair_layout()?;
+        let is_sysv_x64 = self.options.calling_convention == CallingConvention::SystemVAmd64;
         let start = block
             .ops
             .iter()
@@ -34,32 +42,58 @@ impl<'a> PreviewBuilder<'a> {
             let Some(output) = op.output.as_ref() else {
                 continue;
             };
-            if !is_register_space_id(output.space_id) || output.size != 4 {
+            if !is_register_space_id(output.space_id) || output.size != part_bytes {
                 continue;
             }
-            match output.offset {
-                0x20 if low.is_none() && !self.is_return_target_copy(op, output) => {
-                    if self.arm32_return_pair_def_materializes_address(op) {
-                        return None;
-                    }
-                    low = Some((op_idx, output.clone()));
+            if output.offset == low_off && low.is_none() && !self.is_return_target_copy(op, output)
+            {
+                if self.return_pair_def_materializes_address(op) {
+                    return None;
                 }
-                0x24 if high.is_none() => {
-                    if self.arm32_return_pair_def_materializes_address(op) {
-                        return None;
-                    }
-                    high = Some((op_idx, output.clone()));
+                low = Some((op_idx, output.clone()));
+            } else if output.offset == high_off && high.is_none() {
+                if self.return_pair_def_materializes_address(op) {
+                    return None;
                 }
-                _ => {}
+                high = Some((op_idx, output.clone()));
             }
             if low.is_some() && high.is_some() {
                 break;
             }
         }
-        Some((low?, high?))
+        let (low_idx, low_vn) = low?;
+        let (high_idx, high_vn) = high?;
+        if is_sysv_x64 {
+            let low_addr = block.ops[low_idx].address;
+            let high_addr = block.ops[high_idx].address;
+            // Reject single-instruction dual writes such as mul/imul/div/idiv
+            // where RDX is a high product/remainder side effect rather than an
+            // explicitly populated second return register.
+            if low_addr == high_addr {
+                return None;
+            }
+            // Reject when a later instruction consumes either register before
+            // returning (e.g. struct copy `mov [rsi+8], rdx` or scratch math).
+            // Skip ops sharing the defining instruction's address (flag ops).
+            let reg_read_after = |def_idx: usize, def_addr: u64, vn: &Varnode| {
+                block.ops[def_idx + 1..term_idx].iter().any(|later| {
+                    later.address != def_addr
+                        && later.inputs.iter().any(|input| {
+                            is_register_space_id(input.space_id)
+                                && predicate_matching::varnodes_overlap(input, vn)
+                        })
+                })
+            };
+            if reg_read_after(low_idx, low_addr, &low_vn)
+                || reg_read_after(high_idx, high_addr, &high_vn)
+            {
+                return None;
+            }
+        }
+        Some(((low_idx, low_vn), (high_idx, high_vn)))
     }
 
-    fn arm32_return_pair_def_materializes_address(&self, op: &PcodeOp) -> bool {
+    fn return_pair_def_materializes_address(&self, op: &PcodeOp) -> bool {
         if self.options.relocation_names.contains_key(&op.address) {
             return true;
         }
@@ -73,68 +107,75 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    fn compose_arm32_return_pair(&self, r0: PreHirExpr, r1: PreHirExpr) -> PreHirExpr {
+    fn compose_return_pair(
+        &self,
+        first: PreHirExpr,
+        second: PreHirExpr,
+        part_bytes: u32,
+        pair_bits: u32,
+    ) -> PreHirExpr {
         let (low, high) = if self.options.is_big_endian {
-            (r1, r0)
+            (second, first)
         } else {
-            (r0, r1)
+            (first, second)
         };
-        let u64_ty = NirType::Int {
-            bits: 64,
+        let pair_ty = NirType::Int {
+            bits: pair_bits,
             signed: false,
         };
         let shifted_high = PreHirExpr::Binary {
             op: PreHirBinaryOp::Shl,
             lhs: Box::new(PreHirExpr::Cast {
-                ty: u64_ty.clone(),
+                ty: pair_ty.clone(),
                 expr: Box::new(high),
             }),
-            rhs: Box::new(PreHirExpr::Const(32, u64_ty.clone())),
-            ty: u64_ty.clone(),
+            rhs: Box::new(PreHirExpr::Const(
+                i64::from(part_bytes * 8),
+                pair_ty.clone(),
+            )),
+            ty: pair_ty.clone(),
         };
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Or,
             lhs: Box::new(shifted_high),
             rhs: Box::new(PreHirExpr::Cast {
-                ty: u64_ty.clone(),
+                ty: pair_ty.clone(),
                 expr: Box::new(low),
             }),
-            ty: u64_ty,
+            ty: pair_ty,
         }
     }
 
-    fn arm32_return_pair_part_is_address_like(&self, expr: &PreHirExpr) -> bool {
+    fn return_pair_part_is_address_like(&self, expr: &PreHirExpr) -> bool {
         match expr {
             PreHirExpr::AddressOfGlobal(_)
             | PreHirExpr::AddressOfLocal(_)
             | PreHirExpr::PtrOffset { .. }
             | PreHirExpr::Index { .. } => true,
             PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => {
-                self.arm32_return_pair_part_is_address_like(expr)
+                self.return_pair_part_is_address_like(expr)
             }
             PreHirExpr::FieldAccess { base, ty, .. } => {
-                matches!(ty, NirType::Ptr(_)) || self.arm32_return_pair_part_is_address_like(base)
+                matches!(ty, NirType::Ptr(_)) || self.return_pair_part_is_address_like(base)
             }
             PreHirExpr::Binary { lhs, rhs, .. } => {
-                self.arm32_return_pair_part_is_address_like(lhs)
-                    || self.arm32_return_pair_part_is_address_like(rhs)
+                self.return_pair_part_is_address_like(lhs)
+                    || self.return_pair_part_is_address_like(rhs)
             }
             PreHirExpr::Load { ptr, ty } => {
-                matches!(ty, NirType::Ptr(_)) || self.arm32_return_pair_part_is_address_like(ptr)
+                matches!(ty, NirType::Ptr(_)) || self.return_pair_part_is_address_like(ptr)
             }
             PreHirExpr::Call { ty, .. } => matches!(ty, NirType::Ptr(_)),
-            PreHirExpr::AggregateCopy { src, .. } => {
-                self.arm32_return_pair_part_is_address_like(src)
-            }
+            PreHirExpr::AggregateCopy { src, .. } => self.return_pair_part_is_address_like(src),
             PreHirExpr::Select {
                 cond,
                 then_expr,
                 else_expr,
                 ..
             } => {
-                self.arm32_return_pair_part_is_address_like(cond)
-                    || self.arm32_return_pair_part_is_address_like(then_expr)
-                    || self.arm32_return_pair_part_is_address_like(else_expr)
+                self.return_pair_part_is_address_like(cond)
+                    || self.return_pair_part_is_address_like(then_expr)
+                    || self.return_pair_part_is_address_like(else_expr)
             }
             PreHirExpr::Var(name) => {
                 self.options
@@ -151,11 +192,11 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// A function returning a 64-bit pair on ARM32 defines both r0 and r1 on
-    /// every return path. If some return block returns only the 32-bit r0
-    /// (for example an early `return n < 0 ? 0 : ...` arm), the other paths'
-    /// r1 is scratch, not a high word.
-    fn arm32_function_returns_consistent_pair(&self) -> bool {
+    /// A function returning a two-register pair (ARM32 `r0:r1` or SysV AMD64
+    /// `rax:rdx`) defines both registers on every return path. If some return
+    /// block returns only the primary register, the other paths' second
+    /// register is scratch, not a high word.
+    fn function_returns_consistent_pair(&self) -> bool {
         let mut saw_return = false;
         for block in &self.pcode.blocks {
             let Some(term_idx) = self.block_terminator_index(block) else {
@@ -166,7 +207,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             saw_return = true;
             if self
-                .arm32_return_pair_def_after_barrier(block, term_idx)
+                .return_pair_def_after_barrier(block, term_idx)
                 .is_none()
             {
                 return false;
@@ -175,17 +216,20 @@ impl<'a> PreviewBuilder<'a> {
         saw_return
     }
 
-    pub(super) fn lower_arm32_return_pair_expr_from_block(
+    pub(super) fn lower_return_pair_expr_from_block(
         &mut self,
         block_idx: usize,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !self.arm32_function_returns_consistent_pair() {
+        let Some((_, _, part_bytes, pair_bits)) = self.return_pair_layout() else {
+            return Ok(None);
+        };
+        if !self.function_returns_consistent_pair() {
             return Ok(None);
         }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =
-            self.arm32_return_pair_def_after_barrier(block, term_idx)
+            self.return_pair_def_after_barrier(block, term_idx)
         else {
             return Ok(None);
         };
@@ -197,13 +241,15 @@ impl<'a> PreviewBuilder<'a> {
             |this| {
                 let low = this.lower_wrapped_varnode(&low_vn, &mut HashSet::default())?;
                 let high = this.lower_wrapped_varnode(&high_vn, &mut HashSet::default())?;
-                if this.arm32_return_pair_part_is_address_like(&high) {
+                if this.return_pair_part_is_address_like(&high) {
                     return Ok(None);
                 }
-                if this.arm32_return_pair_part_is_address_like(&low) {
+                if this.return_pair_part_is_address_like(&low) {
                     return Ok(None);
                 }
-                Ok(Some(this.compose_arm32_return_pair(low, high)))
+                Ok(Some(
+                    this.compose_return_pair(low, high, part_bytes, pair_bits),
+                ))
             },
         )
     }
@@ -244,9 +290,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if let Some(expr) =
-            self.lower_arm32_return_pair_expr_from_block(block_idx, block, term_idx)?
-        {
+        if let Some(expr) = self.lower_return_pair_expr_from_block(block_idx, block, term_idx)? {
             return Ok(Some(expr));
         }
         let Some((ret_op_idx, ret_vn)) =

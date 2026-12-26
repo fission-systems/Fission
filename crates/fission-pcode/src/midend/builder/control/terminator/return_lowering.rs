@@ -557,8 +557,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
         if self.uses_primary_return_registers()
-            && let Some(expr) =
-                self.lower_arm32_return_pair_expr_from_block(idx, block, term_idx)?
+            && let Some(expr) = self.lower_return_pair_expr_from_block(idx, block, term_idx)?
         {
             return Ok(Some(expr));
         }
