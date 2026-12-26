@@ -238,10 +238,52 @@ impl CrtGlobals {
             | "__lc_codepage" | "_MB_CUR_MAX" => {
                 return Some(self.scratch + (nth_unknown % self.scratch_cells) * self.ptr);
             }
+            other if is_cpp_stdio_object(other) => {
+                return Some(self.scratch + (nth_unknown % self.scratch_cells) * self.ptr);
+            }
             _ => return None,
         };
         Some(known)
     }
+}
+
+/// True when `bare_name` names one of the standard C++ iostream global data
+/// objects (`std::cout`, `std::cin`, `std::cerr`, `std::clog`, and their wide
+/// counterparts) in either MSVC-mangled (`@@3` public data tag) or demangled
+/// form (without a parameter list `(`).
+fn is_cpp_stdio_object(bare_name: &str) -> bool {
+    const MANGLED: &[&str] = &[
+        "?cout@std@@3",
+        "?cin@std@@3",
+        "?cerr@std@@3",
+        "?clog@std@@3",
+        "?wcout@std@@3",
+        "?wcin@std@@3",
+        "?wcerr@std@@3",
+        "?wclog@std@@3",
+    ];
+    if MANGLED.iter().any(|prefix| bare_name.starts_with(prefix)) {
+        return true;
+    }
+    if bare_name.contains('(') {
+        return false;
+    }
+    const DEMANGLED: &[&str] = &[
+        "std::cout",
+        "std::cin",
+        "std::cerr",
+        "std::clog",
+        "std::wcout",
+        "std::wcin",
+        "std::wcerr",
+        "std::wclog",
+    ];
+    DEMANGLED.iter().any(|sym| {
+        bare_name == *sym
+            || bare_name
+                .strip_suffix(sym)
+                .is_some_and(|prefix| prefix.ends_with(' '))
+    })
 }
 
 impl CrtGlobals {
@@ -283,5 +325,40 @@ impl CrtGlobals {
     pub fn stream_index(&self, pointer: u64) -> Option<u64> {
         (pointer >= self.iob && pointer < self.iob + STREAM_SIZE)
             .then(|| (pointer - self.iob) / IOB_STRIDE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpp_stdio_data_imports_map_to_writable_cells_and_functions_do_not() {
+        let mut state = MachineState::new();
+        let globals = CrtGlobals::build(&mut state, true).expect("build crt globals");
+        let cout_mangled = "?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A";
+        let cin_mangled = "?cin@std@@3V?$basic_istream@DU?$char_traits@D@std@@@1@A";
+        let wcout_demangled =
+            "class std::basic_ostream<wchar_t,struct std::char_traits<wchar_t> > std::wcout";
+        let cerr_demangled = "std::cerr";
+        let ctor_mangled = "??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@XZ";
+        let fn_demangled = "void std::cout(int)";
+
+        let cout_cell = globals
+            .data_cell(cout_mangled, 0)
+            .expect("std::cout data cell");
+        let cin_cell = globals
+            .data_cell(cin_mangled, 1)
+            .expect("std::cin data cell");
+        assert_ne!(cout_cell, cin_cell);
+        assert!(globals.data_cell(wcout_demangled, 2).is_some());
+        assert!(globals.data_cell(cerr_demangled, 3).is_some());
+        assert_eq!(globals.data_cell(ctor_mangled, 4), None);
+        assert_eq!(globals.data_cell(fn_demangled, 5), None);
+
+        let val = state
+            .read_space(state.ram_space(), cout_cell, 8)
+            .expect("read cout cell");
+        assert_eq!(val.as_slice(), &[0u8; 8]);
     }
 }
