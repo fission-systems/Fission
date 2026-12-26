@@ -272,6 +272,163 @@ mod signed_global_displacement_tests {
     }
 
     #[test]
+    fn interior_byte_load_from_integer_stack_slot_extracts_shifted_lane() {
+        let rsp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x20,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ptr = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x100,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let loaded = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x108,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let add_op = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0x1000,
+            output: Some(ptr.clone()),
+            inputs: vec![rsp, Varnode::constant(-7, 8)],
+            asm_mnemonic: None,
+        };
+        let load_op = PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::Load,
+            address: 0x1000,
+            output: Some(loaded),
+            inputs: vec![Varnode::constant(3, 4), ptr],
+            asm_mnemonic: None,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![add_op, load_op.clone()],
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.is_64bit = true;
+        options.pointer_size = 8;
+        options.calling_convention = CallingConvention::SystemVAmd64;
+        options.sla_register_map = Some([((0x20, 8), "RSP".into())].into_iter().collect());
+        let make_builder = |big_endian: bool| {
+            let mut opts = options.clone();
+            opts.is_big_endian = big_endian;
+            opts
+        };
+        let le_opts = make_builder(false);
+        let mut le_builder = PreviewBuilder::new(&pcode, &le_opts, None);
+        le_builder.locals.insert(
+            -8,
+            StackSlot {
+                id: 0,
+                name: "local_8".to_string(),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                origin: NirBindingOrigin::StackOffset(-8),
+                base: StackBase::Rsp,
+            },
+        );
+        let byte_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let le_expr = le_builder
+            .with_lowering_site(
+                LoweringSite {
+                    block_idx: 0,
+                    op_idx: 1,
+                },
+                |this| this.try_covering_stack_slot_load(&load_op, &byte_ty),
+            )
+            .expect("expected LE shifted extract");
+        assert_eq!(
+            format!("{le_expr:?}"),
+            format!(
+                "{:?}",
+                PreHirExpr::Cast {
+                    ty: byte_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                            expr: Box::new(PreHirExpr::Var("local_8".to_string())),
+                        }),
+                        rhs: Box::new(PreHirExpr::Const(
+                            8,
+                            NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    }),
+                }
+            )
+        );
+        let be_opts = make_builder(true);
+        let mut be_builder = PreviewBuilder::new(&pcode, &be_opts, None);
+        be_builder.locals.insert(
+            -8,
+            StackSlot {
+                id: 0,
+                name: "local_8".to_string(),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                origin: NirBindingOrigin::StackOffset(-8),
+                base: StackBase::Rsp,
+            },
+        );
+        let be_expr = be_builder
+            .with_lowering_site(
+                LoweringSite {
+                    block_idx: 0,
+                    op_idx: 1,
+                },
+                |this| this.try_covering_stack_slot_load(&load_op, &byte_ty),
+            )
+            .expect("expected BE shifted extract");
+        let PreHirExpr::Cast { expr: inner, .. } = be_expr else {
+            panic!("expected Cast");
+        };
+        let PreHirExpr::Binary { rhs, .. } = *inner else {
+            panic!("expected Shr");
+        };
+        assert_eq!(
+            *rhs,
+            PreHirExpr::Const(
+                16,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                }
+            )
+        );
+    }
+
+    #[test]
     fn global_ptr_sub_sign_extends_width_four_negative_displacement() {
         assert_eq!(
             resolve_global(
