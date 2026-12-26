@@ -842,7 +842,7 @@ mod tests {
 
     /// The whole of what the finished body loses, in the order it loses it.
     fn settle(body: Vec<PreHirStmt>) -> Vec<PreHirStmt> {
-        super::super::settle_finished_body(body, &|_| false)
+        super::super::settle_finished_body(body, &crate::HashSet::default(), &|_| false)
     }
 
     #[test]

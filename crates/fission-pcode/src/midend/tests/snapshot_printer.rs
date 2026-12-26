@@ -36,6 +36,7 @@ fn snapshot_print_hir_function_minimal() {
         suppress_entry_register_params: false,
         callee_observed_max_arity: IndexMap::new(),
         callee_summaries: Default::default(),
+        protected_labels: Vec::new(),
     };
     assert_eq!(
         print_hir_function(&func).trim_end(),

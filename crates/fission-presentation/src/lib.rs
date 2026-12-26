@@ -170,6 +170,7 @@ fn apply_hir_presentation_passes(
         // `if (c) { return a; } return b;` → `return c ? a : b` (pure values).
         let mut fallthrough_goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut fallthrough_goto_targets);
+        fallthrough_goto_targets.extend(func.protected_labels.iter().cloned());
         changed |= fold_if_return_fallthrough_return(&mut func.body, &fallthrough_goto_targets);
         // `x = seed; if (c) { x = a; }` → `x = c ? a : seed` (pure; empty else).
         changed |= fold_seed_if_overwrite_assign(&mut func.body, globals);
@@ -183,11 +184,15 @@ fn apply_hir_presentation_passes(
         changed |= fold_redundant_select_return_join(&mut func.body, &protected_stores);
         let mut goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut goto_targets);
+        goto_targets.extend(func.protected_labels.iter().cloned());
         changed |=
             goto_recovery::prune_unreachable_after_total_return(&mut func.body, &goto_targets);
         changed |= inline_single_use_pure_assigns(func, globals);
         changed |= eliminate_pure_dead_assigns(func, globals);
-        changed |= goto_recovery::remove_unreferenced_labels(&mut func.body);
+        changed |= goto_recovery::remove_unreferenced_labels_protecting(
+            &mut func.body,
+            &func.protected_labels,
+        );
         if !changed {
             break;
         }
