@@ -800,6 +800,95 @@ impl<'a> PreviewBuilder<'a> {
         }
         abi.assign_carriers(predecessor_carriers)
     }
+
+    /// Recover the ABI argument registers for a `syscall` supervisor call
+    /// (`sysno` followed by the contiguous prefix of written argument
+    /// registers). Currently models the Linux System V AMD64 `syscall`
+    /// register order: `rax, rdi, rsi, rdx, r10, r8, r9`.
+    pub(in crate::midend::builder) fn recover_supervisor_call_args_from_block(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Result<Option<Vec<PreHirExpr>>, MlilPreviewError> {
+        let reg_names: &[&str] = match self.options.calling_convention {
+            CallingConvention::SystemVAmd64 => &["rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"],
+            _ => return Ok(None),
+        };
+        let Some(reg_map) = self.options.sla_register_map.as_ref() else {
+            return Ok(None);
+        };
+        let ptr_size = self.options.pointer_size;
+        let reg_varnodes: Vec<Varnode> = reg_names
+            .iter()
+            .filter_map(|target| {
+                reg_map
+                    .iter()
+                    .find(|((_off, size), name)| {
+                        *size == ptr_size && name.eq_ignore_ascii_case(target)
+                    })
+                    .map(|((off, size), _)| Varnode {
+                        space_id: self
+                            .pcode_register_space_id_for_offset(*off)
+                            .unwrap_or(RUST_SLEIGH_REGISTER_SPACE_ID),
+                        offset: *off,
+                        size: *size,
+                        is_constant: false,
+                        constant_val: 0,
+                    })
+            })
+            .collect();
+        if reg_varnodes.len() != reg_names.len() {
+            return Ok(None);
+        }
+
+        let block_idx = self.lowering_block_index(block);
+        let written_before = |vn: &Varnode| -> bool {
+            if self.last_alias_def_in_block(block, call_idx, vn).is_some() {
+                return true;
+            }
+            let mut visited = HashSet::default();
+            let mut work: Vec<usize> = self
+                .predecessors
+                .get(block_idx)
+                .map(|preds| preds.iter().copied().collect())
+                .unwrap_or_default();
+            while let Some(pred_idx) = work.pop() {
+                if !visited.insert(pred_idx) {
+                    continue;
+                }
+                let Some(pred_block) = self.pcode.blocks.get(pred_idx) else {
+                    continue;
+                };
+                if self
+                    .last_alias_def_in_block(pred_block, pred_block.ops.len(), vn)
+                    .is_some()
+                {
+                    return true;
+                }
+                if let Some(preds) = self.predecessors.get(pred_idx) {
+                    work.extend(preds.iter().copied());
+                }
+            }
+            false
+        };
+
+        let active_regs: Vec<Varnode> = reg_varnodes
+            .into_iter()
+            .take_while(|vn| written_before(vn))
+            .collect();
+        let mut args = Vec::with_capacity(active_regs.len());
+        for vn in &active_regs {
+            let expr = self.with_lowering_site(
+                LoweringSite {
+                    block_idx,
+                    op_idx: call_idx,
+                },
+                |this| this.lower_varnode(vn, &mut HashSet::default()),
+            )?;
+            args.push(expr);
+        }
+        Ok((!args.is_empty()).then_some(args))
+    }
 }
 
 /// Whether a declared parameter type is passed in a floating-point register.

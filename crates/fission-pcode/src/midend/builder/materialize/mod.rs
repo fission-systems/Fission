@@ -534,12 +534,20 @@ impl<'a> PreviewBuilder<'a> {
                                 return Ok(None);
                             }
                             if op.output.is_none() {
-                                let recovered_args =
-                                    if op.opcode == PcodeOpcode::CallOther || op.inputs.len() > 1 {
-                                        None
+                                let recovered_args = if op.opcode == PcodeOpcode::CallOther {
+                                    if crate::midend::builder::init::op_is_supervisor_call(
+                                        this.options,
+                                        op,
+                                    ) {
+                                        this.recover_supervisor_call_args_from_block(block, op_idx)?
                                     } else {
-                                        this.recover_call_args_from_block(block, op_idx)?
-                                    };
+                                        None
+                                    }
+                                } else if op.inputs.len() > 1 {
+                                    None
+                                } else {
+                                    this.recover_call_args_from_block(block, op_idx)?
+                                };
                                 let expr = this
                                     .lower_call(op, recovered_args, &mut visiting)
                                     .map_err(|err| {
