@@ -280,12 +280,31 @@ pub struct BinaryTargetFacts<'a> {
 /// bare-metal and other ELF images, so it needs further evidence. A
 /// `.note.ABI-tag` section decides when there is one: it must carry a GNU ABI
 /// tag whose OS is Linux (0), so FreeBSD, OpenBSD, standalone/embedded and
-/// unknown ABI tags fail closed. Shared libraries carry no such note; without
-/// one, a glibc symbol version (`GLIBC_…`) is accepted instead.
+/// unknown ABI tags fail closed. Shared libraries and musl images carry no
+/// such note; without one, a glibc symbol version (`GLIBC_…`) or a musl
+/// program interpreter (`PT_INTERP` naming `ld-musl-<arch>.so.1`) is accepted
+/// instead.
+///
+/// A static musl image has no interpreter, ABI note or glibc versions. When
+/// the loader finds positive musl-only symbol or data markers, call
+/// [`elf_linux_os_with_evidence`]; the ELF header alone, including OSABI SYSV
+/// and a static link, is never Linux evidence.
 pub fn elf_linux_os<'a>(
     data: &[u8],
     note_abi_tag: Option<&[u8]>,
     symbol_versions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    elf_linux_os_with_evidence(data, note_abi_tag, symbol_versions, false)
+}
+
+/// Like [`elf_linux_os`], with an additional positive musl-only marker found
+/// by the loader (a musl start symbol or allocated-data marker) for an image
+/// whose ELF header has no other Linux evidence.
+pub fn elf_linux_os_with_evidence<'a>(
+    data: &[u8],
+    note_abi_tag: Option<&[u8]>,
+    symbol_versions: impl IntoIterator<Item = &'a str>,
+    musl_marker: bool,
 ) -> Option<&'static str> {
     if data.len() < 16 || &data[..4] != b"\x7fELF" {
         return None;
@@ -299,22 +318,139 @@ pub fn elf_linux_os<'a>(
         3 => Some("linux"),
         0 => match note_abi_tag {
             Some(note) => note_contains_gnu_linux_abi(note, little),
-            None => symbol_versions
-                .into_iter()
-                .any(|version| version.starts_with("GLIBC_")),
+            None => {
+                symbol_versions
+                    .into_iter()
+                    .any(|version| version.starts_with("GLIBC_"))
+                    || elf_has_musl_interpreter(data)
+                    || musl_marker
+            }
         }
         .then_some("linux"),
         _ => None,
     }
 }
 
-fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
-    let bytes: [u8; 4] = note.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+/// Whether `path` is a musl dynamic loader path such as
+/// `/lib/ld-musl-x86_64.so.1`. Trailing NUL bytes are ignored.
+pub fn is_musl_loader_path(path: &[u8]) -> bool {
+    let mut end = path.len();
+    while end > 0 && path[end - 1] == 0 {
+        end -= 1;
+    }
+    let path = &path[..end];
+    if !path.starts_with(b"/") {
+        return false;
+    }
+    let Some(name) = path.rsplit(|&byte| byte == b'/').next() else {
+        return false;
+    };
+    let Some(token) = name.strip_prefix(b"ld-musl-") else {
+        return false;
+    };
+    let Some(token) = token.strip_suffix(b".so.1") else {
+        return false;
+    };
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn read_elf_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
+    let bytes: [u8; 2] = data.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+    Some(if little {
+        u16::from_le_bytes(bytes)
+    } else {
+        u16::from_be_bytes(bytes)
+    })
+}
+
+fn read_elf_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
     Some(if little {
         u32::from_le_bytes(bytes)
     } else {
         u32::from_be_bytes(bytes)
     })
+}
+
+fn read_elf_u64(data: &[u8], offset: usize, little: bool) -> Option<u64> {
+    let bytes: [u8; 8] = data.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    Some(if little {
+        u64::from_le_bytes(bytes)
+    } else {
+        u64::from_be_bytes(bytes)
+    })
+}
+
+/// Recover the `PT_INTERP` program interpreter bytes from an ELF image, if
+/// well formed and present.
+fn elf_interpreter(data: &[u8]) -> Option<&[u8]> {
+    if data.len() < 16 || &data[..4] != b"\x7fELF" {
+        return None;
+    }
+    let little = match data[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let class = data[4];
+    let (phoff, phentsize, phnum, entry_size) = match class {
+        2 => (
+            read_elf_u64(data, 32, little)?,
+            read_elf_u16(data, 54, little)?,
+            read_elf_u16(data, 56, little)?,
+            56usize,
+        ),
+        1 => (
+            u64::from(read_elf_u32(data, 28, little)?),
+            read_elf_u16(data, 42, little)?,
+            read_elf_u16(data, 44, little)?,
+            32usize,
+        ),
+        _ => return None,
+    };
+    if phoff == 0 || phnum == 0 {
+        return None;
+    }
+    let phentsize = usize::from(phentsize);
+    if phentsize < entry_size {
+        return None;
+    }
+    let phoff = usize::try_from(phoff).ok()?;
+    for index in 0..usize::from(phnum) {
+        let offset = phoff.checked_add(index.checked_mul(phentsize)?)?;
+        let entry = data.get(offset..offset.checked_add(entry_size)?)?;
+        if read_elf_u32(entry, 0, little)? != 3 {
+            continue;
+        }
+        let (p_offset, p_filesz) = match class {
+            2 => (
+                read_elf_u64(entry, 8, little)?,
+                read_elf_u64(entry, 32, little)?,
+            ),
+            _ => (
+                u64::from(read_elf_u32(entry, 4, little)?),
+                u64::from(read_elf_u32(entry, 16, little)?),
+            ),
+        };
+        let start = usize::try_from(p_offset).ok()?;
+        let size = usize::try_from(p_filesz).ok()?;
+        if size == 0 || size > 4096 {
+            return None;
+        }
+        return data.get(start..start.checked_add(size)?);
+    }
+    None
+}
+
+fn elf_has_musl_interpreter(data: &[u8]) -> bool {
+    elf_interpreter(data).is_some_and(is_musl_loader_path)
+}
+
+fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
+    read_elf_u32(note, offset, little)
 }
 
 fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {

@@ -3,7 +3,7 @@ use std::path::Path;
 use fission_kb::resolver::FunctionFingerprint;
 use fission_knowledge::{
     BinaryTargetFacts, FKB_GENERATION_ENV, FissionKnowledge, c_consumer_context,
-    consumer_context_from_binary_facts, elf_linux_os,
+    consumer_context_from_binary_facts, elf_linux_os, elf_linux_os_with_evidence,
 };
 
 /// The function in the mini FKB generation with `operand` in its relocation
@@ -488,4 +488,85 @@ fn glibc_versions_identify_a_shared_library_as_linux() {
     header[7] = 9; // FreeBSD
     assert_eq!(elf_linux_os(&header, None, glibc), None);
     assert_eq!(elf_linux_os(b"not an elf", None, glibc), None);
+}
+
+fn elf_with_interpreter(interpreter: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 0x100 + interpreter.len() + 1];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2; // 64-bit
+    bytes[5] = 1; // little-endian
+    bytes[6] = 1; // EV_CURRENT
+    bytes[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    bytes[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    bytes[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    let ph = 64usize;
+    bytes[ph..ph + 4].copy_from_slice(&3u32.to_le_bytes()); // PT_INTERP
+    bytes[ph + 8..ph + 16].copy_from_slice(&0x100u64.to_le_bytes()); // p_offset
+    let len = (interpreter.len() + 1) as u64;
+    bytes[ph + 32..ph + 40].copy_from_slice(&len.to_le_bytes()); // p_filesz
+    bytes[ph + 40..ph + 48].copy_from_slice(&len.to_le_bytes()); // p_memsz
+    bytes[0x100..0x100 + interpreter.len()].copy_from_slice(interpreter);
+    bytes
+}
+
+#[test]
+fn musl_evidence_identifies_linux_only_positively() {
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(b"\x7fELF");
+    header[4] = 2; // 64-bit
+    header[5] = 1; // little-endian
+    header[7] = 0; // ELFOSABI_SYSV
+    assert_eq!(elf_linux_os(&header, None, []), None);
+
+    for interp in [
+        b"/lib/ld-musl-x86_64.so.1".as_slice(),
+        b"/lib/ld-musl-aarch64.so.1",
+        b"/usr/lib/ld-musl-armhf.so.1",
+    ] {
+        let data = elf_with_interpreter(interp);
+        assert_eq!(elf_linux_os(&data, None, []), Some("linux"), "{interp:?}");
+    }
+    for interp in [
+        b"/lib64/ld-linux-x86-64.so.2".as_slice(),
+        b"/lib/ld-musl-.so.1",
+        b"ld-musl-x86_64.so.1",
+        b"/lib/ld-musl-x86_64.so",
+        b"/lib/ld-musl-x86_64.so.1/extra",
+    ] {
+        let data = elf_with_interpreter(interp);
+        assert_eq!(elf_linux_os(&data, None, []), None, "{interp:?}");
+    }
+
+    // A note that does not name Linux still wins over a musl interpreter, and
+    // another OSABI is not rescued by it either.
+    let musl = elf_with_interpreter(b"/lib/ld-musl-x86_64.so.1");
+    assert_eq!(elf_linux_os(&musl, Some(&[0; 32]), []), None);
+    let mut freebsd = musl.clone();
+    freebsd[7] = 9;
+    assert_eq!(elf_linux_os(&freebsd, None, []), None);
+
+    // Truncated program-header table fails closed.
+    assert_eq!(elf_linux_os(&musl[..100], None, []), None);
+
+    // Loader-collected musl markers are positive evidence for a SYSV static
+    // image; the header alone is not.
+    assert_eq!(elf_linux_os_with_evidence(&header, None, [], false), None);
+    assert_eq!(
+        elf_linux_os_with_evidence(&header, None, [], true),
+        Some("linux")
+    );
+    assert_eq!(
+        elf_linux_os_with_evidence(&header, Some(&[0; 32]), [], true),
+        None
+    );
+    assert_eq!(
+        elf_linux_os_with_evidence(b"not an elf", None, [], true),
+        None
+    );
+    let mut freebsd_header = header;
+    freebsd_header[7] = 9;
+    assert_eq!(
+        elf_linux_os_with_evidence(&freebsd_header, None, [], true),
+        None
+    );
 }
