@@ -310,33 +310,12 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
-        if let Some(wide_vn) = self.partial_return_splice_target(block, term_idx, &ret_vn)
-            && let Some(spliced) = self.with_lowering_site(
-                LoweringSite {
-                    block_idx,
-                    op_idx: term_idx,
-                },
-                |this| this.try_lower_spliced_partial_register(&wide_vn, &mut HashSet::default()),
-            )?
-        {
-            return Ok(Some(spliced));
-        }
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
-        let scratch_wide = self.primary_return_def_is_scratch_wide_pair(&ret_vn);
-        let expr = self.with_lowering_site(
-            LoweringSite {
-                block_idx,
-                op_idx: term_idx,
-            },
-            |this| this.lower_wrapped_varnode(&ret_vn, &mut HashSet::default()),
-        )?;
-        Ok(Some(if scratch_wide {
-            self.truncate_wide_primary_return_expr(expr, &ret_vn)
-        } else {
-            expr
-        }))
+        Ok(Some(self.lower_local_primary_return_value(
+            block_idx, block, term_idx, ret_op_idx, &ret_vn,
+        )?))
     }
 
     /// When a same-block write strictly inside a wider primary return register

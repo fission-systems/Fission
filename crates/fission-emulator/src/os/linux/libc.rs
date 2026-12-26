@@ -325,6 +325,25 @@ impl SimProcedure for Memcpy {
     }
 }
 
+fn check_fortify_len(what: &str, len: u64, dstlen: u64) -> Result<()> {
+    anyhow::ensure!(
+        len <= dstlen,
+        "{what}: buffer overflow detected ({len} bytes > dstlen {dstlen})"
+    );
+    Ok(())
+}
+
+/// `void *__memcpy_chk(void *dst, const void *src, size_t len, size_t dstlen)`.
+pub struct MemcpyChk;
+impl SimProcedure for MemcpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__memcpy_chk", len, dstlen)?;
+        Memcpy.run(emu)
+    }
+}
+
 pub struct Memmove;
 impl SimProcedure for Memmove {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -347,6 +366,17 @@ impl SimProcedure for Memset {
         tracing::info!("SimProcedure: memset(0x{:X}, {}, {})", dst, c, n);
         emu.write_return_val(dst)?;
         Ok(HleResult::Continue)
+    }
+}
+
+/// `void *__memset_chk(void *dst, int c, size_t len, size_t dstlen)`.
+pub struct MemsetChk;
+impl SimProcedure for MemsetChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__memset_chk", len, dstlen)?;
+        Memset.run(emu)
     }
 }
 
@@ -422,6 +452,46 @@ impl SimProcedure for Printf {
         let out = format_printf(emu, &fmt, 1)?;
         emu.guest_stdout(out.as_bytes());
         tracing::info!("SimProcedure: printf => {:?}", out);
+        emu.write_return_val(out.len() as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int __printf_chk(int flag, const char *fmt, ...)`.
+pub struct PrintfChk;
+impl SimProcedure for PrintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let _flag = emu.read_arg(0)?;
+        let addr = emu.read_arg(1).unwrap_or(0);
+        let fmt = read_string(emu, addr)?;
+        let out = format_printf(emu, &fmt, 2)?;
+        emu.guest_stdout(out.as_bytes());
+        tracing::info!("SimProcedure: __printf_chk => {:?}", out);
+        emu.write_return_val(out.len() as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int __sprintf_chk(char *dst, int flag, size_t dstlen, const char *fmt, ...)`.
+pub struct SprintfChk;
+impl SimProcedure for SprintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dst = emu.read_arg(0)?;
+        let _flag = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let fmt_addr = emu.read_arg(3)?;
+        let fmt = read_string(emu, fmt_addr)?;
+        let out = format_printf(emu, &fmt, 4)?;
+        let mut bytes = out.as_bytes().to_vec();
+        bytes.push(0);
+        check_fortify_len("__sprintf_chk", bytes.len() as u64, dstlen)?;
+        emu.hle_write(dst, &bytes)?;
+        tracing::info!(
+            "SimProcedure: __sprintf_chk(0x{:X}, \"{}\") -> {}",
+            dst,
+            fmt.escape_debug(),
+            out.len()
+        );
         emu.write_return_val(out.len() as u64)?;
         Ok(HleResult::Continue)
     }
@@ -1212,6 +1282,60 @@ impl SimProcedure for Strcpy {
     }
 }
 
+/// `char *__strcpy_chk(char *dest, const char *src, size_t dstlen)`.
+pub struct StrcpyChk;
+impl SimProcedure for StrcpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let mut bytes = read_c_bytes(emu, src, "__strcpy_chk")?;
+        bytes.push(0);
+        check_fortify_len("__strcpy_chk", bytes.len() as u64, dstlen)?;
+        copy_guest(emu, dest, src, &bytes)?;
+        tracing::info!("SimProcedure: __strcpy_chk(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *__strncpy_chk(char *dest, const char *src, size_t len, size_t dstlen)`.
+pub struct StrncpyChk;
+impl SimProcedure for StrncpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__strncpy_chk", len, dstlen)?;
+        anyhow::ensure!(
+            len <= HLE_MEMORY_LIMIT,
+            "__strncpy_chk request of {len} bytes exceeds the {HLE_MEMORY_LIMIT}-byte budget"
+        );
+        let n = len as usize;
+        if n > 0 {
+            let ram = emu.state.ram_space();
+            let mut out = vec![0u8; n];
+            for (i, slot) in out.iter_mut().enumerate() {
+                let b = emu.state.read_space(ram, src.wrapping_add(i as u64), 1)?;
+                if b[0] == 0 {
+                    break;
+                }
+                *slot = b[0];
+            }
+            emu.hle_write(dest, &out)?;
+        }
+        tracing::info!(
+            "SimProcedure: __strncpy_chk(0x{:X}, 0x{:X}, {})",
+            dest,
+            src,
+            n
+        );
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// `char *strcat(char *dest, const char *src)`: appends `src` (and its
 /// terminator) at the end of `dest` and returns `dest`.
 pub struct Strcat;
@@ -1224,6 +1348,25 @@ impl SimProcedure for Strcat {
         bytes.push(0);
         copy_guest(emu, tail, src, &bytes)?;
         tracing::info!("SimProcedure: strcat(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *__strcat_chk(char *dest, const char *src, size_t dstlen)`.
+pub struct StrcatChk;
+impl SimProcedure for StrcatChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let dest_len = read_c_bytes(emu, dest, "__strcat_chk")?.len() as u64;
+        let mut bytes = read_c_bytes(emu, src, "__strcat_chk")?;
+        bytes.push(0);
+        let needed = dest_len.saturating_add(bytes.len() as u64);
+        check_fortify_len("__strcat_chk", needed, dstlen)?;
+        copy_guest(emu, dest.wrapping_add(dest_len), src, &bytes)?;
+        tracing::info!("SimProcedure: __strcat_chk(0x{:X}, 0x{:X})", dest, src);
         emu.write_return_val(dest)?;
         Ok(HleResult::Continue)
     }
@@ -2563,6 +2706,77 @@ mod tests {
         let got = read_string(&mut emu, buf).unwrap();
         assert_eq!(got, "n=7");
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+    }
+
+    #[test]
+    fn fortified_libc_chk_handlers_match_argument_order_and_check_bounds() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let src = base;
+        let dst = base + 0x100;
+        let fmt = base + 0x200;
+        emu.state.write_ram_unwatched(src, b"hi\0").unwrap();
+        emu.state.write_ram_unwatched(fmt, b"a=%d\0").unwrap();
+
+        // __printf_chk(1, "a=%d", 5)
+        emu.write_register_u64("RDI", 1).unwrap();
+        emu.write_register_u64("RSI", fmt).unwrap();
+        emu.write_register_u64("RDX", 5).unwrap();
+        PrintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"a=5");
+
+        // __sprintf_chk(dst, 1, 8, "a=%d", 9)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", 8).unwrap();
+        emu.write_register_u64("RCX", fmt).unwrap();
+        emu.write_register_u64("R8", 9).unwrap();
+        SprintfChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "a=9");
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+
+        // __memcpy_chk(dst, src, 3, 4) succeeds; dstlen 2 fails.
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 3).unwrap();
+        emu.write_register_u64("RCX", 4).unwrap();
+        MemcpyChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hi");
+        emu.write_register_u64("RCX", 2).unwrap();
+        assert!(MemcpyChk.run(&mut emu).is_err());
+
+        // __memset_chk(dst, 'z', 3, 4)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", u64::from(b'z')).unwrap();
+        emu.write_register_u64("RDX", 3).unwrap();
+        emu.write_register_u64("RCX", 4).unwrap();
+        MemsetChk.run(&mut emu).unwrap();
+        let ram = emu.state.ram_space();
+        assert_eq!(emu.state.read_space(ram, dst, 3).unwrap(), b"zzz");
+
+        // __strcpy_chk(dst, src, 4) and __strcat_chk(dst, src, 8)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 4).unwrap();
+        StrcpyChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hi");
+        emu.write_register_u64("RDX", 8).unwrap();
+        StrcatChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hihi");
+        emu.write_register_u64("RDX", 6).unwrap();
+        assert!(StrcatChk.run(&mut emu).is_err());
+
+        // __strncpy_chk(dst, src, 5, 8) zero-pads after NUL.
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 5).unwrap();
+        emu.write_register_u64("RCX", 8).unwrap();
+        StrncpyChk.run(&mut emu).unwrap();
+        assert_eq!(emu.state.read_space(ram, dst, 5).unwrap(), b"hi\0\0\0");
     }
 
     #[test]
