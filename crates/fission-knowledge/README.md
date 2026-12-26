@@ -25,10 +25,16 @@ continues without it.
 Target contexts fail closed. These programs receive FKB knowledge:
 
 - **Linux x86-64 and AArch64 ELF64 programs** in C, C++, Rust, or Go, with
-  explicit OS/ABI evidence: the ELF Linux OSABI, a GNU Linux ABI-tag note, or,
-  for an image without that note such as a shared library, a glibc symbol
-  version; and a known compiler-spec ABI. AArch64 Linux uses the `abi:aapcs64`
-  target that `fission-data` names images use.
+  explicit OS/ABI evidence: the ELF Linux OSABI, a GNU Linux ABI-tag note, a
+  glibc symbol version, or a musl program interpreter (`PT_INTERP` naming
+  `/lib/ld-musl-<arch>.so.1`); and a known compiler-spec ABI. AArch64 Linux
+  uses the `abi:aapcs64` target that `fission-data` names images use. A static
+  musl image has no interpreter, ABI note or glibc versions; it is recognized
+  only when the loader finds a positive musl-only marker: a musl start symbol
+  such as `libc_start_main_stage2` or `__libc_start_init`, or an allocated-data
+  string such as `/lib/ld-musl-<arch>.so.1` or `MUSL_LOCPATH`. A stripped static
+  musl image without any such marker defers application; ELFOSABI SYSV and a
+  static link alone are not Linux evidence.
 - **Windows PE32+ programs** in C, C++, Rust, or Go. `fission-data` publishes
   no knowledge for this target. Build a names-only image from your own
   libraries, such as the static MSVC runtime, and point `FISSION_FKB_GENERATION`
