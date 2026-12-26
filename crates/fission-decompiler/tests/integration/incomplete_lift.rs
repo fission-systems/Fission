@@ -612,4 +612,9 @@ fn a_function_that_falls_through_into_the_next_is_reported() {
     assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeLimit);
     assert_eq!(incomplete.address, Some(0x1007), "{incomplete:?}");
     assert!(result.code.starts_with(WARNING), "{}", result.code);
+    assert!(
+        result.code.contains("add2(") && result.code.contains("100"),
+        "expected fall-through tail call preserving setup write:\n{}",
+        result.code
+    );
 }

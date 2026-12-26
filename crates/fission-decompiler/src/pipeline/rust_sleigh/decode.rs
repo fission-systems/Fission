@@ -150,18 +150,77 @@ fn runs_past_window(
 /// Record when straight-line flow falls off the decoded window directly into
 /// another known function (so `set_and_add` falling into `add2` is not silently
 /// lifted as an empty body and certified `Equivalent`).
-fn fallthrough_into_function_record(
+fn fallthrough_into_function_targets(
     binary: &LoadedBinary,
     lifted: &DecodedPcodeFunction,
     entry_address: u64,
     len: usize,
     memory_context: &DecodeMemoryContext,
-) -> Option<IncompleteLift> {
+) -> Vec<u64> {
     lifted
         .fallthrough_past(entry_address.saturating_add(len as u64), memory_context)
         .into_iter()
-        .find(|&to| binary.function_at_exact(to).is_some())
-        .map(IncompleteLift::fallthrough_into_function)
+        .filter(|&to| binary.function_at_exact(to).is_some())
+        .collect()
+}
+
+/// Append a synthetic out-of-body `Branch` to each fall-through function
+/// target so prior setup ops (e.g. `mov rsi, 100`) are not deleted as dead and
+/// the transfer appears as a tail call rather than vanishing into an empty
+/// body. Call after `LiftEnd::of` so window-coverage diagnostics stay intact.
+fn append_fallthrough_tail_branches(
+    binary: &LoadedBinary,
+    lifted: &mut DecodedPcodeFunction,
+    targets: &[u64],
+) {
+    if targets.is_empty() {
+        return;
+    }
+    const RUNTIME_RAM_SPACE_ID: u64 = 3;
+    let ptr_size = if binary.is_64bit { 8 } else { 4 };
+    let mut next_seq = lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| block.ops.iter().map(|op| op.seq_num))
+        .max()
+        .map_or(0, |max| max.saturating_add(1));
+    for block in &mut lifted.function.blocks {
+        let Some(last) = block.ops.last() else {
+            continue;
+        };
+        if matches!(
+            last.opcode,
+            PcodeOpcode::Return | PcodeOpcode::Branch | PcodeOpcode::BranchInd
+        ) {
+            continue;
+        }
+        let last_addr = last.address;
+        let Some(&len) = lifted.instruction_lengths.get(&last_addr) else {
+            continue;
+        };
+        let Some(fallthrough) = last_addr.checked_add(len) else {
+            continue;
+        };
+        if !targets.contains(&fallthrough) {
+            continue;
+        }
+        block.ops.push(crate::PcodeOp {
+            seq_num: next_seq,
+            opcode: PcodeOpcode::Branch,
+            address: last_addr,
+            output: None,
+            inputs: vec![Varnode {
+                space_id: RUNTIME_RAM_SPACE_ID,
+                offset: fallthrough,
+                size: ptr_size,
+                is_constant: false,
+                constant_val: 0,
+            }],
+            asm_mnemonic: None,
+        });
+        next_seq = next_seq.saturating_add(1);
+    }
 }
 
 /// Whether the instruction at `address` decodes, but is longer than what is
@@ -566,7 +625,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
     check_decode_cancellation(1)?;
 
     match result {
-        Ok(lifted) => {
+        Ok(mut lifted) => {
             let incomplete = skipped
                 .map(|failure| dropped_dispatch_record(&failure))
                 .or_else(|| limit_record(&lifted));
@@ -587,16 +646,21 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                 bytes.len(),
                 &memory_context,
             );
+            let fallthrough_targets = fallthrough_into_function_targets(
+                binary,
+                &lifted,
+                decode_entry_address,
+                bytes.len(),
+                &memory_context,
+            );
             let incomplete = incomplete.or_else(|| {
-                fallthrough_into_function_record(
-                    binary,
-                    &lifted,
-                    decode_entry_address,
-                    bytes.len(),
-                    &memory_context,
-                )
+                fallthrough_targets
+                    .first()
+                    .copied()
+                    .map(IncompleteLift::fallthrough_into_function)
             });
             let lift_end = Some(LiftEnd::of(&lifted, &discovered_edges, window_end));
+            append_fallthrough_tail_branches(binary, &mut lifted, &fallthrough_targets);
             Ok((
                 lifted.function,
                 DecodeDiag {
@@ -705,14 +769,18 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                     &discovered_edges,
                                 );
                             }
+                            let fallthrough_targets = fallthrough_into_function_targets(
+                                binary,
+                                &retry,
+                                variant_decode_entry_address,
+                                variant_bytes.len(),
+                                &variant_memory_context,
+                            );
                             let incomplete = limit_record(&retry).or_else(|| {
-                                fallthrough_into_function_record(
-                                    binary,
-                                    &retry,
-                                    variant_decode_entry_address,
-                                    variant_bytes.len(),
-                                    &variant_memory_context,
-                                )
+                                fallthrough_targets
+                                    .first()
+                                    .copied()
+                                    .map(IncompleteLift::fallthrough_into_function)
                             });
                             let runs_past_window = runs_past_window(
                                 binary,
@@ -727,6 +795,11 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                                 &discovered_edges,
                                 variant_decode_entry_address.saturating_add(max_bytes as u64),
                             ));
+                            append_fallthrough_tail_branches(
+                                binary,
+                                &mut retry,
+                                &fallthrough_targets,
+                            );
                             return Ok((
                                 retry.function,
                                 DecodeDiag {
@@ -875,7 +948,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             (retry, Some(incomplete))
                         }),
                     };
-                    if let Some((retry, incomplete)) = forced {
+                    if let Some((mut retry, incomplete)) = forced {
                         try_record_direct_call_targets(&binary.hash, true, &retry.instructions, 2)?;
                         let runs_past_window = runs_past_window(
                             binary,
@@ -884,17 +957,22 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             bytes.len(),
                             &forced_memory_context,
                         );
+                        let fallthrough_targets = fallthrough_into_function_targets(
+                            binary,
+                            &retry,
+                            decode_entry_address,
+                            bytes.len(),
+                            &forced_memory_context,
+                        );
                         let incomplete = incomplete.or_else(|| {
-                            fallthrough_into_function_record(
-                                binary,
-                                &retry,
-                                decode_entry_address,
-                                bytes.len(),
-                                &forced_memory_context,
-                            )
+                            fallthrough_targets
+                                .first()
+                                .copied()
+                                .map(IncompleteLift::fallthrough_into_function)
                         });
                         let template_source_counts = retry.template_source_counts.clone();
                         let lift_end = Some(LiftEnd::of(&retry, &forced_edges, window_end));
+                        append_fallthrough_tail_branches(binary, &mut retry, &fallthrough_targets);
                         return Ok((
                             retry.function,
                             DecodeDiag {
