@@ -774,6 +774,21 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let lane0_addr = block.ops.get(ret_op_idx)?.address;
+        let whole = Varnode {
+            size: VECTOR_BYTES as u32,
+            ..ret_vn.clone()
+        };
+        // A later instruction can consume the lanes as a temporary mask or
+        // replace them. Coverage alone then cannot establish a vector return.
+        if block.ops.get(ret_op_idx + 1..term_idx)?.iter().any(|op| {
+            op.address != lane0_addr
+                && op.inputs.iter().chain(op.output.iter()).any(|vn| {
+                    vn.space_id == whole.space_id
+                        && predicate_matching::varnodes_overlap(vn, &whole)
+                })
+        }) {
+            return None;
+        }
         let base_off = ret_vn.offset;
         let mut covered: u16 = 0;
         let mut non_zeroing_writes = 0usize;
@@ -810,10 +825,7 @@ impl<'a> PreviewBuilder<'a> {
         // Require at least two non-zeroing lane writes so a scalar AArch64
         // `fadd d0, d0, d1` paired with its architectural upper-half zero clear
         // stays scalar instead of widening to 16 bytes.
-        (non_zeroing_writes >= 2 && covered == FULL_MASK).then(|| Varnode {
-            size: VECTOR_BYTES as u32,
-            ..ret_vn.clone()
-        })
+        (non_zeroing_writes >= 2 && covered == FULL_MASK).then_some(whole)
     }
 
     /// True when `ret_op_idx` is a Copy that a same-block CBranch can skip
