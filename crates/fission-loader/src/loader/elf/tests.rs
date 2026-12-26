@@ -93,6 +93,77 @@ fn entry_offset_rejects_overflow_and_out_of_file_entries() {
 }
 
 #[test]
+fn relocatable_elf64_skips_eh_frame_phantoms() {
+    // Minimal ET_REL x86-64 object with .text (1 byte `ret`), .eh_frame
+    // (1 CIE + 1 FDE with unrelocated pc_begin = 0 -> inside .eh_frame),
+    // and .shstrtab.
+    let shstrtab = b"\0.text\0.eh_frame\0.shstrtab\0";
+    let eh_frame: [u8; 48] = [
+        // CIE (length 20)
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, b'z', b'R', 0x00, 0x01, 0x78, 0x10,
+        0x01, 0x1b, 0x0c, 0x07, 0x08, 0x90, 0x01, 0x00, 0x00,
+        // FDE (length 20, pc_begin = 0 relative to FDE field)
+        0x14, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let text_off = 64usize;
+    let eh_off = 80usize;
+    let shstr_off = eh_off + eh_frame.len();
+    let shoff = (shstr_off + shstrtab.len() + 7) & !7;
+    let total = shoff + 4 * 64;
+    let mut elf = vec![0u8; total];
+
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2; // 64-bit
+    elf[5] = 1; // LE
+    elf[6] = 1;
+    elf[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
+    elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+    elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    elf[60..62].copy_from_slice(&4u16.to_le_bytes()); // e_shnum
+    elf[62..64].copy_from_slice(&3u16.to_le_bytes()); // e_shstrndx
+
+    elf[text_off] = 0xc3;
+    elf[eh_off..eh_off + eh_frame.len()].copy_from_slice(&eh_frame);
+    elf[shstr_off..shstr_off + shstrtab.len()].copy_from_slice(shstrtab);
+
+    let write_shdr =
+        |buf: &mut [u8], idx: usize, name: u32, ty: u32, flags: u64, off: u64, sz: u64| {
+            let base = shoff + idx * 64;
+            buf[base..base + 4].copy_from_slice(&name.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&ty.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&flags.to_le_bytes());
+            buf[base + 24..base + 32].copy_from_slice(&off.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&sz.to_le_bytes());
+        };
+    write_shdr(&mut elf, 1, 1, 1, 6, text_off as u64, 1); // .text (SHF_ALLOC | SHF_EXECINSTR)
+    write_shdr(&mut elf, 2, 7, 1, 2, eh_off as u64, eh_frame.len() as u64); // .eh_frame (SHF_ALLOC)
+    write_shdr(
+        &mut elf,
+        3,
+        17,
+        3,
+        0,
+        shstr_off as u64,
+        shstrtab.len() as u64,
+    ); // .shstrtab
+
+    let loaded =
+        ElfLoader::parse(DataBuffer::Heap(elf), "reloc_eh.o".to_string()).expect("parse ET_REL");
+    assert!(
+        loaded
+            .functions
+            .iter()
+            .all(|f| f.origin.as_deref() != Some("elf-eh_frame")),
+        "unexpected .eh_frame phantom function in ET_REL: {:?}",
+        loaded.functions
+    );
+}
+
+#[test]
 fn elf_nobits_sections_have_no_file_bytes() {
     assert_eq!(elf_section_file_size(SHT_NOBITS, 0x158), 0);
     assert_eq!(elf_section_file_size(SHT_SYMTAB, 0x158), 0x158);
@@ -1742,72 +1813,158 @@ fn parse_with_language_allows_explicit_language_on_unsupported_elf_machine() {
 }
 
 #[test]
-fn relocatable_elf64_skips_eh_frame_phantoms() {
-    // Minimal ET_REL x86-64 object with .text (1 byte `ret`), .eh_frame
-    // (1 CIE + 1 FDE with unrelocated pc_begin = 0 -> inside .eh_frame),
-    // and .shstrtab.
-    let shstrtab = b"\0.text\0.eh_frame\0.shstrtab\0";
-    let eh_frame: [u8; 48] = [
-        // CIE (length 20)
-        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, b'z', b'R', 0x00, 0x01, 0x78, 0x10,
-        0x01, 0x1b, 0x0c, 0x07, 0x08, 0x90, 0x01, 0x00, 0x00,
-        // FDE (length 20, pc_begin = 0 relative to FDE field)
-        0x14, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+fn abs_zero_size_object_symbols_are_not_recorded_as_globals() {
+    // 64-bit: sym 0 null, sym 1 version-def (SHN_ABS, value 0, size 0),
+    // sym 2 real data object in section 1, sym 3 sized SHN_ABS object.
+    let mut data64 = vec![0u8; 256];
+    let strtab64 = b"\0VL_1.0\0real_var\0mmio_reg\0";
+    let strtab64_off = 120usize;
+    data64[strtab64_off..strtab64_off + strtab64.len()].copy_from_slice(strtab64);
+    // sym 1: VL_1.0 @ 0, size 0, SHN_ABS, STT_OBJECT
+    data64[24..28].copy_from_slice(&1u32.to_le_bytes());
+    data64[28] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[30..32].copy_from_slice(&SHN_ABS.to_le_bytes());
+    // sym 2: real_var @ 0x4040, size 4, shndx 1, STT_OBJECT
+    data64[48..52].copy_from_slice(&8u32.to_le_bytes());
+    data64[52] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[54..56].copy_from_slice(&1u16.to_le_bytes());
+    data64[56..64].copy_from_slice(&0x4040u64.to_le_bytes());
+    data64[64..72].copy_from_slice(&4u64.to_le_bytes());
+    // sym 3: mmio_reg @ 0x1000, size 4, SHN_ABS, STT_OBJECT
+    data64[72..76].copy_from_slice(&17u32.to_le_bytes());
+    data64[76] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data64[78..80].copy_from_slice(&SHN_ABS.to_le_bytes());
+    data64[80..88].copy_from_slice(&0x1000u64.to_le_bytes());
+    data64[88..96].copy_from_slice(&4u64.to_le_bytes());
+
+    let shdrs64 = vec![
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: SHT_SYMTAB,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 96,
+            sh_link: 1,
+            sh_info: 0,
+            sh_addralign: 8,
+            sh_entsize: 24,
+        },
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: 3,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: strtab64_off as u64,
+            sh_size: strtab64.len() as u64,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        },
     ];
-    let text_off = 64usize;
-    let eh_off = 80usize;
-    let shstr_off = eh_off + eh_frame.len();
-    let shoff = (shstr_off + shstrtab.len() + 7) & !7;
-    let total = shoff + 4 * 64;
-    let mut elf = vec![0u8; total];
-
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; // 64-bit
-    elf[5] = 1; // LE
-    elf[6] = 1;
-    elf[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
-    elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-    elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
-    elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
-    elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-    elf[60..62].copy_from_slice(&4u16.to_le_bytes()); // e_shnum
-    elf[62..64].copy_from_slice(&3u16.to_le_bytes()); // e_shstrndx
-
-    elf[text_off] = 0xc3;
-    elf[eh_off..eh_off + eh_frame.len()].copy_from_slice(&eh_frame);
-    elf[shstr_off..shstr_off + shstrtab.len()].copy_from_slice(shstrtab);
-
-    let write_shdr =
-        |buf: &mut [u8], idx: usize, name: u32, ty: u32, flags: u64, off: u64, sz: u64| {
-            let base = shoff + idx * 64;
-            buf[base..base + 4].copy_from_slice(&name.to_le_bytes());
-            buf[base + 4..base + 8].copy_from_slice(&ty.to_le_bytes());
-            buf[base + 8..base + 16].copy_from_slice(&flags.to_le_bytes());
-            buf[base + 24..base + 32].copy_from_slice(&off.to_le_bytes());
-            buf[base + 32..base + 40].copy_from_slice(&sz.to_le_bytes());
-        };
-    write_shdr(&mut elf, 1, 1, 1, 6, text_off as u64, 1); // .text (SHF_ALLOC | SHF_EXECINSTR)
-    write_shdr(&mut elf, 2, 7, 1, 2, eh_off as u64, eh_frame.len() as u64); // .eh_frame (SHF_ALLOC)
-    write_shdr(
-        &mut elf,
-        3,
-        17,
-        3,
+    let mut globals64 = HashMap::new();
+    let mut global_sizes64 = HashMap::new();
+    ElfLoader::parse_symbols_64(
+        &data64,
         0,
-        shstr_off as u64,
-        shstrtab.len() as u64,
-    ); // .shstrtab
-
-    let loaded =
-        ElfLoader::parse(DataBuffer::Heap(elf), "reloc_eh.o".to_string()).expect("parse ET_REL");
-    assert!(
-        loaded
-            .functions
-            .iter()
-            .all(|f| f.origin.as_deref() != Some("elf-eh_frame")),
-        "unexpected .eh_frame phantom function in ET_REL: {:?}",
-        loaded.functions
+        96,
+        24,
+        1,
+        &shdrs64,
+        &[0, 0],
+        &[".dynsym".into(), ".dynstr".into()],
+        false,
+        true,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+        &mut globals64,
+        &mut global_sizes64,
+        &mut Vec::new(),
+        &HashMap::new(),
+        &ExternalSlots::default(),
+        &mut Vec::new(),
+        Endian::Little,
+        EM_X86_64,
     );
+    assert!(
+        !globals64.contains_key(&0),
+        "ELF64 SHN_ABS version symbol must not be a global: {globals64:?}"
+    );
+    assert_eq!(globals64.get(&0x4040).map(String::as_str), Some("real_var"));
+    assert_eq!(globals64.get(&0x1000).map(String::as_str), Some("mmio_reg"));
+
+    // 32-bit: sym 0 null, sym 1 version-def (SHN_ABS, value 0, size 0),
+    // sym 2 real data object in section 1.
+    let mut data32 = vec![0u8; 128];
+    let strtab32 = b"\0VL_1.0\0real_var\0";
+    let strtab32_off = 64usize;
+    data32[strtab32_off..strtab32_off + strtab32.len()].copy_from_slice(strtab32);
+    // sym 1: VL_1.0 @ 0, size 0, SHN_ABS, STT_OBJECT
+    data32[16..20].copy_from_slice(&1u32.to_le_bytes());
+    data32[28] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data32[30..32].copy_from_slice(&SHN_ABS.to_le_bytes());
+    // sym 2: real_var @ 0x8040, size 4, shndx 1, STT_OBJECT
+    data32[32..36].copy_from_slice(&8u32.to_le_bytes());
+    data32[36..40].copy_from_slice(&0x8040u32.to_le_bytes());
+    data32[40..44].copy_from_slice(&4u32.to_le_bytes());
+    data32[44] = (STB_GLOBAL << 4) | STT_OBJECT;
+    data32[46..48].copy_from_slice(&1u16.to_le_bytes());
+
+    let shdrs32 = vec![
+        Elf32Shdr {
+            sh_name: 0,
+            sh_type: SHT_SYMTAB,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 48,
+            sh_link: 1,
+            sh_info: 0,
+            sh_addralign: 4,
+            sh_entsize: 16,
+        },
+        Elf32Shdr {
+            sh_name: 0,
+            sh_type: 3,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: strtab32_off as u32,
+            sh_size: strtab32.len() as u32,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        },
+    ];
+    let mut globals32 = HashMap::new();
+    let mut global_sizes32 = HashMap::new();
+    ElfLoader::parse_symbols_32(
+        &data32,
+        0,
+        48,
+        16,
+        1,
+        &shdrs32,
+        &[0, 0],
+        &[".dynsym".into(), ".dynstr".into()],
+        false,
+        true,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut HashSet::new(),
+        &mut globals32,
+        &mut global_sizes32,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        Endian::Little,
+        false,
+    );
+    assert!(
+        !globals32.contains_key(&0),
+        "ELF32 SHN_ABS version symbol must not be a global: {globals32:?}"
+    );
+    assert_eq!(globals32.get(&0x8040).map(String::as_str), Some("real_var"));
 }

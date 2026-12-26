@@ -109,6 +109,13 @@ impl WindowsEnv {
                 let _p = emu.read_arg(2)?;
                 emu.write_return_val(0x1000)?;
             }
+            "HeapSetInformation" => {
+                let _h = emu.read_arg(0)?;
+                let _info_class = emu.read_arg(1)?;
+                let _info = emu.read_arg(2)?;
+                let _info_len = emu.read_arg(3)?;
+                emu.write_return_val(1)?;
+            }
 
             // Console / stdio / CRT bootstrap
             "GetStdHandle" => handle_get_std_handle(emu)?,
