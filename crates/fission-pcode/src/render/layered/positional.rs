@@ -59,12 +59,20 @@ pub(crate) fn positional_surface(
 }
 
 fn kept_names(input: &SurfaceInput<'_>, prepared: &PreparedPrint) -> KeptNames {
+    kept_names_with_decls(input, &prepared.decls)
+}
+
+fn kept_names_with_decls(input: &SurfaceInput<'_>, decls: &BTreeMap<String, NirType>) -> KeptNames {
     let given = given_names(input.type_context);
     let mut locals = given.clone();
     locals.extend(input.semantic.iter().map(|(_, new)| new.clone()));
     // A file-scope object the builder declares among the locals is not a
     // variable of this function.
-    locals.extend(prepared.decls.keys().cloned());
+    locals.extend(decls.keys().cloned());
+    // Thread-pointer pseudo-registers carry architectural meaning that
+    // positional naming (`v1`) hides, matching the canonical names used by
+    // normalize and ground-truth verification.
+    locals.extend(["fs_offset", "gs_offset"].into_iter().map(str::to_owned));
     KeptNames {
         params: given,
         locals,
@@ -154,4 +162,26 @@ fn given_names(type_context: Option<&NirTypeContext>) -> HashSet<String> {
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_pointer_pseudo_registers_stay_out_of_positional_renaming() {
+        let hir = HirFunction::default();
+        let decls = BTreeMap::new();
+        let input = SurfaceInput {
+            hir: &hir,
+            printed: &hir,
+            semantic: &[],
+            slots: &[],
+            type_context: None,
+        };
+        let kept = kept_names_with_decls(&input, &decls);
+        assert!(kept.locals.contains("fs_offset"));
+        assert!(kept.locals.contains("gs_offset"));
+        assert!(!kept.locals.contains("uVar1"));
+    }
 }
