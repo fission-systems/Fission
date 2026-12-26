@@ -106,13 +106,18 @@ impl LinuxEnv {
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
         simos.register_procedure("strchr", Box::new(libc::Strchr));
         simos.register_procedure("strcpy", Box::new(libc::Strcpy));
+        simos.register_procedure("__strcpy_chk", Box::new(libc::StrcpyChk));
+        simos.register_procedure("__strncpy_chk", Box::new(libc::StrncpyChk));
         simos.register_procedure("strcat", Box::new(libc::Strcat));
+        simos.register_procedure("__strcat_chk", Box::new(libc::StrcatChk));
         simos.register_procedure("rindex", Box::new(libc::Rindex));
         simos.register_procedure("strrchr", Box::new(libc::Rindex));
         simos.register_procedure("strtol", Box::new(libc::Strtol));
         simos.register_procedure("atoi", Box::new(libc::Atoi));
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
+        simos.register_procedure("__fprintf_chk", Box::new(stdio::FprintfChk));
+        simos.register_procedure("__vfprintf_chk", Box::new(stdio::VfprintfChk));
         simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
         simos.register_procedure("scanf", Box::new(stdio::Scanf));
         simos.register_procedure("__isoc99_scanf", Box::new(stdio::Scanf));
@@ -131,11 +136,15 @@ impl LinuxEnv {
         // zero vs non-zero; memcmp's answer satisfies it.
         simos.register_procedure("bcmp", Box::new(libc::Memcmp));
         simos.register_procedure("memcpy", Box::new(libc::Memcpy));
+        simos.register_procedure("__memcpy_chk", Box::new(libc::MemcpyChk));
         simos.register_procedure("memmove", Box::new(libc::Memmove));
         simos.register_procedure("memset", Box::new(libc::Memset));
+        simos.register_procedure("__memset_chk", Box::new(libc::MemsetChk));
         simos.register_procedure("mmap", Box::new(libc::Mmap));
         simos.register_procedure("puts", Box::new(libc::Puts));
         simos.register_procedure("printf", Box::new(libc::Printf));
+        simos.register_procedure("__printf_chk", Box::new(libc::PrintfChk));
+        simos.register_procedure("__sprintf_chk", Box::new(libc::SprintfChk));
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
         simos.register_procedure("__snprintf_chk", Box::new(libc::SnprintfChk));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));

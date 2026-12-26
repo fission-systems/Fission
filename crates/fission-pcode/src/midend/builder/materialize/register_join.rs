@@ -674,6 +674,17 @@ impl<'a> PreviewBuilder<'a> {
                 None if !require_name => String::new(),
                 None => return None,
             };
+            // A non-guarded narrow write (`sar ax, 0xf`, `xor al, bl`) leaves
+            // the uncovered upper bytes of `prior_out` intact. Joining it onto
+            // the wider variable would overwrite those bytes with the narrow
+            // result unless the architecture zero-extends the write (e.g.
+            // 32-bit writes to 64-bit GPRs on x86-64).
+            if !guarded_write
+                && prior_out.size > output.size
+                && !self.register_key_zero_extends(&output_key, &prior_key)
+            {
+                return None;
+            }
             let mut widen_to_bytes = None;
             if require_same_width {
                 // The width that matters is the one the variable is declared
