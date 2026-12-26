@@ -670,10 +670,21 @@ impl<'a> PreviewBuilder<'a> {
                 return false;
             }};
         }
-        if !self.irreducible_edges.is_empty()
-            || !self.virtual_block_map.is_empty()
-            || self.successors != self.heritage_successors
-        {
+        let only_irreducible_pruned = self
+            .successors
+            .iter()
+            .zip(self.heritage_successors.iter())
+            .enumerate()
+            .all(|(src, (succs, h_succs))| {
+                h_succs
+                    .iter()
+                    .filter(|&&dst| !self.irreducible_edges.contains(&(src, dst)))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    == *succs
+            })
+            && self.successors.len() == self.heritage_successors.len();
+        if !self.virtual_block_map.is_empty() || !only_irreducible_pruned {
             discard!();
         }
         #[cfg(any(test, debug_assertions))]
