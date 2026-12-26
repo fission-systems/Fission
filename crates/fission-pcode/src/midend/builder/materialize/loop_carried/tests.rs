@@ -2862,3 +2862,177 @@ fn carried_to_a_loop_head_by_lists(
                 })
     })
 }
+
+/// A loop-carried accumulator seeded before a loop (`r0 = 0`) and updated
+/// unconditionally before a same-block predicated write (`add r0, r0, r1;
+/// tst r0, #1; eorne r0, r0, #3`) keeps the seed binding on the add.
+///
+/// The guarded write keeps the register out of scalar SSA emission, so the
+/// seed and the loop-carried add are distinct interfering high variables on
+/// the same storage; cover-interference filtering must ignore same-storage
+/// claims for a proven loop-carried update.
+#[test]
+fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
+    let r0 = reg(0x20, 4);
+    let r1 = reg(0x24, 4);
+    let r2 = reg(0x28, 4);
+    let flag = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond_zero = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x110,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let skip_target = Varnode {
+        space_id: 3,
+        offset: 0x1010,
+        size: 4,
+        is_constant: true,
+        constant_val: 0x1010,
+    };
+    let loop_target = Varnode {
+        space_id: 3,
+        offset: 0x1004,
+        size: 4,
+        is_constant: true,
+        constant_val: 0x1004,
+    };
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    1,
+                    PcodeOpcode::Copy,
+                    Some(r0.clone()),
+                    vec![Varnode::constant(0, 4)],
+                ),
+                op(2, PcodeOpcode::Branch, None, vec![loop_target.clone()]),
+            ],
+        ),
+        block_at(
+            0x1004,
+            1,
+            vec![
+                PcodeOp {
+                    address: 0x1004,
+                    ..op(
+                        3,
+                        PcodeOpcode::IntAdd,
+                        Some(r0.clone()),
+                        vec![r0.clone(), r1.clone()],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1008,
+                    ..op(
+                        4,
+                        PcodeOpcode::IntAnd,
+                        Some(flag.clone()),
+                        vec![r0.clone(), Varnode::constant(1, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1008,
+                    ..op(
+                        5,
+                        PcodeOpcode::IntEqual,
+                        Some(cond_zero.clone()),
+                        vec![flag.clone(), Varnode::constant(0, 1)],
+                    )
+                },
+                // Same-block forward skip guarding the predicated xor on r0.
+                PcodeOp {
+                    address: 0x100c,
+                    ..op(
+                        6,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![skip_target.clone(), cond_zero.clone()],
+                    )
+                },
+                PcodeOp {
+                    address: 0x100c,
+                    ..op(
+                        7,
+                        PcodeOpcode::IntXor,
+                        Some(r0.clone()),
+                        vec![r0.clone(), Varnode::constant(3, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1010,
+                    ..op(
+                        8,
+                        PcodeOpcode::IntSub,
+                        Some(r2.clone()),
+                        vec![r2.clone(), Varnode::constant(1, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1014,
+                    ..op(9, PcodeOpcode::CBranch, None, vec![loop_target, r2.clone()])
+                },
+            ],
+        ),
+        block_at(0x1018, 2, vec![op(10, PcodeOpcode::Return, None, vec![r0])]),
+    ];
+    blocks[0].successors = vec![1];
+    blocks[1].successors = vec![1, 2];
+    let pcode = pcode_function(blocks);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::Arm32;
+    options.pointer_size = 4;
+    options.is_64bit = false;
+    options.format = "ELF".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let preheader = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("preheader lowering");
+    let seed_name = preheader
+        .iter()
+        .find_map(lhs_var)
+        .unwrap_or_else(|| panic!("expected preheader seed binding, got {preheader:?}"));
+    let loop_body = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("loop lowering");
+
+    let add_stmt = loop_body.iter().find(|stmt| {
+        matches!(
+            stmt,
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(
+        matches!(
+            add_stmt,
+            Some(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: add_lhs,
+                    ..
+                },
+                ..
+            }) if lhs == seed_name && expr_var(add_lhs) == Some(seed_name)
+        ),
+        "loop-carried add should reuse seed {seed_name:?} on both lhs and accumulator input: {loop_body:?}"
+    );
+}
