@@ -347,6 +347,11 @@ pub struct NirRenderOptions {
     #[serde(default)]
     pub cspec_alloca_probe_targets: Vec<String>,
 
+    /// Names covered by the compiler's `x86_return_thunk` callfixup, whose
+    /// body is a plain `return`: a jump to one of them returns.
+    #[serde(default)]
+    pub cspec_return_thunk_targets: Vec<String>,
+
     // ── .pspec-derived fields ─────────────────────────────────────────────────
     /// Authoritative program counter register name from `.pspec` `<programcounter register="..."/>`.
     ///
@@ -607,6 +612,12 @@ pub struct NirTypeContext {
     /// they take effect only through [`Self::with_database_typedefs`].
     #[serde(default)]
     pub database_typedefs: NirDatabaseTypedefs,
+    /// True when caller-side analysis observed at least one direct caller
+    /// reading the current function's return register before overwriting it.
+    /// Prevents stripping return values merely because some path leaves the
+    /// return register unwritten.
+    #[serde(default)]
+    pub caller_observes_return: bool,
 }
 
 /// Typedef names read from the type database.
@@ -1065,6 +1076,7 @@ impl NirRenderOptions {
             cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
+            cspec_return_thunk_targets: Vec::new(),
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),

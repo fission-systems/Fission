@@ -3,7 +3,9 @@
 
 use fission_core::architecture::BinaryLoadSpec;
 use fission_pcode_ir::UseropClass;
-use fission_sleigh::compiler::{CompiledConstTpl, CompiledOpTplOpcode, CompiledVarnodeTpl};
+use fission_sleigh::compiler::{
+    CompiledConstTpl, CompiledOpTpl, CompiledOpTplOpcode, CompiledVarnodeTpl,
+};
 use fission_sleigh::runtime::{
     all_constructors, classed_userop_names, userop_class_of, userop_classes,
     userop_map_for_load_spec, RuntimeSleighFrontend,
@@ -77,42 +79,51 @@ fn each_list_is_sorted_and_no_name_has_two_classes() {
 fn every_use_of_a_value_name_has_an_output() {
     for (family, languages) in FAMILIES {
         for &language in languages {
-            let frontend = RuntimeSleighFrontend::new_for_language(language).expect(language);
-            let compiled = frontend.compiled_frontend().expect("a compiled frontend");
-            let names: HashMap<u64, &str> = compiled
-                .userops
-                .iter()
-                .map(|(&index, name)| (u64::from(index), name.as_str()))
-                .collect();
-            let mut checked = 0;
-            for (key, constructor) in all_constructors(compiled) {
-                let named = constructor.named_templates.iter().flatten();
-                for op in named
-                    .flat_map(|template| &template.ops)
-                    .chain(&constructor.constructor_template.ops)
-                {
-                    if op.opcode != CompiledOpTplOpcode::CallOther {
-                        continue;
-                    }
-                    let Some(CompiledVarnodeTpl::Varnode { offset, .. }) = op.inputs.first() else {
-                        panic!("{language} {key:?}: a CALLOTHER without an index");
-                    };
-                    let CompiledConstTpl::Real { value } = **offset else {
-                        panic!("{language} {key:?}: a computed CALLOTHER index");
-                    };
-                    let name = names[&value];
-                    if userop_class_of(family, name) == Some(UseropClass::Value) {
-                        checked += 1;
-                        assert!(
-                            op.output.is_some(),
-                            "{language} {key:?}: {name} has no output"
-                        );
-                    }
-                }
-            }
-            assert!(checked > 0, "{language}: no value use was checked");
+            check_language_outputs(family, language);
         }
     }
+}
+
+fn userop_index(op: &CompiledOpTpl, language: &str, key: impl std::fmt::Debug) -> u64 {
+    let Some(CompiledVarnodeTpl::Varnode { offset, .. }) = op.inputs.first() else {
+        panic!("{language} {key:?}: a CALLOTHER without an index");
+    };
+    let CompiledConstTpl::Real { value } = **offset else {
+        panic!("{language} {key:?}: a computed CALLOTHER index");
+    };
+    value
+}
+
+fn check_language_outputs(family: &str, language: &str) {
+    let frontend = RuntimeSleighFrontend::new_for_language(language).expect(language);
+    let compiled = frontend.compiled_frontend().expect("a compiled frontend");
+    let names: HashMap<u64, &str> = compiled
+        .userops
+        .iter()
+        .map(|(&index, name)| (u64::from(index), name.as_str()))
+        .collect();
+    let mut checked = 0;
+    for (key, constructor) in all_constructors(compiled) {
+        let named = constructor.named_templates.iter().flatten();
+        for op in named
+            .flat_map(|template| &template.ops)
+            .chain(&constructor.constructor_template.ops)
+        {
+            if op.opcode != CompiledOpTplOpcode::CallOther {
+                continue;
+            }
+            let value = userop_index(op, language, &key);
+            let name = names[&value];
+            if userop_class_of(family, name) == Some(UseropClass::Value) {
+                checked += 1;
+                assert!(
+                    op.output.is_some(),
+                    "{language} {key:?}: {name} has no output"
+                );
+            }
+        }
+    }
+    assert!(checked > 0, "{language}: no value use was checked");
 }
 
 /// Names that transfer control, write registers or flags their p-code does

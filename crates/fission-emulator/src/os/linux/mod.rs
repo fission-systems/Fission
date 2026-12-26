@@ -1,6 +1,7 @@
 pub mod abi;
 pub mod dynlink;
 pub mod image_info;
+pub mod irelative;
 pub mod libc;
 pub mod loader;
 pub mod signal;
@@ -113,11 +114,18 @@ impl LinuxEnv {
         simos.register_procedure("rindex", Box::new(libc::Rindex));
         simos.register_procedure("strrchr", Box::new(libc::Rindex));
         simos.register_procedure("strtol", Box::new(libc::Strtol));
+        simos.register_procedure("atoi", Box::new(libc::Atoi));
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
         simos.register_procedure("__fprintf_chk", Box::new(stdio::FprintfChk));
         simos.register_procedure("__vfprintf_chk", Box::new(stdio::VfprintfChk));
         simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc99_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc23_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("fgets", Box::new(stdio::Fgets));
+        simos.register_procedure("getchar", Box::new(stdio::Getchar));
+        simos.register_procedure("gets", Box::new(stdio::Gets));
         simos.register_procedure("fputs", Box::new(stdio::Fputs));
         simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
         simos.register_procedure("putc", Box::new(stdio::Fputc));
@@ -429,6 +437,7 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
+        let load_bias = image_info::elf_load_bias(binary.inner());
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -443,7 +452,7 @@ impl OsEnvironment for LinuxEnv {
                 is_64bit,
             };
             for (i, (addr, name)) in plt_entries.iter().enumerate() {
-                let addr = **addr;
+                let addr = (**addr).wrapping_add(load_bias);
                 let bare = name
                     .split('@')
                     .next()
@@ -469,6 +478,7 @@ impl OsEnvironment for LinuxEnv {
         }
 
         for (i, (&addr, name)) in plt_entries.into_iter().enumerate() {
+            let addr = addr.wrapping_add(load_bias);
             // Preserve mini-dynlink BIND_NOW / SharedLibs resolutions: if the GOT
             // already holds a non-magic guest VA, leave it alone.
             if let Ok(cur) = state.read_space(state.ram_space(), addr, ptr_size) {

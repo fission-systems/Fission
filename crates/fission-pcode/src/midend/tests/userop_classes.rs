@@ -616,6 +616,22 @@ fn render_blocks(
     crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
 }
 
+fn precedes_return(lines: &[&str], needle: &str) -> bool {
+    let mut closed = 0usize;
+    for line in lines.iter().rev() {
+        let matches = !line.starts_with("extern ") && line.contains(needle);
+        if closed == 0 && matches {
+            return true;
+        }
+        closed = line.chars().rev().fold(closed, |depth, c| match c {
+            '}' => depth + 1,
+            '{' => depth.saturating_sub(1),
+            _ => depth,
+        });
+    }
+    false
+}
+
 /// Every `return` has a line containing `needle` on the way to it: one
 /// before it that is not inside a block already closed.
 #[track_caller]
@@ -626,20 +642,7 @@ fn assert_before_every_return(code: &str, needle: &str) {
         .collect();
     assert!(!returns.is_empty(), "no return:\n{code}");
     for at in returns {
-        let mut closed = 0usize;
-        let found = lines[..at].iter().rev().any(|line| {
-            if closed == 0 && !line.starts_with("extern ") && line.contains(needle) {
-                return true;
-            }
-            for c in line.chars().rev() {
-                match c {
-                    '}' => closed += 1,
-                    '{' => closed = closed.saturating_sub(1),
-                    _ => {}
-                }
-            }
-            false
-        });
+        let found = precedes_return(&lines[..at], needle);
         assert!(
             found,
             "no `{needle}` before the return on line {at}:\n{code}"

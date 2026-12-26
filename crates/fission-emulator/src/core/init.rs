@@ -733,7 +733,15 @@ impl Emulator {
     /// unchanged.
     pub fn normalize_low_bit_code_entry(&mut self, address: u64) -> u64 {
         let low_bit = address & 1 == 1;
-        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(address);
+        let load_bias = self.image_info.as_ref().map_or(0, |info| {
+            info.load_addr.wrapping_sub(self.binary.inner().image_base)
+        });
+        let lookup_addr = if load_bias != 0 && address >= load_bias {
+            address - load_bias
+        } else {
+            address
+        };
+        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(lookup_addr);
         let Some(low_mode) = self.sleigh.low_bit_code_mode_override() else {
             return if low_bit { address } else { address };
         };
