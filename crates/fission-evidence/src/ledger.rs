@@ -183,3 +183,69 @@ impl EvidenceLedger {
         Ok(ledger)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::digest::ContentDigest;
+    use crate::evidence::Scope;
+    use crate::evidence::SourceKind;
+    use crate::evidence::{Entity, Evidence, Predicate, Producer, Value, VerificationStatus};
+    use crate::identity::{ImageIdentity, SpecContext};
+    use crate::location::{CodeLocation, CodeVersion, DecodeContext};
+    use crate::runtime::RunId;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn tainted_sink_argument_claim_round_trips_through_the_ledger() {
+        let image = ImageIdentity {
+            content: ContentDigest::of(b"image"),
+            address_space: "ram".to_string(),
+            spec: SpecContext {
+                language_id: "x86:LE:64:default".to_string(),
+                compiler_spec_id: Some("gcc".to_string()),
+            },
+        };
+        let first_site = CodeLocation {
+            image: image.clone(),
+            offset: 0x40,
+            version: CodeVersion::of(&[0x90]).expect("non-empty"),
+            decode: DecodeContext::default(),
+        };
+        let claim = Evidence {
+            entity: Entity::Code(first_site.clone()),
+            predicate: Predicate::TaintedSinkArgument,
+            value: Value::TaintedSinkArgument {
+                call_site_offset: 0x40,
+                sink: "system".to_string(),
+                slot: 0,
+                labels: vec!["read".to_string()],
+                bytes_checked: 12,
+            },
+            source: SourceKind::RuntimeObservation,
+            scope: Scope::Run {
+                run: RunId(ContentDigest::of(b"run")),
+                process: 1,
+                thread: 1,
+                epoch: 0,
+            },
+            producer: Producer {
+                name: "fission-emulator".to_string(),
+                version: "1.2.0".to_string(),
+            },
+            dependencies: BTreeSet::new(),
+            assumptions: BTreeSet::from(["control_tracking_complete: true".to_string()]),
+        };
+        let mut ledger = EvidenceLedger::default();
+        assert_eq!(ledger.insert(claim).unwrap(), InsertOutcome::Added);
+        let text = ledger.to_json().unwrap();
+        let read = EvidenceLedger::from_json(&text).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(
+            read.verification(&read.claims().next().unwrap().0.clone()),
+            VerificationStatus::Unchecked
+        );
+        assert!(text.contains("tainted_sink_argument"));
+        assert!(text.contains("control_tracking_complete: true"));
+    }
+}

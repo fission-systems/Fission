@@ -30,7 +30,8 @@ fn analyses_a_program(invocation: &ParsedInvocation) -> bool {
         | ParsedInvocation::Verify(_)
         | ParsedInvocation::Call(_)
         | ParsedInvocation::Evidence(_)
-        | ParsedInvocation::Fuzz(_) => true,
+        | ParsedInvocation::Fuzz(_)
+        | ParsedInvocation::Sast(_) => true,
         ParsedInvocation::ResourcesStatus { .. }
         | ParsedInvocation::ResourcesNotices { .. }
         | ParsedInvocation::Schema(_)

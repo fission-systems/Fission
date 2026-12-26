@@ -111,6 +111,8 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Coverage-guided fuzzing in the emulator
     Fuzz(FuzzArgs),
+    /// Multi-language SAST over source files or a binary
+    Sast(SastArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -588,6 +590,8 @@ enum CliCommand {
     Callgraph(CallgraphArgs),
     /// Source-to-sink call leads with per-call-site argument provenance
     Leads(LeadsArgs),
+    /// Multi-language SAST over source files or a binary (optionally with source)
+    Sast(SastArgs),
     /// Identify library functions from FunctionDB and IDA FLIRT signatures
     Identify(IdentifyArgs),
     /// List the types (classes, structs, enums) the loader recovered from metadata
@@ -1105,6 +1109,16 @@ pub struct SandboxArgs {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["sym_explore", "restore_snapshot"])]
     pub indirect_trace_out: Option<PathBuf>,
 
+    /// Observe source-derived bytes at sink call sites and add them to this
+    /// evidence ledger (implies --taint)
+    ///
+    /// Breakpoints the sink call sites `leads` finds; at each hit the checked
+    /// argument slots and the memory they point to are read for taint labels
+    /// and recorded as `fission-evidence` claims. Read them back with
+    /// `sast <binary> --evidence STORE`.
+    #[arg(long = "taint-evidence", value_name = "FILE", conflicts_with_all = ["sym_explore", "restore_snapshot"])]
+    pub taint_evidence: Option<PathBuf>,
+
     /// Print sandbox metrics report as JSON on stdout
     #[arg(long)]
     pub json: bool,
@@ -1570,10 +1584,93 @@ struct CallgraphArgs {
     common: CommonBinaryOutputArgs,
 }
 
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+#[command(
+    long_about = "Multi-language source SAST and binary SAST with source context.\n\nGiven a source file or directory, parses C, C++, Rust and Python with language frontends into one language-neutral IR and runs the CWE checks (command injection, format string, stack copy, dangerous routines). Given a binary, reuses the `leads` call-site facts; with `--source-dir` it attaches source line regions to binary results and merges source-only findings.\n\nResults are leads for review, never vulnerability verdicts. JSON is schema fission.sast.v1; SARIF 2.1.0 is available with --format sarif (default profile review/none, --sarif-profile github for fail/level).",
+    after_help = "Examples:\n  fission_cli sast src/ --json\n  fission_cli sast app.c --format sarif\n  fission_cli sast httpd --source-dir src/ --json\n  fission_cli sast app.py --sink run_cmd:0 --source recv:out1 --json"
+)]
+pub struct SastArgs {
+    /// Source file or directory, or a binary with --source-dir / extension-less analysis
+    pub path: PathBuf,
+
+    /// Source tree attached to a binary for line regions and source-only findings
+    #[arg(long = "source-dir", value_name = "DIR")]
+    pub source_dir: Option<PathBuf>,
+
+    /// Force the source language: c, cpp, rust or python
+    #[arg(long = "lang", value_name = "LANG")]
+    pub language: Option<String>,
+
+    /// Add a sink: `NAME` (argument slot 0) or `NAME:SLOT[,SLOT...]`
+    #[arg(long = "sink", value_name = "NAME[:SLOTS]")]
+    pub sinks: Vec<String>,
+
+    /// Add a source: `NAME` / `NAME:ret` (taints the return value) or `NAME:outN` (fills the buffer in slot N)
+    #[arg(long = "source", value_name = "NAME[:ret|:outN]")]
+    pub sources: Vec<String>,
+
+    /// Do not include the built-in sink table
+    #[arg(long)]
+    pub no_default_sinks: bool,
+
+    /// Do not include the built-in source table
+    #[arg(long)]
+    pub no_default_sources: bool,
+
+    /// Caller hops followed from a parameter (binary mode)
+    #[arg(long, default_value_t = 4)]
+    pub max_depth: usize,
+
+    /// Flows reported per sink call site (binary mode)
+    #[arg(long, default_value_t = 16)]
+    pub max_flows: usize,
+
+    /// Callers followed per hop (binary mode)
+    #[arg(long, default_value_t = 16)]
+    pub max_callers: usize,
+
+    /// Output format: text, json or sarif
+    #[arg(long, value_name = "FORMAT")]
+    pub format: Option<String>,
+
+    /// SARIF profile: `default` (kind review / level none) or `github` (kind fail / warning or note)
+    #[arg(
+        long = "sarif-profile",
+        default_value = "default",
+        value_name = "PROFILE"
+    )]
+    pub sarif_profile: String,
+
+    /// Write output to FILE instead of stdout
+    #[arg(long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+
+    /// Evidence ledger written by `sandbox --taint-evidence`; upgrades matching
+    /// binary results to tier `observed`
+    #[arg(long, value_name = "FILE")]
+    pub evidence: Option<PathBuf>,
+
+    /// Run bounded concrete differential equivalence checks (L3) between
+    /// matched source and binary functions using the emulator
+    #[arg(long = "verify-equiv")]
+    pub verify_equiv: bool,
+
+    /// Output the JSON contract (same as --format json)
+    #[arg(short, long)]
+    pub json: bool,
+
+    #[arg(short, long)]
+    pub verbose: bool,
+
+    /// The global load flags, copied in by the canonical parser (binary mode).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
+}
+
 #[derive(Args, Debug)]
 #[command(
     long_about = "List calls to dangerous sink imports (system, popen, exec*, strcpy, sprintf, memcpy, ...) with where each relevant argument came from -- a string literal, a constant, the caller's parameter N, a call's return value, a local buffer and the calls that filled it, or an explicit unknown -- and follow parameters to their callers, up to input-source imports (recv, read, fgets, getenv, ...).\n\nThe output is a lead list for manual review, never a vulnerability verdict. Argument slots come from the language's calling convention (cspec); budgets end a flow as `truncated`, never silently.",
-    after_help = "Examples:\n  fission_cli leads httpd --json\n  fission_cli leads httpd --source nvram_get --source websGetVar:ret --json\n  fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6"
+    after_help = "Examples:\n  fission_cli leads httpd --json\n  fission_cli leads httpd --source nvram_get --source websGetVar:ret --json\n  fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6\n  fission_cli leads httpd --format sarif"
 )]
 struct LeadsArgs {
     /// Path to the binary file to analyze
@@ -1606,6 +1703,23 @@ struct LeadsArgs {
     /// Callers followed per hop
     #[arg(long, default_value_t = 16)]
     max_callers: usize,
+
+    /// Output format: text, json or sarif
+    #[arg(long, value_name = "FORMAT")]
+    format: Option<String>,
+
+    /// SARIF profile: `default` (kind review / level none) or `github` (kind fail / warning or note)
+    #[arg(
+        long = "sarif-profile",
+        default_value = "default",
+        value_name = "PROFILE"
+    )]
+    sarif_profile: String,
+
+    /// Evidence ledger written by `sandbox --taint-evidence`; upgrades matching
+    /// results to `observed` in SARIF output
+    #[arg(long, value_name = "FILE")]
+    evidence: Option<PathBuf>,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -1871,6 +1985,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "xrefs",
     "callgraph",
     "leads",
+    "sast",
     "identify",
     "similar",
     "inventory",
@@ -1998,6 +2113,10 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             sandbox.load = load_flags;
             ParsedInvocation::Sandbox(sandbox)
         }
+        ParsedInvocation::Sast(mut sast) => {
+            sast.load = load_flags;
+            ParsedInvocation::Sast(sast)
+        }
         ParsedInvocation::Db(mut db) => {
             db.project_path = analysis_db.clone();
             ParsedInvocation::Db(db)
@@ -2033,6 +2152,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
     let (key, shown) = match invocation {
         // The one-shot analysis commands honor every global flag.
         ParsedInvocation::OneShot(_) => return Vec::new(),
+        ParsedInvocation::Sast(_) => return Vec::new(),
         ParsedInvocation::Debug(debug)
             if matches!(debug.command, crate::cli::args::DebugCommand::Session(_)) =>
         {
@@ -2344,6 +2464,9 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         max_depth: leads.max_depth,
                         max_flows: leads.max_flows,
                         max_callers: leads.max_callers,
+                        format: leads.format,
+                        sarif_profile: leads.sarif_profile,
+                        evidence: leads.evidence,
                     });
                     args.json = leads.common.json;
                     args.verbose = leads.common.verbose;
@@ -2447,6 +2570,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
+                CliCommand::Sast(sast) => return ParsedInvocation::Sast(sast),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2511,6 +2635,7 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Sast(_) => panic!("expected one-shot canonical parse"),
         }
     }
 

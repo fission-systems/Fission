@@ -388,3 +388,39 @@ impl Emulator {
         }
     }
 }
+
+impl Emulator {
+    /// Taint source labels on a register's bytes, sorted and deduplicated.
+    pub fn register_taint_labels(&mut self, name: &str) -> Vec<String> {
+        match self.register_taint(name) {
+            Some(set) => {
+                let mut labels = self.taint.labels(set);
+                labels.sort();
+                labels.dedup();
+                labels
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Taint source labels on `[addr, addr + len)` in RAM, sorted and
+    /// deduplicated. Reads shadow state only; unmapped bytes are clean.
+    pub fn memory_taint_labels(&self, addr: u64, len: u64) -> Vec<String> {
+        let ram = self.state.ram_space();
+        let mut sets = std::collections::BTreeSet::new();
+        for offset in 0..len {
+            if let Some(at) = addr.checked_add(offset)
+                && let Some(set) = self.state.get_shadow_memory(ram, at)
+            {
+                sets.insert(set);
+            }
+        }
+        let mut labels = Vec::new();
+        for set in sets {
+            labels.extend(self.taint.labels(set));
+        }
+        labels.sort();
+        labels.dedup();
+        labels
+    }
+}

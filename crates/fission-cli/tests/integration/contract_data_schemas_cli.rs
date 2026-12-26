@@ -48,6 +48,7 @@ const COVERED: &[&str] = &[
     "inventory",
     "languages",
     "leads",
+    "sast",
     "list",
     "nir-stats",
     "patch",
@@ -896,6 +897,25 @@ fn leads() {
         ],
     );
     assert!(source["coverage"]["sites_with_source"].as_u64() > Some(0));
+}
+
+#[test]
+fn sast() {
+    let report = check(
+        "sast",
+        &[
+            "sast",
+            "crates/fission-static/fixtures/sast/source_flow.c",
+            "--json",
+        ],
+    );
+    assert!(
+        report["results"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "{report}"
+    );
+    assert_eq!(report["schema"], "fission.sast.v1");
 }
 
 #[test]

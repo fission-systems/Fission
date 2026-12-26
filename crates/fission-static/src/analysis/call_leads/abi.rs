@@ -83,6 +83,7 @@ impl ArgumentAbi {
             stack_argument_base: options.cspec_stack_arg_base,
             stack_pointer: options.cspec_stack_pointer_offset.map(register_name),
             return_register: options.cspec_return_offset.map(register_name),
+            return_address_stack_size: options.cspec_extrapop,
         };
         Some(Self {
             register_space,

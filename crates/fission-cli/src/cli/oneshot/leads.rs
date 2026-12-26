@@ -9,6 +9,9 @@ use fission_static::analysis::call_leads::{
     ArgumentOrigin, Flow, FlowEnd, FlowStep, LeadsBudgets, LeadsQuery, LeadsReport, OriginKind,
     SinkSpec, SourceSpec, SourceTaint, analyze_call_leads, merge_sinks, merge_sources,
 };
+use fission_static::analysis::sast::binary::analyze_binary_leads;
+use fission_static::analysis::sast::engine::SastQuery;
+use fission_static::analysis::sast::sarif::{SarifProfile, render_sarif};
 use std::io::Write;
 
 use crate::cli::args::OneShotArgs;
@@ -23,6 +26,9 @@ pub struct LeadsOptions {
     pub max_depth: usize,
     pub max_flows: usize,
     pub max_callers: usize,
+    pub format: Option<String>,
+    pub sarif_profile: String,
+    pub evidence: Option<std::path::PathBuf>,
 }
 
 impl LeadsOptions {
@@ -63,13 +69,92 @@ pub(super) fn run_leads(
 ) -> Result<()> {
     let query = options.query()?;
     let report = analyze_call_leads(binary, &query).map_err(|error| anyhow!("leads: {error}"))?;
-    if cli.json {
-        let text = serde_json::to_string_pretty(&report).context("serialize leads JSON")?;
-        println!("{text}");
-        return Ok(());
+    let format = if cli.json {
+        if let Some(format) = options.format.as_deref()
+            && !format.eq_ignore_ascii_case("json")
+        {
+            return Err(anyhow!(
+                "--json conflicts with --format {format}; pick one output format"
+            ));
+        }
+        "json".to_string()
+    } else {
+        options
+            .format
+            .as_deref()
+            .unwrap_or("text")
+            .to_ascii_lowercase()
+    };
+    let include_checks = matches!(format.as_str(), "json" | "sarif");
+    let mut sast_report = if include_checks {
+        let sast_query = if options.no_default_sinks {
+            SastQuery::with_overrides(
+                false,
+                query.sinks.clone(),
+                !options.no_default_sources,
+                query.sources.clone(),
+            )
+        } else {
+            SastQuery::with_overrides(
+                true,
+                Vec::new(),
+                !options.no_default_sources,
+                query.sources.clone(),
+            )
+        };
+        let mut report = analyze_binary_leads(binary, &report, &sast_query, None);
+        if let Some(store_path) = &options.evidence {
+            let applied = super::sast::apply_evidence_to_report(&mut report, binary, store_path)?;
+            tracing::info!("evidence: {applied} result(s) upgraded to observed");
+        }
+        Some(report)
+    } else {
+        None
+    };
+    match format.as_str() {
+        "json" => {
+            let mut value = serde_json::to_value(&report).context("serialize leads JSON")?;
+            if let Some(sast_report) = sast_report.take() {
+                value["checks"] =
+                    serde_json::to_value(&sast_report.results).context("serialize checks")?;
+                if let Some(coverage) = value.get_mut("coverage").and_then(|c| c.as_object_mut()) {
+                    coverage.insert(
+                        "check".to_string(),
+                        serde_json::to_value(&sast_report.coverage)
+                            .context("serialize check coverage")?,
+                    );
+                }
+            }
+            let text = serde_json::to_string_pretty(&value).context("serialize leads JSON")?;
+            println!("{text}");
+            Ok(())
+        }
+        "sarif" => {
+            let profile = SarifProfile::parse(&options.sarif_profile).ok_or_else(|| {
+                anyhow!(
+                    "unknown --sarif-profile `{}` (expected default or github)",
+                    options.sarif_profile
+                )
+            })?;
+            let sast_report = sast_report.take().expect("checks built for sarif");
+            let text = render_sarif(&sast_report, Some(&binary.path), profile)
+                .context("render leads SARIF")?;
+            print!("{text}");
+            Ok(())
+        }
+        "text" => {
+            if options.evidence.is_some() {
+                return Err(anyhow!(
+                    "leads --evidence applies to JSON and SARIF output; use --json or --format sarif"
+                ));
+            }
+            let mut stdout = std::io::stdout().lock();
+            write_text(&mut stdout, &report, cli.verbose).context("write leads")
+        }
+        other => Err(anyhow!(
+            "unknown --format `{other}` (expected text, json or sarif)"
+        )),
     }
-    let mut stdout = std::io::stdout().lock();
-    write_text(&mut stdout, &report, cli.verbose).context("write leads")
 }
 
 fn write_text(out: &mut impl Write, report: &LeadsReport, verbose: bool) -> std::io::Result<()> {

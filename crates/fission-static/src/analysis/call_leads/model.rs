@@ -386,6 +386,10 @@ pub struct AbiSummary {
     pub stack_argument_base: Option<i64>,
     pub stack_pointer: Option<String>,
     pub return_register: Option<String>,
+    /// Size of the return address on the stack (`extrapop` from the cspec),
+    /// or `None` when the convention leaves it unknown or keeps it off the
+    /// stack (for example in a link register).
+    pub return_address_stack_size: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

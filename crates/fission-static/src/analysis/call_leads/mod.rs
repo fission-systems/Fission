@@ -26,13 +26,13 @@ use fission_sleigh::runtime::{DecodeContract, RuntimeSleighFrontend};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use catalog::{
-    SinkSpec, SourceSpec, canonical_import_name, default_sinks, default_sources, merge_sinks,
-    merge_sources,
+    PropagatorSpec, SinkSpec, SourceSpec, canonical_import_name, default_sinks, default_sources,
+    merge_sinks, merge_sources, printf_conversions, propagator_specs,
 };
 pub use model::*;
 
 use self::abi::ArgumentAbi;
-use self::catalog::{printf_conversions, propagator};
+use self::catalog::propagator;
 use self::provenance::{CallOp, EvalCtx, Evaluator, LiftedFunction, Sym, SymSet, section_at};
 use super::callgraph::{CallGraph, NamedCallGraphView};
 use super::control_flow_facts::{decode_memory_context_for, function_max_bytes};

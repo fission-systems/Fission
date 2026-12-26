@@ -146,6 +146,11 @@ fn candidate(image: &ImageView<'_>, value: &Value) -> (TargetAttribution, u64, O
             at.address,
             Some(label(*reason)),
         ),
+        Value::TaintedSinkArgument { .. } => (
+            TargetAttribution::Unattributed,
+            0,
+            Some("a tainted sink argument is not an indirect target".to_string()),
+        ),
     }
 }
 
@@ -196,6 +201,7 @@ pub fn indirect_targets_view(
         let kind = match claim.predicate {
             Predicate::IndirectCallTarget => IndirectSiteKind::Call,
             Predicate::IndirectJumpTarget => IndirectSiteKind::Jump,
+            Predicate::TaintedSinkArgument => continue,
         };
         // The site as an offset in some image, and what that image is.
         let (site_image, site_offset, runtime_site) = match &claim.entity {
