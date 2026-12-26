@@ -898,7 +898,7 @@ impl<'a> PreviewBuilder<'a> {
             .any(|op| match &op.output {
                 Some(written) => Self::register_storages_overlap(written, carried),
                 None => {
-                    op.opcode == PcodeOpcode::CallOther
+                    (op.opcode == PcodeOpcode::CallOther && self.clobbers_call_registers(op))
                         || self.call_clobbers_register_varnode(carried, op)
                 }
             })

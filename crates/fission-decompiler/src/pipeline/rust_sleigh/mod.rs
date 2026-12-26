@@ -48,7 +48,7 @@ mod pipeline;
 mod probe;
 mod render_finish;
 
-pub(crate) use decode::language_userops;
+pub(crate) use decode::{language_userops, set_userops};
 pub(crate) use pipeline::format_cancellation_error;
 pub use pipeline::{
     LiftedFunction, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,

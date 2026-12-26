@@ -31,6 +31,7 @@ mod ssa_lane_webs;
 mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
+mod userop_effects;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};

@@ -149,6 +149,7 @@ mod tests {
             language_id: None,
             compiler_spec_id: None,
             userops: Default::default(),
+            userop_classes: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
             cspec_float_param_regs: None,
