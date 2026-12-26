@@ -118,11 +118,29 @@ impl<'a> PreviewBuilder<'a> {
                     .any(|(start, end)| start <= coordinate && coordinate < end)
             });
 
-        if (has_unresolved_fixed_frame_memory_access || has_uncovered_escaped_frame_address)
-            && let Ok(size) = u32::try_from(self.stack_frame_size)
-            && size > 0
+        let (has_loop_frame_pointer, mut min_neg_rsp) = self.find_loop_stack_buffer_pointers();
+        if has_loop_frame_pointer {
+            for &(offset, _) in &rsp_accesses {
+                if offset < 0 {
+                    min_neg_rsp = min_neg_rsp.min(offset);
+                }
+            }
+        }
+        if has_unresolved_fixed_frame_memory_access
+            || has_uncovered_escaped_frame_address
+            || has_loop_frame_pointer
         {
-            self.register_stack_frame_backing(size);
+            if let Ok(size) = u32::try_from(self.stack_frame_size)
+                && size > 0
+            {
+                self.register_stack_frame_backing(0, size);
+            } else if has_loop_frame_pointer
+                && self.stack_frame_size == 0
+                && min_neg_rsp < 0
+                && min_neg_rsp >= -256
+            {
+                self.register_stack_frame_backing(min_neg_rsp, (-min_neg_rsp) as u32);
+            }
         }
 
         for (offset, size) in refined_rsp {
@@ -180,8 +198,105 @@ impl<'a> PreviewBuilder<'a> {
         );
     }
 
-    fn register_stack_frame_backing(&mut self, size: u32) {
-        if self.locals.contains_key(&0) {
+    /// Detect loops (such as `rep stos`/`rep movs` or pointer-walking loops)
+    /// that advance a register initialized to a stack-frame address and use it
+    /// to load or store memory. Splitting such a frame into independent scalar
+    /// locals loses writes to adjacent slots (dead-store elimination) and
+    /// breaks pointer provenance, so the whole frame needs a backing object.
+    ///
+    /// Returns `(found, min_negative_rsp_offset)`.
+    fn find_loop_stack_buffer_pointers(&mut self) -> (bool, i64) {
+        let mut found = false;
+        let mut min_neg_rsp = 0i64;
+        for loop_idx in 0..self.loop_bodies.len() {
+            let loop_body_blocks = self.loop_bodies[loop_idx].body.clone();
+            let mut deref_regs: HashSet<u64> = HashSet::default();
+            let mut updated_regs: HashSet<u64> = HashSet::default();
+            for &block_idx in &loop_body_blocks {
+                let Some(block) = self.pcode.blocks.get(block_idx) else {
+                    continue;
+                };
+                let mut local_copy_src: HashMap<VarnodeKey, u64> = HashMap::default();
+                for op in &block.ops {
+                    if op.opcode == PcodeOpcode::Copy
+                        && let Some(out) = op.output.as_ref()
+                        && let Some(src) = op.inputs.first()
+                    {
+                        if is_register_space_id(src.space_id) {
+                            local_copy_src.insert(VarnodeKey::from(out), src.offset);
+                        } else if let Some(&reg_off) = local_copy_src.get(&VarnodeKey::from(src)) {
+                            local_copy_src.insert(VarnodeKey::from(out), reg_off);
+                        }
+                    }
+                    if matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+                        && let Some(ptr) = op.inputs.get(1)
+                    {
+                        if is_register_space_id(ptr.space_id) {
+                            deref_regs.insert(ptr.offset);
+                        } else if let Some(&reg_off) = local_copy_src.get(&VarnodeKey::from(ptr)) {
+                            deref_regs.insert(reg_off);
+                        }
+                    }
+                    if matches!(
+                        op.opcode,
+                        PcodeOpcode::IntAdd
+                            | PcodeOpcode::IntSub
+                            | PcodeOpcode::PtrAdd
+                            | PcodeOpcode::PtrSub
+                    ) && let Some(out) = op.output.as_ref()
+                        && is_register_space_id(out.space_id)
+                        && out.size == self.options.pointer_size
+                        && !self.output_is_stack_pointer_register(out)
+                    {
+                        updated_regs.insert(out.offset);
+                    }
+                }
+            }
+            let cursor_regs: Vec<u64> = deref_regs.intersection(&updated_regs).copied().collect();
+            if cursor_regs.is_empty() {
+                continue;
+            }
+            // Check pre-loop blocks for writes initializing any cursor register
+            // to a stack-frame address.
+            for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
+                if loop_body_blocks.contains(&block_idx) {
+                    continue;
+                }
+                for (op_idx, op) in block.ops.iter().enumerate().rev() {
+                    let Some(out) = op.output.as_ref() else {
+                        continue;
+                    };
+                    if !is_register_space_id(out.space_id)
+                        || out.size != self.options.pointer_size
+                        || self.output_is_stack_pointer_register(out)
+                        || !cursor_regs.contains(&out.offset)
+                    {
+                        continue;
+                    }
+                    let site = LoweringSite { block_idx, op_idx };
+                    let resolved = self.with_lowering_site(site, |this| {
+                        this.resolve_stack_address_of_operation(op).or_else(|| {
+                            op.inputs.first().and_then(|src| {
+                                matches!(op.opcode, PcodeOpcode::Copy)
+                                    .then(|| this.resolve_stack_address(src))
+                                    .flatten()
+                            })
+                        })
+                    });
+                    if let Some((base, offset)) = resolved {
+                        found = true;
+                        if base == StackBase::Rsp && offset < 0 {
+                            min_neg_rsp = min_neg_rsp.min(offset);
+                        }
+                    }
+                }
+            }
+        }
+        (found, min_neg_rsp)
+    }
+
+    fn register_stack_frame_backing(&mut self, base_offset: i64, size: u32) {
+        if self.locals.contains_key(&base_offset) {
             return;
         }
         let id = self.locals_next_id;
@@ -189,7 +304,7 @@ impl<'a> PreviewBuilder<'a> {
         let name = self.unique_stack_slot_binding_name("stack_frame", id);
         self.used_param_local_names.insert(name.clone());
         self.locals.insert(
-            0,
+            base_offset,
             StackSlot {
                 id,
                 name: name.clone(),
@@ -197,13 +312,17 @@ impl<'a> PreviewBuilder<'a> {
                     size,
                     fields: Vec::new(),
                 },
-                origin: NirBindingOrigin::StackOffset(0),
-                // The whole frame, from the steady-state stack pointer up:
-                // `fixed_frame_byte_offset` measures every byte from there.
+                origin: NirBindingOrigin::StackOffset(base_offset),
+                // The whole frame, from `base_offset` up (`0` for `sub rsp, N`,
+                // negative for red-zone buffers).
                 base: StackBase::Rsp,
             },
         );
-        self.stack_frame_backing = Some(StackFrameBacking { name, size });
+        self.stack_frame_backing = Some(StackFrameBacking {
+            name,
+            size,
+            base_offset,
+        });
     }
 }
 
