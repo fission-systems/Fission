@@ -1431,12 +1431,7 @@ fn printf_length(bytes: &[u8], pointer_size: u8) -> (SignedMod, usize) {
     }
 }
 
-fn parse_printf_spec(
-    emu: &mut Emulator,
-    bytes: &[u8],
-    start: usize,
-    arg_i: &mut usize,
-) -> Option<(PrintfSpec, u8, usize)> {
+fn printf_flags(bytes: &[u8], start: usize) -> (PrintfSpec, usize) {
     let mut i = start;
     let mut spec = PrintfSpec {
         left: false,
@@ -1459,6 +1454,16 @@ fn parse_printf_spec(
         }
         i += 1;
     }
+    (spec, i)
+}
+
+fn parse_printf_spec(
+    emu: &mut Emulator,
+    bytes: &[u8],
+    start: usize,
+    arg_i: &mut usize,
+) -> Option<(PrintfSpec, u8, usize)> {
+    let (mut spec, mut i) = printf_flags(bytes, start);
     let mut star = || {
         let value = emu.read_arg(*arg_i).unwrap_or(0) as i32;
         *arg_i += 1;
