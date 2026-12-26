@@ -81,11 +81,26 @@ static CALLER_PCODE_CACHE: LazyLock<Mutex<LruCache<(String, u64), Arc<PcodeFunct
         ))
     });
 
-static RETURN_HINT_CACHE: LazyLock<Mutex<LruCache<(String, u64), bool>>> = LazyLock::new(|| {
-    Mutex::new(LruCache::new(
-        NonZeroUsize::new(RETURN_HINT_CACHE_CAPACITY).expect("non-zero return hint cache capacity"),
-    ))
-});
+/// Summary of how direct callers use an internal function's return register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallerReturnStatus {
+    /// Every direct caller is decoded and proven not to observe any possible
+    /// return carrier.
+    Unobserved,
+    /// At least one direct caller (directly or through a forwarding wrapper)
+    /// reads a live return carrier before overwriting it.
+    Observed,
+    /// Neither proven unobserved nor observed.
+    Unknown,
+}
+
+static RETURN_HINT_CACHE: LazyLock<Mutex<LruCache<(String, u64), CallerReturnStatus>>> =
+    LazyLock::new(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(RETURN_HINT_CACHE_CAPACITY)
+                .expect("non-zero return hint cache capacity"),
+        ))
+    });
 
 fn binary_cache_key(binary: &LoadedBinary) -> Option<String> {
     if binary.hash.is_empty() {
@@ -960,43 +975,49 @@ struct CallerReturnResolver<'a> {
 }
 
 impl CallerReturnResolver<'_> {
-    fn function_unobserved_by_callers(&self, target: u64, visiting: &mut HashSet<u64>) -> bool {
+    fn function_caller_return_status(
+        &self,
+        target: u64,
+        visiting: &mut HashSet<u64>,
+    ) -> CallerReturnStatus {
         if !visiting.insert(target) {
-            return false;
+            return CallerReturnStatus::Unknown;
         }
         let result = self.compute_target(target, visiting);
         visiting.remove(&target);
         result
     }
 
-    fn compute_target(&self, target: u64, visiting: &mut HashSet<u64>) -> bool {
+    fn compute_target(&self, target: u64, visiting: &mut HashSet<u64>) -> CallerReturnStatus {
         let Some(function) = self.binary.function_at_exact(target) else {
-            return false;
+            return CallerReturnStatus::Unknown;
         };
-        if function.is_import || function.is_export || function.is_thunk_like {
-            return false;
+        if function.is_import || function.is_thunk_like {
+            return CallerReturnStatus::Unknown;
         }
         let Some(facts) = reference_facts(self.binary) else {
-            return false;
+            return CallerReturnStatus::Unknown;
         };
-        if facts.unrecorded.contains(&target) {
-            return false;
-        }
+        let mut can_be_unobserved = !function.is_export && !facts.unrecorded.contains(&target);
         let refs = facts.xrefs.get_refs_to(target);
         if refs.is_empty() {
-            return false;
+            return CallerReturnStatus::Unknown;
         }
         let mut call_sites = BTreeSet::new();
         for xref in refs {
             if xref.xref_type != XrefType::Call {
-                return false;
+                can_be_unobserved = false;
+                continue;
             }
             call_sites.insert(xref.from_addr);
+        }
+        if call_sites.is_empty() {
+            return CallerReturnStatus::Unknown;
         }
         // The whole callee: it decides which registers the callers must ignore
         // and whether its own return may be dropped.
         let Some(callee) = whole_callee(self.binary, target) else {
-            return false;
+            return CallerReturnStatus::Unknown;
         };
         let mut carriers = self.carriers.to_vec();
         mark_possible_carriers(&mut carriers, &callee.pcode, self.namer);
@@ -1007,11 +1028,12 @@ impl CallerReturnResolver<'_> {
         };
         let overwritten = |op: &PcodeOp| clobbers.overwritten(op);
         if may_return_a_memory_read(&callee.pcode, self.namer, &carriers, &overwritten) {
-            return false;
+            can_be_unobserved = false;
         }
         for call_site in call_sites {
             let Some((caller_addr, pcode)) = caller_window_pcode(self.binary, call_site) else {
-                return false;
+                can_be_unobserved = false;
+                continue;
             };
             let use_kind = call_result_use_in_caller_pcode(
                 &pcode,
@@ -1022,23 +1044,31 @@ impl CallerReturnResolver<'_> {
             );
             match use_kind {
                 CallResultUse::Unobserved => {}
-                CallResultUse::Observed | CallResultUse::Unknown => return false,
+                CallResultUse::Observed => return CallerReturnStatus::Observed,
+                CallResultUse::Unknown => can_be_unobserved = false,
                 CallResultUse::Forwarded => {
-                    if !self.function_unobserved_by_callers(caller_addr, visiting) {
-                        return false;
+                    match self.function_caller_return_status(caller_addr, visiting) {
+                        CallerReturnStatus::Unobserved => {}
+                        CallerReturnStatus::Observed => return CallerReturnStatus::Observed,
+                        CallerReturnStatus::Unknown => can_be_unobserved = false,
                     }
                 }
             }
         }
-        true
+        if can_be_unobserved {
+            CallerReturnStatus::Unobserved
+        } else {
+            CallerReturnStatus::Unknown
+        }
     }
 }
 
-/// Whether every direct caller of an internal function at `target` can be
-/// decoded from its call site and proven not to observe the call result,
-/// recursively through wrappers that only forward the result to their own
-/// callers.
-pub(super) fn internal_function_result_unobserved(binary: &LoadedBinary, target: u64) -> bool {
+/// Summarize how direct callers use an internal function's return register,
+/// recursively following wrappers that forward the result to their own callers.
+pub(super) fn internal_function_caller_return_status(
+    binary: &LoadedBinary,
+    target: u64,
+) -> CallerReturnStatus {
     let cache_key = binary_cache_key(binary).map(|key| (key, target));
     if let Some(key) = cache_key.as_ref()
         && let Ok(mut cache) = RETURN_HINT_CACHE.lock()
@@ -1047,16 +1077,16 @@ pub(super) fn internal_function_result_unobserved(binary: &LoadedBinary, target:
         return hit;
     }
     let (options, namer) = cached_preview_render_options_and_namer(binary);
-    // Without the ABI's output registers no result can be shown unused.
+    // Without the ABI's output registers no result can be proven unused or observed.
     let value = return_output_registers(&options)
         .and_then(|outputs| return_carriers(&namer, &outputs))
-        .is_some_and(|carriers| {
+        .map_or(CallerReturnStatus::Unknown, |carriers| {
             CallerReturnResolver {
                 binary,
                 namer: namer.as_ref(),
                 carriers: &carriers,
             }
-            .function_unobserved_by_callers(target, &mut HashSet::new())
+            .function_caller_return_status(target, &mut HashSet::new())
         });
     if let Some(key) = cache_key
         && let Ok(mut cache) = RETURN_HINT_CACHE.lock()
@@ -1064,6 +1094,14 @@ pub(super) fn internal_function_result_unobserved(binary: &LoadedBinary, target:
         cache.put(key, value);
     }
     value
+}
+
+/// Whether every direct caller of an internal function at `target` can be
+/// decoded from its call site and proven not to observe the call result,
+/// recursively through wrappers that only forward the result to their own
+/// callers.
+pub(super) fn internal_function_result_unobserved(binary: &LoadedBinary, target: u64) -> bool {
+    internal_function_caller_return_status(binary, target) == CallerReturnStatus::Unobserved
 }
 
 #[cfg(test)]

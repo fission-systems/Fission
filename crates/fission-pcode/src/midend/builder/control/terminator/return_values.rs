@@ -712,6 +712,12 @@ impl<'a> PreviewBuilder<'a> {
     /// rewrites the `return`s it leaves. A call keeps its place as a
     /// statement, since dropping it would drop its effects.
     pub(in crate::midend::builder) fn drop_return_values(&self, body: &mut Vec<PreHirStmt>) {
+        if self
+            .type_context
+            .is_some_and(|ctx| ctx.caller_observes_return)
+        {
+            return;
+        }
         if self.return_register_unwritten_on_a_return_path() {
             drop_returned_values(body);
         }

@@ -602,6 +602,12 @@ pub struct NirTypeContext {
     /// they take effect only through [`Self::with_database_typedefs`].
     #[serde(default)]
     pub database_typedefs: NirDatabaseTypedefs,
+    /// True when caller-side analysis observed at least one direct caller
+    /// reading the current function's return register before overwriting it.
+    /// Prevents stripping return values merely because some path leaves the
+    /// return register unwritten.
+    #[serde(default)]
+    pub caller_observes_return: bool,
 }
 
 /// Typedef names read from the type database.
