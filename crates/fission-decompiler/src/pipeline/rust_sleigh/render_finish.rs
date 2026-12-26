@@ -280,6 +280,20 @@ pub(crate) fn finish_rust_sleigh_render(
     options.shared_translation_unit = config.shared_translation_unit;
     options.userops = userops.into();
     apply_spec_overrides(binary, &mut options);
+    if options.calling_convention == fission_pcode::CallingConvention::X86_32
+        && options
+            .cspec_param_offsets
+            .as_deref()
+            .is_some_and(|offsets| offsets.is_empty())
+        && entry_address != binary.entry_point
+        && !binary.user_signatures.contains_key(&entry_address)
+    {
+        let register_namer = fission_pcode::RegisterNamer::from_options(&options);
+        let inferred = fission_pcode::infer_x86_32_register_param_offsets(pcode, &register_namer);
+        if !inferred.is_empty() {
+            options.cspec_param_offsets = Some(inferred);
+        }
+    }
 
     let (selection, learned_facts) =
         select_nir_output_from_prebuilt_pcode_with_learned_facts_and_isolation(

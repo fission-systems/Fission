@@ -570,18 +570,81 @@ impl BodyExtent {
 /// `incoming_stack_argument_base` is where the convention's stack arguments
 /// start, relative to the stack pointer at entry (the cspec's stack
 /// `<pentry>` offset); `None` leaves stack arguments unexamined.
+/// On x86-32, `__cdecl` defines no integer register parameter slots, so GCC
+/// `regparm(1..3)` / `-O1` static functions and `fastcall`/`thiscall` functions
+/// read `EAX`, `ECX`, or `EDX` live-in on entry.
+///
+/// Returns the ordered REGISTER-space offsets of those live-in candidate
+/// registers (GCC `regparm` order `[EAX, EDX, ECX]` when `EAX` is live-in, or
+/// `fastcall`/`thiscall` order `[ECX, EDX]` otherwise), or empty when none is
+/// read before being written on entry or when the ABI already defines register
+/// parameter slots.
+pub fn infer_x86_32_register_param_offsets(
+    pcode: &PcodeFunction,
+    base_namer: &RegisterNamer,
+) -> Vec<u64> {
+    if base_namer.abi != crate::CallingConvention::X86_32
+        || !base_namer.int_param_offsets.is_empty()
+    {
+        return Vec::new();
+    }
+    let find_off = |target: &str| -> Option<u64> {
+        base_namer
+            .sla_map
+            .as_ref()?
+            .iter()
+            .find(|((_, sz), name)| *sz == 4 && name.eq_ignore_ascii_case(target))
+            .map(|((off, _), _)| *off)
+    };
+    let (Some(eax), Some(ecx), Some(edx)) = (find_off("eax"), find_off("ecx"), find_off("edx"))
+    else {
+        return Vec::new();
+    };
+    let mut probe = base_namer.clone();
+    probe.int_param_offsets = vec![eax, ecx, edx];
+    let (_, confirmed) = infer_entry_register_param_use_with_slots(pcode, &probe, &|_| false, None);
+    if confirmed.is_empty() {
+        return Vec::new();
+    }
+    let order: &[(usize, u64)] = if confirmed.contains(&0) {
+        &[(0, eax), (2, edx), (1, ecx)]
+    } else {
+        &[(1, ecx), (2, edx)]
+    };
+    order
+        .iter()
+        .filter(|(slot, _)| confirmed.contains(slot))
+        .map(|&(_, off)| off)
+        .collect()
+}
+
 pub fn infer_entry_register_param_use(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
     reads_argument_registers_implicitly: &dyn Fn(&PcodeOp) -> bool,
     incoming_stack_argument_base: Option<i64>,
 ) -> EntryRegisterParamUse {
+    infer_entry_register_param_use_with_slots(
+        pcode,
+        namer,
+        reads_argument_registers_implicitly,
+        incoming_stack_argument_base,
+    )
+    .0
+}
+
+fn infer_entry_register_param_use_with_slots(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    reads_argument_registers_implicitly: &dyn Fn(&PcodeOp) -> bool,
+    incoming_stack_argument_base: Option<i64>,
+) -> (EntryRegisterParamUse, HashSet<usize>) {
     let Some(entry) = pcode.blocks.first() else {
-        return EntryRegisterParamUse::default();
+        return (EntryRegisterParamUse::default(), HashSet::default());
     };
     let num_params = namer.int_param_offsets.len();
     if num_params == 0 {
-        return EntryRegisterParamUse::default();
+        return (EntryRegisterParamUse::default(), HashSet::default());
     }
     let extent = BodyExtent::of(pcode);
     let mut forwarded: std::collections::BTreeMap<
@@ -989,8 +1052,12 @@ pub fn infer_entry_register_param_use(
         }
     }
 
-    EntryRegisterParamUse {
-        read_arity: confirmed_params.into_iter().max().map(|index| index + 1),
+    let usage = EntryRegisterParamUse {
+        read_arity: confirmed_params
+            .iter()
+            .copied()
+            .max()
+            .map(|index| index + 1),
         forwarded: forwarded
             .into_iter()
             .map(|(transfer, slots)| ForwardedArgumentSlots {
@@ -999,7 +1066,8 @@ pub fn infer_entry_register_param_use(
             })
             .collect(),
         reads_stack_arguments,
-    }
+    };
+    (usage, confirmed_params)
 }
 
 #[cfg(test)]
@@ -1942,5 +2010,84 @@ mod tests {
             }],
         };
         assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(3));
+    }
+
+    #[test]
+    fn x86_32_infers_regparm_and_fastcall_register_param_offsets() {
+        let namer = namer_for(CallingConvention::X86_32, "ELF", false);
+        let eax = reg(0x0, 4);
+        let ecx = reg(0x4, 4);
+        let edx = reg(0x8, 4);
+        let make_fn = |ops: Vec<PcodeOp>| PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops,
+                successors: Vec::new(),
+            }],
+        };
+
+        // regparm(2): reads EAX and EDX -> [EAX, EDX].
+        let rp2 = make_fn(vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx.clone()],
+            ),
+            op(1, PcodeOpcode::Return, None, vec![eax.clone()]),
+        ]);
+        assert_eq!(
+            infer_x86_32_register_param_offsets(&rp2, &namer),
+            vec![0x0, 0x8]
+        );
+
+        // fastcall: reads ECX and EDX -> [ECX, EDX].
+        let fc2 = make_fn(vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![ecx.clone(), edx.clone()],
+            ),
+            op(1, PcodeOpcode::Return, None, vec![eax.clone()]),
+        ]);
+        assert_eq!(
+            infer_x86_32_register_param_offsets(&fc2, &namer),
+            vec![0x4, 0x8]
+        );
+
+        // regparm(3): reads EAX, ECX, EDX -> [EAX, EDX, ECX].
+        let rp3 = make_fn(vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), ecx.clone()],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx.clone()],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![eax.clone()]),
+        ]);
+        assert_eq!(
+            infer_x86_32_register_param_offsets(&rp3, &namer),
+            vec![0x0, 0x8, 0x4]
+        );
+
+        // cdecl: zeroes EAX via xor and returns it -> empty.
+        let cdecl = make_fn(vec![
+            op(
+                0,
+                PcodeOpcode::IntXor,
+                Some(eax.clone()),
+                vec![eax.clone(), eax.clone()],
+            ),
+            op(1, PcodeOpcode::Return, None, vec![eax.clone()]),
+        ]);
+        assert!(infer_x86_32_register_param_offsets(&cdecl, &namer).is_empty());
     }
 }

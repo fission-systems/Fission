@@ -400,6 +400,7 @@ fn stable_prefix_only_supplements_missing_pointer_evidence() {
         signed: true,
     };
     let mut complete = NirCallPrototypeSummary {
+        param_register_offsets: Vec::new(),
         param_exceeds_stack_slot: Vec::new(),
         min_arity: 2,
         max_arity: 2,
@@ -411,6 +412,7 @@ fn stable_prefix_only_supplements_missing_pointer_evidence() {
         param_surface_type_names: vec![None, Some("long*".to_string())],
     };
     let supplemental = NirCallPrototypeSummary {
+        param_register_offsets: Vec::new(),
         param_exceeds_stack_slot: Vec::new(),
         min_arity: 3,
         max_arity: 3,

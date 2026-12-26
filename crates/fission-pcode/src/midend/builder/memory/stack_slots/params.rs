@@ -290,6 +290,12 @@ impl<'a> PreviewBuilder<'a> {
 
     fn register_param_with_evidence(&mut self, vn: &Varnode, is_read: bool) -> Option<String> {
         if !self.options.is_64bit
+            && !(self.options.calling_convention == CallingConvention::X86_32
+                && self
+                    .options
+                    .cspec_param_offsets
+                    .as_deref()
+                    .is_some_and(|offsets| !offsets.is_empty()))
             && !matches!(
                 self.options.calling_convention,
                 CallingConvention::Arm32
