@@ -376,6 +376,13 @@ fn should_drop_inner_scalar_cast(
     if source_bits > inner_bits {
         return false;
     }
+    // Dropping `inner` changes the width at which the sign/zero extension
+    // stops when `source_bits < inner_bits`: `(u64)(i32)(i8)x` sign-extends
+    // to 32 bits and then zero-extends to 64 (`0x0000_0000_FFFF_FF80`),
+    // whereas `(u64)(i8)x` sign-extends all the way to 64 bits.
+    if source_bits < inner_bits && outer_signed != inner_signed {
+        return false;
+    }
     source_signed == inner_signed
 }
 
@@ -488,6 +495,10 @@ mod tests {
         assert!(!drop((32, true), (8, true), (16, true)));
         // A signedness-changing intermediate: refused.
         assert!(!drop((32, true), (32, false), (64, false)));
+        // A widening intermediate whose signedness differs from the outer
+        // widening cast: refused so destination-signedness IR keeps both
+        // extensions (e.g. `(u64)(i32)(i8)x` != `(u64)(i8)x`).
+        assert!(!drop((8, true), (32, true), (64, false)));
         // An unknown source proves nothing about the intermediate.
         assert!(!should_drop_inner_scalar_cast(
             &int_ty(64, false),
