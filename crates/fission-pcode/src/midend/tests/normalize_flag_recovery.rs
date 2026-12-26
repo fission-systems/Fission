@@ -464,8 +464,9 @@ fn flag_recovery_jb_cf_becomes_ult() {
     normalize_hir_function(&mut func);
     let code = print_prehir_function(&func);
     assert!(
-        code.contains("a < b"),
-        "expected 'a < b' (unsigned) after flag recovery, got:\n{code}"
+        code.contains("(uint)a < (uint)b")
+            || (code.contains("uint a, uint b") && code.contains("a < b")),
+        "expected unsigned less-than after flag recovery, got:\n{code}"
     );
     assert!(
         !code.contains("cf"),
