@@ -11,11 +11,11 @@ pub use dispatch_resolve::{
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
     unresolved_indirect_branches, ResolvedDispatch,
 };
-use jump_table::infer_branchind_jump_table_targets;
 #[cfg(test)]
 use jump_table::{
     branchind_scaled_offset_table, eval_const_expr, scaled_offset_table_targets, ScaledOffsetTable,
 };
+use jump_table::{infer_branchind_jump_table_targets, resolve_straight_line_const_target};
 use std::collections::{BTreeMap, VecDeque};
 
 fn template_source_evidence_key(source: crate::compiler::CompiledTemplateSource) -> &'static str {
@@ -478,6 +478,39 @@ impl RuntimeSleighFrontend {
                 Some(PcodeOpcode::Return) => {
                     if cbranch_exits_to_fallthrough {
                         propagate_edge(fallthrough, &mut queue);
+                    } else if !contract.stop_at_indirect_branch {
+                        let resolved = ins_ops.last().and_then(|op| op.inputs.first()).and_then(
+                            |ret_target| {
+                                resolve_straight_line_const_target(
+                                    ret_target,
+                                    &decoded,
+                                    &ins_ops,
+                                    current,
+                                    entry_address,
+                                    bytes,
+                                )
+                                .map(|target| (target, ret_target.size))
+                            },
+                        );
+                        if let Some((target, size)) = resolved {
+                            // Obfuscated `push target; ret` where the return
+                            // target is a proven constant inside this function:
+                            // rewrite to a direct intra-function `Branch` so CFG
+                            // construction and decompilation follow the body.
+                            if let Some(ret_op) = ins_ops.last_mut() {
+                                ret_op.opcode = PcodeOpcode::Branch;
+                                ret_op.inputs = vec![Varnode {
+                                    space_id: 3,
+                                    offset: target,
+                                    size,
+                                    is_constant: false,
+                                    constant_val: 0,
+                                }];
+                            }
+                            propagate_edge(target, &mut queue);
+                        } else if stop_reason != DecodeStopReason::IndirectBranchHalt {
+                            stop_reason = DecodeStopReason::TerminalControlFlow;
+                        }
                     } else if stop_reason != DecodeStopReason::IndirectBranchHalt {
                         stop_reason = DecodeStopReason::TerminalControlFlow;
                     }
@@ -503,11 +536,38 @@ impl RuntimeSleighFrontend {
                             memory_context,
                             little_endian,
                         );
-                        if !inferred_targets.is_empty() {
-                            inferred_indirect_edges.insert(current, inferred_targets.clone());
-                        }
-                        for target in inferred_targets {
+                        let rewritten_const = if inferred_targets.len() == 1 {
+                            resolve_straight_line_const_target(
+                                branch_target,
+                                &decoded,
+                                &ins_ops,
+                                current,
+                                entry_address,
+                                bytes,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(target) = rewritten_const {
+                            let size = branch_target.size;
+                            if let Some(branch_op) = ins_ops.last_mut() {
+                                branch_op.opcode = PcodeOpcode::Branch;
+                                branch_op.inputs = vec![Varnode {
+                                    space_id: 3,
+                                    offset: target,
+                                    size,
+                                    is_constant: false,
+                                    constant_val: 0,
+                                }];
+                            }
                             propagate_edge(target, &mut queue);
+                        } else {
+                            if !inferred_targets.is_empty() {
+                                inferred_indirect_edges.insert(current, inferred_targets.clone());
+                            }
+                            for target in inferred_targets {
+                                propagate_edge(target, &mut queue);
+                            }
                         }
                     }
                 }
