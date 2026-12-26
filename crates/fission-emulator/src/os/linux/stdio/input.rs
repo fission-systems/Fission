@@ -1,0 +1,334 @@
+//! Input procedures for the standard streams.
+use super::{EBADF, Emulator, HleResult, LinuxStdio, Result, SimProcedure, read_string};
+
+struct StdinReader {
+    pushed: Option<u8>,
+}
+
+impl StdinReader {
+    fn new() -> Self {
+        Self { pushed: None }
+    }
+
+    fn next(&mut self, emu: &mut Emulator) -> Option<u8> {
+        if let Some(b) = self.pushed.take() {
+            return Some(b);
+        }
+        emu.guest_stdin(1).into_iter().next()
+    }
+
+    fn unread(&mut self, b: u8) {
+        self.pushed = Some(b);
+    }
+
+    fn finish(self, emu: &mut Emulator) {
+        if let Some(b) = self.pushed {
+            match emu.stdin_buffer.as_mut() {
+                Some(buf) => buf.insert(0, b),
+                None => emu.stdin_buffer = Some(vec![b]),
+            }
+        }
+    }
+}
+
+/// `int getchar(void)`
+pub struct Getchar;
+impl SimProcedure for Getchar {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let ret = match emu.guest_stdin(1).into_iter().next() {
+            Some(b) => u64::from(b),
+            None => (-1i64) as u64,
+        };
+        emu.write_return_val(ret)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *fgets(char *s, int size, FILE *stream)`
+pub struct Fgets;
+impl SimProcedure for Fgets {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let buf = emu.read_arg(0)?;
+        let size = emu.read_arg(1)? as u32 as i32;
+        let file = emu.read_arg(2)?;
+        let Some(fd) = LinuxStdio::file_fd(emu, file) else {
+            emu.set_errno(EBADF)?;
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        };
+        if size <= 0 || buf == 0 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        let max_bytes = (size - 1) as usize;
+        let mut out = Vec::with_capacity(max_bytes.min(256));
+        while out.len() < max_bytes {
+            let next = if fd == 0 {
+                emu.guest_stdin(1).into_iter().next()
+            } else {
+                emu.vfs.read(fd, 1).ok().and_then(|v| v.into_iter().next())
+            };
+            let Some(b) = next else {
+                break;
+            };
+            out.push(b);
+            if b == b'\n' {
+                break;
+            }
+        }
+        if out.is_empty() && size > 1 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        out.push(0);
+        emu.hle_write(buf, &out)?;
+        emu.write_return_val(buf)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *gets(char *s)` — reads stdin up to newline (discarded) or EOF.
+pub struct Gets;
+impl SimProcedure for Gets {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let buf = emu.read_arg(0)?;
+        if buf == 0 {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        const MAX_GETS: usize = 1 << 20;
+        let mut out = Vec::new();
+        let mut saw_any = false;
+        while out.len() < MAX_GETS {
+            let Some(b) = emu.guest_stdin(1).into_iter().next() else {
+                break;
+            };
+            saw_any = true;
+            if b == b'\n' {
+                break;
+            }
+            out.push(b);
+        }
+        if !saw_any {
+            emu.write_return_val(0)?;
+            return Ok(HleResult::Continue);
+        }
+        out.push(0);
+        emu.hle_write(buf, &out)?;
+        emu.write_return_val(buf)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+struct ScanSpec {
+    suppress: bool,
+    width: usize,
+    int_width: usize,
+    conv: u8,
+}
+
+fn scan_spec(bytes: &[u8], at: &mut usize, ptr_size: usize) -> Option<ScanSpec> {
+    let suppress = bytes.get(*at) == Some(&b'*');
+    *at += usize::from(suppress);
+    let start = *at;
+    while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+        *at += 1;
+    }
+    let width = std::str::from_utf8(&bytes[start..*at])
+        .ok()?
+        .parse()
+        .unwrap_or(usize::MAX);
+    let (int_width, skip) = match bytes.get(*at..)? {
+        [b'h', b'h', ..] => (1, 2),
+        [b'h', ..] => (2, 1),
+        [b'l', b'l', ..] => (8, 2),
+        [b'l', ..] => (ptr_size, 1),
+        _ => (4, 0),
+    };
+    *at += skip;
+    let conv = *bytes.get(*at)?;
+    *at += 1;
+    Some(ScanSpec {
+        suppress,
+        width,
+        int_width,
+        conv,
+    })
+}
+
+impl StdinReader {
+    fn skip_space(&mut self, emu: &mut Emulator) {
+        while let Some(b) = self.next(emu) {
+            if !b.is_ascii_whitespace() {
+                self.unread(b);
+                break;
+            }
+        }
+    }
+
+    fn integer(
+        &mut self,
+        emu: &mut Emulator,
+        conv: u8,
+        width: usize,
+    ) -> std::result::Result<Option<u64>, ()> {
+        let mut radix = if matches!(conv, b'x' | b'X') { 16 } else { 10 };
+        let mut negative = false;
+        let mut prefix_zero = false;
+        let mut allow_prefix = matches!(conv, b'i' | b'x' | b'X');
+        let mut digits = 0;
+        let mut value = 0u64;
+        for i in 0..width {
+            let Some(b) = self.next(emu) else {
+                if i == 0 {
+                    return Err(());
+                }
+                break;
+            };
+            if i == 0 && matches!(b, b'+' | b'-') {
+                negative = b == b'-';
+                continue;
+            }
+            if prefix_zero && matches!(b, b'x' | b'X') {
+                radix = 16;
+                digits = 0;
+                prefix_zero = false;
+                continue;
+            }
+            let Some(digit) = char::from(b).to_digit(radix) else {
+                self.unread(b);
+                break;
+            };
+            prefix_zero = allow_prefix && b == b'0';
+            allow_prefix = false;
+            if prefix_zero && conv == b'i' {
+                radix = 8;
+            }
+            value = value
+                .wrapping_mul(u64::from(radix))
+                .wrapping_add(u64::from(digit));
+            digits += 1;
+        }
+        Ok((digits != 0).then_some(if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        }))
+    }
+}
+
+impl ScanSpec {
+    fn read(
+        &self,
+        reader: &mut StdinReader,
+        emu: &mut Emulator,
+    ) -> std::result::Result<Option<Vec<u8>>, ()> {
+        if self.conv != b'c' {
+            reader.skip_space(emu);
+        }
+        match self.conv {
+            b'd' | b'i' | b'u' | b'x' | b'X' => {
+                let value = reader.integer(emu, self.conv, self.width)?;
+                Ok(value.map(|v| v.to_le_bytes()[..self.int_width].to_vec()))
+            }
+            b'c' | b's' => {
+                let string = self.conv == b's';
+                let width = if !string && self.width == usize::MAX {
+                    1
+                } else {
+                    self.width
+                };
+                let mut token = Vec::new();
+                while token.len() < width {
+                    let Some(b) = reader.next(emu) else {
+                        break;
+                    };
+                    if string && b.is_ascii_whitespace() {
+                        reader.unread(b);
+                        break;
+                    }
+                    token.push(b);
+                }
+                if token.is_empty() {
+                    return Err(());
+                }
+                if string {
+                    token.push(0);
+                }
+                Ok(Some(token))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+/// `int scanf(const char *fmt, ...)` (and `__isoc99_scanf`, `__isoc23_scanf`).
+pub struct Scanf;
+impl SimProcedure for Scanf {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fmt_addr = emu.read_arg(0)?;
+        let fmt = read_string(emu, fmt_addr)?;
+        let bytes = fmt.as_bytes();
+        let mut reader = StdinReader::new();
+        let mut fi = 0usize;
+        let mut arg_idx = 1usize;
+        let mut assigned = 0u64;
+        let mut hit_eof_before_match = false;
+        let ptr_size = usize::from(emu.arch.pointer_size);
+
+        while fi < bytes.len() {
+            if bytes[fi].is_ascii_whitespace() {
+                while fi < bytes.len() && bytes[fi].is_ascii_whitespace() {
+                    fi += 1;
+                }
+                reader.skip_space(emu);
+                continue;
+            }
+            let literal = bytes[fi];
+            fi += 1;
+            if literal == b'%' {
+                let Some(spec) = scan_spec(bytes, &mut fi, ptr_size) else {
+                    break;
+                };
+                if spec.conv != b'%' {
+                    let value = match spec.read(&mut reader, emu) {
+                        Ok(Some(value)) => value,
+                        Ok(None) => break,
+                        Err(()) => {
+                            hit_eof_before_match = assigned == 0;
+                            break;
+                        }
+                    };
+                    if spec.suppress {
+                        continue;
+                    }
+                    let dst = emu.read_arg(arg_idx)?;
+                    if dst == 0 {
+                        break;
+                    }
+                    emu.hle_write(dst, &value)?;
+                    arg_idx += 1;
+                    assigned += 1;
+                    continue;
+                }
+            }
+            let Some(b) = reader.next(emu) else {
+                hit_eof_before_match = assigned == 0;
+                break;
+            };
+            if b != literal {
+                reader.unread(b);
+                break;
+            }
+        }
+
+        reader.finish(emu);
+        let ret = if hit_eof_before_match {
+            (-1i64) as u64
+        } else {
+            assigned
+        };
+        emu.write_return_val(ret)?;
+        Ok(HleResult::Continue)
+    }
+}
