@@ -1100,49 +1100,27 @@ impl<'a> PreviewBuilder<'a> {
         // (apply_binop: `rax = (*(fp))(a,b)` then join must not re-read `a`).
         // A predicated call (`blgt callee`) still sits behind a same-block
         // forward skip, so select against what the register held before it.
-        if self.register_namer().is_primary_return_register(vn)
-            && let Some((call_site, name)) =
-                self.live_call_result_in_block_for_return_register(vn, block_idx, end_idx)
-        {
-            let spans = self.same_block_forward_cmov_spans(block);
-            let mut skips = Vec::new();
-            for &(branch_idx, target) in spans.iter() {
-                if !(branch_idx < call_site.op_idx
-                    && call_site.op_idx < target
-                    && target <= end_idx)
-                {
-                    continue;
-                }
-                match taken
-                    .and_then(|taken| branch_implied_by_taken(block, &spans, taken, branch_idx))
-                {
-                    Some(true) => {
-                        return self.lower_value_at_skip(block_idx, branch_idx, vn, visiting);
-                    }
-                    Some(false) => {}
-                    None => skips.push(branch_idx),
-                }
+        let call = self
+            .register_namer()
+            .is_primary_return_register(vn)
+            .then(|| self.live_call_result_in_block_for_return_register(vn, block_idx, end_idx))
+            .flatten();
+        let def_idx = if let Some((site, _)) = &call {
+            site.op_idx
+        } else {
+            let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
+            // If a Call/CallInd occurs after the last register write, that call is the
+            // true producer of the return value (p-code does not model ABI out regs),
+            // and the check above found no name for its result.
+            if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
+                .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
+            {
+                return Ok(BlockValue::Clobbered);
             }
-            return self.wrap_value_with_cmov_skips(
-                block_idx,
-                block,
-                vn,
-                PreHirExpr::Var(name),
-                &skips,
-                visiting,
-            );
-        }
-        let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
-        // If a Call/CallInd occurs after the last register write, that call is the
-        // true producer of the return value (p-code does not model ABI out regs),
-        // and the check above found no name for its result.
-        if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
-            .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
-        {
-            return Ok(BlockValue::Clobbered);
-        }
-        let Some(def_idx) = def_idx else {
-            return Ok(BlockValue::Unwritten);
+            let Some(def_idx) = def_idx else {
+                return Ok(BlockValue::Unwritten);
+            };
+            def_idx
         };
         // A write behind a same-block forward branch (a cmov's, a predicated
         // instruction's) does not happen on every path through the block: it
@@ -1160,6 +1138,16 @@ impl<'a> PreviewBuilder<'a> {
                 Some(false) => {}
                 None => skips.push(branch_idx),
             }
+        }
+        if let Some((_, name)) = call {
+            return self.wrap_value_with_cmov_skips(
+                block_idx,
+                block,
+                vn,
+                PreHirExpr::Var(name),
+                &skips,
+                visiting,
+            );
         }
         let op = &block.ops[def_idx];
         // When a predicated instruction was already emitted as an in-place

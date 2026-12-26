@@ -355,10 +355,8 @@ impl<'a> PreviewBuilder<'a> {
         block_idx: usize,
         before_op_idx: usize,
     ) -> Option<String> {
-        match self.return_register_in_block(vn, block_idx, before_op_idx) {
-            ReturnRegisterInBlock::CallResult(_, name) => Some(name),
-            ReturnRegisterInBlock::Redefined | ReturnRegisterInBlock::Transparent => None,
-        }
+        self.live_call_result_in_block_for_return_register(vn, block_idx, before_op_idx)
+            .map(|(_, name)| name)
     }
 
     pub(super) fn live_call_result_in_block_for_return_register(
