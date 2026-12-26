@@ -669,6 +669,10 @@ pub struct LoadedBinary {
     /// Named DWARF pointer typedefs, keyed by source alias. Not serialized:
     /// rebuilt from debug sections on each load and consumed by type recovery.
     pub dwarf_pointer_types: Arc<std::collections::HashMap<String, DwarfPointerTypeInfo>>,
+    /// Named DWARF non-pointer, non-function typedef aliases (`name -> target`).
+    /// Not serialized: rebuilt from debug sections on each load so rendered C
+    /// preserves each typedef's declared underlying type.
+    pub dwarf_typedef_aliases: Arc<std::collections::HashMap<String, String>>,
     /// Focused PDB function-level facts (name, return type, params/locals).
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from the PDB sidecar when
@@ -723,6 +727,7 @@ impl LoadedBinary {
             dwarf_functions: Arc::new(std::collections::HashMap::new()),
             dwarf_function_types: Arc::new(std::collections::HashMap::new()),
             dwarf_pointer_types: Arc::new(std::collections::HashMap::new()),
+            dwarf_typedef_aliases: Arc::new(std::collections::HashMap::new()),
             pdb_functions: Arc::new(std::collections::HashMap::new()),
             identity_report: None,
             packing: None,
