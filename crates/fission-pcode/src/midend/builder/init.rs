@@ -454,6 +454,7 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             current_function_name: None,
             operand_metatypes: HashMap::default(),
+            refined_operand_metatype_names: HashSet::default(),
             defs,
             def_sites,
             use_counts,
