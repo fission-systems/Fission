@@ -702,7 +702,11 @@ impl<'a> PreviewBuilder<'a> {
                     }),
                 })
             }
-            PcodeOpcode::IntAdd | PcodeOpcode::IntMult | PcodeOpcode::IntLeft
+            PcodeOpcode::IntAdd
+            | PcodeOpcode::IntMult
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntAnd
+            | PcodeOpcode::IntOr
                 if def.inputs.len() == 2 =>
             {
                 let lhs = operand(self, 0, visiting)?;
@@ -710,7 +714,9 @@ impl<'a> PreviewBuilder<'a> {
                 let op = match def.opcode {
                     PcodeOpcode::IntAdd => PreHirBinaryOp::Add,
                     PcodeOpcode::IntMult => PreHirBinaryOp::Mul,
-                    _ => PreHirBinaryOp::Shl,
+                    PcodeOpcode::IntLeft => PreHirBinaryOp::Shl,
+                    PcodeOpcode::IntAnd => PreHirBinaryOp::And,
+                    _ => PreHirBinaryOp::Or,
                 };
                 Some(binary(op, lhs, rhs, ty))
             }

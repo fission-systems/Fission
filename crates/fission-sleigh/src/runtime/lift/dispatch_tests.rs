@@ -276,3 +276,115 @@ fn attach_inferred_indirect_edges_replaces_the_broadcast_union_with_the_dispatch
     assert_eq!(func.blocks[0].successors, vec![2, 3]);
     assert_eq!(func.blocks[1].successors, vec![4, 5]);
 }
+
+#[test]
+fn index_mask_and_int2comp_low_bit_clear_recover_absolute_table() {
+    let reg = |off, size| vn(4, off, size);
+    let unique = |off, size| vn(2, off, size);
+    let cst = |value: u64, size| Varnode {
+        size,
+        ..konst(value)
+    };
+    let idx = reg(0x10, 4);
+    let tmp = reg(0x04, 4);
+    let base = reg(0x0c, 4);
+    let mask = unique(0x1c00, 4);
+    let target = reg(0x80, 4);
+    let ops = vec![
+        op(PcodeOpcode::IntAnd, Some(tmp.clone()), vec![idx, cst(7, 4)]),
+        op(
+            PcodeOpcode::IntLeft,
+            Some(tmp.clone()),
+            vec![tmp.clone(), cst(2, 4)],
+        ),
+        op(
+            PcodeOpcode::IntLeft,
+            Some(base.clone()),
+            vec![cst(1, 4), cst(16, 4)],
+        ),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(tmp.clone()),
+            vec![tmp.clone(), base],
+        ),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(tmp.clone()),
+            vec![tmp.clone(), cst(0x168, 4)],
+        ),
+        op(
+            PcodeOpcode::Load,
+            Some(tmp.clone()),
+            vec![cst(3, 8), tmp.clone()],
+        ),
+        op(PcodeOpcode::Int2Comp, Some(mask.clone()), vec![cst(2, 4)]),
+        op(
+            PcodeOpcode::IntAnd,
+            Some(mask.clone()),
+            vec![mask.clone(), tmp],
+        ),
+        op(PcodeOpcode::Copy, Some(target.clone()), vec![mask]),
+        op(PcodeOpcode::BranchInd, None, vec![target]),
+    ];
+
+    let value = dispatch_at_branch(&ops).expect("dispatch recovered");
+    assert_eq!(value.table, Some(0x10168));
+    assert_eq!(value.table_scale, Some(4));
+    assert_eq!(value.entry_width, Some(4));
+    assert!(value.target_clears_low_bit);
+    assert!(!value.index_exact);
+}
+
+#[test]
+fn constant_and_shift_amount_with_masked_index_recovers_absolute_table() {
+    let reg = |off, size| vn(5, off, size);
+    let unique = |off, size| vn(2, off, size);
+    let cst = |value: u64, size| Varnode {
+        size,
+        ..konst(value)
+    };
+    let idx = reg(0x120, 8);
+    let base = reg(0x130, 8);
+    let shift = unique(0x49b00, 1);
+    let ptr = unique(0x700, 8);
+    let ops = vec![
+        op(
+            PcodeOpcode::IntAnd,
+            Some(idx.clone()),
+            vec![idx.clone(), cst(7, 8)],
+        ),
+        op(
+            PcodeOpcode::IntAnd,
+            Some(shift.clone()),
+            vec![cst(3, 1), cst(0x3f, 1)],
+        ),
+        op(
+            PcodeOpcode::IntLeft,
+            Some(idx.clone()),
+            vec![idx.clone(), shift],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(base.clone()),
+            vec![cst(0x1000000, 8)],
+        ),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(base.clone()),
+            vec![base.clone(), cst(0x158, 8)],
+        ),
+        op(
+            PcodeOpcode::IntAdd,
+            Some(ptr.clone()),
+            vec![idx, base.clone()],
+        ),
+        op(PcodeOpcode::Load, Some(base.clone()), vec![cst(3, 8), ptr]),
+        op(PcodeOpcode::BranchInd, None, vec![base]),
+    ];
+
+    let value = dispatch_at_branch(&ops).expect("dispatch recovered");
+    assert_eq!(value.table, Some(0x1000158));
+    assert_eq!(value.table_scale, Some(8));
+    assert_eq!(value.entry_width, Some(8));
+    assert!(!value.index_exact);
+}
