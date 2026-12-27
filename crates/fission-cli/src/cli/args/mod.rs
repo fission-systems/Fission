@@ -2126,6 +2126,17 @@ pub(crate) fn runtime_ignored_flags_for_test(
     panic!("no argument tail parses `{command}`");
 }
 
+fn normalize_resources(resources: ResourcesArgs) -> ParsedInvocation {
+    match resources.command {
+        ResourcesCommand::Status(s) => ParsedInvocation::ResourcesStatus {
+            json: s.common.json,
+            verbose: s.common.verbose,
+            verify: s.verify,
+        },
+        ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
+    }
+}
+
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
     match cli.command {
         CliCommand::Script(script) => {
@@ -2152,14 +2163,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
             ParsedInvocation::Script(invocation)
         }
         CliCommand::Db(db) => ParsedInvocation::Db(db),
-        CliCommand::Resources(resources) => match resources.command {
-            ResourcesCommand::Status(s) => ParsedInvocation::ResourcesStatus {
-                json: s.common.json,
-                verbose: s.common.verbose,
-                verify: s.verify,
-            },
-            ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
-        },
+        CliCommand::Resources(resources) => normalize_resources(resources),
         cmd => {
             let args = match cmd {
                 CliCommand::Info(info) => {

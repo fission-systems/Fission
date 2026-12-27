@@ -14,30 +14,45 @@ struct PackDigestCheck {
     error: Option<String>,
 }
 
-fn collect_fpk_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_fpk_files(&path, out);
-        } else if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("fpk"))
-        {
-            let key = std::fs::canonicalize(&path).unwrap_or(path);
-            out.insert(key);
+fn collect_fpk_files(
+    dir: &Path,
+    out: &mut BTreeSet<PathBuf>,
+    seen: &mut BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    let mut pending = vec![dir.to_owned()];
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next.canonicalize()?) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&next)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                pending.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("fpk"))
+            {
+                out.insert(path.canonicalize()?);
+            }
         }
     }
+    Ok(())
 }
 
 fn verify_fpk_dir_digests(dirs: &[PathBuf]) -> Vec<PackDigestCheck> {
     let mut packs = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut errors = Vec::new();
     for dir in dirs {
-        if dir.is_dir() {
-            collect_fpk_files(dir, &mut packs);
+        if dir.is_dir()
+            && let Err(err) = collect_fpk_files(dir, &mut packs, &mut seen)
+        {
+            errors.push(PackDigestCheck {
+                path: dir.display().to_string(),
+                ok: false,
+                error: Some(err.to_string()),
+            });
         }
     }
     packs
@@ -58,6 +73,7 @@ fn verify_fpk_dir_digests(dirs: &[PathBuf]) -> Vec<PackDigestCheck> {
                 },
             }
         })
+        .chain(errors)
         .collect()
 }
 
@@ -118,23 +134,34 @@ pub fn print_resources_status(json: bool, verify: bool) -> Result<()> {
         .filter(|check| !check.ok)
         .collect();
     if json {
+        print_status_json(&snap, pack_checks.as_deref(), failed_packs.is_empty())?;
+    } else {
+        print_status_text(&snap)?;
         if let Some(checks) = &pack_checks {
-            let mut value = serde_json::to_value(&snap)?;
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert(
-                    "pack_digests_ok".to_owned(),
-                    serde_json::Value::Bool(failed_packs.is_empty()),
-                );
-                obj.insert("pack_digests".to_owned(), serde_json::to_value(checks)?);
-            }
-            println!("{}", serde_json::to_string_pretty(&value)?);
-        } else {
-            println!("{}", serde_json::to_string_pretty(&snap)?);
+            print_digest_status(checks, &failed_packs);
         }
-        required_resources_result()?;
-        return pack_digest_result(&failed_packs);
     }
+    required_resources_result()?;
+    pack_digest_result(&failed_packs)
+}
 
+fn print_status_json(
+    snap: &ResourceStatusSnapshot,
+    checks: Option<&[PackDigestCheck]>,
+    ok: bool,
+) -> Result<()> {
+    let Some(checks) = checks else {
+        println!("{}", serde_json::to_string_pretty(snap)?);
+        return Ok(());
+    };
+    let mut value = serde_json::to_value(snap)?;
+    value["pack_digests_ok"] = ok.into();
+    value["pack_digests"] = serde_json::to_value(checks)?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn print_status_text(snap: &ResourceStatusSnapshot) -> Result<()> {
     println!("Build: fission_cli {}", long_version());
     let manifest = &snap.resource_manifest;
     let state = serde_json::to_value(manifest.state)?;
@@ -219,29 +246,28 @@ pub fn print_resources_status(json: bool, verify: bool) -> Result<()> {
         res.mac_osx_pipe_text, res.mac_osx_pipe_text_present
     );
 
-    if let Some(checks) = &pack_checks {
-        println!(
-            "\nPack digests ({} checked, {} failed):",
-            checks.len(),
-            failed_packs.len()
-        );
-        if checks.is_empty() {
-            println!("  (no .fpk packs found on disk)");
-        } else if failed_packs.is_empty() {
-            println!("  all ok");
-        } else {
-            for fail in &failed_packs {
-                println!(
-                    "  FAIL {}: {}",
-                    fail.path,
-                    fail.error.as_deref().unwrap_or("digest mismatch")
-                );
-            }
+    Ok(())
+}
+
+fn print_digest_status(checks: &[PackDigestCheck], failed_packs: &[&PackDigestCheck]) {
+    println!(
+        "\nPack digests ({} checked, {} failed):",
+        checks.len(),
+        failed_packs.len()
+    );
+    if checks.is_empty() {
+        println!("  (no .fpk packs found on disk)");
+    } else if failed_packs.is_empty() {
+        println!("  all ok");
+    } else {
+        for fail in failed_packs {
+            println!(
+                "  FAIL {}: {}",
+                fail.path,
+                fail.error.as_deref().unwrap_or("digest mismatch")
+            );
         }
     }
-
-    required_resources_result()?;
-    pack_digest_result(&failed_packs)
 }
 
 fn pack_digest_result(failed: &[&PackDigestCheck]) -> Result<()> {
@@ -399,7 +425,9 @@ mod tests {
         corrupt[72] ^= 0xff;
         std::fs::write(&bad_path, &corrupt).expect("write bad");
 
-        let checks = super::verify_fpk_dir_digests(std::slice::from_ref(&dir));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("cycle")).expect("directory cycle");
+        let checks = super::verify_fpk_dir_digests(&[dir.clone(), dir.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(checks.len(), 2, "{checks:?}");
         let good = checks
