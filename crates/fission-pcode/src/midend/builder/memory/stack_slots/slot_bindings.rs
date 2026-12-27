@@ -30,7 +30,9 @@ impl<'a> PreviewBuilder<'a> {
                     && !self.is_stack_pointer_operand(out)
                     && !self.is_frame_pointer_operand(out)
             });
-        if !self.output_is_used_as_a_value(op)
+        // A copy of SP may only be dereferenced, just like a zero-offset LEA.
+        let copies_sp = is_sp_fp_copy && self.is_stack_pointer_operand(&op.inputs[0]);
+        if (!copies_sp && !self.output_is_used_as_a_value(op))
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
             || (!is_sp_fp_copy
                 && !matches!(
@@ -380,14 +382,7 @@ impl<'a> PreviewBuilder<'a> {
         // zero -- and repairing that alone made this *worse*, 214 duplicates
         // to 243, because a real frame size started remapping the positive
         // branch into the range the fallback occupied. Both together: 7.
-        let below_entry = self.stack_frame_size.saturating_sub(offset);
-        if below_entry >= 0 {
-            below_entry
-        } else {
-            // Above entry-rsp: the caller's frame, not a local of ours. Keep
-            // it distinct from anything below rather than folding the sign.
-            offset.saturating_add(self.stack_frame_size)
-        }
+        self.frame.remap_rsp_offset(offset)
     }
 }
 

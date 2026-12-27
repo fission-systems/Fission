@@ -920,12 +920,13 @@ fn empty_gnu_hash_does_not_truncate_dynsym_to_symoffset() {
     let mut state = MachineState::new();
     state.page_map.map_region(0x400000, 0x1000, prot::RW, true);
 
-    let stats = super::reloc::apply_rela_x86_64_strict(
+    let stats = super::reloc::apply_rela_x86_64_strict_with_copy_scope(
         &mut state,
         &elf,
         0x400000,
         "<main>",
         |_| false,
+        |_| None,
         |_| None,
     )
     .expect("empty GNU_HASH must not cap symbol_count at symoffset");
@@ -1284,4 +1285,43 @@ fn riscv64_and_loongarch64_hle_relocators_apply_reject_and_rollback() {
         );
         assert_eq!(untouched, 0xdead_beef, "{label} rollback");
     }
+}
+
+mod copy_relocation;
+
+#[test]
+fn is_bound_got_slot_preserves_main_data_section_and_rejects_exec_stub() {
+    let data = testdata("x64_needs_prelinked.elf");
+    let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
+    let exec_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| s.is_executable && s.virtual_size > 0)
+        .expect("executable section")
+        .virtual_address;
+    let data_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| !s.is_executable && s.virtual_address != 0 && s.virtual_size > 0)
+        .expect("data section")
+        .virtual_address;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(exec_addr & !0xfff, 0x1000, prot::RX, true);
+    state
+        .page_map
+        .map_region(data_addr & !0xfff, 0x1000, prot::RW, true);
+
+    assert!(
+        !super::is_bound_got_slot(&state, &binary, exec_addr),
+        "executable main-image address (PLT stub) {exec_addr:#x} must not be treated as bound"
+    );
+    assert!(
+        super::is_bound_got_slot(&state, &binary, data_addr),
+        "bound data-section global address {data_addr:#x} must be preserved (mapped={})",
+        state.page_map.is_mapped(data_addr)
+    );
 }

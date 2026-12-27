@@ -29,6 +29,10 @@ pub(crate) const MAX_DEF_DEPTH: u32 = 512;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Sym {
     Const(u64),
+    /// A narrow immediate (smaller than pointer width) in a zero-based/PIE
+    /// image: still folds like a constant and can name `.rodata` strings, but
+    /// must not be classified as a link-time code address.
+    IntConst(u64),
     /// Entry stack pointer + offset.
     Frame(i64),
     Param {
@@ -91,6 +95,7 @@ fn sign_extend(value: u64, size: u32) -> i64 {
 fn add_const(sym: Sym, delta: i64, size: u32) -> Sym {
     match sym {
         Sym::Const(value) => Sym::Const(value.wrapping_add(delta as u64) & mask(size)),
+        Sym::IntConst(value) => Sym::IntConst(value.wrapping_add(delta as u64) & mask(size)),
         Sym::Frame(offset) => Sym::Frame(offset.wrapping_add(delta)),
         Sym::Param { index, add } => Sym::Param {
             index,
@@ -118,7 +123,7 @@ fn adjusted(sym: Sym) -> Sym {
         Sym::Unknown(reason) => Sym::Unknown(reason),
         // A constant combined with an unknown value is not an address any
         // more; it carries no origin worth following.
-        Sym::Const(_) => Sym::Unknown(UnknownReason::UnsupportedOp),
+        Sym::Const(_) | Sym::IntConst(_) => Sym::Unknown(UnknownReason::UnsupportedOp),
         adjusted @ Sym::Adjusted(_) => adjusted,
         other => Sym::Adjusted(Box::new(other)),
     }
@@ -570,7 +575,15 @@ impl Evaluator {
         depth: u32,
     ) -> SymSet {
         if varnode.is_constant {
-            return single(Sym::Const(varnode.offset & mask(varnode.size)));
+            let value = varnode.offset & mask(varnode.size);
+            let narrow_pie_imm = ctx.binary.image_base == 0
+                && ctx.abi.pointer_size > 0
+                && varnode.size < ctx.abi.pointer_size;
+            return single(if narrow_pie_imm {
+                Sym::IntConst(value)
+            } else {
+                Sym::Const(value)
+            });
         }
         self.value_before(ctx, block, op, loc, depth)
     }
@@ -610,6 +623,9 @@ impl Evaluator {
                         Sym::Const(value) => {
                             Sym::Const(sign_extend(value, in_size) as u64 & mask(out_size))
                         }
+                        Sym::IntConst(value) => {
+                            Sym::IntConst(sign_extend(value, in_size) as u64 & mask(out_size))
+                        }
                         other => other,
                     })
                     .collect()
@@ -621,7 +637,7 @@ impl Evaluator {
                 let mut out = Vec::new();
                 for value in address {
                     match value {
-                        Sym::Const(address) => {
+                        Sym::Const(address) | Sym::IntConst(address) => {
                             out.push(load_constant_address(ctx, address, out_size))
                         }
                         Sym::Frame(offset) => out.extend(self.value_before(
@@ -653,6 +669,9 @@ impl Evaluator {
                         (Sym::Const(value), Some(shift)) if shift < 8 => {
                             Sym::Const((value >> (shift * 8)) & mask(out_size))
                         }
+                        (Sym::IntConst(value), Some(shift)) if shift < 8 => {
+                            Sym::IntConst((value >> (shift * 8)) & mask(out_size))
+                        }
                         (value, Some(0)) => value,
                         (value, _) => adjusted(value),
                     })
@@ -683,7 +702,7 @@ impl Evaluator {
                 };
                 let scale = if def.opcode == PcodeOpcode::PtrAdd {
                     match self.input(ctx, block, index, def, 2, depth).as_deref() {
-                        Some([Sym::Const(scale)]) => Some(*scale),
+                        Some([Sym::Const(scale) | Sym::IntConst(scale)]) => Some(*scale),
                         _ => None,
                     }
                 } else {
@@ -704,6 +723,10 @@ impl Evaluator {
                         Sym::Const(!value & mask(out_size))
                     }
                     Sym::Const(value) => Sym::Const(value.wrapping_neg() & mask(out_size)),
+                    Sym::IntConst(value) if def.opcode == PcodeOpcode::IntNegate => {
+                        Sym::IntConst(!value & mask(out_size))
+                    }
+                    Sym::IntConst(value) => Sym::IntConst(value.wrapping_neg() & mask(out_size)),
                     other => adjusted(other),
                 })
                 .collect(),
@@ -712,10 +735,16 @@ impl Evaluator {
     }
 }
 
+fn const_bits(sym: &Sym) -> Option<u64> {
+    match sym {
+        Sym::Const(v) | Sym::IntConst(v) => Some(*v),
+        _ => None,
+    }
+}
+
 fn binary(opcode: PcodeOpcode, left: &Sym, right: &Sym, scale: Option<u64>, size: u32) -> Sym {
     use PcodeOpcode::*;
-    if let (Sym::Const(a), Sym::Const(b)) = (left, right) {
-        let (a, b) = (*a, *b);
+    if let (Some(a), Some(b)) = (const_bits(left), const_bits(right)) {
         let value = match opcode {
             IntAdd | PtrSub => a.wrapping_add(b),
             IntSub => a.wrapping_sub(b),
@@ -734,16 +763,21 @@ fn binary(opcode: PcodeOpcode, left: &Sym, right: &Sym, scale: Option<u64>, size
             IntRem if b != 0 => a % b,
             _ => return Sym::Unknown(UnknownReason::UnsupportedOp),
         };
-        return Sym::Const(value & mask(size));
+        let masked = value & mask(size);
+        return if matches!(left, Sym::IntConst(_)) && matches!(right, Sym::IntConst(_)) {
+            Sym::IntConst(masked)
+        } else {
+            Sym::Const(masked)
+        };
     }
     match (opcode, right) {
-        (IntAdd | PtrSub, Sym::Const(delta)) => {
+        (IntAdd | PtrSub, Sym::Const(delta) | Sym::IntConst(delta)) => {
             return add_const(left.clone(), sign_extend(*delta, size), size);
         }
-        (IntSub, Sym::Const(delta)) => {
+        (IntSub, Sym::Const(delta) | Sym::IntConst(delta)) => {
             return add_const(left.clone(), sign_extend(*delta, size).wrapping_neg(), size);
         }
-        (PtrAdd, Sym::Const(delta)) => {
+        (PtrAdd, Sym::Const(delta) | Sym::IntConst(delta)) => {
             if let Some(scale) = scale {
                 return add_const(
                     left.clone(),
@@ -754,7 +788,7 @@ fn binary(opcode: PcodeOpcode, left: &Sym, right: &Sym, scale: Option<u64>, size
         }
         _ => {}
     }
-    if let (IntAdd, Sym::Const(delta)) = (opcode, left) {
+    if let (IntAdd, Sym::Const(delta) | Sym::IntConst(delta)) = (opcode, left) {
         return add_const(right.clone(), sign_extend(*delta, size), size);
     }
     if let (IntSub, Sym::Frame(a), Sym::Frame(b)) = (opcode, left, right) {
@@ -762,7 +796,7 @@ fn binary(opcode: PcodeOpcode, left: &Sym, right: &Sym, scale: Option<u64>, size
     }
     // Non-constant arithmetic: keep the origin of the pointer-like side.
     match (left, right) {
-        (Sym::Const(_) | Sym::Unknown(_), other) if matches!(opcode, IntAdd) => {
+        (Sym::Const(_) | Sym::IntConst(_) | Sym::Unknown(_), other) if matches!(opcode, IntAdd) => {
             adjusted(other.clone())
         }
         (base, _) => adjusted(base.clone()),
@@ -772,6 +806,7 @@ fn binary(opcode: PcodeOpcode, left: &Sym, right: &Sym, scale: Option<u64>, size
 fn truncate(value: Sym, size: u32) -> Sym {
     match value {
         Sym::Const(value) => Sym::Const(value & mask(size)),
+        Sym::IntConst(value) => Sym::IntConst(value & mask(size)),
         other => other,
     }
 }
