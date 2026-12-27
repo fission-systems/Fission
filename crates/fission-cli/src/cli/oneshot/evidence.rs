@@ -15,6 +15,38 @@ use fission_loader::loader::LoadedBinary;
 use std::fmt::Write as _;
 use std::path::Path;
 
+pub(super) fn run_with_indirect_trace(
+    emu: &mut Emulator,
+    path: Option<&Path>,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    max_inst: Option<u64>,
+) -> Result<()> {
+    let outcome = emu.run();
+    if let Some(path) = path {
+        let inputs = record::inputs_digest(args, stdin, max_inst);
+        let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
+        write_indirect_trace(emu, path, inputs, error.as_deref())?;
+    }
+    outcome?;
+    Ok(())
+}
+
+pub(super) fn dump_run_trace(emu: &Emulator, path: Option<&Path>, partial: bool) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    write_execution_trace(path, &emu.trace.entries)?;
+    if partial {
+        eprintln!(
+            "wrote partial execution trace ({} entries) to {}",
+            emu.trace.entries.len(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn write_indirect_trace(
     emulator: &Emulator,
     path: &Path,

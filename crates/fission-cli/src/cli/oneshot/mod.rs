@@ -1767,38 +1767,24 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 args.avoid.clone(),
             )));
         }
-        let outcome = sym_runner.explore().map(|_| ());
+        let outcome = sym_runner
+            .explore()
+            .map(|_| ())
+            .map_err(anyhow::Error::from);
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
         outcome
     } else {
-        let outcome = emu.run().map(|_| ());
-        // A run that failed still observed something; the trace says it is
-        // incomplete.
-        if let Some(path) = &args.indirect_trace_out {
-            let inputs = fission_analysis_kernel::record::inputs_digest(
-                &args.args,
-                trace_stdin.as_deref(),
-                args.max_inst,
-            );
-            let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
-            evidence::write_indirect_trace(&emu, path, inputs, error.as_deref())?;
-        }
-        outcome
+        evidence::run_with_indirect_trace(
+            &mut emu,
+            args.indirect_trace_out.as_deref(),
+            &args.args,
+            trace_stdin.as_deref(),
+            args.max_inst,
+        )
     };
 
-    // Always write `--dump-trace`, even when execution faulted (#2954): a
-    // trace up to the fault is what the flag is asked for.
-    if let Some(trace_path) = &args.dump_trace {
-        evidence::write_execution_trace(trace_path, &emu.trace.entries)?;
-        if run_outcome.is_err() {
-            eprintln!(
-                "wrote partial execution trace ({} entries) to {}",
-                emu.trace.entries.len(),
-                trace_path.display()
-            );
-        }
-    }
+    evidence::dump_run_trace(&emu, args.dump_trace.as_deref(), run_outcome.is_err())?;
     run_outcome?;
 
     // How the run ended. A seek restores the machine to an earlier step,
