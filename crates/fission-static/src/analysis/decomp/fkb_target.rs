@@ -26,27 +26,8 @@ const MUSL_SYMBOLS: [&str; 2] = ["libc_start_main_stage2", "__libc_start_init"];
 /// Whether allocated, non-executable data contains a NUL-delimited string
 /// that only musl emits.
 fn contains_musl_marker(bytes: &[u8]) -> bool {
-    if bytes
-        .split(|&byte| byte == 0)
-        .any(|string| string == b"MUSL_LOCPATH")
-    {
-        return true;
-    }
-    const PREFIXES: [&[u8]; 2] = [b"/lib/ld-musl-", b"/usr/lib/ld-musl-"];
-    PREFIXES.iter().any(|prefix| {
-        bytes
-            .windows(prefix.len())
-            .enumerate()
-            .filter(|(_, window)| *window == *prefix)
-            .any(|(start, _)| {
-                let rest = &bytes[start..];
-                let end = rest
-                    .iter()
-                    .position(|&byte| byte == 0)
-                    .unwrap_or(rest.len())
-                    .min(64);
-                is_musl_loader_path(&rest[..end])
-            })
+    bytes.split(|&byte| byte == 0).any(|string| {
+        string == b"MUSL_LOCPATH" || (string.len() <= 64 && is_musl_loader_path(string))
     })
 }
 
@@ -370,6 +351,13 @@ mod tests {
             })
             .build()
             .expect("synthetic static ELF")
+    }
+
+    #[test]
+    fn embedded_loader_path_in_a_longer_message_is_not_a_marker() {
+        assert!(!super::contains_musl_marker(
+            b"search /lib/ld-musl-x86_64.so.1\0"
+        ));
     }
 
     #[test]
