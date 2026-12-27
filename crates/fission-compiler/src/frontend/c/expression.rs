@@ -6,10 +6,22 @@ use crate::semantic_ir::{
 };
 
 use super::Parser;
-use super::builder::{FuncBuilder, common_int_type, emit_int_binop};
+use super::builder::{FuncBuilder, VarStorage, common_int_type, emit_int_binop};
 use super::token::{TokKind, is_type_keyword};
 
 type ExprRes = Result<(ValueId, ScalarType), CompilerError>;
+
+enum LValue {
+    Slot {
+        id: ValueId,
+        ty: ScalarType,
+    },
+    Mem {
+        addr: ValueId,
+        ptr_ty: ScalarType,
+        elem_ty: ScalarType,
+    },
+}
 
 const ASSIGN_OPS: &[&str] = &[
     "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
@@ -17,47 +29,252 @@ const ASSIGN_OPS: &[&str] = &[
 
 impl Parser {
     pub(super) fn parse_expr(&mut self, fb: &mut FuncBuilder) -> ExprRes {
-        if let TokKind::Ident(name) = self.peek().kind.clone()
-            && let Some(TokKind::Punct(p)) = self.peek_at(1).map(|t| &t.kind)
-            && ASSIGN_OPS.contains(p)
-        {
-            return self.parse_assign(fb, name, p);
+        if let Some(op_str) = self.peek_top_level_assign() {
+            return self.parse_lvalue_assign(fb, op_str);
         }
         self.parse_ternary(fb)
     }
 
-    fn parse_assign(&mut self, fb: &mut FuncBuilder, name: String, op_str: &str) -> ExprRes {
-        let tok = self.bump();
-        self.bump();
-        let Some((slot, var_ty)) = fb.lookup(&name) else {
+    fn peek_top_level_assign(&self) -> Option<&'static str> {
+        let mut p = self.pos;
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        while p < self.tokens.len() {
+            match self.tokens[p].kind {
+                TokKind::Punct("(") => paren += 1,
+                TokKind::Punct("[") => bracket += 1,
+                TokKind::Punct(")") if paren > 0 => paren -= 1,
+                TokKind::Punct("]") if bracket > 0 => bracket -= 1,
+                TokKind::Punct(op) if paren == 0 && bracket == 0 && ASSIGN_OPS.contains(&op) => {
+                    return Some(op);
+                }
+                TokKind::Punct(";" | "," | ")" | "]" | "?" | ":" | "}")
+                    if paren == 0 && bracket == 0 =>
+                {
+                    return None;
+                }
+                TokKind::Eof => return None,
+                _ => {}
+            }
+            p += 1;
+        }
+        None
+    }
+
+    fn parse_lvalue(&mut self, fb: &mut FuncBuilder) -> Result<LValue, CompilerError> {
+        let tok = self.peek().clone();
+        if self.eat_punct("*") {
+            let (addr, ptr_ty) = self.parse_unary(fb)?;
+            let Some(elem_ty) = ptr_ty.deref_type() else {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_NOT_POINTER",
+                    format!("cannot dereference non-pointer type {ptr_ty:?}"),
+                    tok.span,
+                )));
+            };
+            if elem_ty == ScalarType::Void {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_DEREF_VOID_PTR",
+                    "cannot dereference `void *`",
+                    tok.span,
+                )));
+            }
+            let base = LValue::Mem {
+                addr,
+                ptr_ty,
+                elem_ty,
+            };
+            return self.parse_lvalue_postfix(fb, base, &tok.span);
+        }
+        if self.eat_punct("(") {
+            let inner = self.parse_lvalue(fb)?;
+            self.expect_punct(")")?;
+            return self.parse_lvalue_postfix(fb, inner, &tok.span);
+        }
+        let name_tok = self.bump();
+        let TokKind::Ident(name) = name_tok.kind else {
             return Err(CompilerError::single(Diagnostic::error(
-                "C_UNKNOWN_VAR",
-                format!("assignment to undefined variable `{name}`"),
-                tok.span,
+                "C_INVALID_LVALUE",
+                format!(
+                    "expression starting with {:?} is not assignable",
+                    name_tok.kind
+                ),
+                name_tok.span,
             )));
         };
-        let (rhs, rhs_ty) = self.parse_expr(fb)?;
-        let rhs = fb.emit_cast(rhs, rhs_ty, var_ty, &tok.span)?;
-        let new_val = if op_str == "=" {
-            rhs
-        } else {
-            let kind = compound_assign_op(op_str, var_ty.is_signed());
-            let dest = fb.fresh_val();
-            fb.ops.push(SemanticOp::Binary {
-                dest,
-                ty: var_ty,
-                kind,
-                lhs: slot,
-                rhs,
-            });
-            dest
+        let Some(binding) = fb.lookup(&name) else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_UNKNOWN_VAR",
+                format!("use of undefined variable `{name}`"),
+                name_tok.span,
+            )));
         };
-        fb.ops.push(SemanticOp::Copy {
-            dest: slot,
-            ty: var_ty,
-            src: new_val,
-        });
-        Ok((slot, var_ty))
+        if matches!(self.peek().kind, TokKind::Punct("[")) {
+            let (base_addr, base_ptr_ty) = match binding.storage {
+                VarStorage::Array { .. } => {
+                    let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                        CompilerError::single(Diagnostic::error(
+                            "C_BAD_PTR_DEPTH",
+                            "pointer indirection depth overflow",
+                            name_tok.span.clone(),
+                        ))
+                    })?;
+                    (binding.id, ptr_ty)
+                }
+                VarStorage::Slot => {
+                    if !binding.ty.is_pointer() {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "C_NOT_INDEXABLE",
+                            format!("cannot index non-pointer variable `{name}`"),
+                            name_tok.span,
+                        )));
+                    }
+                    (binding.id, binding.ty)
+                }
+                VarStorage::StackScalar => {
+                    let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                        CompilerError::single(Diagnostic::error(
+                            "C_BAD_PTR_DEPTH",
+                            "pointer indirection depth overflow",
+                            name_tok.span.clone(),
+                        ))
+                    })?;
+                    let (val, ty) = fb.emit_load(binding.id, ptr_ty, &name_tok.span)?;
+                    if !ty.is_pointer() {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "C_NOT_INDEXABLE",
+                            format!("cannot index non-pointer variable `{name}`"),
+                            name_tok.span,
+                        )));
+                    }
+                    (val, ty)
+                }
+            };
+            let lv = self.parse_index_lvalue(fb, base_addr, base_ptr_ty, &name_tok.span)?;
+            return self.parse_lvalue_postfix(fb, lv, &name_tok.span);
+        }
+        match binding.storage {
+            VarStorage::Slot => Ok(LValue::Slot {
+                id: binding.id,
+                ty: binding.ty,
+            }),
+            VarStorage::StackScalar => {
+                let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                    CompilerError::single(Diagnostic::error(
+                        "C_BAD_PTR_DEPTH",
+                        "pointer indirection depth overflow",
+                        name_tok.span.clone(),
+                    ))
+                })?;
+                Ok(LValue::Mem {
+                    addr: binding.id,
+                    ptr_ty,
+                    elem_ty: binding.ty,
+                })
+            }
+            VarStorage::Array { .. } => Err(CompilerError::single(Diagnostic::error(
+                "C_INVALID_LVALUE",
+                format!("array `{name}` is not directly assignable"),
+                name_tok.span,
+            ))),
+        }
+    }
+
+    fn parse_lvalue_postfix(
+        &mut self,
+        fb: &mut FuncBuilder,
+        mut lv: LValue,
+        span: &crate::diagnostic::Span,
+    ) -> Result<LValue, CompilerError> {
+        while matches!(self.peek().kind, TokKind::Punct("[")) {
+            let (base_addr, base_ptr_ty) = match lv {
+                LValue::Slot { id, ty } if ty.is_pointer() => (id, ty),
+                LValue::Mem {
+                    addr,
+                    ptr_ty,
+                    elem_ty,
+                } if elem_ty.is_pointer() => {
+                    let (loaded, lty) = fb.emit_load(addr, ptr_ty, span)?;
+                    (loaded, lty)
+                }
+                _ => {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NOT_INDEXABLE",
+                        "cannot index non-pointer expression",
+                        span.clone(),
+                    )));
+                }
+            };
+            lv = self.parse_index_lvalue(fb, base_addr, base_ptr_ty, span)?;
+        }
+        Ok(lv)
+    }
+
+    fn parse_index_lvalue(
+        &mut self,
+        fb: &mut FuncBuilder,
+        base_addr: ValueId,
+        base_ptr_ty: ScalarType,
+        span: &crate::diagnostic::Span,
+    ) -> Result<LValue, CompilerError> {
+        self.expect_punct("[")?;
+        let (idx, idx_ty) = self.parse_expr(fb)?;
+        self.expect_punct("]")?;
+        let (elem_ptr, _) = fb.emit_ptr_add(base_addr, base_ptr_ty, idx, idx_ty, span)?;
+        let elem_ty = base_ptr_ty.deref_type().ok_or_else(|| {
+            CompilerError::single(Diagnostic::error(
+                "C_NOT_POINTER",
+                "cannot index non-pointer",
+                span.clone(),
+            ))
+        })?;
+        Ok(LValue::Mem {
+            addr: elem_ptr,
+            ptr_ty: base_ptr_ty,
+            elem_ty,
+        })
+    }
+
+    fn parse_lvalue_assign(&mut self, fb: &mut FuncBuilder, op_str: &str) -> ExprRes {
+        let span = self.peek().span.clone();
+        let lvalue = self.parse_lvalue(fb)?;
+        let op_tok = self.bump();
+        if !matches!(op_tok.kind, TokKind::Punct(actual) if actual == op_str) {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_EXPECTED_TOKEN",
+                format!(
+                    "expected assignment operator `{op_str}`, got {:?}",
+                    op_tok.kind
+                ),
+                op_tok.span,
+            )));
+        }
+        let (rhs, rhs_ty) = self.parse_expr(fb)?;
+        match lvalue {
+            LValue::Slot { id, ty } => {
+                let new_val = compute_assign_rhs(fb, id, ty, rhs, rhs_ty, op_str, &span)?;
+                fb.ops.push(SemanticOp::Copy {
+                    dest: id,
+                    ty,
+                    src: new_val,
+                });
+                Ok((id, ty))
+            }
+            LValue::Mem {
+                addr,
+                ptr_ty,
+                elem_ty,
+            } => {
+                let new_val = if op_str == "=" {
+                    fb.emit_cast_implicit(rhs, rhs_ty, elem_ty, &span)?
+                } else {
+                    let (cur, cur_ty) = fb.emit_load(addr, ptr_ty, &span)?;
+                    compute_assign_rhs(fb, cur, cur_ty, rhs, rhs_ty, op_str, &span)?
+                };
+                fb.emit_store(addr, ptr_ty, new_val, elem_ty, &span)?;
+                Ok((new_val, elem_ty))
+            }
+        }
     }
 
     fn parse_ternary(&mut self, fb: &mut FuncBuilder) -> ExprRes {
@@ -90,7 +307,28 @@ impl Parser {
         let else_ops = std::mem::take(&mut fb.ops);
         let else_blocks: Vec<SemanticBlock> = fb.blocks.drain(caller_blocks_len..).collect();
 
-        let common = common_int_type(tty, fty);
+        let common = if tty.is_pointer() && !fty.is_pointer() {
+            tty
+        } else if fty.is_pointer() && !tty.is_pointer() {
+            fty
+        } else if tty.is_pointer() && fty.is_pointer() {
+            let void_ptr = ScalarType::Void.pointer_to();
+            if tty == fty {
+                tty
+            } else if Some(tty) == void_ptr {
+                fty
+            } else if Some(fty) == void_ptr {
+                tty
+            } else {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_TYPE_MISMATCH",
+                    format!("incompatible pointer branches in ternary: {tty:?} vs {fty:?}"),
+                    span,
+                )));
+            }
+        } else {
+            common_int_type(tty, fty)
+        };
 
         fb.ops = caller_ops;
         fb.start_block(caller_block);
@@ -247,9 +485,8 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_relational(fb)?;
-            let common = common_int_type(lty, rty);
-            let l = fb.emit_cast(lhs, lty, common, &span)?;
-            let r = fb.emit_cast(rhs, rty, common, &span)?;
+            let (l, r, common) = coerce_ptr_or_int(fb, lhs, lty, rhs, rty, &span)?;
+            let _ = common;
             let dest = fb.fresh_val();
             fb.ops.push(SemanticOp::Binary {
                 dest,
@@ -280,11 +517,10 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_shift(fb)?;
-            let common = common_int_type(lty, rty);
-            let l = fb.emit_cast(lhs, lty, common, &span)?;
-            let r = fb.emit_cast(rhs, rty, common, &span)?;
+            let (l, r, common) = coerce_ptr_or_int(fb, lhs, lty, rhs, rty, &span)?;
             let (a, b) = if swap { (r, l) } else { (l, r) };
-            let kind = match (is_le, common.is_signed()) {
+            let signed = common.is_signed();
+            let kind = match (is_le, signed) {
                 (false, true) => BinOp::SLt,
                 (false, false) => BinOp::ULt,
                 (true, true) => BinOp::SLe,
@@ -342,7 +578,7 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_mul(fb)?;
-            let (v, ty) = emit_int_binop(fb, kind, lhs, lty, rhs, rty, &span)?;
+            let (v, ty) = emit_add_sub(fb, kind, lhs, lty, rhs, rty, &span)?;
             lhs = v;
             lty = ty;
         }
@@ -363,6 +599,13 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_unary(fb)?;
+            if lty.is_pointer() || rty.is_pointer() {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_OP",
+                    format!("operator `{op_sym}` is not valid on pointer operands"),
+                    span,
+                )));
+            }
             let common = common_int_type(lty, rty);
             let kind = match (op_sym, common.is_signed()) {
                 ("*", _) => BinOp::Mul,
@@ -389,6 +632,22 @@ impl Parser {
             let (v, vty) = self.parse_unary(fb)?;
             let casted = fb.emit_cast(v, vty, target_ty, &span)?;
             return Ok((casted, target_ty));
+        }
+        if self.eat_punct("&") {
+            let span = self.peek().span.clone();
+            return match self.parse_lvalue(fb)? {
+                LValue::Mem { addr, ptr_ty, .. } => Ok((addr, ptr_ty)),
+                LValue::Slot { .. } => Err(CompilerError::single(Diagnostic::error(
+                    "C_INVALID_LVALUE",
+                    "cannot take address of non-stack-backed value",
+                    span,
+                ))),
+            };
+        }
+        if self.eat_punct("*") {
+            let span = self.peek().span.clone();
+            let (addr, ptr_ty) = self.parse_unary(fb)?;
+            return fb.emit_load(addr, ptr_ty, &span);
         }
         if self.eat_punct("-") {
             let (v, ty) = self.parse_unary(fb)?;
@@ -428,13 +687,40 @@ impl Parser {
             });
             return Ok((dest, ScalarType::Bool));
         }
-        self.parse_primary(fb)
+        self.parse_postfix(fb)
+    }
+
+    fn parse_postfix(&mut self, fb: &mut FuncBuilder) -> ExprRes {
+        let (mut val, mut ty) = self.parse_primary(fb)?;
+        while self.eat_punct("[") {
+            let span = self.peek().span.clone();
+            if !ty.is_pointer() {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_NOT_INDEXABLE",
+                    format!("cannot index non-pointer type {ty:?}"),
+                    span,
+                )));
+            }
+            let (idx, idx_ty) = self.parse_expr(fb)?;
+            self.expect_punct("]")?;
+            let (elem_ptr, ptr_ty) = fb.emit_ptr_add(val, ty, idx, idx_ty, &span)?;
+            let (loaded, elem_ty) = fb.emit_load(elem_ptr, ptr_ty, &span)?;
+            val = loaded;
+            ty = elem_ty;
+        }
+        Ok((val, ty))
     }
 
     fn parse_primary(&mut self, fb: &mut FuncBuilder) -> ExprRes {
         let tok = self.bump();
         match tok.kind {
             TokKind::Int { value, ty } => Ok((fb.emit_const(ty, value), ty)),
+            TokKind::Kw("NULL") => {
+                let void_ptr = ScalarType::Void
+                    .pointer_to()
+                    .expect("depth 1 pointer always valid");
+                Ok((fb.emit_const(void_ptr, 0), void_ptr))
+            }
             TokKind::Kw("true") => Ok((fb.emit_const(ScalarType::Bool, 1), ScalarType::Bool)),
             TokKind::Kw("false") => Ok((fb.emit_const(ScalarType::Bool, 0), ScalarType::Bool)),
             TokKind::Punct("(") => {
@@ -444,14 +730,37 @@ impl Parser {
             }
             TokKind::Ident(name) if self.eat_punct("(") => self.parse_call(fb, name, tok.span),
             TokKind::Ident(name) => {
-                let Some((slot, ty)) = fb.lookup(&name) else {
+                let Some(binding) = fb.lookup(&name) else {
                     return Err(CompilerError::single(Diagnostic::error(
                         "C_UNKNOWN_VAR",
                         format!("use of undefined variable `{name}`"),
                         tok.span,
                     )));
                 };
-                Ok((slot, ty))
+                match binding.storage {
+                    VarStorage::Slot => Ok((binding.id, binding.ty)),
+                    VarStorage::StackScalar => {
+                        let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                            CompilerError::single(Diagnostic::error(
+                                "C_BAD_PTR_DEPTH",
+                                "pointer indirection depth overflow",
+                                tok.span.clone(),
+                            ))
+                        })?;
+                        fb.emit_load(binding.id, ptr_ty, &tok.span)
+                    }
+                    VarStorage::Array { .. } => {
+                        // Array-to-pointer decay.
+                        let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                            CompilerError::single(Diagnostic::error(
+                                "C_BAD_PTR_DEPTH",
+                                "pointer indirection depth overflow",
+                                tok.span.clone(),
+                            ))
+                        })?;
+                        Ok((binding.id, ptr_ty))
+                    }
+                }
             }
             other => Err(CompilerError::single(Diagnostic::error(
                 "C_UNEXPECTED_TOKEN",
@@ -497,7 +806,7 @@ impl Parser {
         }
         let mut args = Vec::with_capacity(raw_args.len());
         for ((v, vty), &pty) in raw_args.into_iter().zip(sig.params.iter()) {
-            args.push(fb.emit_cast(v, vty, pty, &span)?);
+            args.push(fb.emit_cast_implicit(v, vty, pty, &span)?);
         }
         let dest = if sig.ret == ScalarType::Void {
             None
@@ -530,7 +839,7 @@ fn emit_ternary_arm(
     fb.blocks.extend(blocks);
     fb.start_block(end_block);
     fb.ops = ops;
-    let cast = fb.emit_cast(val, val_ty, common, span)?;
+    let cast = fb.emit_cast_implicit(val, val_ty, common, span)?;
     fb.ops.push(SemanticOp::Copy {
         dest: slot,
         ty: common,
@@ -538,6 +847,162 @@ fn emit_ternary_arm(
     });
     fb.seal(SemanticTerminator::Jump { target: merge_bb });
     Ok(())
+}
+
+fn coerce_ptr_or_int(
+    fb: &mut FuncBuilder,
+    lhs: ValueId,
+    lty: ScalarType,
+    rhs: ValueId,
+    rty: ScalarType,
+    span: &crate::diagnostic::Span,
+) -> Result<(ValueId, ValueId, ScalarType), CompilerError> {
+    if lty.is_pointer() || rty.is_pointer() {
+        let void_ptr = ScalarType::Void.pointer_to();
+        if lty == rty {
+            return Ok((lhs, rhs, lty));
+        }
+        if rty.is_integer() && fb.is_zero_literal(rhs) {
+            return Ok((lhs, fb.emit_const(lty, 0), lty));
+        }
+        if lty.is_integer() && fb.is_zero_literal(lhs) {
+            return Ok((fb.emit_const(rty, 0), rhs, rty));
+        }
+        if Some(lty) == void_ptr && rty.is_pointer() {
+            let l = fb.emit_cast(lhs, lty, rty, span)?;
+            return Ok((l, rhs, rty));
+        }
+        if Some(rty) == void_ptr && lty.is_pointer() {
+            let r = fb.emit_cast(rhs, rty, lty, span)?;
+            return Ok((lhs, r, lty));
+        }
+        return Err(CompilerError::single(Diagnostic::error(
+            "C_TYPE_MISMATCH",
+            format!("cannot compare incompatible types {lty:?} and {rty:?}"),
+            span.clone(),
+        )));
+    }
+    let common = common_int_type(lty, rty);
+    let l = fb.emit_cast(lhs, lty, common, span)?;
+    let r = fb.emit_cast(rhs, rty, common, span)?;
+    Ok((l, r, common))
+}
+
+fn emit_add_sub(
+    fb: &mut FuncBuilder,
+    kind: BinOp,
+    lhs: ValueId,
+    lty: ScalarType,
+    rhs: ValueId,
+    rty: ScalarType,
+    span: &crate::diagnostic::Span,
+) -> ExprRes {
+    match (kind, lty.is_pointer(), rty.is_pointer()) {
+        (BinOp::Add, true, false) => fb.emit_ptr_add(lhs, lty, rhs, rty, span),
+        (BinOp::Add, false, true) => fb.emit_ptr_add(rhs, rty, lhs, lty, span),
+        (BinOp::Sub, true, false) => {
+            let idx64 = fb.emit_cast(rhs, rty, ScalarType::I64, span)?;
+            let neg = fb.fresh_val();
+            fb.ops.push(SemanticOp::Unary {
+                dest: neg,
+                ty: ScalarType::I64,
+                kind: UnOp::Neg,
+                src: idx64,
+            });
+            fb.emit_ptr_add(lhs, lty, neg, ScalarType::I64, span)
+        }
+        (BinOp::Sub, true, true) => {
+            if lty != rty {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_TYPE_MISMATCH",
+                    format!("cannot subtract incompatible pointers {lty:?} and {rty:?}"),
+                    span.clone(),
+                )));
+            }
+            let Some(elem_ty) = lty.deref_type() else {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_NOT_POINTER",
+                    "invalid pointer subtraction",
+                    span.clone(),
+                )));
+            };
+            if elem_ty == ScalarType::Void {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_VOID_PTR_ARITH",
+                    "cannot subtract `void *` pointers",
+                    span.clone(),
+                )));
+            }
+            let stride = u64::from(elem_ty.byte_size_with_layout(fb.layout));
+            let li = fb.emit_cast(lhs, lty, ScalarType::I64, span)?;
+            let ri = fb.emit_cast(rhs, rty, ScalarType::I64, span)?;
+            let diff = fb.fresh_val();
+            fb.ops.push(SemanticOp::Binary {
+                dest: diff,
+                ty: ScalarType::I64,
+                kind: BinOp::Sub,
+                lhs: li,
+                rhs: ri,
+            });
+            if stride == 1 {
+                return Ok((diff, ScalarType::I64));
+            }
+            let stride_val = fb.emit_const(ScalarType::I64, stride);
+            let q = fb.fresh_val();
+            fb.ops.push(SemanticOp::Binary {
+                dest: q,
+                ty: ScalarType::I64,
+                kind: BinOp::SDiv,
+                lhs: diff,
+                rhs: stride_val,
+            });
+            Ok((q, ScalarType::I64))
+        }
+        (_, true, true) | (_, false, true) | (_, true, false) => {
+            Err(CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_OP",
+                format!("invalid pointer arithmetic operation {kind:?}"),
+                span.clone(),
+            )))
+        }
+        _ => emit_int_binop(fb, kind, lhs, lty, rhs, rty, span),
+    }
+}
+
+fn compute_assign_rhs(
+    fb: &mut FuncBuilder,
+    lhs: ValueId,
+    lty: ScalarType,
+    rhs: ValueId,
+    rty: ScalarType,
+    op_str: &str,
+    span: &crate::diagnostic::Span,
+) -> Result<ValueId, CompilerError> {
+    if op_str == "=" {
+        return fb.emit_cast_implicit(rhs, rty, lty, span);
+    }
+    if lty.is_pointer() {
+        return match op_str {
+            "+=" => emit_add_sub(fb, BinOp::Add, lhs, lty, rhs, rty, span).map(|(v, _)| v),
+            "-=" => emit_add_sub(fb, BinOp::Sub, lhs, lty, rhs, rty, span).map(|(v, _)| v),
+            other => Err(CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_OP",
+                format!("compound assignment `{other}` is not valid on pointers"),
+                span.clone(),
+            ))),
+        };
+    }
+    let rhs_cast = fb.emit_cast_implicit(rhs, rty, lty, span)?;
+    let kind = compound_assign_op(op_str, lty.is_signed());
+    let dest = fb.fresh_val();
+    fb.ops.push(SemanticOp::Binary {
+        dest,
+        ty: lty,
+        kind,
+        lhs,
+        rhs: rhs_cast,
+    });
+    Ok(dest)
 }
 
 fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {

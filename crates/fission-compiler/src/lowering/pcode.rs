@@ -12,11 +12,21 @@ use serde::Serialize;
 
 use crate::diagnostic::{CompilerError, Diagnostic};
 use crate::semantic_ir::{
-    BinOp, BlockId, ScalarType, SemanticFunction, SemanticModule, SemanticOp, SemanticTerminator,
-    UnOp, ValueId,
+    BinOp, BlockId, DataLayout, MemoryModel, ScalarType, SemanticFunction, SemanticModule,
+    SemanticOp, SemanticTerminator, UnOp, ValueId,
 };
 
 const SLOT_STRIDE: u64 = 8;
+/// Address space ID representing flat byte-addressed RAM in emitted P-code.
+pub const RAM_SPACE_ID: u64 = 0;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FrameAlloc {
+    /// Byte offset from the function's frame base pointer.
+    pub offset: u64,
+    /// Exact requested byte size (used for bounds checking).
+    pub size: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoweredParam {
@@ -40,11 +50,19 @@ pub struct LoweredFunction {
     pub value_slots: BTreeMap<u32, Varnode>,
     /// Scratch slot carrying a function's return value inside P-code.
     pub return_slot: Option<Varnode>,
+    /// Virtual slot holding the runtime base pointer of this frame's stack allocations.
+    pub frame_base_slot: Option<Varnode>,
+    /// Exact stack allocations inside this function's frame.
+    pub frame_allocs: Vec<FrameAlloc>,
+    /// Total 8-byte-aligned size of this function's stack frame.
+    pub frame_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoweredModule {
     pub name: String,
+    pub memory_model: MemoryModel,
+    pub big_endian: bool,
     pub functions: Vec<LoweredFunction>,
     pub fn_addresses: BTreeMap<String, u64>,
 }
@@ -65,6 +83,7 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
         lowered_fns.push(lower_function(
             func,
             base_addr,
+            module.contract.target_layout,
             &fn_addresses,
             &call_targets,
         )?);
@@ -72,6 +91,8 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
 
     Ok(LoweredModule {
         name: module.name.clone(),
+        memory_model: module.contract.memory_model,
+        big_endian: module.contract.target_layout.big_endian,
         functions: lowered_fns,
         fn_addresses,
     })
@@ -80,9 +101,11 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
 fn lower_function(
     func: &SemanticFunction,
     base_addr: u64,
+    layout: DataLayout,
     fn_addresses: &BTreeMap<String, u64>,
     call_targets: &BTreeMap<u64, String>,
 ) -> Result<LoweredFunction, CompilerError> {
+    let ptr_bytes = layout.pointer_bytes.max(1);
     let mut value_types: BTreeMap<ValueId, ScalarType> = BTreeMap::new();
     for param in &func.params {
         value_types.insert(param.value, param.ty);
@@ -95,12 +118,18 @@ fn lower_function(
         }
     }
 
+    let has_stack_allocs = func.blocks.iter().any(|b| {
+        b.ops
+            .iter()
+            .any(|op| matches!(op, SemanticOp::StackAlloc { .. }))
+    });
+
     let mut value_slots: BTreeMap<u32, Varnode> = BTreeMap::new();
     let slot_of = |id: ValueId, ty: ScalarType, slots: &mut BTreeMap<u32, Varnode>| -> Varnode {
         let vn = Varnode {
             space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
             offset: u64::from(id.0) * SLOT_STRIDE,
-            size: ty.byte_size().max(1),
+            size: ty.byte_size_with_layout(layout).max(1),
             is_constant: false,
             constant_val: 0,
         };
@@ -128,8 +157,15 @@ fn lower_function(
     let return_slot = if func.return_type == ScalarType::Void {
         None
     } else {
-        Some(alloc_temp(func.return_type.byte_size()))
+        Some(alloc_temp(func.return_type.byte_size_with_layout(layout)))
     };
+    let frame_base_slot = if has_stack_allocs {
+        Some(alloc_temp(ptr_bytes))
+    } else {
+        None
+    };
+    let mut frame_allocs: Vec<FrameAlloc> = Vec::new();
+    let mut frame_cursor: u64 = 0;
 
     let mut params = Vec::with_capacity(func.params.len());
     for param in &func.params {
@@ -159,7 +195,7 @@ fn lower_function(
         let vn = value_slots.entry(id.0).or_insert_with(|| Varnode {
             space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
             offset: u64::from(id.0) * SLOT_STRIDE,
-            size: ty.byte_size().max(1),
+            size: ty.byte_size_with_layout(layout).max(1),
             is_constant: false,
             constant_val: 0,
         });
@@ -258,8 +294,8 @@ fn lower_function(
                             func.span.clone(),
                         )));
                     }
-                    let from_bytes = from.byte_size().max(1);
-                    let to_bytes = to.byte_size().max(1);
+                    let from_bytes = from.byte_size_with_layout(layout).max(1);
+                    let to_bytes = to.byte_size_with_layout(layout).max(1);
                     if to_bytes > from_bytes {
                         let opcode = if from.is_signed() {
                             PcodeOpcode::IntSExt
@@ -270,6 +306,12 @@ fn lower_function(
                     } else if to_bytes < from_bytes {
                         let zero_off = Varnode::constant(0, 4);
                         push_op(PcodeOpcode::SubPiece, Some(out), vec![sv, zero_off]);
+                    } else if from.is_pointer() != to.is_pointer() {
+                        // Crossing between pointer and integer strips provenance in
+                        // strict-provenance execution (same-size Copy preserves it
+                        // for legitimate `Ptr -> Ptr` casts such as `(uint8_t *)&v`).
+                        let all_ones = Varnode::constant(-1, to_bytes);
+                        push_op(PcodeOpcode::IntAnd, Some(out), vec![sv, all_ones]);
                     } else {
                         push_op(PcodeOpcode::Copy, Some(out), vec![sv]);
                     }
@@ -308,6 +350,96 @@ fn lower_function(
                     push_op(PcodeOpcode::IntAnd, Some(fpart.clone()), vec![fv, nmask]);
                     push_op(PcodeOpcode::IntOr, Some(out), vec![tpart, fpart]);
                 }
+                SemanticOp::StackAlloc {
+                    dest,
+                    ptr_ty,
+                    elem_ty,
+                    count,
+                } => {
+                    let elem_size = u64::from(elem_ty.byte_size_with_layout(layout).max(1));
+                    let exact_size = elem_size.checked_mul(*count).ok_or_else(|| {
+                        CompilerError::single(Diagnostic::error(
+                            "LOWER_ALLOC_OVERFLOW",
+                            "stack allocation size overflow",
+                            func.span.clone(),
+                        ))
+                    })?;
+                    let offset = frame_cursor;
+                    frame_allocs.push(FrameAlloc {
+                        offset,
+                        size: exact_size,
+                    });
+                    // Keep allocations 8-byte aligned so neighboring slots never collide.
+                    let aligned_step = exact_size.div_ceil(8).saturating_mul(8).max(8);
+                    frame_cursor = frame_cursor.saturating_add(aligned_step);
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    let base_vn = frame_base_slot
+                        .clone()
+                        .expect("frame_base_slot present when StackAlloc exists");
+                    let off_vn = Varnode::constant(offset as i64, ptr_bytes);
+                    push_op(PcodeOpcode::IntAdd, Some(out), vec![base_vn, off_vn]);
+                }
+                SemanticOp::PtrAdd {
+                    dest,
+                    ptr_ty,
+                    base,
+                    index,
+                    stride_bytes,
+                } => {
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    let (bv, _) = lookup_vn(*base, &value_types, &mut value_slots)?;
+                    let (iv, idx_ty) = lookup_vn(*index, &value_types, &mut value_slots)?;
+                    let idx_ptr = if iv.size == ptr_bytes {
+                        iv
+                    } else {
+                        let tmp = alloc_temp(ptr_bytes);
+                        if iv.size < ptr_bytes {
+                            let ext_op = if idx_ty.is_signed() {
+                                PcodeOpcode::IntSExt
+                            } else {
+                                PcodeOpcode::IntZExt
+                            };
+                            push_op(ext_op, Some(tmp.clone()), vec![iv]);
+                        } else {
+                            push_op(
+                                PcodeOpcode::SubPiece,
+                                Some(tmp.clone()),
+                                vec![iv, Varnode::constant(0, 4)],
+                            );
+                        }
+                        tmp
+                    };
+                    let scaled = if *stride_bytes == 1 {
+                        idx_ptr
+                    } else {
+                        let tmp = alloc_temp(ptr_bytes);
+                        push_op(
+                            PcodeOpcode::IntMult,
+                            Some(tmp.clone()),
+                            vec![idx_ptr, Varnode::constant(*stride_bytes as i64, ptr_bytes)],
+                        );
+                        tmp
+                    };
+                    push_op(PcodeOpcode::IntAdd, Some(out), vec![bv, scaled]);
+                }
+                SemanticOp::Load { dest, ty, addr } => {
+                    let out = slot_of(*dest, *ty, &mut value_slots);
+                    let (av, _) = lookup_vn(*addr, &value_types, &mut value_slots)?;
+                    push_op(
+                        PcodeOpcode::Load,
+                        Some(out),
+                        vec![Varnode::constant(RAM_SPACE_ID as i64, 4), av],
+                    );
+                }
+                SemanticOp::Store { addr, value, .. } => {
+                    let (av, _) = lookup_vn(*addr, &value_types, &mut value_slots)?;
+                    let (vv, _) = lookup_vn(*value, &value_types, &mut value_slots)?;
+                    push_op(
+                        PcodeOpcode::Store,
+                        None,
+                        vec![Varnode::constant(RAM_SPACE_ID as i64, 4), av, vv],
+                    );
+                }
                 SemanticOp::Call {
                     dest,
                     ret_ty,
@@ -336,7 +468,10 @@ fn lower_function(
                         push_op(
                             PcodeOpcode::Copy,
                             Some(out),
-                            vec![Varnode::constant(0, ret_ty.byte_size().max(1))],
+                            vec![Varnode::constant(
+                                0,
+                                ret_ty.byte_size_with_layout(layout).max(1),
+                            )],
                         );
                     }
                 }
@@ -417,6 +552,9 @@ fn lower_function(
         call_targets: call_targets.clone(),
         value_slots,
         return_slot,
+        frame_base_slot,
+        frame_allocs,
+        frame_size: frame_cursor,
     })
 }
 

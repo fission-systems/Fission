@@ -91,7 +91,7 @@ pub fn emit_llvm_ir(
     if !options.target.is_empty() && options.target != "pcode-virtual" {
         writeln!(out, "target triple = {:?}", options.target).expect("fmt");
     }
-    if module_uses_div_rem(module) {
+    if module_needs_trap(module) {
         writeln!(out, "declare void @llvm.trap() cold noreturn nounwind").expect("fmt");
     }
     writeln!(out).expect("fmt");
@@ -153,6 +153,26 @@ fn emit_function(
         }
         writeln!(out, "  %v{} = alloca {}", val_id.0, llvm_type(ty)).expect("fmt");
     }
+    // Hoist StackAlloc backing buffers into entry_setup so allocations inside
+    // loops never grow the stack frame dynamically.
+    for block in &func.blocks {
+        for op in &block.ops {
+            if let SemanticOp::StackAlloc {
+                dest,
+                elem_ty,
+                count,
+                ..
+            } = op
+            {
+                let et = llvm_type(*elem_ty);
+                if *count == 1 {
+                    writeln!(out, "  %stk{} = alloca {et}", dest.0).expect("fmt");
+                } else {
+                    writeln!(out, "  %stk{} = alloca [{count} x {et}]", dest.0).expect("fmt");
+                }
+            }
+        }
+    }
     for (idx, param) in func.params.iter().enumerate() {
         let ty = llvm_type(param.ty);
         writeln!(out, "  store {ty} %p{idx}, ptr %v{}", param.value.0).expect("fmt");
@@ -173,7 +193,20 @@ fn emit_function(
                 SemanticOp::Const { dest, ty, bits } => {
                     let lt = llvm_type(*ty);
                     let masked = ty.truncate_u64(*bits);
-                    writeln!(out, "  store {lt} {masked}, ptr %v{}", dest.0).expect("fmt");
+                    if ty.is_pointer() {
+                        if masked == 0 {
+                            writeln!(out, "  store ptr null, ptr %v{}", dest.0).expect("fmt");
+                        } else {
+                            writeln!(
+                                out,
+                                "  store ptr inttoptr (i64 {masked} to ptr), ptr %v{}",
+                                dest.0
+                            )
+                            .expect("fmt");
+                        }
+                    } else {
+                        writeln!(out, "  store {lt} {masked}, ptr %v{}", dest.0).expect("fmt");
+                    }
                 }
                 SemanticOp::Copy { dest, ty, src } => {
                     let lt = llvm_type(*ty);
@@ -282,7 +315,17 @@ fn emit_function(
                     let tt = llvm_type(*to);
                     let sv = fresh();
                     writeln!(out, "  {sv} = load {ft}, ptr %v{}", src.0).expect("fmt");
-                    if from.bits() == to.bits() {
+                    if from.is_pointer() && to.is_pointer() {
+                        writeln!(out, "  store ptr {sv}, ptr %v{}", dest.0).expect("fmt");
+                    } else if from.is_pointer() && to.is_integer() {
+                        let res = fresh();
+                        writeln!(out, "  {res} = ptrtoint ptr {sv} to {tt}").expect("fmt");
+                        writeln!(out, "  store {tt} {res}, ptr %v{}", dest.0).expect("fmt");
+                    } else if from.is_integer() && to.is_pointer() {
+                        let res = fresh();
+                        writeln!(out, "  {res} = inttoptr {ft} {sv} to ptr").expect("fmt");
+                        writeln!(out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
+                    } else if from.bits() == to.bits() {
                         writeln!(out, "  store {tt} {sv}, ptr %v{}", dest.0).expect("fmt");
                     } else {
                         let res = fresh();
@@ -314,6 +357,66 @@ fn emit_function(
                     writeln!(out, "  {fv} = load {lt}, ptr %v{}", when_false.0).expect("fmt");
                     writeln!(out, "  {res} = select i1 {cv}, {lt} {tv}, {lt} {fv}").expect("fmt");
                     writeln!(out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
+                }
+                SemanticOp::StackAlloc { dest, .. } => {
+                    writeln!(out, "  store ptr %stk{}, ptr %v{}", dest.0, dest.0).expect("fmt");
+                }
+                SemanticOp::PtrAdd {
+                    dest,
+                    base,
+                    index,
+                    stride_bytes,
+                    ..
+                } => {
+                    let idx_ty = value_types.get(index).copied().unwrap_or(ScalarType::I64);
+                    let it = llvm_type(idx_ty);
+                    let bv = fresh();
+                    let iv = fresh();
+                    writeln!(out, "  {bv} = load ptr, ptr %v{}", base.0).expect("fmt");
+                    writeln!(out, "  {iv} = load {it}, ptr %v{}", index.0).expect("fmt");
+                    let idx64 = if idx_ty.bits() == 64 {
+                        iv
+                    } else {
+                        let ext = fresh();
+                        let op_name = if idx_ty.bits() > 64 {
+                            "trunc"
+                        } else if idx_ty.is_signed() {
+                            "sext"
+                        } else {
+                            "zext"
+                        };
+                        writeln!(out, "  {ext} = {op_name} {it} {iv} to i64").expect("fmt");
+                        ext
+                    };
+                    let offset = if *stride_bytes == 1 {
+                        idx64
+                    } else {
+                        let scaled = fresh();
+                        writeln!(out, "  {scaled} = mul i64 {idx64}, {stride_bytes}").expect("fmt");
+                        scaled
+                    };
+                    let res = fresh();
+                    writeln!(out, "  {res} = getelementptr i8, ptr {bv}, i64 {offset}")
+                        .expect("fmt");
+                    writeln!(out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
+                }
+                SemanticOp::Load { dest, ty, addr } => {
+                    let lt = llvm_type(*ty);
+                    let pv = fresh();
+                    writeln!(out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
+                    emit_null_trap(out, &pv, &mut fresh);
+                    let res = fresh();
+                    writeln!(out, "  {res} = load {lt}, ptr {pv}").expect("fmt");
+                    writeln!(out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
+                }
+                SemanticOp::Store { ty, addr, value } => {
+                    let lt = llvm_type(*ty);
+                    let pv = fresh();
+                    let vv = fresh();
+                    writeln!(out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
+                    emit_null_trap(out, &pv, &mut fresh);
+                    writeln!(out, "  {vv} = load {lt}, ptr %v{}", value.0).expect("fmt");
+                    writeln!(out, "  store {lt} {vv}, ptr {pv}").expect("fmt");
                 }
                 SemanticOp::Call {
                     dest,
@@ -388,7 +491,7 @@ fn emit_function(
     Ok(())
 }
 
-fn module_uses_div_rem(module: &SemanticModule) -> bool {
+fn module_needs_trap(module: &SemanticModule) -> bool {
     module.functions.iter().any(|func| {
         func.blocks.iter().any(|block| {
             block.ops.iter().any(|op| {
@@ -397,11 +500,25 @@ fn module_uses_div_rem(module: &SemanticModule) -> bool {
                     SemanticOp::Binary {
                         kind: BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem,
                         ..
-                    }
+                    } | SemanticOp::Load { .. }
+                        | SemanticOp::Store { .. }
                 )
             })
         })
     })
+}
+
+fn emit_null_trap(out: &mut String, ptr_val: &str, fresh: &mut impl FnMut() -> String) {
+    let is_null = fresh();
+    let tag = fresh().trim_start_matches('%').to_string();
+    let trap_lbl = format!("null_trap_{tag}");
+    let ok_lbl = format!("null_ok_{tag}");
+    writeln!(out, "  {is_null} = icmp eq ptr {ptr_val}, null").expect("fmt");
+    writeln!(out, "  br i1 {is_null}, label %{trap_lbl}, label %{ok_lbl}").expect("fmt");
+    writeln!(out, "{trap_lbl}:").expect("fmt");
+    writeln!(out, "  call void @llvm.trap()").expect("fmt");
+    writeln!(out, "  unreachable").expect("fmt");
+    writeln!(out, "{ok_lbl}:").expect("fmt");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,6 +574,7 @@ fn llvm_type(ty: ScalarType) -> String {
         ScalarType::Void => "void".to_string(),
         ScalarType::Bool => "i1".to_string(),
         ScalarType::Int { bits, .. } => format!("i{bits}"),
+        ScalarType::Ptr { .. } => "ptr".to_string(),
     }
 }
 

@@ -403,3 +403,235 @@ int main(int argc, char **argv) {
         ovf.status
     );
 }
+
+const MEM_CORPUS: &str = r#"
+void swap_i32(int *a, int *b) {
+    int tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+
+int test_swap(int x, int y) {
+    swap_i32(&x, &y);
+    return x * 100 + y;
+}
+
+void reverse_arr(int *a, int n) {
+    int lo = 0;
+    int hi = n - 1;
+    while (lo < hi) {
+        swap_i32(a + lo, a + hi);
+        lo += 1;
+        hi -= 1;
+    }
+}
+
+int weighted_sum(int arr[], int n) {
+    int acc = 0;
+    for (int i = 0; i < n; i += 1) {
+        acc += arr[i] * (i + 1);
+    }
+    return acc;
+}
+
+int test_reverse_and_sum(int s) {
+    int a[5] = {s, s + 2, s + 4, s + 6};
+    a[4] = s * 3;
+    reverse_arr(a, 5);
+    return weighted_sum(a, 5);
+}
+
+int test_ptr_to_ptr_and_diff(int x) {
+    int a[4] = {x, x + 10, x + 20, x + 30};
+    int *p = &a[1];
+    int **pp = &p;
+    **pp += 5;
+    int *q = a + 4;
+    int diff = (int)(q - p);
+    return a[1] + a[3] + diff;
+}
+
+int test_rec_stack(int n) {
+    int buf[2] = {n, n + 1};
+    if (n <= 0) {
+        return buf[0] + buf[1];
+    }
+    return buf[0] * buf[1] + test_rec_stack(n - 1);
+}
+
+uint32_t test_byte_order_store(uint32_t v) {
+    uint32_t x = v;
+    uint8_t *bp = (uint8_t *)&x;
+    return (uint32_t)bp[0] + ((uint32_t)bp[1] << 8) + ((uint32_t)bp[2] << 16) + ((uint32_t)bp[3] << 24);
+}
+"#;
+
+#[test]
+fn memory_and_pointer_corpus_matches_pcode_llvm_and_clang_oracle() {
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping external clang memory differential test: clang not found");
+        return;
+    };
+
+    let ir_out = Compiler::new()
+        .emit(ArtifactKind::LlvmIr)
+        .optimization(OptLevel::O2)
+        .compile_c("mem.c", MEM_CORPUS, &LlvmIrBackend)
+        .expect("emit mem llvm ir");
+    let pcode_out = Compiler::new()
+        .compile_c("mem.c", MEM_CORPUS, &InterpreterBackend)
+        .expect("compile mem pcode");
+
+    let harness = r#"
+#include <stdint.h>
+#include <stdio.h>
+int test_swap(int, int);
+int test_reverse_and_sum(int);
+int test_ptr_to_ptr_and_diff(int);
+int test_rec_stack(int);
+uint32_t test_byte_order_store(uint32_t);
+int main(void) {
+    printf("%d\n", test_swap(3, 9));
+    printf("%d\n", test_swap(-7, 14));
+    printf("%d\n", test_reverse_and_sum(5));
+    printf("%d\n", test_reverse_and_sum(-3));
+    printf("%d\n", test_ptr_to_ptr_and_diff(11));
+    printf("%d\n", test_rec_stack(6));
+    printf("%u\n", test_byte_order_store(0x12345678u));
+    return 0;
+}
+"#;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "fission-comp-memdiff-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ll_path = dir.join("mem.ll");
+    let c_path = dir.join("ref.c");
+    let main_path = dir.join("main.c");
+    let llvm_bin = dir.join("from_llvm");
+    let ref_bin = dir.join("from_ref");
+
+    std::fs::write(&ll_path, &ir_out.artifact.bytes).expect("write ll");
+    std::fs::write(&c_path, format!("#include <stdint.h>\n{MEM_CORPUS}\n")).expect("write ref.c");
+    std::fs::write(&main_path, harness).expect("write main.c");
+
+    let build_llvm = Command::new(&clang)
+        .args(["-O2", "-Wno-override-module"])
+        .arg(&ll_path)
+        .arg(&main_path)
+        .arg("-o")
+        .arg(&llvm_bin)
+        .output()
+        .expect("clang mem llvm build");
+    assert!(
+        build_llvm.status.success(),
+        "clang mem llvm build failed: {}",
+        String::from_utf8_lossy(&build_llvm.stderr)
+    );
+
+    let build_ref = Command::new(&clang)
+        .args(["-O2"])
+        .arg(&c_path)
+        .arg(&main_path)
+        .arg("-o")
+        .arg(&ref_bin)
+        .output()
+        .expect("clang mem ref build");
+    assert!(
+        build_ref.status.success(),
+        "clang mem ref build failed: {}",
+        String::from_utf8_lossy(&build_ref.stderr)
+    );
+
+    let llvm_stdout = String::from_utf8(
+        Command::new(&llvm_bin)
+            .output()
+            .expect("run llvm_bin")
+            .stdout,
+    )
+    .expect("utf8");
+    let ref_stdout =
+        String::from_utf8(Command::new(&ref_bin).output().expect("run ref_bin").stdout)
+            .expect("utf8");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        llvm_stdout, ref_stdout,
+        "LLVM IR memory backend diverged from clang C oracle"
+    );
+
+    let expected: Vec<String> = vec![
+        i32_val(&pcode_out.pcode, "test_swap", &[3, 9]),
+        i32_val(&pcode_out.pcode, "test_swap", &[-7, 14]),
+        i32_val(&pcode_out.pcode, "test_reverse_and_sum", &[5]),
+        i32_val(&pcode_out.pcode, "test_reverse_and_sum", &[-3]),
+        i32_val(&pcode_out.pcode, "test_ptr_to_ptr_and_diff", &[11]),
+        i32_val(&pcode_out.pcode, "test_rec_stack", &[6]),
+        u64_val(&pcode_out.pcode, "test_byte_order_store", &[0x1234_5678]),
+    ];
+    let pcode_stdout = format!("{}\n", expected.join("\n"));
+    assert_eq!(
+        pcode_stdout, ref_stdout,
+        "P-code interpreter memory backend diverged from clang C oracle"
+    );
+}
+
+#[test]
+fn llvm_ir_traps_on_null_dereference() {
+    let source = "int deref(int *p) { return *p; }\n";
+    let out = Compiler::new()
+        .emit(ArtifactKind::LlvmIr)
+        .optimization(OptLevel::O2)
+        .compile_c("null.c", source, &LlvmIrBackend)
+        .expect("emit null llvm ir");
+    let text = String::from_utf8(out.artifact.bytes.clone()).expect("utf8");
+    assert!(
+        text.contains("@llvm.trap()"),
+        "missing llvm.trap guard for null dereference:\n{text}"
+    );
+
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping external clang null trap test: clang not found");
+        return;
+    };
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir =
+        std::env::temp_dir().join(format!("fission-llvm-null-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ll = dir.join("null.ll");
+    let main = dir.join("main.c");
+    let bin = dir.join("null_bin");
+
+    std::fs::write(&ll, &out.artifact.bytes).expect("write ll");
+    std::fs::write(
+        &main,
+        "int deref(int *p);\nint main(void) { return deref((int *)0); }\n",
+    )
+    .expect("write main.c");
+
+    let build = Command::new(&clang)
+        .args(["-O2", "-Wno-override-module"])
+        .arg(&ll)
+        .arg(&main)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("clang null build");
+    assert!(
+        build.status.success(),
+        "clang null build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let status = Command::new(&bin).output().expect("run null_bin").status;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!status.success(), "deref(NULL) must trap, got {status:?}");
+}

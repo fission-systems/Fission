@@ -86,6 +86,9 @@ pub fn prove_equivalent_functions(
     if lhs.return_type == ScalarType::Void {
         return unknown("void_return_no_value_to_compare".to_string());
     }
+    if lhs.return_type.is_pointer() || lhs.params.iter().any(|p| p.ty.is_pointer()) {
+        return unknown("pointer_signature_unsupported".to_string());
+    }
     for (lp, rp) in lhs.params.iter().zip(rhs.params.iter()) {
         if lp.ty != rp.ty {
             return unknown("parameter_type_mismatch".to_string());
@@ -367,6 +370,10 @@ fn eval_block(
                     ),
                 );
             }
+            SemanticOp::StackAlloc { .. }
+            | SemanticOp::PtrAdd { .. }
+            | SemanticOp::Load { .. }
+            | SemanticOp::Store { .. } => return Err("unsupported_memory_op".to_string()),
             SemanticOp::Call { .. } => return Err("unsupported_call".to_string()),
         }
     }

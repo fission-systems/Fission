@@ -1,10 +1,10 @@
 //! Scoped L2 CFG builder helpers shared across statement and expression parsers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BinOp, BlockId, ScalarType, SemanticBlock, SemanticOp, SemanticTerminator, ValueId,
+    BinOp, BlockId, DataLayout, ScalarType, SemanticBlock, SemanticOp, SemanticTerminator, ValueId,
 };
 
 #[derive(Clone)]
@@ -13,20 +13,45 @@ pub(super) struct FnSig {
     pub(super) ret: ScalarType,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VarStorage {
+    /// Mutable `ValueId` slot updated via `Copy`.
+    Slot,
+    /// Address-taken local/parameter backed by a 1-element `StackAlloc`.
+    StackScalar,
+    /// Fixed-size array backed by an `N`-element `StackAlloc` (decays to `ty.pointer_to()`).
+    Array { len: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct VarBinding {
+    /// Value slot ID (for `Slot`) or `StackAlloc` address pointer ID (for `StackScalar`/`Array`).
+    pub(super) id: ValueId,
+    /// Value type (scalar/pointer type for `Slot`/`StackScalar`, element type for `Array`).
+    pub(super) ty: ScalarType,
+    pub(super) storage: VarStorage,
+}
+
 pub(super) struct FuncBuilder {
     next_val: u32,
     next_block: u32,
     pub(super) blocks: Vec<SemanticBlock>,
     pub(super) current: BlockId,
     pub(super) ops: Vec<SemanticOp>,
-    /// Variable name -> current mutable storage cell (`ValueId` updated via `Copy`).
-    vars: Vec<BTreeMap<String, (ValueId, ScalarType)>>,
+    vars: Vec<BTreeMap<String, VarBinding>>,
     pub(super) loops: Vec<(BlockId, BlockId)>,
     pub(super) return_type: ScalarType,
+    pub(super) layout: DataLayout,
+    address_taken: BTreeSet<String>,
+    zero_literals: BTreeSet<ValueId>,
 }
 
 impl FuncBuilder {
-    pub(super) fn new(return_type: ScalarType) -> Self {
+    pub(super) fn new(
+        return_type: ScalarType,
+        layout: DataLayout,
+        address_taken: BTreeSet<String>,
+    ) -> Self {
         Self {
             next_val: 0,
             next_block: 1,
@@ -36,7 +61,18 @@ impl FuncBuilder {
             vars: vec![BTreeMap::new()],
             loops: Vec::new(),
             return_type,
+            layout,
+            address_taken,
+            zero_literals: BTreeSet::new(),
         }
+    }
+
+    pub(super) fn is_address_taken(&self, name: &str) -> bool {
+        self.address_taken.contains(name)
+    }
+
+    pub(super) fn is_zero_literal(&self, id: ValueId) -> bool {
+        self.zero_literals.contains(&id)
     }
 
     pub(super) fn fresh_val(&mut self) -> ValueId {
@@ -72,7 +108,7 @@ impl FuncBuilder {
         self.vars.pop();
     }
 
-    pub(super) fn lookup(&self, name: &str) -> Option<(ValueId, ScalarType)> {
+    pub(super) fn lookup(&self, name: &str) -> Option<VarBinding> {
         for scope in self.vars.iter().rev() {
             if let Some(&entry) = scope.get(name) {
                 return Some(entry);
@@ -81,18 +117,33 @@ impl FuncBuilder {
         None
     }
 
-    pub(super) fn define_var(&mut self, name: String, slot: ValueId, ty: ScalarType) {
+    pub(super) fn define_var(&mut self, name: String, binding: VarBinding) {
         if let Some(scope) = self.vars.last_mut() {
-            scope.insert(name, (slot, ty));
+            scope.insert(name, binding);
         }
+    }
+
+    pub(super) fn define_slot_var(&mut self, name: String, slot: ValueId, ty: ScalarType) {
+        self.define_var(
+            name,
+            VarBinding {
+                id: slot,
+                ty,
+                storage: VarStorage::Slot,
+            },
+        );
     }
 
     pub(super) fn emit_const(&mut self, ty: ScalarType, bits: u64) -> ValueId {
         let dest = self.fresh_val();
+        let masked = ty.truncate_u64(bits);
+        if masked == 0 && (ty.is_integer() || ty.is_pointer()) {
+            self.zero_literals.insert(dest);
+        }
         self.ops.push(SemanticOp::Const {
             dest,
             ty,
-            bits: ty.truncate_u64(bits),
+            bits: masked,
         });
         dest
     }
@@ -101,6 +152,170 @@ impl FuncBuilder {
         let dest = self.fresh_val();
         self.ops.push(SemanticOp::Copy { dest, ty, src });
         dest
+    }
+
+    pub(super) fn emit_stack_alloc(
+        &mut self,
+        elem_ty: ScalarType,
+        count: u64,
+        span: &Span,
+    ) -> Result<(ValueId, ScalarType), CompilerError> {
+        let ptr_ty = elem_ty.pointer_to().ok_or_else(|| {
+            CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_DEPTH",
+                "pointer indirection depth overflow",
+                span.clone(),
+            ))
+        })?;
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::StackAlloc {
+            dest,
+            ptr_ty,
+            elem_ty,
+            count,
+        });
+        Ok((dest, ptr_ty))
+    }
+
+    pub(super) fn emit_ptr_add(
+        &mut self,
+        base: ValueId,
+        ptr_ty: ScalarType,
+        index: ValueId,
+        index_ty: ScalarType,
+        span: &Span,
+    ) -> Result<(ValueId, ScalarType), CompilerError> {
+        let Some(elem_ty) = ptr_ty.deref_type() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_NOT_POINTER",
+                format!("expected pointer type for arithmetic, got {ptr_ty:?}"),
+                span.clone(),
+            )));
+        };
+        if elem_ty == ScalarType::Void {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_VOID_PTR_ARITH",
+                "pointer arithmetic on `void *` is not supported",
+                span.clone(),
+            )));
+        }
+        if !index_ty.is_integer() {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_TYPE_MISMATCH",
+                format!("pointer index must be an integer, got {index_ty:?}"),
+                span.clone(),
+            )));
+        }
+        let stride_bytes = u64::from(elem_ty.byte_size_with_layout(self.layout));
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::PtrAdd {
+            dest,
+            ptr_ty,
+            base,
+            index,
+            stride_bytes,
+        });
+        Ok((dest, ptr_ty))
+    }
+
+    pub(super) fn emit_load(
+        &mut self,
+        addr: ValueId,
+        ptr_ty: ScalarType,
+        span: &Span,
+    ) -> Result<(ValueId, ScalarType), CompilerError> {
+        let Some(elem_ty) = ptr_ty.deref_type() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_NOT_POINTER",
+                format!("cannot dereference non-pointer type {ptr_ty:?}"),
+                span.clone(),
+            )));
+        };
+        if elem_ty == ScalarType::Void {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_DEREF_VOID_PTR",
+                "cannot dereference `void *`",
+                span.clone(),
+            )));
+        }
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::Load {
+            dest,
+            ty: elem_ty,
+            addr,
+        });
+        Ok((dest, elem_ty))
+    }
+
+    pub(super) fn emit_store(
+        &mut self,
+        addr: ValueId,
+        ptr_ty: ScalarType,
+        value: ValueId,
+        value_ty: ScalarType,
+        span: &Span,
+    ) -> Result<(), CompilerError> {
+        let Some(elem_ty) = ptr_ty.deref_type() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_NOT_POINTER",
+                format!("cannot store through non-pointer type {ptr_ty:?}"),
+                span.clone(),
+            )));
+        };
+        if elem_ty == ScalarType::Void {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_DEREF_VOID_PTR",
+                "cannot store through `void *`",
+                span.clone(),
+            )));
+        }
+        let casted = self.emit_cast_implicit(value, value_ty, elem_ty, span)?;
+        self.ops.push(SemanticOp::Store {
+            ty: elem_ty,
+            addr,
+            value: casted,
+        });
+        Ok(())
+    }
+
+    /// Implicit conversion (assignment, arg passing, return, ternary) that also
+    /// permits null pointer constant `0` -> `Ptr` while rejecting incompatible
+    /// pointer types or non-zero integers.
+    pub(super) fn emit_cast_implicit(
+        &mut self,
+        src: ValueId,
+        from: ScalarType,
+        to: ScalarType,
+        span: &Span,
+    ) -> Result<ValueId, CompilerError> {
+        if from == to {
+            return Ok(src);
+        }
+        if to.is_pointer() && from.is_integer() && self.is_zero_literal(src) {
+            return Ok(self.emit_const(to, 0));
+        }
+        if from.is_pointer() || to.is_pointer() {
+            // Allow implicit conversion to/from `void *`.
+            let void_ptr = ScalarType::Void.pointer_to();
+            if (Some(from) == void_ptr && to.is_pointer())
+                || (Some(to) == void_ptr && from.is_pointer())
+            {
+                let dest = self.fresh_val();
+                self.ops.push(SemanticOp::Cast {
+                    dest,
+                    from,
+                    to,
+                    src,
+                });
+                return Ok(dest);
+            }
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_TYPE_MISMATCH",
+                format!("incompatible pointer conversion from {from:?} to {to:?}"),
+                span.clone(),
+            )));
+        }
+        self.emit_cast(src, from, to, span)
     }
 
     pub(super) fn emit_cast(

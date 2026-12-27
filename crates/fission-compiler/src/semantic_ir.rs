@@ -83,13 +83,42 @@ impl Default for SemanticContract {
     }
 }
 
-/// Scalar type with explicit bit width and signedness.
+/// Non-pointer base type used inside [`ScalarType::Ptr`] so [`ScalarType`]
+/// stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PointeeKind {
+    Void,
+    Bool,
+    Int { bits: u16, signed: bool },
+}
+
+impl PointeeKind {
+    pub fn into_scalar(self) -> ScalarType {
+        match self {
+            Self::Void => ScalarType::Void,
+            Self::Bool => ScalarType::Bool,
+            Self::Int { bits, signed } => ScalarType::Int { bits, signed },
+        }
+    }
+}
+
+/// Scalar/pointer value type with explicit bit width, signedness, and
+/// pointer indirection depth (keeps `Copy` without heap allocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScalarType {
     Void,
     Bool,
-    Int { bits: u16, signed: bool },
+    Int {
+        bits: u16,
+        signed: bool,
+    },
+    /// Pointer to `base` with `depth >= 1` levels of indirection (`int *` = depth 1).
+    Ptr {
+        base: PointeeKind,
+        depth: u8,
+    },
 }
 
 impl ScalarType {
@@ -131,6 +160,7 @@ impl ScalarType {
             Self::Void => 0,
             Self::Bool => 1,
             Self::Int { bits, .. } => bits,
+            Self::Ptr { .. } => 64,
         }
     }
 
@@ -139,6 +169,21 @@ impl ScalarType {
             Self::Void => 0,
             Self::Bool => 1,
             Self::Int { bits, .. } => (u32::from(bits)).div_ceil(8),
+            Self::Ptr { .. } => 8,
+        }
+    }
+
+    pub fn bits_with_layout(self, layout: DataLayout) -> u16 {
+        match self {
+            Self::Ptr { .. } => (layout.pointer_bytes as u16).saturating_mul(8),
+            other => other.bits(),
+        }
+    }
+
+    pub fn byte_size_with_layout(self, layout: DataLayout) -> u32 {
+        match self {
+            Self::Ptr { .. } => layout.pointer_bytes,
+            other => other.byte_size(),
         }
     }
 
@@ -148,6 +193,41 @@ impl ScalarType {
 
     pub fn is_integer(self) -> bool {
         matches!(self, Self::Int { .. })
+    }
+
+    pub fn is_pointer(self) -> bool {
+        matches!(self, Self::Ptr { .. })
+    }
+
+    pub fn pointer_to(self) -> Option<Self> {
+        match self {
+            Self::Void => Some(Self::Ptr {
+                base: PointeeKind::Void,
+                depth: 1,
+            }),
+            Self::Bool => Some(Self::Ptr {
+                base: PointeeKind::Bool,
+                depth: 1,
+            }),
+            Self::Int { bits, signed } => Some(Self::Ptr {
+                base: PointeeKind::Int { bits, signed },
+                depth: 1,
+            }),
+            Self::Ptr { base, depth } => depth
+                .checked_add(1)
+                .map(|next| Self::Ptr { base, depth: next }),
+        }
+    }
+
+    pub fn deref_type(self) -> Option<Self> {
+        match self {
+            Self::Ptr { base, depth: 1 } => Some(base.into_scalar()),
+            Self::Ptr { base, depth } if depth > 1 => Some(Self::Ptr {
+                base,
+                depth: depth - 1,
+            }),
+            _ => None,
+        }
     }
 
     pub fn mask_u64(self) -> u64 {
@@ -263,6 +343,33 @@ pub enum SemanticOp {
         when_true: ValueId,
         when_false: ValueId,
     },
+    /// Allocate stack storage for `count` contiguous values of `elem_ty`.
+    StackAlloc {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        elem_ty: ScalarType,
+        count: u64,
+    },
+    /// Compute pointer offset `base + index * stride_bytes`.
+    PtrAdd {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        base: ValueId,
+        index: ValueId,
+        stride_bytes: u64,
+    },
+    /// Load a value of type `ty` from memory address `addr`.
+    Load {
+        dest: ValueId,
+        ty: ScalarType,
+        addr: ValueId,
+    },
+    /// Store `value` of type `ty` to memory address `addr`.
+    Store {
+        ty: ScalarType,
+        addr: ValueId,
+        value: ValueId,
+    },
     Call {
         dest: Option<ValueId>,
         ret_ty: ScalarType,
@@ -279,7 +386,12 @@ impl SemanticOp {
             | Self::Binary { dest, ty, .. }
             | Self::Unary { dest, ty, .. }
             | Self::Cast { dest, to: ty, .. }
-            | Self::Select { dest, ty, .. } => Some((dest, ty)),
+            | Self::Select { dest, ty, .. }
+            | Self::Load { dest, ty, .. } => Some((dest, ty)),
+            Self::StackAlloc { dest, ptr_ty, .. } | Self::PtrAdd { dest, ptr_ty, .. } => {
+                Some((dest, ptr_ty))
+            }
+            Self::Store { .. } => None,
             Self::Call { dest, ret_ty, .. } => dest.map(|id| (id, ret_ty)),
         }
     }
@@ -407,13 +519,23 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
 
         let mut value_types: BTreeMap<ValueId, ScalarType> = BTreeMap::new();
         for param in &func.params {
-            if !matches!(param.ty, ScalarType::Bool | ScalarType::Int { .. }) {
+            if !matches!(
+                param.ty,
+                ScalarType::Bool | ScalarType::Int { .. } | ScalarType::Ptr { .. }
+            ) {
                 errors.push(Diagnostic::error(
                     "V0_BAD_PARAM_TYPE",
                     format!(
-                        "function `{}` parameter `{}` has invalid scalar type {:?}",
+                        "function `{}` parameter `{}` has invalid type {:?}",
                         func.name, param.name, param.ty
                     ),
+                    func.span.clone(),
+                ));
+            }
+            if matches!(param.ty, ScalarType::Ptr { depth: 0, .. }) {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_PTR_DEPTH",
+                    format!("parameter `{}` pointer depth must be >= 1", param.name),
                     func.span.clone(),
                 ));
             }
@@ -431,6 +553,13 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                             format!(
                                 "unsupported integer width {bits} (expected byte-aligned 8, 16, 32, or 64)"
                             ),
+                            func.span.clone(),
+                        ));
+                    }
+                    if matches!(ty, ScalarType::Ptr { depth: 0, .. }) {
+                        errors.push(Diagnostic::error(
+                            "V0_BAD_PTR_DEPTH",
+                            "pointer depth must be >= 1".to_string(),
                             func.span.clone(),
                         ));
                     }
@@ -468,6 +597,13 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                             errors.push(Diagnostic::error(
                                 "V0_CMP_TYPE",
                                 format!("comparison {kind:?} must yield Bool, got {ty:?}"),
+                                func.span.clone(),
+                            ));
+                        }
+                        if matches!(lt, Some(ScalarType::Ptr { .. })) && !kind.is_comparison() {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_PTR_OP",
+                                format!("binary op {kind:?} is not valid on pointers; use PtrAdd"),
                                 func.span.clone(),
                             ));
                         }
@@ -520,6 +656,90 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                             &func.span,
                             &mut errors,
                         );
+                    }
+                    SemanticOp::StackAlloc {
+                        ptr_ty,
+                        elem_ty,
+                        count,
+                        ..
+                    } => {
+                        if *count == 0 || *elem_ty == ScalarType::Void {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_ALLOC_COUNT",
+                                format!("invalid stack allocation: {count} x {elem_ty:?}"),
+                                func.span.clone(),
+                            ));
+                        }
+                        if ptr_ty.deref_type() != Some(*elem_ty) {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_ALLOC_TYPE",
+                                format!(
+                                    "stack alloc pointer type {ptr_ty:?} does not point to {elem_ty:?}"
+                                ),
+                                func.span.clone(),
+                            ));
+                        }
+                    }
+                    SemanticOp::PtrAdd {
+                        ptr_ty,
+                        base,
+                        index,
+                        stride_bytes,
+                        ..
+                    } => {
+                        check_val_type(&value_types, *base, Some(*ptr_ty), &func.span, &mut errors);
+                        match value_types.get(index).copied() {
+                            Some(ty) if ty.is_integer() => {}
+                            other => errors.push(Diagnostic::error(
+                                "V0_BAD_PTR_ARITH",
+                                format!("PtrAdd index must be integer, got {other:?}"),
+                                func.span.clone(),
+                            )),
+                        }
+                        if *stride_bytes == 0
+                            || matches!(ptr_ty.deref_type(), None | Some(ScalarType::Void))
+                        {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_PTR_ARITH",
+                                format!("invalid PtrAdd on {ptr_ty:?} with stride {stride_bytes}"),
+                                func.span.clone(),
+                            ));
+                        }
+                    }
+                    SemanticOp::Load { ty, addr, .. } => {
+                        if *ty == ScalarType::Void {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_LOAD",
+                                "cannot load Void from memory",
+                                func.span.clone(),
+                            ));
+                        }
+                        match value_types.get(addr).copied() {
+                            Some(ptr_ty) if ptr_ty.deref_type() == Some(*ty) => {}
+                            other => errors.push(Diagnostic::error(
+                                "V0_BAD_LOAD",
+                                format!("cannot load {ty:?} from pointer type {other:?}"),
+                                func.span.clone(),
+                            )),
+                        }
+                    }
+                    SemanticOp::Store { ty, addr, value } => {
+                        if *ty == ScalarType::Void {
+                            errors.push(Diagnostic::error(
+                                "V0_BAD_STORE",
+                                "cannot store Void to memory",
+                                func.span.clone(),
+                            ));
+                        }
+                        match value_types.get(addr).copied() {
+                            Some(ptr_ty) if ptr_ty.deref_type() == Some(*ty) => {}
+                            other => errors.push(Diagnostic::error(
+                                "V0_BAD_STORE",
+                                format!("cannot store {ty:?} to pointer type {other:?}"),
+                                func.span.clone(),
+                            )),
+                        }
+                        check_val_type(&value_types, *value, Some(*ty), &func.span, &mut errors);
                     }
                     SemanticOp::Call {
                         dest,
@@ -791,13 +1011,24 @@ fn check_op_uses(
     errors: &mut Vec<Diagnostic>,
 ) {
     match op {
-        SemanticOp::Const { .. } => {}
+        SemanticOp::Const { .. } | SemanticOp::StackAlloc { .. } => {}
         SemanticOp::Copy { src, .. }
         | SemanticOp::Unary { src, .. }
-        | SemanticOp::Cast { src, .. } => {
+        | SemanticOp::Cast { src, .. }
+        | SemanticOp::Load { addr: src, .. } => {
             check_value_defined(*src, defined, bb, span, errors);
         }
-        SemanticOp::Binary { lhs, rhs, .. } => {
+        SemanticOp::Binary { lhs, rhs, .. }
+        | SemanticOp::PtrAdd {
+            base: lhs,
+            index: rhs,
+            ..
+        }
+        | SemanticOp::Store {
+            addr: lhs,
+            value: rhs,
+            ..
+        } => {
             check_value_defined(*lhs, defined, bb, span, errors);
             check_value_defined(*rhs, defined, bb, span, errors);
         }

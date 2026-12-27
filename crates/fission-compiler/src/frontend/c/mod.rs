@@ -12,15 +12,15 @@ mod statement;
 mod token;
 mod types;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BlockId, ScalarType, SemanticContract, SemanticFunction, SemanticModule, SemanticParam,
-    SemanticTerminator, validate_module,
+    BlockId, DataLayout, ScalarType, SemanticContract, SemanticFunction, SemanticModule,
+    SemanticParam, SemanticTerminator, validate_module,
 };
 
-use self::builder::{FnSig, FuncBuilder};
+use self::builder::{FnSig, FuncBuilder, VarBinding, VarStorage};
 use self::lexer::tokenize;
 use self::token::{TokKind, Token};
 
@@ -35,6 +35,7 @@ pub fn compile_c_to_ir(
         tokens,
         pos: 0,
         sigs: BTreeMap::new(),
+        layout: contract.target_layout,
     };
     let functions = parser.parse_program()?;
     let module = SemanticModule {
@@ -52,6 +53,7 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     sigs: BTreeMap<String, FnSig>,
+    layout: DataLayout,
 }
 
 impl Parser {
@@ -115,11 +117,25 @@ impl Parser {
             if self.eat_punct(";") {
                 continue;
             }
-            let mut fb = FuncBuilder::new(ret_ty);
+            let address_taken = self.collect_address_taken_in_body();
+            let mut fb = FuncBuilder::new(ret_ty, self.layout, address_taken);
             let mut sem_params = Vec::with_capacity(params.len());
             for (pname, pty) in params {
                 let val = fb.fresh_val();
-                fb.define_var(pname.clone(), val, pty);
+                if fb.is_address_taken(&pname) {
+                    let (addr, ptr_ty) = fb.emit_stack_alloc(pty, 1, &fn_span)?;
+                    fb.emit_store(addr, ptr_ty, val, pty, &fn_span)?;
+                    fb.define_var(
+                        pname.clone(),
+                        VarBinding {
+                            id: addr,
+                            ty: pty,
+                            storage: VarStorage::StackScalar,
+                        },
+                    );
+                } else {
+                    fb.define_slot_var(pname.clone(), val, pty);
+                }
                 sem_params.push(SemanticParam {
                     name: pname,
                     ty: pty,
@@ -175,6 +191,28 @@ impl Parser {
                         pname_tok.span,
                     )));
                 };
+                let mut pty = pty;
+                // C array parameters `int a[]` / `int a[N]` decay to pointers.
+                if self.eat_punct("[") {
+                    if !matches!(self.peek().kind, TokKind::Punct("]")) {
+                        let len_tok = self.bump();
+                        if !matches!(len_tok.kind, TokKind::Int { value, .. } if value > 0) {
+                            return Err(CompilerError::single(Diagnostic::error(
+                                "C_BAD_ARRAY_SIZE",
+                                "array parameter size must be a positive integer literal",
+                                len_tok.span,
+                            )));
+                        }
+                    }
+                    self.expect_punct("]")?;
+                    pty = pty.pointer_to().ok_or_else(|| {
+                        CompilerError::single(Diagnostic::error(
+                            "C_BAD_PTR_DEPTH",
+                            "pointer indirection depth overflow",
+                            pspan,
+                        ))
+                    })?;
+                }
                 params.push((pname, pty));
                 if !self.eat_punct(",") {
                     break;
@@ -183,5 +221,77 @@ impl Parser {
         }
         self.expect_punct(")")?;
         Ok(params)
+    }
+
+    /// Pre-scan the upcoming function body `{ ... }` for identifiers whose
+    /// address is taken via unary `&ident` (or `&(ident)`).
+    fn collect_address_taken_in_body(&self) -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let mut p = self.pos;
+        if !matches!(
+            self.tokens.get(p).map(|t| &t.kind),
+            Some(TokKind::Punct("{"))
+        ) {
+            return set;
+        }
+        let mut depth = 0usize;
+        while p < self.tokens.len() {
+            match &self.tokens[p].kind {
+                TokKind::Punct("{") => depth += 1,
+                TokKind::Punct("}") => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokKind::Punct("&") => {
+                    let prev_is_value = p > self.pos
+                        && match &self.tokens[p - 1].kind {
+                            TokKind::Ident(_)
+                            | TokKind::Int { .. }
+                            | TokKind::Punct("]")
+                            | TokKind::Kw("true" | "false" | "NULL") => true,
+                            // `(int *) &x` is a unary address-of after a cast, not bitwise AND.
+                            TokKind::Punct(")") => !self.is_cast_paren_ending_at(p - 1),
+                            _ => false,
+                        };
+                    if !prev_is_value {
+                        let mut q = p + 1;
+                        while matches!(
+                            self.tokens.get(q).map(|t| &t.kind),
+                            Some(TokKind::Punct("("))
+                        ) {
+                            q += 1;
+                        }
+                        if let Some(TokKind::Ident(name)) = self.tokens.get(q).map(|t| &t.kind)
+                            && !matches!(
+                                self.tokens.get(q + 1).map(|t| &t.kind),
+                                Some(TokKind::Punct("[" | "("))
+                            )
+                        {
+                            set.insert(name.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            p += 1;
+        }
+        set
+    }
+
+    fn is_cast_paren_ending_at(&self, close_idx: usize) -> bool {
+        let mut q = close_idx;
+        let mut saw_type = false;
+        while q > self.pos {
+            q -= 1;
+            match &self.tokens[q].kind {
+                TokKind::Punct("(") => return saw_type,
+                TokKind::Punct("*") => {}
+                TokKind::Kw(kw) if token::is_type_keyword(kw) => saw_type = true,
+                _ => return false,
+            }
+        }
+        false
     }
 }

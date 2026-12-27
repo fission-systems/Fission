@@ -7,8 +7,8 @@ use fission_pcode_ir::pcode::{PcodeOpcode, Varnode};
 use serde::Serialize;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
-use crate::lowering::pcode::{LoweredFunction, LoweredModule, lower_module_to_pcode};
-use crate::semantic_ir::SemanticModule;
+use crate::lowering::pcode::{FrameAlloc, LoweredFunction, LoweredModule, lower_module_to_pcode};
+use crate::semantic_ir::{MemoryModel, SemanticModule};
 
 use super::{
     ArtifactKind, BackendCapabilities, CodegenBackend, CodegenOptions, CompilationEvidence,
@@ -71,6 +71,177 @@ impl CodegenBackend for InterpreterBackend {
     }
 }
 
+#[derive(Debug, Clone)]
+struct Allocation {
+    id: u64,
+    base: u64,
+    size: u64,
+    alive: bool,
+}
+
+#[derive(Debug)]
+struct MemoryState {
+    next_addr: u64,
+    next_alloc_id: u64,
+    allocs: Vec<Allocation>,
+    /// Initialized bytes only; absent byte inside a live allocation triggers
+    /// `uninitialized_memory_read`.
+    bytes: BTreeMap<u64, u8>,
+    /// Pointer provenance persisted for pointer-sized stores (enables `int **pp`
+    /// round-trips under `MemoryModel::StrictProvenance`).
+    ptr_provs: BTreeMap<u64, u64>,
+    big_endian: bool,
+    strict_provenance: bool,
+}
+
+impl MemoryState {
+    fn new(memory_model: MemoryModel, big_endian: bool) -> Self {
+        Self {
+            // Leave low addresses unmapped so null dereferences fault cleanly.
+            next_addr: 0x0010_0000,
+            next_alloc_id: 1,
+            allocs: Vec::new(),
+            bytes: BTreeMap::new(),
+            ptr_provs: BTreeMap::new(),
+            big_endian,
+            strict_provenance: memory_model == MemoryModel::StrictProvenance,
+        }
+    }
+
+    fn alloc_frame(
+        &mut self,
+        frame_allocs: &[FrameAlloc],
+        frame_size: u64,
+    ) -> (u64, BTreeMap<u64, u64>) {
+        let base = self.next_addr;
+        let step = frame_size.div_ceil(16).saturating_mul(16).max(16);
+        self.next_addr = self.next_addr.saturating_add(step).saturating_add(16);
+        let mut by_offset = BTreeMap::new();
+        for fa in frame_allocs {
+            let id = self.next_alloc_id;
+            self.next_alloc_id += 1;
+            self.allocs.push(Allocation {
+                id,
+                base: base.saturating_add(fa.offset),
+                size: fa.size,
+                alive: true,
+            });
+            by_offset.insert(fa.offset, id);
+        }
+        (base, by_offset)
+    }
+
+    fn free_frame(&mut self, by_offset: &BTreeMap<u64, u64>) {
+        for &id in by_offset.values() {
+            if let Some(alloc) = self.allocs.iter_mut().find(|a| a.id == id) {
+                alloc.alive = false;
+                for offset in 0..alloc.size {
+                    let a = alloc.base.saturating_add(offset);
+                    self.bytes.remove(&a);
+                    self.ptr_provs.remove(&a);
+                }
+            }
+        }
+    }
+
+    fn validate_access(&self, addr: u64, size: u32, prov: Option<u64>) -> Result<(), ExecOutcome> {
+        if addr == 0 {
+            return Err(ExecOutcome::Fault {
+                reason: "null_dereference".to_string(),
+            });
+        }
+        let end = addr
+            .checked_add(u64::from(size))
+            .ok_or_else(|| ExecOutcome::Fault {
+                reason: "out_of_bounds_memory_access".to_string(),
+            })?;
+        // Prefer matching a live allocation first; otherwise report use-after-return
+        // if the address belonged to a dead stack frame.
+        let mut saw_dead = false;
+        for alloc in self.allocs.iter().rev() {
+            let a_end = alloc.base.saturating_add(alloc.size);
+            if addr >= alloc.base && end <= a_end {
+                if !alloc.alive {
+                    saw_dead = true;
+                    continue;
+                }
+                if self.strict_provenance && prov != Some(alloc.id) {
+                    return Err(ExecOutcome::Fault {
+                        reason: "provenance_violation".to_string(),
+                    });
+                }
+                return Ok(());
+            }
+        }
+        if saw_dead {
+            Err(ExecOutcome::Fault {
+                reason: "use_after_return".to_string(),
+            })
+        } else {
+            Err(ExecOutcome::Fault {
+                reason: "out_of_bounds_memory_access".to_string(),
+            })
+        }
+    }
+
+    fn load(
+        &self,
+        addr: u64,
+        size: u32,
+        prov: Option<u64>,
+    ) -> Result<(u64, Option<u64>), ExecOutcome> {
+        self.validate_access(addr, size, prov)?;
+        let mut acc = 0u64;
+        for i in 0..u64::from(size) {
+            let Some(&b) = self.bytes.get(&addr.saturating_add(i)) else {
+                return Err(ExecOutcome::Fault {
+                    reason: "uninitialized_memory_read".to_string(),
+                });
+            };
+            if self.big_endian {
+                acc = (acc << 8) | u64::from(b);
+            } else {
+                acc |= u64::from(b) << (i * 8);
+            }
+        }
+        let val_prov = if size == 8 {
+            self.ptr_provs.get(&addr).copied()
+        } else {
+            None
+        };
+        Ok((mask_bytes(acc, size), val_prov))
+    }
+
+    fn store(
+        &mut self,
+        addr: u64,
+        size: u32,
+        value: u64,
+        addr_prov: Option<u64>,
+        val_prov: Option<u64>,
+    ) -> Result<(), ExecOutcome> {
+        self.validate_access(addr, size, addr_prov)?;
+        let v = mask_bytes(value, size);
+        for i in 0..u64::from(size) {
+            let a = addr.saturating_add(i);
+            let byte = if self.big_endian {
+                let shift = (u64::from(size) - 1 - i) * 8;
+                ((v >> shift) & 0xFF) as u8
+            } else {
+                ((v >> (i * 8)) & 0xFF) as u8
+            };
+            self.bytes.insert(a, byte);
+            self.ptr_provs.remove(&a);
+        }
+        if size == 8
+            && let Some(p) = val_prov
+        {
+            self.ptr_provs.insert(addr, p);
+        }
+        Ok(())
+    }
+}
+
 /// Execute `fn_name` in a lowered P-code module on concrete integer arguments.
 pub fn execute_pcode(
     module: &LoweredModule,
@@ -79,49 +250,118 @@ pub fn execute_pcode(
     step_budget: usize,
 ) -> ExecOutcome {
     let mut steps = 0usize;
-    exec_fn(module, fn_name, args, &mut steps, step_budget, 0)
+    let mut mem = MemoryState::new(module.memory_model, module.big_endian);
+    let arg_provs = vec![None; args.len()];
+    let (outcome, _prov) = exec_fn(
+        module,
+        fn_name,
+        args,
+        &arg_provs,
+        &mut mem,
+        &mut steps,
+        step_budget,
+        0,
+    );
+    outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_fn(
     module: &LoweredModule,
     fn_name: &str,
     args: &[i64],
+    arg_provs: &[Option<u64>],
+    mem: &mut MemoryState,
     steps: &mut usize,
     step_budget: usize,
     depth: usize,
-) -> ExecOutcome {
+) -> (ExecOutcome, Option<u64>) {
     if depth > DEFAULT_CALL_DEPTH_LIMIT {
-        return ExecOutcome::CallDepthLimit;
+        return (ExecOutcome::CallDepthLimit, None);
     }
     let Some(func) = module.functions.iter().find(|f| f.name == fn_name) else {
-        return ExecOutcome::Fault {
-            reason: format!("unknown_function:{fn_name}"),
-        };
+        return (
+            ExecOutcome::Fault {
+                reason: format!("unknown_function:{fn_name}"),
+            },
+            None,
+        );
     };
     if args.len() != func.params.len() {
-        return ExecOutcome::Fault {
-            reason: format!(
-                "arity_mismatch:expected_{}_got_{}",
-                func.params.len(),
-                args.len()
-            ),
-        };
+        return (
+            ExecOutcome::Fault {
+                reason: format!(
+                    "arity_mismatch:expected_{}_got_{}",
+                    func.params.len(),
+                    args.len()
+                ),
+            },
+            None,
+        );
     }
 
     let mut state: BTreeMap<(u64, u64), u64> = BTreeMap::new();
-    for (param, &raw) in func.params.iter().zip(args.iter()) {
-        write_vn(&mut state, &param.varnode, raw as u64);
+    let mut prov_state: BTreeMap<(u64, u64), Option<u64>> = BTreeMap::new();
+    for ((param, &raw), &prov) in func.params.iter().zip(args.iter()).zip(arg_provs.iter()) {
+        write_vn(
+            &mut state,
+            &mut prov_state,
+            &param.varnode,
+            raw as u64,
+            prov,
+        );
     }
 
+    let frame_alloc_ids = if let Some(frame_vn) = &func.frame_base_slot {
+        let (base, by_offset) = mem.alloc_frame(&func.frame_allocs, func.frame_size);
+        write_vn(&mut state, &mut prov_state, frame_vn, base, None);
+        by_offset
+    } else {
+        BTreeMap::new()
+    };
+
+    let (outcome, ret_prov) = run_fn_blocks(
+        module,
+        func,
+        &mut state,
+        &mut prov_state,
+        &frame_alloc_ids,
+        mem,
+        steps,
+        step_budget,
+        depth,
+    );
+
+    if !frame_alloc_ids.is_empty() {
+        mem.free_frame(&frame_alloc_ids);
+    }
+    (outcome, ret_prov)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fn_blocks(
+    module: &LoweredModule,
+    func: &LoweredFunction,
+    state: &mut BTreeMap<(u64, u64), u64>,
+    prov_state: &mut BTreeMap<(u64, u64), Option<u64>>,
+    frame_alloc_ids: &BTreeMap<u64, u64>,
+    mem: &mut MemoryState,
+    steps: &mut usize,
+    step_budget: usize,
+    depth: usize,
+) -> (ExecOutcome, Option<u64>) {
     let mut cur_block = func.entry_block;
     loop {
         let Some(block) = func.pcode.blocks.iter().find(|b| b.index == cur_block) else {
-            return ExecOutcome::Fault {
-                reason: format!("missing_block:{cur_block}"),
-            };
+            return (
+                ExecOutcome::Fault {
+                    reason: format!("missing_block:{cur_block}"),
+                },
+                None,
+            );
         };
         let mut next_block: Option<u32> = None;
-        let mut pending_call_result: Option<u64> = None;
+        let mut pending_call_result: Option<(u64, Option<u64>)> = None;
         let mut pending_call_valid = false;
 
         let ops = &block.ops;
@@ -129,52 +369,99 @@ fn exec_fn(
         while idx < ops.len() {
             *steps += 1;
             if *steps > step_budget {
-                return ExecOutcome::StepLimit;
+                return (ExecOutcome::StepLimit, None);
             }
             let op = &ops[idx];
             match op.opcode {
                 PcodeOpcode::Call => {
-                    let target = read_vn(&state, &op.inputs[0]);
+                    let target = read_vn(state, &op.inputs[0]);
                     let Some(callee) = func.call_targets.get(&target) else {
-                        return ExecOutcome::Fault {
-                            reason: format!("unknown_call_target:0x{target:x}"),
-                        };
+                        return (
+                            ExecOutcome::Fault {
+                                reason: format!("unknown_call_target:0x{target:x}"),
+                            },
+                            None,
+                        );
                     };
                     let mut call_args = Vec::with_capacity(op.inputs.len().saturating_sub(1));
+                    let mut call_provs = Vec::with_capacity(op.inputs.len().saturating_sub(1));
                     for arg_vn in &op.inputs[1..] {
-                        call_args.push(read_vn(&state, arg_vn) as i64);
+                        call_args.push(read_vn(state, arg_vn) as i64);
+                        call_provs.push(read_prov(prov_state, arg_vn));
                     }
-                    match exec_fn(module, callee, &call_args, steps, step_budget, depth + 1) {
+                    let (call_out, call_prov) = exec_fn(
+                        module,
+                        callee,
+                        &call_args,
+                        &call_provs,
+                        mem,
+                        steps,
+                        step_budget,
+                        depth + 1,
+                    );
+                    match call_out {
                         ExecOutcome::Value { value, .. } => {
-                            pending_call_result = Some(value);
+                            pending_call_result = Some((value, call_prov));
                             pending_call_valid = true;
                         }
                         ExecOutcome::Void => {
                             pending_call_result = None;
                             pending_call_valid = false;
                         }
-                        other => return other,
+                        other => return (other, None),
                     }
                 }
                 PcodeOpcode::Copy => {
                     if let Some(out) = &op.output {
-                        let val = if pending_call_valid {
+                        let (val, prov) = if pending_call_valid {
                             pending_call_valid = false;
-                            pending_call_result.take().unwrap_or(0)
+                            pending_call_result.take().unwrap_or((0, None))
                         } else {
-                            read_vn(&state, &op.inputs[0])
+                            (
+                                read_vn(state, &op.inputs[0]),
+                                read_prov(prov_state, &op.inputs[0]),
+                            )
                         };
-                        write_vn(&mut state, out, val);
+                        write_vn(state, prov_state, out, val, prov);
+                    }
+                }
+                PcodeOpcode::Load => {
+                    let Some(out) = &op.output else {
+                        return (
+                            ExecOutcome::Unsupported {
+                                reason: "missing_output:Load".to_string(),
+                            },
+                            None,
+                        );
+                    };
+                    let addr_vn = &op.inputs[1];
+                    let addr = read_vn(state, addr_vn);
+                    let prov = read_prov(prov_state, addr_vn);
+                    let (val, val_prov) = match mem.load(addr, out.size, prov) {
+                        Ok(v) => v,
+                        Err(fault) => return (fault, None),
+                    };
+                    write_vn(state, prov_state, out, val, val_prov);
+                }
+                PcodeOpcode::Store => {
+                    let addr_vn = &op.inputs[1];
+                    let val_vn = &op.inputs[2];
+                    let addr = read_vn(state, addr_vn);
+                    let addr_prov = read_prov(prov_state, addr_vn);
+                    let val = read_vn(state, val_vn);
+                    let val_prov = read_prov(prov_state, val_vn);
+                    if let Err(fault) = mem.store(addr, val_vn.size, val, addr_prov, val_prov) {
+                        return (fault, None);
                     }
                 }
                 PcodeOpcode::Branch => {
-                    let target = read_vn(&state, &op.inputs[0]) as u32;
+                    let target = read_vn(state, &op.inputs[0]) as u32;
                     next_block = Some(target);
                     break;
                 }
                 PcodeOpcode::CBranch => {
-                    let target = read_vn(&state, &op.inputs[0]) as u32;
-                    let cond = read_vn(&state, &op.inputs[1]);
+                    let target = read_vn(state, &op.inputs[0]) as u32;
+                    let cond = read_vn(state, &op.inputs[1]);
                     if cond != 0 {
                         next_block = Some(target);
                         break;
@@ -183,28 +470,42 @@ fn exec_fn(
                 PcodeOpcode::Return => {
                     return match &func.return_slot {
                         Some(slot) => {
-                            let raw = mask_bytes(read_vn(&state, slot), slot.size);
+                            let raw = mask_bytes(read_vn(state, slot), slot.size);
+                            let prov = read_prov(prov_state, slot);
                             let signed_value = func.return_type.sign_extend_i64(raw);
                             let value = func.return_type.truncate_u64(raw);
-                            ExecOutcome::Value {
-                                value,
-                                signed_value,
-                            }
+                            (
+                                ExecOutcome::Value {
+                                    value,
+                                    signed_value,
+                                },
+                                prov,
+                            )
                         }
-                        None => ExecOutcome::Void,
+                        None => (ExecOutcome::Void, None),
                     };
                 }
                 other => {
                     let Some(out) = &op.output else {
-                        return ExecOutcome::Unsupported {
-                            reason: format!("missing_output:{other:?}"),
-                        };
+                        return (
+                            ExecOutcome::Unsupported {
+                                reason: format!("missing_output:{other:?}"),
+                            },
+                            None,
+                        );
                     };
-                    let val = match eval_data_op(other, out.size, &op.inputs, &state) {
+                    let val = match eval_data_op(other, out.size, &op.inputs, state) {
                         Ok(v) => v,
-                        Err(outcome) => return outcome,
+                        Err(outcome) => return (outcome, None),
                     };
-                    write_vn(&mut state, out, val);
+                    let prov = derive_data_prov(
+                        other,
+                        &op.inputs,
+                        func.frame_base_slot.as_ref(),
+                        frame_alloc_ids,
+                        prov_state,
+                    );
+                    write_vn(state, prov_state, out, val, prov);
                 }
             }
             idx += 1;
@@ -212,11 +513,41 @@ fn exec_fn(
         if let Some(next) = next_block {
             cur_block = next;
         } else {
-            return ExecOutcome::Fault {
-                reason: "block_fell_through_without_terminator".to_string(),
-            };
+            return (
+                ExecOutcome::Fault {
+                    reason: "block_fell_through_without_terminator".to_string(),
+                },
+                None,
+            );
         }
     }
+}
+
+fn derive_data_prov(
+    opcode: PcodeOpcode,
+    inputs: &[Varnode],
+    frame_base_slot: Option<&Varnode>,
+    frame_alloc_ids: &BTreeMap<u64, u64>,
+    prov_state: &BTreeMap<(u64, u64), Option<u64>>,
+) -> Option<u64> {
+    if opcode == PcodeOpcode::IntAdd && inputs.len() == 2 {
+        // Fresh `StackAlloc` lowering emits `IntAdd(frame_base_slot, const(offset))`.
+        if let Some(fb) = frame_base_slot
+            && inputs[0].space_id == fb.space_id
+            && inputs[0].offset == fb.offset
+            && !inputs[0].is_constant
+            && inputs[1].is_constant
+        {
+            return frame_alloc_ids
+                .get(&(inputs[1].constant_val as u64))
+                .copied();
+        }
+        // Propagate provenance across pointer offset arithmetic (`base + scaled`).
+        let lp = read_prov(prov_state, &inputs[0]);
+        let rp = read_prov(prov_state, &inputs[1]);
+        return lp.or(rp);
+    }
+    None
 }
 
 fn eval_data_op(
@@ -331,8 +662,23 @@ fn read_vn(state: &BTreeMap<(u64, u64), u64>, vn: &Varnode) -> u64 {
     }
 }
 
-fn write_vn(state: &mut BTreeMap<(u64, u64), u64>, vn: &Varnode, value: u64) {
+fn read_prov(prov_state: &BTreeMap<(u64, u64), Option<u64>>, vn: &Varnode) -> Option<u64> {
+    if vn.is_constant {
+        None
+    } else {
+        prov_state.get(&(vn.space_id, vn.offset)).copied().flatten()
+    }
+}
+
+fn write_vn(
+    state: &mut BTreeMap<(u64, u64), u64>,
+    prov_state: &mut BTreeMap<(u64, u64), Option<u64>>,
+    vn: &Varnode,
+    value: u64,
+    prov: Option<u64>,
+) {
     state.insert((vn.space_id, vn.offset), mask_bytes(value, vn.size));
+    prov_state.insert((vn.space_id, vn.offset), prov);
 }
 
 fn min_signed_bytes(size: u32) -> i64 {
