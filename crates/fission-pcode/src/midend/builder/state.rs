@@ -267,44 +267,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// access itself already resolves to the slot, and rewriting the pointer
     /// into `&local` only puts a dereference back around it.
     pub(crate) lowering_memory_pointer: bool,
-    pub(crate) stack_frame_size: i64,
-    pub(crate) entry_frame_pointer_established: bool,
-    /// Constant `K` when the prologue establishes `rbp`/`ebp` via
-    /// `lea rbp, [rsp+K]` (`K != 0`) rather than plain `mov rbp, rsp`
-    /// (`K == 0`, the default). See `entry_analysis::infer_entry_stack_
-    /// layout` and its use in `resolve_stack_address_inner`.
-    pub(crate) rbp_frame_bias: i64,
-    /// Per-op-site cumulative RSP delta (bytes subtracted from entry-rsp)
-    /// for ops within the function's recognized entry-block prologue
-    /// push/sub chain, keyed by `LoweringSite`. Lets
-    /// `resolve_stack_address_inner`'s register-space branch resolve a
-    /// bare RSP register-space varnode per-occurrence instead of returning
-    /// the same static `(StackBase::Rsp, 0)` for every occurrence -- which
-    /// previously collapsed a `push`-chain's distinct store targets onto
-    /// the same stack-slot offset, since p-code doesn't SSA-rename
-    /// registers. See `entry_analysis::infer_entry_stack_layout` and its
-    /// use in `resolve_stack_address_inner`.
-    pub(crate) rsp_prologue_delta_table: HashMap<LoweringSite, i64>,
-    /// Exact per-op RSP byte offsets from the bottom of a fixed local frame,
-    /// available only when CFG propagation proves every reachable stack
-    /// adjustment and join.
-    pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
-    /// Past the entry block, the stack pointer's coordinate at each op where
-    /// the walk proves one. See
-    /// `entry_analysis::infer_block_stack_pointer_table`.
-    pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
-    /// Whether a call whose pop is not proven reaches a stack-pointer read,
-    /// so every site of the function keeps the old reading of the stack
-    /// pointer. See `entry_analysis::unproven_call_pop_reaches_stack_pointer`.
-    pub(crate) stack_pointer_walk_gated: bool,
-    /// Blocks two predecessors reach with the stack pointer proven at
-    /// different depths, and the blocks past them. See
-    /// `entry_analysis::BlockStackPointerTable`.
-    pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
-    /// Whether the frame pointer holds this function's frame wherever it is
-    /// read, so `[ebp+k]` names a frame slot. See
-    /// `entry_analysis::frame_pointer_holds_frame`.
-    pub(crate) frame_pointer_holds_frame: bool,
+    pub(crate) frame: FrameLayoutState,
     pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
     pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
     pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,
@@ -336,16 +299,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// once the analysis ran and gave nothing usable.
     pub(crate) dispatch_entry_constants:
         Option<Option<fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts>>,
-    pub(crate) active_trace_id: Option<u64>,
-    pub(crate) last_trace_id: Option<u64>,
-    pub(crate) next_trace_id: u64,
     /// Dispatch blocks whose predecessors' terminators are being lowered to
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) branchind_bound_probes: HashSet<usize>,
-    pub(crate) lowering_site_depth: usize,
-    /// The outermost site being lowered: the site the lowered expression is
-    /// placed at, whatever nested sites its operands are lowered at.
-    pub(crate) placement_site: Option<LoweringSite>,
+    pub(crate) lowering: LoweringContext,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
@@ -470,43 +427,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// `Vec` (not shared like the work counter): a builder cloned for an observation inherits the
     /// path it was cloned on, so the trial cannot re-enter a head either.
     pub(crate) active_loop_heads: Vec<usize>,
-    /// Hard cap on `lower_varnode_inner`'s "re-enter via a different lowering
-    /// site" redirect (`expr/lower_expr.rs`). That redirect clones `visiting`
-    /// rather than sharing it, on purpose (revisiting a key through a
-    /// genuinely different site can be legitimate, not a cycle) -- but that
-    /// means the clone resets `visiting`'s own cycle detection for the new
-    /// call, so a pcode shape where the def-site keeps differing on each
-    /// re-entry (observed on a real loop-heavy string-compare function,
-    /// register reuse across iterations since pcode doesn't SSA-rename
-    /// registers) recurses with no bound `visiting` alone can catch,
-    /// overflowing the stack. This counts nesting through that specific
-    /// path; past the cap, `lower_varnode_inner` falls back to the same
-    /// synthetic `tmp_*` placeholder the immediate-cycle case already uses,
-    /// same as `depth > 8` guards a different recursive walk in the same
-    /// file.
-    pub(crate) varnode_redirect_depth: u32,
-    /// Hard cap on `try_lower_diamond_select_for_varnode`'s recursion
-    /// (`expr/lower_expr.rs`). Its own `visiting` insert only blocks a
-    /// varnode from recursing into itself; a long real-world function with
-    /// many sequential two-predecessor if-diamonds each touching a
-    /// different varnode (observed on `bash`'s option-parsing code, ~9GB
-    /// RSS growth within minutes) chains through distinct keys with no
-    /// bound on total depth. Past the cap, the function returns `Ok(None)`
-    /// (its normal "not a diamond select" outcome) so callers fall back to
-    /// `lower_varnode_inner`'s other resolution paths.
-    pub(crate) diamond_select_depth: u32,
-    /// Total `lower_varnode_inner` entries spent on the current top-level
-    /// lowering.
-    ///
-    /// The two depth caps above bound how *deep* a chain may go; neither
-    /// bounds how *wide* it gets. `visiting` is path-scoped -- a key is
-    /// removed on the way back out -- so a value reachable by many paths is
-    /// lowered once per path, and the work is exponential in the number of
-    /// joins rather than linear in the ops. Measured on `coreutils/fmt`'s
-    /// `put_line`, four blocks and 162 p-code ops in 201 bytes:
-    /// `lower_varnode_inner` was entered more than 14 million times and the
-    /// function never finished, holding 1.4GB.
-    pub(crate) varnode_lowering_work: u64,
     /// The SSA values that are an operand of a phi some real op reads,
     /// directly or through other phis (`output_is_read_by_phi`). Read off the
     /// scalar SSA alone, so every fork of a builder shares the one set.
@@ -526,6 +446,272 @@ pub(crate) struct PreviewBuilder<'a> {
     /// definition explicit.
     pub(crate) explicit_def_sites:
         Option<std::collections::HashSet<fission_midend_core::ir::SsaOpSite>>,
+}
+
+/// Stack frame layout and per-site SP/FP facts recovered from the entry
+/// prologue and CFG walk (BA-01).
+///
+/// Query methods live directly on this struct and take only `&self` (never
+/// `&PreviewBuilder`) so frame math is independently testable and callers
+/// declare their narrow dependency.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FrameLayoutState {
+    pub(crate) stack_frame_size: i64,
+    pub(crate) entry_frame_pointer_established: bool,
+    /// Constant `K` when the prologue establishes `rbp`/`ebp` via
+    /// `lea rbp, [rsp+K]` (`K != 0`) rather than plain `mov rbp, rsp`
+    /// (`K == 0`, the default).
+    pub(crate) rbp_frame_bias: i64,
+    /// Per-op-site cumulative RSP delta (bytes subtracted from entry-rsp)
+    /// for ops within the recognized entry-block prologue push/sub chain.
+    pub(crate) rsp_prologue_delta_table: HashMap<LoweringSite, i64>,
+    /// Exact per-op RSP byte offsets from the bottom of a fixed local frame,
+    /// available only when CFG propagation proves every reachable stack
+    /// adjustment and join.
+    pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
+    /// Past the entry block, the stack pointer's coordinate at each op where
+    /// the walk proves one.
+    pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
+    /// Whether a call whose pop is not proven reaches a stack-pointer read.
+    pub(crate) stack_pointer_walk_gated: bool,
+    /// Blocks two predecessors reach with the stack pointer proven at
+    /// different depths, and the blocks past them.
+    pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
+    /// Whether the frame pointer holds this function's frame wherever it is
+    /// read, so `[ebp+k]` names a frame slot.
+    pub(crate) frame_pointer_holds_frame: bool,
+}
+
+impl FrameLayoutState {
+    pub(crate) fn debug_cfa_stack_offset_bias(
+        &self,
+        cc: CallingConvention,
+        pointer_size: i64,
+    ) -> Option<i64> {
+        match cc {
+            CallingConvention::WindowsX64
+            | CallingConvention::SystemVAmd64
+            | CallingConvention::X86_32 => {
+                if self.entry_frame_pointer_established {
+                    // The canonical RBP/RSP coordinate is one word below
+                    // entry RSP, while the x86 CFA is one word above it.
+                    pointer_size.checked_mul(2)
+                } else {
+                    self.stack_frame_size.checked_add(pointer_size)
+                }
+            }
+            CallingConvention::Arm32 | CallingConvention::AArch64 => Some(self.stack_frame_size),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn slot_to_cfa_biases(
+        &self,
+        cc: CallingConvention,
+        pointer_size: i64,
+    ) -> (Option<i64>, Option<i64>) {
+        match cc {
+            CallingConvention::WindowsX64
+            | CallingConvention::SystemVAmd64
+            | CallingConvention::X86_32 => (
+                self.stack_frame_size.checked_add(pointer_size),
+                self.entry_frame_pointer_established
+                    .then(|| pointer_size.checked_mul(2))
+                    .flatten(),
+            ),
+            CallingConvention::Arm32 | CallingConvention::AArch64 => {
+                (Some(self.stack_frame_size), None)
+            }
+            _ => (None, None),
+        }
+    }
+
+    pub(crate) fn fixed_frame_bounds(
+        &self,
+        backing: Option<&StackFrameBacking>,
+    ) -> Option<(i64, i64)> {
+        if let Some(frame) = backing {
+            Some((frame.base_offset, i64::from(frame.size)))
+        } else if self.rsp_frame_coordinate_table.is_some() && self.stack_frame_size > 0 {
+            Some((0, self.stack_frame_size))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn fixed_frame_byte_offset(
+        &self,
+        backing: Option<&StackFrameBacking>,
+        base: StackBase,
+        offset: i64,
+        pointer_size: u32,
+    ) -> Option<i64> {
+        let (base_offset, size) = self.fixed_frame_bounds(backing)?;
+        let coordinate = match base {
+            StackBase::Rsp => offset.checked_sub(base_offset)?,
+            StackBase::Rbp => offset
+                .checked_add(size)?
+                .checked_sub(i64::from(pointer_size))?,
+        };
+        (0..=size).contains(&coordinate).then_some(coordinate)
+    }
+
+    pub(crate) fn fixed_frame_access_offset(
+        &self,
+        backing: Option<&StackFrameBacking>,
+        base: StackBase,
+        offset: i64,
+        width: u32,
+        pointer_size: u32,
+    ) -> Option<i64> {
+        let size = backing
+            .map(|frame| i64::from(frame.size))
+            .unwrap_or(self.stack_frame_size);
+        let coordinate = self.fixed_frame_byte_offset(backing, base, offset, pointer_size)?;
+        let end = coordinate.checked_add(i64::from(width))?;
+        (width > 0 && end <= size).then_some(coordinate)
+    }
+
+    pub(crate) fn frame_pointer_offset(&self, displacement: i64) -> Option<i64> {
+        self.rbp_frame_bias.checked_add(displacement)
+    }
+
+    pub(crate) fn rsp_coordinate_from_tables(
+        &self,
+        site: LoweringSite,
+        has_backing: bool,
+    ) -> Option<i64> {
+        if has_backing && let Some(offsets) = &self.rsp_frame_coordinate_table {
+            return offsets.get(&site).copied();
+        }
+        self.rsp_prologue_delta_table
+            .get(&site)
+            .map(|delta| delta + self.stack_frame_size)
+    }
+
+    pub(crate) fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
+        site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn is_stack_pointer_proven(
+        &self,
+        site: LoweringSite,
+        has_backing: bool,
+        block_writes_rsp: bool,
+    ) -> bool {
+        if self.stack_pointer_walk_gated {
+            return false;
+        }
+        if has_backing && let Some(offsets) = &self.rsp_frame_coordinate_table {
+            return offsets.contains_key(&site);
+        }
+        if site.block_idx == 0 {
+            return self.rsp_prologue_delta_table.contains_key(&site);
+        }
+        !block_writes_rsp && self.block_stack_pointer_deltas.contains_key(&site)
+    }
+
+    pub(crate) fn has_join_conflict(&self, block_idx: usize) -> bool {
+        self.stack_pointer_join_conflicts.contains(&block_idx)
+    }
+
+    pub(crate) fn remap_rsp_offset(&self, offset: i64) -> i64 {
+        let below_entry = self.stack_frame_size.saturating_sub(offset);
+        if below_entry >= 0 {
+            below_entry
+        } else {
+            offset.saturating_add(self.stack_frame_size)
+        }
+    }
+}
+
+/// Token returned by [`LoweringContext::begin_trace`] so trace scopes cannot
+/// accidentally forget whether they created the active trace.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TraceToken(bool);
+
+/// Active expression-lowering trace state, placement tracking, and recursion
+/// / work-budget guards (BA-01).
+#[derive(Debug, Clone)]
+pub(crate) struct LoweringContext {
+    pub(crate) active_trace_id: Option<u64>,
+    pub(crate) last_trace_id: Option<u64>,
+    pub(crate) next_trace_id: u64,
+    pub(crate) site_depth: usize,
+    /// The outermost site being lowered: the site the lowered expression is
+    /// placed at, whatever nested sites its operands are lowered at.
+    pub(crate) placement_site: Option<LoweringSite>,
+    pub(crate) varnode_redirect_depth: u32,
+    pub(crate) diamond_select_depth: u32,
+    pub(crate) varnode_lowering_work: u64,
+}
+
+impl Default for LoweringContext {
+    fn default() -> Self {
+        Self {
+            active_trace_id: None,
+            last_trace_id: None,
+            next_trace_id: 1,
+            site_depth: 0,
+            placement_site: None,
+            varnode_redirect_depth: 0,
+            diamond_select_depth: 0,
+            varnode_lowering_work: 0,
+        }
+    }
+}
+
+impl LoweringContext {
+    pub(crate) fn next_trace_id(&mut self) -> u64 {
+        let trace_id = self.next_trace_id;
+        self.next_trace_id += 1;
+        trace_id
+    }
+
+    pub(crate) fn inventory_trace_id(&self) -> Option<u64> {
+        self.active_trace_id.or(self.last_trace_id)
+    }
+
+    pub(crate) fn begin_trace(&mut self, reset_work: bool) -> TraceToken {
+        if self.active_trace_id.is_none() {
+            let trace_id = self.next_trace_id();
+            self.active_trace_id = Some(trace_id);
+            if reset_work {
+                self.varnode_lowering_work = 0;
+            }
+            TraceToken(true)
+        } else {
+            TraceToken(false)
+        }
+    }
+
+    pub(crate) fn end_trace(&mut self, token: TraceToken) {
+        if token.0 {
+            self.last_trace_id = self.active_trace_id;
+            self.active_trace_id = None;
+        }
+    }
+
+    pub(crate) fn enter_site(
+        &mut self,
+        site: LoweringSite,
+        pin_active: bool,
+    ) -> Option<LoweringSite> {
+        let prev_placement = self.placement_site;
+        if self.site_depth == 0 && !pin_active {
+            self.placement_site = Some(site);
+        }
+        self.site_depth += 1;
+        prev_placement
+    }
+
+    pub(crate) fn exit_site(&mut self, prev_placement: Option<LoweringSite>) {
+        self.placement_site = prev_placement;
+        self.site_depth = self.site_depth.saturating_sub(1);
+    }
 }
 
 /// The writes of an argument register that meet at an exact call, grouped
@@ -600,5 +786,89 @@ impl<'a> PreviewBuilder<'a> {
             return Some(vn.offset);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod subcontext_tests {
+    use super::*;
+
+    #[test]
+    fn frame_layout_state_computes_cfa_and_fixed_frame_offsets_standalone() {
+        let mut frame = FrameLayoutState {
+            stack_frame_size: 0x40,
+            entry_frame_pointer_established: true,
+            rbp_frame_bias: -8,
+            rsp_frame_coordinate_table: Some(HashMap::default()),
+            ..FrameLayoutState::default()
+        };
+        let site0 = LoweringSite {
+            block_idx: 0,
+            op_idx: 1,
+        };
+        frame.rsp_prologue_delta_table.insert(site0, -0x10);
+        frame.stack_pointer_join_conflicts.insert(3);
+
+        assert_eq!(
+            frame.debug_cfa_stack_offset_bias(CallingConvention::SystemVAmd64, 8),
+            Some(16)
+        );
+        assert_eq!(
+            frame.slot_to_cfa_biases(CallingConvention::SystemVAmd64, 8),
+            (Some(0x48), Some(16))
+        );
+        assert_eq!(frame.fixed_frame_bounds(None), Some((0, 0x40)));
+        assert_eq!(
+            frame.fixed_frame_access_offset(None, StackBase::Rsp, 0x10, 4, 8),
+            Some(0x10)
+        );
+        assert_eq!(
+            frame.fixed_frame_access_offset(None, StackBase::Rsp, 0x3e, 4, 8),
+            None
+        );
+        assert_eq!(frame.frame_pointer_offset(0x18), Some(0x10));
+        assert_eq!(frame.rsp_coordinate_from_tables(site0, false), Some(0x30));
+        assert!(frame.is_stack_pointer_proven(site0, false, false));
+        assert!(frame.has_join_conflict(3));
+        assert_eq!(frame.remap_rsp_offset(0x10), 0x30);
+        assert_eq!(frame.remap_rsp_offset(0x50), 0x90);
+    }
+
+    #[test]
+    fn lowering_context_nests_traces_and_placement_sites() {
+        let mut ctx = LoweringContext::default();
+        ctx.varnode_lowering_work = 42;
+
+        let outer = ctx.begin_trace(true);
+        assert_eq!(ctx.active_trace_id, Some(1));
+        assert_eq!(ctx.varnode_lowering_work, 0);
+
+        let inner = ctx.begin_trace(false);
+        assert_eq!(ctx.active_trace_id, Some(1));
+        ctx.end_trace(inner);
+        assert_eq!(ctx.active_trace_id, Some(1));
+
+        ctx.end_trace(outer);
+        assert_eq!(ctx.active_trace_id, None);
+        assert_eq!(ctx.last_trace_id, Some(1));
+        assert_eq!(ctx.inventory_trace_id(), Some(1));
+
+        let site_a = LoweringSite {
+            block_idx: 1,
+            op_idx: 2,
+        };
+        let site_b = LoweringSite {
+            block_idx: 1,
+            op_idx: 3,
+        };
+        let prev_a = ctx.enter_site(site_a, false);
+        assert_eq!(ctx.placement_site, Some(site_a));
+        let prev_b = ctx.enter_site(site_b, false);
+        assert_eq!(ctx.placement_site, Some(site_a));
+        ctx.exit_site(prev_b);
+        assert_eq!(ctx.placement_site, Some(site_a));
+        ctx.exit_site(prev_a);
+        assert_eq!(ctx.placement_site, None);
+        assert_eq!(ctx.site_depth, 0);
     }
 }

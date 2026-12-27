@@ -3089,9 +3089,9 @@ fn lower_wrapped_varnode_caps_peel_depth_on_failing_chain() {
     // Uncapped peeling through all 40 copies + Load takes 41+40+...+1 = 861
     // varnode lowerings; stopping at depth 32 takes 41+40+...+9 = 825.
     assert!(
-        builder.varnode_lowering_work <= 825,
+        builder.lowering.varnode_lowering_work <= 825,
         "expected peel depth cap to bound varnode work (got {})",
-        builder.varnode_lowering_work
+        builder.lowering.varnode_lowering_work
     );
 }
 

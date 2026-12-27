@@ -358,20 +358,12 @@ impl<'a> PreviewBuilder<'a> {
         base: StackBase,
         offset: i64,
     ) -> Option<i64> {
-        let (base_offset, size) = if let Some(frame) = &self.stack_frame_backing {
-            (frame.base_offset, i64::from(frame.size))
-        } else if self.rsp_frame_coordinate_table.is_some() && self.stack_frame_size > 0 {
-            (0, self.stack_frame_size)
-        } else {
-            return None;
-        };
-        let coordinate = match base {
-            StackBase::Rsp => offset.checked_sub(base_offset)?,
-            StackBase::Rbp => offset
-                .checked_add(size)?
-                .checked_sub(i64::from(self.options.pointer_size))?,
-        };
-        (0..=size).contains(&coordinate).then_some(coordinate)
+        self.frame.fixed_frame_byte_offset(
+            self.stack_frame_backing.as_ref(),
+            base,
+            offset,
+            self.options.pointer_size,
+        )
     }
 
     pub(in crate::midend::builder) fn fixed_frame_access_offset(
@@ -380,14 +372,13 @@ impl<'a> PreviewBuilder<'a> {
         offset: i64,
         width: u32,
     ) -> Option<i64> {
-        let size = self
-            .stack_frame_backing
-            .as_ref()
-            .map(|frame| i64::from(frame.size))
-            .unwrap_or(self.stack_frame_size);
-        let coordinate = self.fixed_frame_byte_offset(base, offset)?;
-        let end = coordinate.checked_add(i64::from(width))?;
-        (width > 0 && end <= size).then_some(coordinate)
+        self.frame.fixed_frame_access_offset(
+            self.stack_frame_backing.as_ref(),
+            base,
+            offset,
+            width,
+            self.options.pointer_size,
+        )
     }
 
     pub(in crate::midend::builder) fn fixed_frame_memory_access_range(
@@ -403,11 +394,12 @@ impl<'a> PreviewBuilder<'a> {
                 let (base, displacement) = self.resolve_stack_address_from_memory_op(op)?;
                 let offset = match base {
                     StackBase::Rsp => self
+                        .frame
                         .rsp_frame_coordinate_table
                         .as_ref()?
                         .get(&site)?
                         .checked_add(displacement)?,
-                    StackBase::Rbp => self.rbp_frame_bias.checked_add(displacement)?,
+                    StackBase::Rbp => self.frame.frame_pointer_offset(displacement)?,
                 };
                 Some((base, offset))
             })?;
@@ -473,7 +465,11 @@ impl<'a> PreviewBuilder<'a> {
         memo: &mut FixedFrameWalkMemo,
     ) -> Option<(StackBase, i64)> {
         if self.is_stack_pointer_operand(ptr) {
-            let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
+            let offset = self
+                .frame
+                .rsp_frame_coordinate_table
+                .as_ref()?
+                .get(&use_site)?;
             return Some((StackBase::Rsp, *offset));
         }
         // One place for the frame pointer at every use holds only where the
@@ -482,11 +478,11 @@ impl<'a> PreviewBuilder<'a> {
         // already drop. Elsewhere the save is an ordinary store of the
         // caller's value (`stp x29, x30, [sp, #-32]!` before `mov x29, sp`),
         // so the frame pointer's own definition places it at each use.
-        if self.frame_pointer_holds_frame
+        if self.frame.frame_pointer_holds_frame
             && self.options.calling_convention.call_pushes_return_address()
             && self.is_frame_pointer_operand(ptr)
         {
-            return Some((StackBase::Rbp, self.rbp_frame_bias));
+            return Some((StackBase::Rbp, self.frame.rbp_frame_bias));
         }
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
@@ -660,13 +656,11 @@ impl<'a> PreviewBuilder<'a> {
     /// rather than fabricating a wrong stack-slot name).
     pub(super) fn rsp_register_space_offset_at(&self, site: Option<LoweringSite>) -> Option<i64> {
         if let Some(site) = site {
-            if self.stack_frame_backing.is_some()
-                && let Some(offsets) = &self.rsp_frame_coordinate_table
+            if let Some(offset) = self
+                .frame
+                .rsp_coordinate_from_tables(site, self.stack_frame_backing.is_some())
             {
-                return offsets.get(&site).copied();
-            }
-            if let Some(delta) = self.rsp_prologue_delta_table.get(&site) {
-                return Some(delta + self.stack_frame_size);
+                return Some(offset);
             }
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
@@ -676,13 +670,13 @@ impl<'a> PreviewBuilder<'a> {
             // coordinate, and its start is not one of them: taken for it, two
             // pushes there printed as one `local_0`. Such a site has none.
             if self.options.calling_convention.call_pushes_return_address()
-                && self.stack_pointer_join_conflicts.contains(&site.block_idx)
+                && self.frame.has_join_conflict(site.block_idx)
                 && !self.stack_pointer_coordinate_proven(site)
             {
                 return None;
             }
         }
-        Some(self.block_stack_pointer_delta_at(site))
+        Some(self.frame.block_stack_pointer_delta_at(site))
     }
 
     /// Whether the bare stack pointer's coordinate at `site` is tracked from
@@ -695,19 +689,13 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         site: LoweringSite,
     ) -> bool {
-        if self.stack_pointer_walk_gated {
-            return false;
-        }
-        if self.stack_frame_backing.is_some()
-            && let Some(offsets) = &self.rsp_frame_coordinate_table
-        {
-            return offsets.contains_key(&site);
-        }
-        if site.block_idx == 0 {
-            return self.rsp_prologue_delta_table.contains_key(&site);
-        }
-        !self.block_writes_rsp_register(site.block_idx)
-            && self.block_stack_pointer_deltas.contains_key(&site)
+        let block_writes_rsp =
+            site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx);
+        self.frame.is_stack_pointer_proven(
+            site,
+            self.stack_frame_backing.is_some(),
+            block_writes_rsp,
+        )
     }
 
     /// The bare stack pointer's coordinate at `site` where
@@ -720,15 +708,5 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         self.rsp_register_space_offset_at(Some(site))
-    }
-
-    /// The bare stack pointer's coordinate at `site` as the block walk
-    /// proves it: where its block begins, moved by what the block has pushed
-    /// or released before `site`. Zero -- the post-prologue depth -- where
-    /// the walk has none.
-    fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
-        site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
-            .copied()
-            .unwrap_or(0)
     }
 }

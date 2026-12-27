@@ -1459,13 +1459,13 @@ fn an_isolated_structuring_fork_cannot_hide_a_violation_or_its_web_reads() {
 fn a_cached_dispatch_expression_used_away_from_its_block_declines_in_release_too() {
     let (mut fresh, _seed) = rebuilt_builder(&reevaluated_across_a_later_write());
     fresh.join_web.aborted.set(None);
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 3,
         op_idx: 0,
     });
     fresh.guard_cached_expr_at_own_block(3);
     assert_eq!(fresh.join_web.aborted.get(), None, "own block is fine");
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 4,
         op_idx: 0,
     });
@@ -1527,7 +1527,7 @@ fn a_web_read_placed_at_an_unknown_site_declines_the_rebuild() {
         block_idx: 3,
         op_idx: 1,
     });
-    fresh.placement_site = None;
+    fresh.lowering.placement_site = None;
     fresh.join_web.pin = None;
     fresh.note_join_web_read_result(&reg(LR), &Ok(PreHirExpr::Var(name)));
     assert_eq!(fresh.join_web.placements.len(), 1);

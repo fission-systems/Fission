@@ -1050,7 +1050,7 @@ impl<'a> PreviewBuilder<'a> {
         if !self.join_web.terminator_web_reads.contains(&idx) {
             return;
         }
-        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+        let Some(placed) = self.join_web.pin.or(self.lowering.placement_site) else {
             return;
         };
         let pcode_idx = self.pcode_block_idx(idx);

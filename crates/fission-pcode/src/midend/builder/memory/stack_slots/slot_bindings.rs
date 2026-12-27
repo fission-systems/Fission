@@ -382,14 +382,7 @@ impl<'a> PreviewBuilder<'a> {
         // zero -- and repairing that alone made this *worse*, 214 duplicates
         // to 243, because a real frame size started remapping the positive
         // branch into the range the fallback occupied. Both together: 7.
-        let below_entry = self.stack_frame_size.saturating_sub(offset);
-        if below_entry >= 0 {
-            below_entry
-        } else {
-            // Above entry-rsp: the caller's frame, not a local of ours. Keep
-            // it distinct from anything below rather than folding the sign.
-            offset.saturating_add(self.stack_frame_size)
-        }
+        self.frame.remap_rsp_offset(offset)
     }
 }
 

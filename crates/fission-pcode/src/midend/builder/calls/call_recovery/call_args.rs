@@ -376,12 +376,12 @@ impl<'a> PreviewBuilder<'a> {
                 self.options.calling_convention,
                 self.options.is_64bit,
                 self.options.pointer_size,
-                self.stack_frame_size,
+                self.frame.stack_frame_size,
                 Some(offsets.to_vec()),
                 self.options.cspec_stack_arg_base,
                 self.options.cspec_extrapop,
             )
-            .with_frame_pointer_established(self.entry_frame_pointer_established)
+            .with_frame_pointer_established(self.frame.entry_frame_pointer_established)
             .with_big_endian(self.options.is_big_endian)
             .with_register_model(self.register_namer().model.clone()),
             None => self.abi_state(),

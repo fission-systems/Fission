@@ -1398,7 +1398,7 @@ impl<'a> PreviewBuilder<'a> {
         let away = self
             .join_web
             .pin
-            .or(self.placement_site)
+            .or(self.lowering.placement_site)
             .is_some_and(|site| site.block_idx != self.pcode_block_idx(idx));
         if away {
             let detail = (idx, "cached dispatch expression used away from its block");
