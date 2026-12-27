@@ -480,25 +480,18 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
                         .then(|| resolve_copy_source(bare).or_else(|| resolve(bare)))
                         .flatten()
                         .filter(|&addr| addr != slot);
-                    if let Some(src) = src {
-                        let copied =
-                            read_copy_source(state, src, sym_size, &mut remaining_copy_bytes)
-                                .with_context(|| {
-                                    format!("R_X86_64_COPY `{bare}` in `{module_name}`")
-                                })?;
-                        copy_writes.push((slot, copied));
-                        stats.absolute += 1;
-                    } else if bind == STB_WEAK {
-                        stats.unresolved += 1;
-                    } else {
-                        // Unlike JUMP_SLOT/GLOB_DAT, a COPY relocation populates
-                        // data bytes in `<main>` and cannot be intercepted via an
-                        // HLE GOT trampoline; fail strict closure so callers can
-                        // fall back to HleGot while keeping main RELATIVE fixups.
-                        anyhow::bail!(
+                    let Some(src) = src else {
+                        anyhow::ensure!(
+                            bind == STB_WEAK,
                             "unresolved required symbol `{bare}` in `{module_name}` R_X86_64_COPY relocation (slot=0x{slot:X})"
                         );
-                    }
+                        stats.unresolved += 1;
+                        continue;
+                    };
+                    let copied = read_copy_source(state, src, sym_size, &mut remaining_copy_bytes)
+                        .with_context(|| format!("R_X86_64_COPY `{bare}` in `{module_name}`"))?;
+                    copy_writes.push((slot, copied));
+                    stats.absolute += 1;
                 }
                 R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT | R_X86_64_64 => {
                     if r_type == R_X86_64_64 && r_sym == 0 {
