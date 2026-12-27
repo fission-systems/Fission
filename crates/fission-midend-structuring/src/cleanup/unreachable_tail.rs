@@ -62,6 +62,19 @@ fn call_never_returns(target: &str) -> bool {
     )
 }
 
+fn call_args_never_return(target: &str, args: &[PreHirExpr]) -> bool {
+    if !matches!(target, "error" | "error_at_line") {
+        return false;
+    }
+    let Some(mut first) = args.first() else {
+        return false;
+    };
+    while let PreHirExpr::Cast { expr, .. } = first {
+        first = expr;
+    }
+    matches!(first, PreHirExpr::Const(status, _) if (*status as i32) != 0)
+}
+
 /// Whether `stmt` is a call to a function that never returns.
 fn is_diverging_call_with(stmt: &PreHirStmt, proven: &dyn Fn(&str) -> bool) -> bool {
     let expr = match stmt {
@@ -69,7 +82,11 @@ fn is_diverging_call_with(stmt: &PreHirStmt, proven: &dyn Fn(&str) -> bool) -> b
         PreHirStmt::Assign { rhs, .. } => rhs,
         _ => return false,
     };
-    matches!(expr, PreHirExpr::Call { target, .. } if call_never_returns_with(target, proven))
+    matches!(
+        expr,
+        PreHirExpr::Call { target, args, .. }
+            if call_never_returns_with(target, proven) || call_args_never_return(target, args)
+    )
 }
 
 /// [`is_diverging_call_with`] with only the name list to go on.
@@ -626,5 +643,33 @@ mod tests {
             panic!("shape changed");
         };
         assert_eq!(body.len(), 2, "{body:?}");
+    }
+
+    #[test]
+    fn conditional_noreturn_error_drops_unreachable_tail_only_when_nonzero() {
+        let call_with = |status: i64| {
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "error".to_string(),
+                    args: vec![PreHirExpr::Const(
+                        status,
+                        fission_midend_core::ir::NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
+                    )],
+                    ty: fission_midend_core::ir::NirType::Unknown,
+                },
+                Default::default(),
+            )
+        };
+        let (nonzero, changed) = run(vec![call_with(1), ret(0)]);
+        assert!(changed);
+        assert_eq!(nonzero.len(), 1);
+
+        let (zero, changed) = run(vec![call_with(0), ret(0)]);
+        assert!(!changed);
+        assert_eq!(zero.len(), 2);
     }
 }

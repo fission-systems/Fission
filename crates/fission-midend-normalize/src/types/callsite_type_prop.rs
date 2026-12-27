@@ -302,7 +302,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         //
         // Resolve return type and update receiver binding.
         if let Some(ret_ty) = resolve_return_ty(&sig.return_type)
-            .filter(|_| type_name_is_informative(&sig.return_type))
+            .filter(|_| sig.type_name_is_informative(&sig.return_type))
         {
             if let Some(recv_name) = receiver {
                 if matches!(ret_ty, NirType::Ptr(_)) {
@@ -365,7 +365,8 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             let Some(param) = sig.params.get(i) else {
                 break;
             };
-            let informative = type_name_is_informative(&param.type_name);
+            let surface_informative = type_name_is_informative(&param.type_name);
+            let informative = sig.type_name_is_informative(&param.type_name);
             let param_ty = informative
                 .then(|| win_type_name_to_nir(&param.type_name))
                 .flatten();
@@ -388,19 +389,49 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             // defined once and not from itself) is that pointer, so that
             // integer is replaced; a name reused for several values keeps the
             // weaker monotone rule.
-            let holds_one_value =
-                call_target_surface::is_generic_void_pointer_type_name(&param.type_name)
-                    && super::type_flow::binding_is_safe_for_backward_refine(
-                        arg_var,
-                        &definition_counts,
-                        &self_referential,
-                    );
+            // A declared pointer or informative scalar parameter refines a
+            // default register-width integer (`u64` -> `char*`, `u32` -> `int`,
+            // `uchar*` -> `char*`) on any binding that holds a single value
+            // (a formal or a single-def non-self-referential local).
+            let safe_single_value = super::type_flow::binding_is_safe_for_backward_refine(
+                arg_var,
+                &definition_counts,
+                &self_referential,
+            );
             if let Some(b) = binding_by_name_mut(&mut func.locals, arg_var)
                 .or_else(|| binding_by_name_mut(&mut func.params, arg_var))
             {
                 let tightened = param_ty.as_ref().is_some_and(|param_ty| {
-                    if holds_one_value && matches!(param_ty, NirType::Ptr(_)) {
+                    if safe_single_value && matches!(param_ty, NirType::Ptr(_)) {
                         tighten_binding_ty_from_pointer_contract(b, param_ty, pointer_bits)
+                            || (b.surface_type_name.is_none()
+                                && matches!(
+                                    param_ty,
+                                    NirType::Ptr(p) if matches!(p.as_ref(), NirType::Int { bits: 8, signed: true })
+                                )
+                                && matches!(
+                                    &b.ty,
+                                    NirType::Ptr(p) if matches!(p.as_ref(), NirType::Int { bits: 8, signed: false })
+                                )
+                                && {
+                                    b.ty = param_ty.clone();
+                                    true
+                                })
+                    } else if safe_single_value
+                        && informative
+                        && b.surface_type_name.is_none()
+                        && let NirType::Int {
+                            bits: pbits,
+                            signed: true,
+                        } = *param_ty
+                        && b.ty
+                            == (NirType::Int {
+                                bits: pbits,
+                                signed: false,
+                            })
+                    {
+                        b.ty = param_ty.clone();
+                        true
                     } else {
                         tighten_binding_ty(b, param_ty)
                     }
@@ -418,7 +449,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                     );
                 }
             }
-            if informative {
+            if surface_informative {
                 let surface_tightened = apply_api_surface_type_transitively(
                     func,
                     &copy_sources,
@@ -1876,13 +1907,7 @@ mod tests {
         assert!(apply_callsite_type_prop_pass(&mut func));
         assert_eq!(func.locals[0].name, "lpRect");
         assert_eq!(func.locals[0].surface_type_name.as_deref(), Some("RECT*"));
-        assert_eq!(
-            func.locals[0].ty,
-            NirType::Int {
-                bits: 64,
-                signed: false,
-            }
-        );
+        assert_eq!(func.locals[0].ty, NirType::Ptr(Box::new(NirType::Unknown)));
     }
 
     #[test]
@@ -2562,7 +2587,7 @@ mod tests {
         };
         let want_str = NirType::Ptr(Box::new(NirType::Int {
             bits: 8,
-            signed: false,
+            signed: true,
         }));
         assert_eq!(
             func.params[0].ty, want_int,
@@ -2596,7 +2621,7 @@ mod tests {
                 }),
                 Some(NirType::Ptr(Box::new(NirType::Int {
                     bits: 8,
-                    signed: false,
+                    signed: true,
                 }))),
                 Some(NirType::Int {
                     bits: 64,
@@ -2668,7 +2693,7 @@ mod tests {
         assert!(apply_site_sensitive_translated_format_types(&mut func));
         let want_str = NirType::Ptr(Box::new(NirType::Int {
             bits: 8,
-            signed: false,
+            signed: true,
         }));
         let want_uint = NirType::Int {
             bits: 32,
@@ -3007,5 +3032,44 @@ mod tests {
             PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 2),
             other => panic!("unexpected stmt: {other:?}"),
         }
+    }
+
+    #[test]
+    fn generic_clib_int_param_refines_unsigned_int_without_locking_surface_name() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut func = PreHirFunction {
+            name: "caller".to_string(),
+            return_type: i32_ty.clone(),
+            params: vec![PreHirBinding {
+                name: "fd".to_string(),
+                ty: u32_ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Call {
+                    origin: None,
+                    target: "close".to_string(),
+                    args: vec![PreHirExpr::Var("fd".to_string())],
+                    ty: i32_ty.clone(),
+                }),
+                StmtOrigin::NONE,
+            )],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        assert!(apply_callsite_type_prop_pass(&mut func));
+        assert_eq!(func.params[0].ty, i32_ty);
+        assert_eq!(func.params[0].surface_type_name, None);
     }
 }

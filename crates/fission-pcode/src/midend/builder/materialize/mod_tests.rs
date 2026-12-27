@@ -2691,10 +2691,17 @@ fn missing_merge_aarch64_zero_extend_uses_low_live_register_binding_for_safe_rhs
         )],
     );
     let pcode = pcode_function(vec![def_block.clone(), merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Cast {
         ty: int(64),
@@ -2751,10 +2758,17 @@ fn missing_join_store_value_uses_low_live_register_binding_for_safe_rhs() {
         vec![op(2, PcodeOpcode::Store, None, vec![constant(0), ptr, w0])],
     );
     let pcode = pcode_function(vec![def_block.clone(), other_pred, merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Cast {
         ty: int(64),
@@ -2820,10 +2834,17 @@ fn passthrough_join_store_producer_uses_low_live_register_binding() {
         vec![op(5, PcodeOpcode::Store, None, vec![constant(0), ptr, w0])],
     );
     let pcode = pcode_function(vec![def_block.clone(), other_pred, merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
@@ -3296,10 +3317,17 @@ fn missing_merge_live_register_binding_rejects_call_or_aggregate_rhs() {
         )],
     );
     let pcode = pcode_function(vec![def_block.clone(), merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
@@ -3622,10 +3650,17 @@ fn call_result_width_does_not_ignore_a_wider_successor() {
 
 #[test]
 fn call_result_width_preserves_implicit_argument_reads_on_shared_abi_carriers() {
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let empty = pcode_function(vec![block(Vec::new())]);
     let model = PreviewBuilder::new(&empty, &options, None);
@@ -4307,10 +4342,17 @@ fn duplicate_start_join_uses_shared_merge_binding_for_conflicting_defs() {
             ],
         },
     ]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
 
     let code = render_mlil_preview(&pcode, "duplicate_merge", 0x1000, &options).expect("render");
@@ -4430,10 +4472,17 @@ fn duplicate_start_join_preserves_register_addend_after_zero_extend() {
             ],
         },
     ]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
 
     let code = render_mlil_preview(&pcode, "madd_addend", 0x1000, &options).expect("render");
     assert!(code.contains(" * "), "{code}");

@@ -1122,6 +1122,73 @@ mod tests {
         assert!(returns_two(&func), "{:#?}", func.body);
     }
 
+    #[test]
+    fn assigned_stack_named_cursor_is_not_heritage_promoted() {
+        // `local_8 = global_ptr; *(local_8 + 44) = val; local_8 += 64;`
+        // `local_8` holds a runtime pointer value (still typed `int64`), NOT
+        // the address of this function's own stack slot. Promoting
+        // `*(local_8 + 44)` into a virtual local lets dead-binding cleanup
+        // silently delete the real store to global/heap memory.
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut func = PreHirFunction {
+            name: "write_cursor_fields".to_string(),
+            locals: vec![PreHirBinding {
+                name: "local_8".to_string(),
+                ty: i64_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::StackOffset(-8)),
+                initializer: None,
+            }],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_8".to_string()),
+                    rhs: PreHirExpr::Var("global_arr".to_string()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Add,
+                            lhs: Box::new(PreHirExpr::Var("local_8".to_string())),
+                            rhs: Box::new(PreHirExpr::Const(44, i64_ty.clone())),
+                            ty: i64_ty.clone(),
+                        }),
+                        ty: u32_ty.clone(),
+                    },
+                    rhs: PreHirExpr::Const(7, u32_ty),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_8".to_string()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("local_8".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(64, i64_ty.clone())),
+                        ty: i64_ty,
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(!apply_memory_heritage(&mut func));
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Deref { .. },
+                ..
+            }
+        ));
+    }
+
     fn i32_ty() -> NirType {
         NirType::Int {
             bits: 32,

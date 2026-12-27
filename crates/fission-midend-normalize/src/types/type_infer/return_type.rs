@@ -70,7 +70,9 @@ pub(super) fn rederive_return_type(
     // hold every literal.
     if settles_without_literals(&others) {
         let chosen = consensus(&others);
-        let holds_integers = value_bits(&chosen).is_some() || matches!(chosen, NirType::Ptr(_));
+        let pointer_holds_literals = matches!(chosen, NirType::Ptr(_))
+            && !literals.iter().copied().any(contradicts_pointer_return);
+        let holds_integers = value_bits(&chosen).is_some() || pointer_holds_literals;
         if literals.is_empty() || (holds_integers && !width_unknown(&chosen, &literals)) {
             *return_type = hold_literals(chosen, &literals);
             return negative && *return_type == int;
@@ -80,8 +82,28 @@ pub(super) fn rederive_return_type(
     // Otherwise every return votes, the literals included. Among others that
     // disagree (`uint` and `ulong`) a literal written first still decides, and
     // a list of literals alone keeps voting as it always did.
+    // A small non-zero or negative integer literal contradicts a pointer return
+    // (only 0/NULL or address-like constants can appear on pointer paths), so
+    // do not let a pointer candidate win over status returns such as `1` or `-1`.
+    let has_scalar_literal = literals.iter().copied().any(contradicts_pointer_return);
     let every: Vec<NirType> = all.iter().map(|c| c.ty.clone()).collect();
-    let chosen = consensus(&every);
+    let chosen = {
+        let candidate = consensus(&every);
+        if has_scalar_literal && matches!(candidate, NirType::Ptr(_)) {
+            let non_ptr: Vec<NirType> = every
+                .iter()
+                .filter(|t| !matches!(t, NirType::Ptr(_)))
+                .cloned()
+                .collect();
+            if non_ptr.is_empty() {
+                candidate
+            } else {
+                consensus(&non_ptr)
+            }
+        } else {
+            candidate
+        }
+    };
     if others.is_empty() {
         *return_type = chosen;
         return false;
@@ -90,6 +112,17 @@ pub(super) fn rederive_return_type(
     // register-wide value another return hands back.
     *return_type = hold_literals(register_wide(chosen, &others), &literals);
     negative && *return_type == int
+}
+
+/// Whether an integer literal contradicts a pointer return type.
+///
+/// `0` (`NULL`) and page-or-above unsigned constants (such as unsymbolized
+/// static buffer addresses like `0x82d0`) can appear on pointer return paths,
+/// whereas small non-zero scalars (`1`, `2`) and negative status codes
+/// (`-1` / `4294967295`) cannot.
+fn contradicts_pointer_return(literal: ReturnLiteral) -> bool {
+    let image = literal.image();
+    image != 0 && (literal.is_negative_at(32) || literal.is_negative_at(64) || image < 0x1000)
 }
 
 /// Whether a returned byte and a literal settle nothing between them.
@@ -2706,4 +2739,78 @@ pub(super) fn strip_zero_extended_casts_to_declared_return_width(
     }
     let return_type = func.return_type.clone();
     strip_zero_extended_return_casts(&mut func.body, &return_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_return_does_not_override_nonzero_integer_literals() {
+        let mut return_type = NirType::Unknown;
+        let ptr_ushort = NirType::Ptr(Box::new(NirType::Int {
+            bits: 16,
+            signed: false,
+        }));
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut defs = HashMap::default();
+        defs.insert("v9".to_string(), DefEntry::Known(ptr_ushort));
+        let body = vec![
+            PreHirStmt::Return(Some(PreHirExpr::Var("v9".to_string())), StmtOrigin::NONE),
+            PreHirStmt::Return(Some(PreHirExpr::Const(1, u32_ty.clone())), StmtOrigin::NONE),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(4_294_967_295, u32_ty)),
+                StmtOrigin::NONE,
+            ),
+        ];
+
+        rederive_return_type(
+            &mut return_type,
+            &None,
+            &body,
+            &[],
+            &defs,
+            &HashMap::default(),
+        );
+        assert_eq!(
+            return_type,
+            NirType::Int {
+                bits: 32,
+                signed: true,
+            }
+        );
+
+        let mut ptr_return_type = NirType::Unknown;
+        let ptr_char = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: true,
+        }));
+        let mut ptr_defs = HashMap::default();
+        ptr_defs.insert("v2".to_string(), DefEntry::Known(ptr_char.clone()));
+        let ptr_body = vec![
+            PreHirStmt::Return(Some(PreHirExpr::Var("v2".to_string())), StmtOrigin::NONE),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0x82d0,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                StmtOrigin::NONE,
+            ),
+        ];
+        rederive_return_type(
+            &mut ptr_return_type,
+            &None,
+            &ptr_body,
+            &[],
+            &ptr_defs,
+            &HashMap::default(),
+        );
+        assert_eq!(ptr_return_type, ptr_char);
+    }
 }

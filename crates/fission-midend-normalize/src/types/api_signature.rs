@@ -10,78 +10,128 @@ use fission_signatures::{ApiSignature, SIGNATURE_RESOURCES, symbol_for_win_api_d
 
 /// Convert a Windows API type name string to a `NirType`, or `None` for
 /// unconstrained types (void, variadic, …).
-pub fn win_type_name_to_nir(name: &str) -> Option<NirType> {
-    // Strip leading/trailing whitespace and trailing `*` for pointer types.
-    let name = name.trim();
+fn strip_c_qualifiers(name: &str) -> &str {
+    let mut s = name.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("const ") {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_prefix("volatile ") {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_prefix("restrict ") {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_suffix(" const") {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_suffix(" volatile") {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_suffix(" restrict") {
+            s = rest.trim();
+        } else {
+            return s;
+        }
+    }
+}
 
-    // Pointer types first.
-    if name.ends_with('*') {
-        let inner_name = name.trim_end_matches('*').trim();
-        let inner = match inner_name {
-            "VOID" | "void" | "" => NirType::Unknown,
-            "CHAR" | "char" => NirType::Int {
-                bits: 8,
-                signed: true,
-            },
-            "WCHAR" | "wchar_t" | "TCHAR" => NirType::Int {
-                bits: 16,
-                signed: false,
-            },
-            "BYTE" | "UCHAR" | "unsigned char" => NirType::Int {
-                bits: 8,
-                signed: false,
-            },
-            _ => NirType::Unknown,
+pub fn win_type_name_to_nir(name: &str) -> Option<NirType> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+
+    // Strip C qualifiers (`const`, `volatile`, `restrict`).
+    let unqualified = strip_c_qualifiers(name);
+    if unqualified.is_empty() {
+        return None;
+    }
+
+    // Pointer types first: strip one `*` at a time so `char**` stays
+    // `Ptr(Ptr(char))` and `const char*` stays `Ptr(char)`.
+    if let Some(rest) = unqualified.strip_suffix('*') {
+        let inner_name = strip_c_qualifiers(rest);
+        let inner = if inner_name.is_empty() || matches!(inner_name, "VOID" | "void") {
+            NirType::Unknown
+        } else {
+            win_type_name_to_nir(inner_name).unwrap_or(NirType::Unknown)
         };
         return Some(NirType::Ptr(Box::new(inner)));
     }
 
-    let nir = match name {
+    let nir = match unqualified {
         // Void — no constraint.
         "void" | "VOID" => return None,
         // 32-bit unsigned integers.
-        "DWORD" | "UINT" | "ULONG" | "UINT32" | "ULONG32" | "DWORD32" => NirType::Int {
+        "DWORD" | "UINT" | "ULONG" | "UINT32" | "ULONG32" | "DWORD32" | "unsigned int"
+        | "unsigned" | "uint32_t" | "__uint32_t" | "uid_t" | "__uid_t" | "gid_t" | "__gid_t"
+        | "mode_t" | "__mode_t" | "socklen_t" | "__socklen_t" | "uint" => NirType::Int {
             bits: 32,
             signed: false,
         },
         // 32-bit signed integers.
-        "INT" | "LONG" | "INT32" | "LONG32" => NirType::Int {
+        "INT" | "LONG" | "INT32" | "LONG32" | "int" | "signed int" | "signed" | "int32_t"
+        | "__int32_t" | "pid_t" | "__pid_t" => NirType::Int {
             bits: 32,
             signed: true,
         },
-        // BOOL is signed int32 in Windows ABI.
+        // BOOL is signed int32 in Windows ABI; C99 bool is 1-byte unsigned.
         "BOOL" => NirType::Int {
             bits: 32,
             signed: true,
         },
+        "bool" | "_Bool" => NirType::Bool,
         // 16-bit.
-        "WORD" | "USHORT" | "UINT16" => NirType::Int {
-            bits: 16,
-            signed: false,
-        },
-        "SHORT" | "INT16" => NirType::Int {
-            bits: 16,
-            signed: true,
-        },
+        "WORD" | "USHORT" | "UINT16" | "unsigned short" | "uint16_t" | "__uint16_t" | "ushort" => {
+            NirType::Int {
+                bits: 16,
+                signed: false,
+            }
+        }
+        "SHORT" | "INT16" | "short" | "signed short" | "short int" | "int16_t" | "__int16_t" => {
+            NirType::Int {
+                bits: 16,
+                signed: true,
+            }
+        }
         // 8-bit.
-        "BYTE" | "UCHAR" | "UINT8" | "BOOLEAN" => NirType::Int {
+        "BYTE" | "UCHAR" | "UINT8" | "BOOLEAN" | "unsigned char" | "uint8_t" | "__uint8_t"
+        | "uchar" => NirType::Int {
             bits: 8,
             signed: false,
         },
-        "CHAR" | "INT8" => NirType::Int {
+        "CHAR" | "INT8" | "char" | "signed char" | "int8_t" | "__int8_t" => NirType::Int {
             bits: 8,
             signed: true,
         },
         // 64-bit unsigned.
-        "QWORD" | "UINT64" | "ULONG64" | "DWORD64" | "ULONGLONG" | "ULONG_PTR" | "SIZE_T"
-        | "UINT_PTR" => NirType::Int {
+        "QWORD"
+        | "UINT64"
+        | "ULONG64"
+        | "DWORD64"
+        | "ULONGLONG"
+        | "ULONG_PTR"
+        | "SIZE_T"
+        | "UINT_PTR"
+        | "unsigned long"
+        | "unsigned long int"
+        | "unsigned long long"
+        | "unsigned long long int"
+        | "size_t"
+        | "uint64_t"
+        | "__uint64_t"
+        | "uintptr_t"
+        | "__uintptr_t" => NirType::Int {
             bits: 64,
             signed: false,
         },
         // 64-bit signed.
-        "LONGLONG" | "INT64" | "LONG64" | "LONG_PTR" | "SSIZE_T" | "INT_PTR" => NirType::Int {
+        "LONGLONG" | "INT64" | "LONG64" | "LONG_PTR" | "SSIZE_T" | "INT_PTR" | "long"
+        | "long int" | "long long" | "long long int" | "ssize_t" | "__ssize_t" | "ptrdiff_t"
+        | "int64_t" | "__int64_t" | "intptr_t" | "__intptr_t" | "off_t" | "__off_t" | "time_t"
+        | "__time_t" => NirType::Int {
             bits: 64,
             signed: true,
+        },
+        "WCHAR" | "wchar_t" | "TCHAR" => NirType::Int {
+            bits: 16,
+            signed: false,
         },
         // Generic pointer to void.
         "LPVOID" | "PVOID" | "HANDLE" => NirType::Ptr(Box::new(NirType::Unknown)),
@@ -223,6 +273,67 @@ mod tests {
                 bits: 8,
                 signed: false,
             })))
+        );
+    }
+
+    #[test]
+    fn parses_const_nested_pointers_and_c_scalars() {
+        let char_ty = NirType::Int {
+            bits: 8,
+            signed: true,
+        };
+        assert_eq!(
+            win_type_name_to_nir("const char *"),
+            Some(NirType::Ptr(Box::new(char_ty.clone())))
+        );
+        assert_eq!(
+            win_type_name_to_nir("char **"),
+            Some(NirType::Ptr(Box::new(NirType::Ptr(Box::new(char_ty)))))
+        );
+        assert_eq!(
+            win_type_name_to_nir("size_t"),
+            Some(NirType::Int {
+                bits: 64,
+                signed: false,
+            })
+        );
+        assert_eq!(
+            win_type_name_to_nir("ssize_t"),
+            Some(NirType::Int {
+                bits: 64,
+                signed: true,
+            })
+        );
+        assert_eq!(
+            win_type_name_to_nir("long int"),
+            Some(NirType::Int {
+                bits: 64,
+                signed: true,
+            })
+        );
+        assert_eq!(
+            win_type_name_to_nir("short"),
+            Some(NirType::Int {
+                bits: 16,
+                signed: true,
+            })
+        );
+        assert_eq!(win_type_name_to_nir("_Bool"), Some(NirType::Bool));
+        assert_eq!(
+            win_type_name_to_nir("__int32_t**"),
+            Some(NirType::Ptr(Box::new(NirType::Ptr(Box::new(
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                }
+            )))))
+        );
+        assert_eq!(
+            win_type_name_to_nir("__mode_t"),
+            Some(NirType::Int {
+                bits: 32,
+                signed: false,
+            })
         );
     }
 }

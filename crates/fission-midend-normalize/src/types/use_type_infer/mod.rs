@@ -44,7 +44,10 @@ use crate::HashMap;
 use crate::analysis::defuse::DefinitionDependencyMap;
 use crate::prelude::*;
 use crate::types::type_infer::PointerParamAddressContributors;
-use alias_constraints::propagate_logical_shift_constraints_through_aliases;
+use alias_constraints::{
+    propagate_logical_shift_constraints_through_aliases,
+    propagate_signed_byte_ptr_constraints_through_aliases,
+};
 use binding_roles::{
     BindingUseRole, collect_binding_use_roles, restore_scalar_only_pointer_locals,
     should_skip_pointer_constraint_for_scalar_local,
@@ -237,6 +240,11 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
             &mut constraints,
         );
         propagate_logical_shift_constraints_through_aliases(&func.body, &mut constraints);
+        propagate_signed_byte_ptr_constraints_through_aliases(
+            &func.body,
+            &known_binding_types,
+            &mut constraints,
+        );
 
         let pointer_bits = if func.is_64bit { 64 } else { 32 };
         let mut round_changed = current_flow_changed;
@@ -278,6 +286,30 @@ fn use_driven_type_infer_rounds(func: &mut PreHirFunction) -> (bool, usize) {
                         UseConstraint::Ptr(element) => {
                             let pointer = NirType::Ptr(Box::new(element.clone()));
                             match flow_graph.integer_viewed().restrict(&binding.name, pointer) {
+                                NirType::Ptr(element) => {
+                                    restricted = UseConstraint::Ptr(*element);
+                                    &restricted
+                                }
+                                _ => constraint,
+                            }
+                        }
+                        UseConstraint::SignedBytePtr => {
+                            let pointer = NirType::Ptr(Box::new(NirType::Int {
+                                bits: 8,
+                                signed: true,
+                            }));
+                            match flow_graph.integer_viewed().restrict(&binding.name, pointer) {
+                                NirType::Ptr(element)
+                                    if matches!(
+                                        element.as_ref(),
+                                        NirType::Int {
+                                            bits: 8,
+                                            signed: true
+                                        }
+                                    ) =>
+                                {
+                                    constraint
+                                }
                                 NirType::Ptr(element) => {
                                     restricted = UseConstraint::Ptr(*element);
                                     &restricted

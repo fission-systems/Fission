@@ -229,6 +229,98 @@ fn an_inline_entry_that_is_not_an_instruction_start_refuses_the_table() {
     assert_eq!(resolve_inline(&function, &bytes), None);
 }
 
+/// With a dominating range check, an inline table admits targets that are not
+/// yet decoded (their case bodies are discovered by this dispatch), while
+/// still rejecting any target pointing back into the table itself.
+#[test]
+fn a_range_checked_inline_table_admits_undecoded_targets_and_rejects_self_target() {
+    let at = ENTRY + 0x10;
+    let make_guarded = || {
+        let index = vn(REG, 0x1000, 4);
+        let out_of_range = vn(UNIQ, 0x10, 1);
+        let scaled_index = vn(UNIQ, 0x100, 4);
+        let table_address = vn(UNIQ, 0x104, 4);
+        let branch_target = vn(UNIQ, 0x108, 4);
+        PcodeFunction {
+            blocks: vec![
+                block(
+                    0,
+                    ENTRY,
+                    vec![
+                        op(
+                            ENTRY,
+                            PcodeOpcode::IntLess,
+                            Some(out_of_range.clone()),
+                            vec![konst(1, 4), index.clone()],
+                        ),
+                        op(
+                            ENTRY + 4,
+                            PcodeOpcode::CBranch,
+                            None,
+                            vec![ram(ENTRY + 0x70), out_of_range],
+                        ),
+                    ],
+                ),
+                block(
+                    1,
+                    at,
+                    vec![
+                        op(
+                            at,
+                            PcodeOpcode::IntMult,
+                            Some(scaled_index.clone()),
+                            vec![index, konst(4, 4)],
+                        ),
+                        op(
+                            at + 1,
+                            PcodeOpcode::IntAdd,
+                            Some(table_address.clone()),
+                            vec![konst(INLINE_TABLE, 4), scaled_index],
+                        ),
+                        op(
+                            at + 2,
+                            PcodeOpcode::Load,
+                            Some(branch_target.clone()),
+                            vec![konst(3, 8), table_address],
+                        ),
+                        op(at + 3, PcodeOpcode::BranchInd, None, vec![branch_target]),
+                    ],
+                ),
+                block(
+                    2,
+                    ENTRY + 0x70,
+                    vec![op(
+                        ENTRY + 0x70,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![vn(REG, 0, 4)],
+                    )],
+                ),
+            ],
+        }
+    };
+    let resolve_guarded = |bytes: &[u8]| {
+        resolve_indirect_branch_dispatches(
+            &make_guarded(),
+            ENTRY,
+            bytes,
+            &DecodeMemoryContext::default(),
+            true,
+        )
+        .get(&(at + 3))
+        .map(|dispatch| dispatch.targets.clone())
+    };
+
+    // 0x1040 and 0x1048 are not decoded instruction starts: only the guard
+    // proves the two entries.
+    let bytes = function_bytes_with_inline_table(&[0x1040, 0x1048]);
+    assert_eq!(resolve_guarded(&bytes), Some(vec![0x1040, 0x1048]));
+
+    // An entry pointing back into the table itself is never a case body.
+    let bad = function_bytes_with_inline_table(&[0x1040, INLINE_TABLE as u32]);
+    assert_eq!(resolve_guarded(&bad), None);
+}
+
 // AArch64 registers, at their SLEIGH offsets.
 fn x0() -> Varnode {
     vn(REG, 0x4000, 8)

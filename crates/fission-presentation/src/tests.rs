@@ -2042,3 +2042,368 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
          {refused_by_the_count} targets that use the name more than once"
     );
 }
+
+#[test]
+fn collapse_nested_if_goto_recovers_short_circuit_if() {
+    let mut body = vec![
+        HirStmt::If {
+            origin: Default::default(),
+            cond: HirExpr::Var("a".to_string()),
+            then_body: vec![HirStmt::If {
+                origin: Default::default(),
+                cond: HirExpr::Var("b".to_string()),
+                then_body: vec![HirStmt::Goto("join".to_string())],
+                else_body: vec![],
+            }],
+            else_body: vec![],
+        },
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("x".to_string()),
+            rhs: HirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+        },
+        HirStmt::Label("join".to_string()),
+    ];
+    let globals = HashSet::new();
+    assert!(goto_recovery::collapse_nested_if_goto(&mut body));
+    let mut refs = HashMap::new();
+    goto_recovery::collect_goto_ref_counts(&body, &mut refs);
+    assert!(goto_recovery::recover_if_else_from_gotos(
+        &mut body, &refs, &globals
+    ));
+    assert_eq!(body.len(), 1);
+    assert!(matches!(
+        &body[0],
+        HirStmt::If {
+            cond: HirExpr::Unary {
+                op: HirUnaryOp::Not,
+                expr,
+                ..
+            },
+            then_body,
+            else_body,
+            ..
+        } if matches!(
+            expr.as_ref(),
+            HirExpr::Binary {
+                op: HirBinaryOp::LogicalAnd,
+                ..
+            }
+        ) && then_body.len() == 1 && else_body.is_empty()
+    ));
+}
+
+#[test]
+fn fold_complementary_if_pairs_merges_and_guards_mutation() {
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let mk_if = |cond, then_body| HirStmt::If {
+        origin: Default::default(),
+        cond,
+        then_body,
+        else_body: vec![],
+    };
+    let assign = |name: &str, val: i64| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Const(val, i32_ty.clone()),
+    };
+    let globals = HashSet::new();
+
+    // if (!c) { x = 1; } if (c) { x = 0; } -> if (!c) { x = 1; } else { x = 0; }
+    let mut pair = vec![
+        mk_if(
+            HirExpr::Unary {
+                op: HirUnaryOp::Not,
+                expr: Box::new(HirExpr::Var("c".to_string())),
+                ty: NirType::Bool,
+            },
+            vec![assign("x", 1)],
+        ),
+        mk_if(HirExpr::Var("c".to_string()), vec![assign("x", 0)]),
+    ];
+    assert!(stmt_folds::fold_complementary_if_pairs(&mut pair, &globals));
+    assert_eq!(pair.len(), 1);
+    assert!(matches!(
+        &pair[0],
+        HirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } if then_body.len() == 1 && else_body.len() == 1
+    ));
+
+    // Must not merge when the first arm reassigns the condition variable.
+    let mut mutated = vec![
+        mk_if(
+            HirExpr::Var("c".to_string()),
+            vec![assign("c", 0), assign("x", 1)],
+        ),
+        mk_if(
+            HirExpr::Unary {
+                op: HirUnaryOp::Not,
+                expr: Box::new(HirExpr::Var("c".to_string())),
+                ty: NirType::Bool,
+            },
+            vec![assign("x", 0)],
+        ),
+    ];
+    assert!(!stmt_folds::fold_complementary_if_pairs(
+        &mut mutated,
+        &globals
+    ));
+    assert_eq!(mutated.len(), 2);
+}
+
+#[test]
+fn expands_loop_exit_goto_to_known_nonzero_branch() {
+    let not_v2 = HirExpr::Unary {
+        op: HirUnaryOp::Not,
+        expr: Box::new(HirExpr::Var("v2".to_string())),
+        ty: NirType::Bool,
+    };
+    let mut stmts = vec![
+        HirStmt::While {
+            cond: HirExpr::Const(1, NirType::Bool),
+            body: vec![
+                HirStmt::If {
+                    cond: not_v2.clone(),
+                    then_body: vec![HirStmt::Break],
+                    else_body: vec![],
+                    origin: Default::default(),
+                },
+                HirStmt::If {
+                    cond: HirExpr::Unary {
+                        op: HirUnaryOp::Not,
+                        expr: Box::new(HirExpr::Var("v9".to_string())),
+                        ty: NirType::Bool,
+                    },
+                    then_body: vec![HirStmt::Goto("L_exit".to_string())],
+                    else_body: vec![],
+                    origin: Default::default(),
+                },
+            ],
+            origin: Default::default(),
+        },
+        HirStmt::Label("L_exit".to_string()),
+        HirStmt::If {
+            cond: not_v2,
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    2,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
+            origin: Default::default(),
+        },
+    ];
+
+    assert!(goto_recovery::expand_loop_exit_goto_to_known_branch(
+        &mut stmts,
+        &HashSet::new(),
+    ));
+    let HirStmt::While { body, .. } = &stmts[0] else {
+        panic!("expected while");
+    };
+    let HirStmt::If { then_body, .. } = &body[1] else {
+        panic!("expected inner if");
+    };
+    assert!(matches!(
+        then_body.as_slice(),
+        [HirStmt::Return(Some(HirExpr::Const(0, _)), _)]
+    ));
+    // Exact move collapses `L_exit: if (!v2) { return 2; } else { return 0; }`
+    // to just `return 2;`.
+    assert!(matches!(
+        stmts.as_slice(),
+        [
+            HirStmt::While { .. },
+            HirStmt::Return(Some(HirExpr::Const(2, _)), _),
+        ]
+    ));
+}
+
+#[test]
+fn moves_loop_exit_goto_branch_with_call_without_increasing_call_count() {
+    let not_v2 = HirExpr::Unary {
+        op: HirUnaryOp::Not,
+        expr: Box::new(HirExpr::Var("v2".to_string())),
+        ty: NirType::Bool,
+    };
+    let fclose_call = HirStmt::Expr(
+        HirExpr::Call {
+            origin: None,
+            target: "fclose".to_string(),
+            args: vec![HirExpr::Var("v1".to_string())],
+            ty: NirType::Int {
+                bits: 32,
+                signed: true,
+            },
+        },
+        Default::default(),
+    );
+    let mut func = HirFunction {
+        name: "loop_exit_fn".to_string(),
+        params: vec![],
+        locals: vec![],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![
+            HirStmt::While {
+                cond: HirExpr::Const(1, NirType::Bool),
+                body: vec![
+                    HirStmt::If {
+                        cond: not_v2.clone(),
+                        then_body: vec![HirStmt::Break],
+                        else_body: vec![],
+                        origin: Default::default(),
+                    },
+                    HirStmt::If {
+                        cond: HirExpr::Unary {
+                            op: HirUnaryOp::Not,
+                            expr: Box::new(HirExpr::Var("v9".to_string())),
+                            ty: NirType::Bool,
+                        },
+                        then_body: vec![HirStmt::Goto("L_exit".to_string())],
+                        else_body: vec![],
+                        origin: Default::default(),
+                    },
+                ],
+                origin: Default::default(),
+            },
+            HirStmt::Label("L_exit".to_string()),
+            HirStmt::Block(vec![HirStmt::If {
+                cond: not_v2,
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(
+                        2,
+                        NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
+                    )),
+                    Default::default(),
+                )],
+                else_body: vec![
+                    fclose_call,
+                    HirStmt::Return(
+                        Some(HirExpr::Const(
+                            0,
+                            NirType::Int {
+                                bits: 32,
+                                signed: true,
+                            },
+                        )),
+                        Default::default(),
+                    ),
+                ],
+                origin: Default::default(),
+            }]),
+        ],
+        ..Default::default()
+    };
+    let before = func.clone();
+    let globals = HashSet::new();
+    assert!(goto_recovery::expand_loop_exit_goto_to_known_branch(
+        &mut func.body,
+        &globals,
+    ));
+    assert_eq!(
+        invariants::check_hir_presentation_invariants(&before, &func, &globals),
+        Ok(())
+    );
+    assert!(matches!(
+        func.body.as_slice(),
+        [
+            HirStmt::While { .. },
+            HirStmt::Return(Some(HirExpr::Const(2, _)), _),
+        ]
+    ));
+}
+
+#[test]
+fn semantic_rename_of_preexisting_undef_local_does_not_trigger_rollback() {
+    let ptr_ty = NirType::Ptr(Box::new(NirType::Int {
+        bits: 32,
+        signed: false,
+    }));
+    let mut func = HirFunction {
+        name: "undef_rename_fn".to_string(),
+        params: vec![],
+        locals: vec![NirBinding {
+            name: "xVar1".to_string(),
+            ty: ptr_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        body: vec![HirStmt::Block(vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("xVar1".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            }),
+            Default::default(),
+        )])],
+        ..Default::default()
+    };
+    let globals = HashSet::new();
+    let renames = apply_hir_presentation_with_globals(&mut func, &globals);
+    assert!(!renames.is_empty(), "expected semantic rename of xVar1");
+    // Must not roll back `Block([Return])` due to renamed pre-existing undef local.
+    assert!(matches!(func.body.as_slice(), [HirStmt::Return(_, _)]));
+}
+
+#[test]
+fn expand_goto_shared_returns_skips_return_with_load() {
+    let mut stmts = vec![
+        HirStmt::If {
+            cond: HirExpr::Var("c".to_string()),
+            then_body: vec![HirStmt::Goto("L_ret".to_string())],
+            else_body: vec![],
+            origin: Default::default(),
+        },
+        HirStmt::Label("L_ret".to_string()),
+        HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("p".to_string())),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }),
+            Default::default(),
+        ),
+    ];
+    assert!(!goto_recovery::expand_goto_shared_returns(&mut stmts));
+}

@@ -399,6 +399,17 @@ impl<'a> PreviewBuilder<'a> {
                 self.ensure_temp_binding_for_output(&source_op, &source_output, true)
                     .name
             };
+            let source_merge_key = (source_site.block_idx, VarnodeKey::from(&source_output));
+            if !self.materialized_vns.contains_key(&source_key) {
+                self.materialized_vns
+                    .insert(source_key.clone(), name.clone());
+            }
+            self.merged_read_name_claims
+                .entry(source_key)
+                .or_insert_with(|| name.clone());
+            self.explicit_merge_bindings
+                .entry(source_merge_key)
+                .or_insert_with(|| name.clone());
             self.materialized_vns.insert(materialized_key, name.clone());
             self.invalidate_materialization_dependent_caches();
             return Some(name);

@@ -88,11 +88,22 @@ pub fn apply_hir_presentation_with_globals(
     let mut memory = exposed_locals(func, globals);
     memory.extend(globals.iter().cloned());
     let renames = apply_hir_presentation_passes(func, &memory, globals);
+    // Semantic naming is a pure alpha-rename run at the end of presentation.
+    // Re-spell pre-polish undef locals through `renames` so renaming an already
+    // undef local (e.g. `xVar42` -> `ptr20`) is not mistaken for a newly
+    // introduced use-without-def.
+    let mut undef_before_renamed = before.clone();
+    if !renames.is_empty() {
+        let map: std::collections::BTreeMap<String, String> = renames.iter().cloned().collect();
+        rename_variables(&mut undef_before_renamed, &map);
+    }
     // The firewall counts how often the tree names memory, not how often that
     // runs: `return local_10` copied over a `goto` still reads once. With the
     // exposed locals it would undo such polish for the whole function, so it
     // gets the globals only.
-    if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
+    if let Err(_violations) =
+        check_hir_presentation_invariants(&undef_before_renamed, func, globals)
+    {
         // Prefer mechanical NIR-shaped tree over observationally broken HIR polish.
         *func = before;
         #[cfg(debug_assertions)]
@@ -128,7 +139,11 @@ fn apply_hir_presentation_passes(
         changed |= fold_seed_transform(&mut func.body, file_globals, &protected_stores);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
+        changed |= goto_recovery::expand_loop_exit_goto_to_known_branch(&mut func.body, globals);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);
+        // `if (c1) { if (c2) { goto L; } }` → `if (c1 && c2) { goto L; }`
+        // so goto-based if/else recovery folds FCS guard nests into `if (!c1 || !c2)`.
+        changed |= goto_recovery::collapse_nested_if_goto(&mut func.body);
         // O0-style `if (c) goto L; body; L:` → structured if/else for readability.
         let mut global_goto_refs = HashMap::new();
         goto_recovery::collect_goto_ref_counts(&func.body, &mut global_goto_refs);
@@ -151,6 +166,8 @@ fn apply_hir_presentation_passes(
         // still one value.
         changed |=
             switch_recovery::recover_switch_from_lowered_if_chain(&mut func.body, file_globals);
+        // `if (c) { A } if (!c) { B }` → `if (c) { A } else { B }` (pure `c`, unmodified by `A`).
+        changed |= fold_complementary_if_pairs(&mut func.body, globals);
         // `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` (pure values only).
         changed |= fold_if_else_pure_same_var_assign(&mut func.body);
         // `if (c) { return a; } else { return b; }` is deliberately NOT folded to

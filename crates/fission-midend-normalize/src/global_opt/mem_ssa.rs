@@ -603,15 +603,82 @@ pub fn alias_key_for_pointer_expr(ptr: &PreHirExpr, size: u32) -> AliasKey {
         .unwrap_or(AliasKey::Unknown)
 }
 
+/// Collect names assigned directly via `PreHirLValue::Var` anywhere in `stmts`.
+///
+/// A local variable that this function assigns holds a runtime value, not the
+/// address of its own stack slot. Dereferencing `Var(name)` (even when `name`
+/// carries a `local_` prefix and is still typed as `int64`) reaches whatever
+/// memory that runtime pointer addresses, never this function's own stack slot.
+fn collect_value_assigned_names(
+    stmts: &[PreHirStmt],
+    aggregates: &crate::HashSet<String>,
+    out: &mut crate::HashSet<String>,
+) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => {
+                if !aggregates.contains(name) {
+                    out.insert(name.clone());
+                }
+            }
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => {
+                collect_value_assigned_names(body, aggregates, out);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_value_assigned_names(then_body, aggregates, out);
+                collect_value_assigned_names(else_body, aggregates, out);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(i) = init {
+                    collect_value_assigned_names(std::slice::from_ref(i.as_ref()), aggregates, out);
+                }
+                if let Some(u) = update {
+                    collect_value_assigned_names(std::slice::from_ref(u.as_ref()), aggregates, out);
+                }
+                collect_value_assigned_names(body, aggregates, out);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_value_assigned_names(&case.body, aggregates, out);
+                }
+                collect_value_assigned_names(default, aggregates, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Build MemSSA for a HIR function.
 pub fn build_mem_ssa(func: &PreHirFunction) -> MemSsa {
-    let pointer_vars = func
+    let aggregates: crate::HashSet<String> = func
         .locals
         .iter()
         .chain(func.params.iter())
-        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
+        .filter(|binding| matches!(binding.ty, NirType::Aggregate { .. }))
         .map(|binding| binding.name.clone())
         .collect();
+    let mut pointer_vars: crate::HashSet<String> = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .filter(|binding| {
+            matches!(binding.ty, NirType::Ptr(_))
+                || (binding.initializer.is_some() && !aggregates.contains(&binding.name))
+        })
+        .map(|binding| binding.name.clone())
+        .collect();
+    collect_value_assigned_names(&func.body, &aggregates, &mut pointer_vars);
     let mut builder = Builder::new(pointer_vars);
     builder.scan_stmts(&func.body);
     builder.finish()

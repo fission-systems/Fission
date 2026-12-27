@@ -470,13 +470,45 @@ pub(super) fn known_variadic_api_signature(name: &str) -> Option<ApiSignature> {
         .cloned()
 }
 
-pub(super) fn called_api_uses_file_surface(name: &str) -> bool {
-    known_variadic_api_signature(name).is_some_and(|signature| {
-        signature
+pub(super) fn known_non_variadic_api_signature(name: &str) -> Option<ApiSignature> {
+    if is_known_variadic_runtime_symbol(name) {
+        return None;
+    }
+    let canonical = canonical_variadic_runtime_symbol(name);
+    let signature = SIGNATURE_RESOURCES
+        .api_signature(name)
+        .or_else(|| SIGNATURE_RESOURCES.api_signature(&canonical))?;
+    if signature.is_variadic
+        || !signature.scalar_int_is_informative
+        || signature.informative_type_count() == 0
+    {
+        return None;
+    }
+    if signature.return_type.trim().is_empty()
+        || signature
             .params
             .iter()
-            .any(|param| surface_type_alias_name(&param.type_name) == Some("FILE"))
-    })
+            .any(|p| p.type_name.trim().is_empty() || p.type_name.contains('('))
+    {
+        return None;
+    }
+    Some(signature.clone())
+}
+
+pub(super) fn called_api_uses_file_surface(name: &str) -> bool {
+    let uses_file = |signature: &ApiSignature| {
+        surface_type_alias_name(&signature.return_type) == Some("FILE")
+            || signature
+                .params
+                .iter()
+                .any(|param| surface_type_alias_name(&param.type_name) == Some("FILE"))
+    };
+    known_variadic_api_signature(name)
+        .as_ref()
+        .is_some_and(uses_file)
+        || known_non_variadic_api_signature(name)
+            .as_ref()
+            .is_some_and(uses_file)
 }
 
 #[cfg(test)]

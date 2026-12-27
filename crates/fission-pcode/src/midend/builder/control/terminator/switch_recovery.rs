@@ -492,8 +492,43 @@ impl<'a> PreviewBuilder<'a> {
             } else {
                 ByteOrder::Little
             };
+            let callee_saved_ranges = if self.options.cspec_unaffected_offsets.is_empty() {
+                Vec::new()
+            } else {
+                let mut reg_spaces: Vec<u64> = Vec::new();
+                for op in self.pcode.blocks.iter().flat_map(|b| &b.ops) {
+                    for vn in op.output.iter().chain(&op.inputs) {
+                        if !vn.is_constant
+                            && fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                            && !reg_spaces.contains(&vn.space_id)
+                        {
+                            reg_spaces.push(vn.space_id);
+                        }
+                    }
+                }
+                let word = self.options.pointer_size.max(1);
+                let mut ranges = Vec::new();
+                for &offset in &self.options.cspec_unaffected_offsets {
+                    let size = self
+                        .options
+                        .sla_register_map
+                        .as_ref()
+                        .and_then(|map| {
+                            map.keys()
+                                .filter(|&&(off, _)| off == offset)
+                                .map(|&(_, sz)| sz)
+                                .max()
+                        })
+                        .unwrap_or(word);
+                    for &space_id in &reg_spaces {
+                        ranges.push((space_id, offset, size));
+                    }
+                }
+                ranges
+            };
             let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig {
                 byte_order,
+                callee_saved_ranges,
                 ..ConditionalConstConfig::default()
             })
             .analyze(self.pcode);

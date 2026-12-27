@@ -781,6 +781,33 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Whether `site`'s emitted variable actually holds `vn` at the current
+    /// use site: `site` must still reach the use without being killed on every
+    /// path, and no other emitted reaching write may store into a different
+    /// variable.
+    fn merged_read_may_use_dominating_def_name(
+        &self,
+        vn: &Varnode,
+        site: LoweringSite,
+        _emitted: &PreHirExpr,
+    ) -> bool {
+        let Some(use_site) = self.current_lowering_site else {
+            return true;
+        };
+        if !is_register_space_id(vn.space_id) {
+            return true;
+        }
+        let Some((reached_defs, _reaches_entry)) =
+            self.collect_reaching_writes(vn, use_site.block_idx, use_site.op_idx)
+        else {
+            return true;
+        };
+        if !reached_defs.contains(&site) {
+            return false;
+        }
+        true
+    }
+
     /// The variable a definition's value was emitted under, if it was.
     ///
     /// Only names: nothing here rebuilds the definition's expression, so the
@@ -1518,7 +1545,9 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(name) = self.stack_pointer_static_name(vn) {
                 return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
-            if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
+            if let Some(expr) = self.name_emitted_for_definition(vn, site, op)
+                && self.merged_read_may_use_dominating_def_name(vn, site, &expr)
+            {
                 return Ok(expr);
             }
             // A cmov's guarded write is read past its skip branch before its

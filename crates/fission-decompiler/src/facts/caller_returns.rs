@@ -629,7 +629,26 @@ impl Origins {
             namer.is_stack_pointer_varnode(vn)
                 || (is_storage(vn) && bytes_of(vn).all(|b| self.stack.contains(&b)))
         };
+        let same_varnode = |a: &Varnode, b: &Varnode| {
+            !a.is_constant
+                && !b.is_constant
+                && a.space_id == b.space_id
+                && a.offset == b.offset
+                && a.size == b.size
+        };
+        let is_zero_const = |v: &Varnode| v.is_constant && v.constant_val == 0;
+        // `x ^ x`, `x - x`, `x & 0`, `x * 0` evaluate to constant 0 and never
+        // carry a memory read through to their output (e.g. `xor eax, eax`).
+        let folds_to_zero = matches!(
+            op.inputs.as_slice(),
+            [lhs, rhs]
+                if (matches!(op.opcode, PcodeOpcode::IntXor | PcodeOpcode::IntSub)
+                    && same_varnode(lhs, rhs))
+                    || (matches!(op.opcode, PcodeOpcode::IntAnd | PcodeOpcode::IntMult)
+                        && (is_zero_const(lhs) || is_zero_const(rhs)))
+        );
         let (read, stack) = match op.opcode {
+            _ if folds_to_zero => (false, false),
             PcodeOpcode::Call | PcodeOpcode::CallInd => {
                 let replaced = |(space, byte): (u64, u64), written: &[u32]| {
                     numbering.is_register_space(space)
@@ -766,12 +785,139 @@ fn may_return_a_memory_read(
     })
 }
 
+fn is_sysv_variadic_import_call(binary: &LoadedBinary, op: &PcodeOp) -> bool {
+    if op.opcode != PcodeOpcode::Call {
+        return false;
+    }
+    let Some(target) = op.inputs.first().map(|to| {
+        if to.is_constant {
+            to.constant_val as u64
+        } else {
+            to.offset
+        }
+    }) else {
+        return false;
+    };
+    let Some(function) = binary.function_at_exact(target) else {
+        return false;
+    };
+    let thunk_name = function
+        .thunk_target
+        .and_then(|slot| binary.iat_symbols.get(&slot))
+        .map(String::as_str);
+    let is_import = function.is_import
+        || (function.is_thunk_like && !function.is_export && thunk_name.is_some());
+    if !is_import {
+        return false;
+    }
+    let raw_name = thunk_name.unwrap_or(&function.name);
+    let name = raw_name.strip_suffix("@plt").unwrap_or(raw_name);
+    matches!(
+        name,
+        "printf"
+            | "fprintf"
+            | "sprintf"
+            | "snprintf"
+            | "dprintf"
+            | "asprintf"
+            | "scanf"
+            | "fscanf"
+            | "sscanf"
+            | "syslog"
+            | "error"
+            | "error_at_line"
+            | "__printf_chk"
+            | "__fprintf_chk"
+            | "__sprintf_chk"
+            | "__snprintf_chk"
+            | "__dprintf_chk"
+            | "__asprintf_chk"
+            | "__syslog_chk"
+            | "__isoc99_scanf"
+            | "__isoc99_fscanf"
+            | "__isoc99_sscanf"
+            | "__isoc23_scanf"
+            | "__isoc23_fscanf"
+            | "__isoc23_sscanf"
+    )
+}
+
+/// On SysV AMD64, `%al` bounds the number of vector (`XMM`) registers used by
+/// a variadic call. Prove that byte 0 of the primary return register is zero
+/// right before `block.ops[call_idx]`.
+fn sysv_al_is_zero_before_call(
+    block: &fission_pcode::PcodeBasicBlock,
+    call_idx: usize,
+    namer: &RegisterNamer,
+) -> bool {
+    let Some(primary_offset) = namer.primary_return_registers().first().map(|v| v.offset) else {
+        return false;
+    };
+    for op in block.ops[..call_idx].iter().rev() {
+        if op.opcode.is_call() || op.opcode == PcodeOpcode::CallOther {
+            return false;
+        }
+        let Some(output) = op.output.as_ref() else {
+            continue;
+        };
+        if output.is_constant {
+            continue;
+        }
+        let out_end = output.offset.saturating_add(u64::from(output.size));
+        if !(output.offset <= primary_offset && primary_offset < out_end) {
+            continue;
+        }
+        // Look through `RAX = IntZExt(EAX)` / `RAX = Copy(EAX)` emitted by
+        // `movl $0, %eax` or `xorl %eax, %eax`.
+        if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::Copy)
+            && op.inputs.len() == 1
+            && !op.inputs[0].is_constant
+            && op.inputs[0].offset == primary_offset
+            && op.inputs[0].size >= 1
+        {
+            continue;
+        }
+        if op.opcode == PcodeOpcode::Copy
+            && op.inputs.len() == 1
+            && op.inputs[0].is_constant
+            && output.offset == primary_offset
+        {
+            return (op.inputs[0].constant_val as u8) == 0;
+        }
+        if op.opcode == PcodeOpcode::IntXor
+            && op.inputs.len() == 2
+            && !op.inputs[0].is_constant
+            && op.inputs[0].space_id == op.inputs[1].space_id
+            && op.inputs[0].offset == op.inputs[1].offset
+            && op.inputs[0].size == op.inputs[1].size
+            && output.offset == primary_offset
+        {
+            return true;
+        }
+        return false;
+    }
+    false
+}
+
+#[cfg(test)]
 fn call_result_use_in_caller_pcode(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
     call_site: u64,
     carriers: &[Carrier],
     overwritten: &Overwritten<'_>,
+) -> CallResultUse {
+    let never = |_: &fission_pcode::PcodeBasicBlock, _: usize, _: &PcodeOp| false;
+    call_result_use_in_caller_pcode_with(pcode, namer, call_site, carriers, overwritten, &never)
+}
+
+fn call_result_use_in_caller_pcode_with(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    call_site: u64,
+    carriers: &[Carrier],
+    overwritten: &Overwritten<'_>,
+    no_float_arg_read: &dyn Fn(&fission_pcode::PcodeBasicBlock, usize, &PcodeOp) -> bool,
 ) -> CallResultUse {
     let mut found = None;
     for block in &pcode.blocks {
@@ -852,17 +998,27 @@ fn call_result_use_in_caller_pcode(
                 return CallResultUse::Observed;
             }
             // Something may still be in a register the callee left it in.
-            let result_live = |arg_only: bool| {
+            let result_live = |arg_only: bool, ignore_float_args: bool| {
                 carriers.iter().zip(&live).any(|(carrier, &bytes)| {
-                    bytes != 0 && carrier.possible && (carrier.is_arg || !arg_only)
+                    bytes != 0
+                        && carrier.possible
+                        && (carrier.is_arg || !arg_only)
+                        && !(ignore_float_args
+                            && (carrier.float
+                                || namer.float_param_offsets.iter().any(|&param| {
+                                    carrier.base <= param
+                                        && param < carrier.base + u64::from(carrier.width)
+                                })))
                 })
             };
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                 // A later call's raw inputs name only the target: its
                 // arguments are implicit. A live carrier that is also an
                 // argument register may be read by that call, so the earlier
-                // result may be consumed.
-                if result_live(true) {
+                // result may be consumed. Under SysV AMD64, a variadic call
+                // with proven `%al == 0` consumes no vector argument register.
+                let ignore_float = no_float_arg_read(block, op_idx, op);
+                if result_live(true, ignore_float) {
                     return CallResultUse::Observed;
                 }
                 // The path ends here only if the call writes over whatever
@@ -884,7 +1040,7 @@ fn call_result_use_in_caller_pcode(
                 return CallResultUse::Unknown;
             }
             if op.opcode == PcodeOpcode::Return {
-                if result_live(false) {
+                if result_live(false, false) {
                     saw_forwarded = true;
                 }
                 path_ended = true;
@@ -957,6 +1113,7 @@ struct CallerReturnResolver<'a> {
     binary: &'a LoadedBinary,
     namer: &'a RegisterNamer,
     carriers: &'a [Carrier],
+    is_sysv_amd64: bool,
 }
 
 impl CallerReturnResolver<'_> {
@@ -1013,12 +1170,19 @@ impl CallerReturnResolver<'_> {
             let Some((caller_addr, pcode)) = caller_window_pcode(self.binary, call_site) else {
                 return false;
             };
-            let use_kind = call_result_use_in_caller_pcode(
+            let no_float_arg_read =
+                |block: &fission_pcode::PcodeBasicBlock, call_idx: usize, op: &PcodeOp| {
+                    self.is_sysv_amd64
+                        && is_sysv_variadic_import_call(self.binary, op)
+                        && sysv_al_is_zero_before_call(block, call_idx, self.namer)
+                };
+            let use_kind = call_result_use_in_caller_pcode_with(
                 &pcode,
                 self.namer,
                 call_site,
                 &carriers,
                 &overwritten,
+                &no_float_arg_read,
             );
             match use_kind {
                 CallResultUse::Unobserved => {}
@@ -1055,6 +1219,8 @@ pub(super) fn internal_function_result_unobserved(binary: &LoadedBinary, target:
                 binary,
                 namer: namer.as_ref(),
                 carriers: &carriers,
+                is_sysv_amd64: options.calling_convention
+                    == fission_core::CallingConvention::SystemVAmd64,
             }
             .function_unobserved_by_callers(target, &mut HashSet::new())
         });
@@ -1571,5 +1737,88 @@ mod tests {
                 "{convention:?}"
             );
         }
+    }
+
+    #[test]
+    fn sysv_al_zero_before_variadic_call_ignores_live_float_carrier() {
+        let namer = namer();
+        let mut carriers = sysv(true);
+        for c in &mut carriers {
+            c.possible = true;
+        }
+        let make_block = |al_val: Option<i64>| {
+            let mut ops = vec![call_op(0x1000)];
+            // Overwrite RAX and RDX before the second call.
+            if let Some(al) = al_val {
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x00, 4)),
+                    vec![cst(al, 4)],
+                ));
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::IntZExt,
+                    Some(reg(0x00, 8)),
+                    vec![reg(0x00, 4)],
+                ));
+            } else {
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x00, 8)),
+                    vec![reg(0x20, 8)],
+                ));
+            }
+            ops.push(op(
+                0x1008,
+                PcodeOpcode::Copy,
+                Some(reg(0x10, 8)),
+                vec![cst(0, 8)],
+            ));
+            ops.push(call_op(0x1010));
+            ops.push(op(0x1015, PcodeOpcode::Return, None, vec![cst(0, 8)]));
+            one_block(ops)
+        };
+        let by_abi = |_: &PcodeOp| every_byte(&carriers);
+        let al_zero = |block: &PcodeBasicBlock, idx: usize, _: &PcodeOp| {
+            sysv_al_is_zero_before_call(block, idx, &namer)
+        };
+
+        assert!({
+            let b = make_block(Some(0));
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+        assert!(!{
+            let b = make_block(Some(1));
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+        assert!(!{
+            let b = make_block(None);
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+
+        assert_eq!(
+            call_result_use_in_caller_pcode_with(
+                &make_block(Some(0)),
+                &namer,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &al_zero,
+            ),
+            CallResultUse::Unobserved
+        );
+        assert_eq!(
+            call_result_use_in_caller_pcode_with(
+                &make_block(Some(1)),
+                &namer,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &al_zero,
+            ),
+            CallResultUse::Observed
+        );
     }
 }

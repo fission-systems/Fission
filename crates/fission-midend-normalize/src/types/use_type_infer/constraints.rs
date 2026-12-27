@@ -5,6 +5,10 @@ use crate::prelude::*;
 pub(super) enum UseConstraint {
     /// Variable is used as a memory address (Load/Store/Deref); must be a pointer.
     Ptr(NirType),
+    /// Variable is dereferenced as a signed 8-bit character (`(char)*p` /
+    /// `movsbl`). May upgrade a default `uchar *` pointee to `char *` when no
+    /// surface type locks the binding.
+    SignedBytePtr,
     /// Variable is used in a signed comparison; must be a signed integer.
     Signed { bits: u32 },
     /// Variable is used in an unsigned comparison; must be an unsigned integer.
@@ -62,7 +66,47 @@ pub(super) fn merge_constraint(
                 _ => false,
             }
         }
+        // Sign-extended 1-byte load (`(char)*p` / `(int)(char)*p` / `movsbl`)
+        // promotes `uchar *` pointee to `char *` (`signed: true`).
+        (NirType::Ptr(cur_pointee), UseConstraint::SignedBytePtr) => {
+            if matches!(
+                cur_pointee.as_ref(),
+                NirType::Int {
+                    bits: 8,
+                    signed: false
+                } | NirType::Unknown
+            ) {
+                binding.ty = NirType::Ptr(Box::new(NirType::Int {
+                    bits: 8,
+                    signed: true,
+                }));
+                true
+            } else {
+                false
+            }
+        }
         (NirType::Ptr(_), _) => false,
+
+        // Pointer constraint — only upgrade Unknown or pointer-width integer
+        // (or non-stack integer bindings).
+        (NirType::Unknown, UseConstraint::SignedBytePtr) => {
+            binding.ty = NirType::Ptr(Box::new(NirType::Int {
+                bits: 8,
+                signed: true,
+            }));
+            true
+        }
+        (NirType::Int { bits, .. }, UseConstraint::SignedBytePtr)
+            if !matches!(binding.origin, Some(NirBindingOrigin::StackOffset(_)))
+                || *bits == pointer_bits =>
+        {
+            binding.ty = NirType::Ptr(Box::new(NirType::Int {
+                bits: 8,
+                signed: true,
+            }));
+            true
+        }
+        (_, UseConstraint::SignedBytePtr) => false,
 
         // Pointer constraint — only upgrade Unknown or pointer-width integer
         // (or non-stack integer bindings).

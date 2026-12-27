@@ -261,6 +261,11 @@ pub struct ApiSignature {
     #[serde(default)]
     /// Whether the function takes a variable number of arguments.
     pub is_variadic: bool,
+    /// Whether this record came from a C-header-derived table (such as
+    /// `generic_clib*.fpk`) where bare `int`/`long` are real declarations
+    /// rather than GDT unresolved-type placeholders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scalar_int_is_informative: bool,
 }
 
 /// Whether `name` denotes a runtime entry whose signature record contains
@@ -384,16 +389,30 @@ pub fn is_known_variadic_runtime_symbol(name: &str) -> bool {
 }
 
 impl ApiSignature {
+    /// Whether `type_name` carries usable type information given this
+    /// signature's table provenance.
+    ///
+    /// Windows/GDT tables write an unresolved type ID as `int` or `long`, so
+    /// those names are filtered out unless the record comes from a C-header
+    /// table where `int` and `long` are genuine declarations.
+    pub fn type_name_is_informative(&self, type_name: &str) -> bool {
+        if self.scalar_int_is_informative {
+            !matches!(type_name.trim(), "" | "void")
+        } else {
+            type_name_is_informative(type_name)
+        }
+    }
+
     /// How many of this entry's type strings actually name a type.
     ///
     /// Used to order two entries for the same function: the one that says more
     /// wins, so a file full of placeholders cannot erase a recovered signature.
     pub fn informative_type_count(&self) -> usize {
-        usize::from(type_name_is_informative(&self.return_type))
+        usize::from(self.type_name_is_informative(&self.return_type))
             + self
                 .params
                 .iter()
-                .filter(|p| type_name_is_informative(&p.type_name))
+                .filter(|p| self.type_name_is_informative(&p.type_name))
                 .count()
     }
 }
@@ -459,6 +478,7 @@ fn parse_record(line: &str) -> Result<ApiSignature, String> {
         return_type: return_type.to_string(),
         params,
         is_variadic,
+        scalar_int_is_informative: false,
     })
 }
 
@@ -500,8 +520,9 @@ fn merge_candidates(candidates: Vec<ApiSignature>) -> Option<ApiSignature> {
 pub struct ApiTypeDatabase {
     /// Records from sources that had no `.fpk`, merged eagerly.
     signatures: FastHashMap<String, ApiSignature>,
-    /// Packed sources, in merge order, read one block at a time.
-    packed: Vec<crate::fpk::FpkReader>,
+    /// Packed sources, in merge order, read one block at a time, paired with
+    /// whether bare `int`/`long` in that table are genuine C declarations.
+    packed: Vec<(crate::fpk::FpkReader, bool)>,
     /// Heap allocations owned by this database instance, freed on drop.
     arena: Mutex<Vec<Box<ApiSignature>>>,
     /// Names already resolved against `packed`. Pointers point to allocations in `arena`.
@@ -556,21 +577,21 @@ impl ApiTypeDatabase {
     pub fn from_utils_signatures_for_bitness(is_64bit: bool) -> Result<Self, ApiTypeError> {
         // Merge order matters: a later table wins a tie (see `merge_candidates`).
         let mut tables = vec![
-            "typeinfo/win32/win_api_signatures.fpk",
-            "typeinfo/win32/ntoskrnl_signatures.fpk",
-            "typeinfo/win32/wdk_signatures.fpk",
-            "typeinfo/generic/generic_clib_signatures.fpk",
+            ("typeinfo/win32/win_api_signatures.fpk", false),
+            ("typeinfo/win32/ntoskrnl_signatures.fpk", false),
+            ("typeinfo/win32/wdk_signatures.fpk", false),
+            ("typeinfo/generic/generic_clib_signatures.fpk", true),
         ];
         if is_64bit {
-            tables.push("typeinfo/generic/generic_clib_64_signatures.fpk");
+            tables.push(("typeinfo/generic/generic_clib_64_signatures.fpk", true));
         }
-        tables.push("typeinfo/mac_10.9/mac_osx_signatures.fpk");
+        tables.push(("typeinfo/mac_10.9/mac_osx_signatures.fpk", false));
 
         let resources = ResourceProvider::global();
         let mut db = Self::default();
-        for table in tables {
+        for (table, scalar_int_is_informative) in tables {
             if let Some(file) = resources.signature_file(table) {
-                db.merge_resource(&file)?;
+                db.merge_resource_with_provenance(&file, scalar_int_is_informative)?;
             }
         }
         Ok(db)
@@ -581,13 +602,23 @@ impl ApiTypeDatabase {
         &mut self,
         file: &fission_core::resources::ResourceFile,
     ) -> Result<(), ApiTypeError> {
+        self.merge_resource_with_provenance(file, false)
+    }
+
+    /// Merge a packed table, recording whether bare `int`/`long` entries in
+    /// the table are real C declarations rather than GDT placeholders.
+    pub fn merge_resource_with_provenance(
+        &mut self,
+        file: &fission_core::resources::ResourceFile,
+        scalar_int_is_informative: bool,
+    ) -> Result<(), ApiTypeError> {
         let reader =
             crate::fpk::FpkReader::open_resource(file).map_err(|e| ApiTypeError::Read {
                 path: PathBuf::from(file.describe()),
                 source: std::io::Error::other(e.to_string()),
             })?;
         // Kept unread, as in `merge_path`: a lookup decodes one block.
-        self.packed.push(reader);
+        self.packed.push((reader, scalar_int_is_informative));
         Ok(())
     }
 
@@ -618,7 +649,7 @@ impl ApiTypeDatabase {
             // Kept unread. A lookup decompresses the one block that could hold
             // the name; building the map here would spend 64.6ms to answer
             // questions that may never be asked.
-            self.packed.push(reader);
+            self.packed.push((reader, false));
             return Ok(());
         }
         let content = fs::read_to_string(path).map_err(|source| ApiTypeError::Read {
@@ -662,11 +693,12 @@ impl ApiTypeDatabase {
         if let Some(eager) = self.signatures.get(name) {
             candidates.push(eager.clone());
         }
-        for reader in &self.packed {
+        for (reader, scalar_int_is_informative) in &self.packed {
             let Ok(Some(line)) = reader.first_record_for(name) else {
                 continue;
             };
-            if let Ok(record) = parse_record(&line) {
+            if let Ok(mut record) = parse_record(&line) {
+                record.scalar_int_is_informative = *scalar_int_is_informative;
                 candidates.push(record);
             }
         }
@@ -702,12 +734,13 @@ impl ApiTypeDatabase {
         }
         self.materialised.get_or_init(|| {
             let mut merged = self.signatures.clone();
-            for reader in &self.packed {
+            for (reader, scalar_int_is_informative) in &self.packed {
                 let Ok(records) = reader.read_all() else {
                     continue;
                 };
                 for line in records {
-                    if let Ok(record) = parse_record(&line) {
+                    if let Ok(mut record) = parse_record(&line) {
+                        record.scalar_int_is_informative = *scalar_int_is_informative;
                         merge_into(&mut merged, record);
                     }
                 }
@@ -832,6 +865,41 @@ mod tests {
     fn informative_type_count_ignores_placeholders() {
         let db = merged(&["f|int|a:char*,b:int,c:FILE*\n"]);
         assert_eq!(db.get("f").expect("f").informative_type_count(), 2);
+    }
+
+    #[test]
+    fn scalar_int_provenance_distinguishes_c_headers_from_gdt_placeholders() {
+        let mut gdt = parse_record("close|int|_FileHandle:int").expect("parse");
+        assert!(!gdt.type_name_is_informative("int"));
+        assert!(!gdt.type_name_is_informative("long"));
+        assert_eq!(gdt.informative_type_count(), 0);
+
+        let mut clib = parse_record("close|int|__fd:int").expect("parse");
+        clib.scalar_int_is_informative = true;
+        assert!(clib.type_name_is_informative("int"));
+        assert!(clib.type_name_is_informative("long"));
+        assert!(!clib.type_name_is_informative("void"));
+        assert_eq!(clib.informative_type_count(), 2);
+
+        gdt.scalar_int_is_informative = false;
+        let winner = merge_candidates(vec![gdt, clib]).expect("winner");
+        assert!(winner.scalar_int_is_informative);
+        assert_eq!(winner.params[0].name, "__fd");
+
+        let db = ApiTypeDatabase::from_utils_signatures().expect("bundled db");
+        let close = db.get("close").expect("close");
+        assert!(close.scalar_int_is_informative);
+        assert_eq!(close.return_type, "int");
+        assert_eq!(close.params[0].type_name, "int");
+
+        let pipe = db.get("pipe").expect("pipe");
+        assert_eq!(pipe.params[0].type_name, "int*");
+        let socketpair = db.get("socketpair").expect("socketpair");
+        assert_eq!(socketpair.params[3].type_name, "int*");
+        let futimens = db.get("futimens").expect("futimens");
+        assert_eq!(futimens.params[1].type_name, "timespec*");
+        let longjmp = db.get("longjmp").expect("longjmp");
+        assert_eq!(longjmp.params[0].type_name, "__jmp_buf_tag*");
     }
 
     #[test]
@@ -1057,7 +1125,7 @@ mod tests {
             std::env::temp_dir().join(format!("api_types_poison_{}.fpk", std::process::id()));
         std::fs::write(&path, bytes).expect("write test fpk");
         let reader = crate::fpk::FpkReader::open(&path).expect("open test fpk");
-        db.packed.push(reader);
+        db.packed.push((reader, false));
 
         let db = std::sync::Arc::new(db);
         let db_poison = std::sync::Arc::clone(&db);
@@ -1116,7 +1184,7 @@ mod tests {
             db.packed.len()
         );
         let mut probed = 0usize;
-        for reader in &db.packed {
+        for (reader, _) in &db.packed {
             for index in 0..reader.block_count() {
                 let block = reader.block_at(index).unwrap();
                 let lines: Vec<&str> = block.lines().collect();

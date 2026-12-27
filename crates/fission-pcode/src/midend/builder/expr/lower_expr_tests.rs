@@ -9299,3 +9299,150 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
         }
     );
 }
+
+#[test]
+fn merged_read_rejects_dominating_def_killed_on_all_paths() {
+    let rax = register(0x00, 8);
+    let rbx = register(0x18, 8);
+    let cnd = varnode(0x100);
+    let pcode = PcodeFunction {
+        blocks: vec![
+            // block 0: rax_1 = rbx - 4 (dominates block 3, killed on both arms)
+            crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 1,
+                        opcode: PcodeOpcode::IntSub,
+                        address: 0x1000,
+                        output: Some(rax.clone()),
+                        inputs: vec![rbx, constant(4)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 2,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1004,
+                        output: None,
+                        inputs: vec![constant(0x1020), cnd],
+                    },
+                ],
+                successors: vec![0x1010, 0x1020],
+            },
+            // block 1: rax = 0 -> block 3
+            crate::pcode::PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x1010,
+                        output: Some(rax.clone()),
+                        inputs: vec![constant(0)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 4,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1014,
+                        output: None,
+                        inputs: vec![constant(0x1030)],
+                    },
+                ],
+                successors: vec![0x1030],
+            },
+            // block 2: rax = -3 -> block 3
+            crate::pcode::PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 5,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x1020,
+                        output: Some(rax.clone()),
+                        inputs: vec![constant(-3)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 6,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1024,
+                        output: None,
+                        inputs: vec![constant(0x1030)],
+                    },
+                ],
+                successors: vec![0x1030],
+            },
+            // block 3: return
+            crate::pcode::PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1030,
+                ops: vec![PcodeOp {
+                    asm_mnemonic: None,
+                    seq_num: 7,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1030,
+                    output: None,
+                    inputs: vec![constant(0)],
+                }],
+                successors: vec![],
+            },
+        ],
+    };
+    let mut options = MlilPreviewOptions::default();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let killed_site = LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    };
+    let arm1_site = LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    };
+    let arm2_site = LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    };
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &pcode.blocks[0].ops[0]),
+        "rax_1".to_string(),
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &pcode.blocks[1].ops[0]),
+        "rax".to_string(),
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &pcode.blocks[2].ops[0]),
+        "rax".to_string(),
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+    assert!(
+        !builder.merged_read_may_use_dominating_def_name(
+            &rax,
+            killed_site,
+            &PreHirExpr::Var("rax_1".to_string()),
+        ),
+        "killed dominating def rax_1 must not be returned when all paths overwrite rax"
+    );
+    assert!(
+        builder.merged_read_may_use_dominating_def_name(
+            &rax,
+            arm1_site,
+            &PreHirExpr::Var("rax".to_string()),
+        ),
+        "reaching def whose emitted name matches all other reaching defs is allowed"
+    );
+    let _ = arm2_site;
+}

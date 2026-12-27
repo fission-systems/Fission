@@ -334,8 +334,10 @@ pub(super) fn should_skip_pointer_constraint_for_scalar_local(
     {
         return true;
     }
-    if !matches!(constraint, UseConstraint::Ptr(_))
-        || matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
+    if !matches!(
+        constraint,
+        UseConstraint::Ptr(_) | UseConstraint::SignedBytePtr
+    ) || matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
         || binding.surface_type_name.is_some()
     {
         return false;

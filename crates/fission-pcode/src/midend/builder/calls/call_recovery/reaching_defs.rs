@@ -72,7 +72,7 @@ impl<'a> PreviewBuilder<'a> {
     /// the way, and whether some path reaches the function's entry with no
     /// write at all (the register's entry value reaches the call too). None
     /// when a call clobbers it on some path, or the search gives up.
-    pub(super) fn collect_reaching_writes(
+    pub(in crate::midend::builder) fn collect_reaching_writes(
         &self,
         vn: &Varnode,
         call_block_idx: usize,
