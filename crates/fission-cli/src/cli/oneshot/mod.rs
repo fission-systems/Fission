@@ -3015,11 +3015,10 @@ mod disasm_discovery_tests {
             mapped: false,
         };
         let msg = super::format_unhandled_guest_fault(11, fault);
-        assert!(msg.contains("0x401027"), "{msg}");
-        assert!(msg.contains("0x8"), "{msg}");
-        assert!(msg.contains("page not mapped"), "{msg}");
-        assert!(msg.contains("Write"), "{msg}");
-        assert!(msg.contains("signal 11"), "{msg}");
+        assert_eq!(
+            msg,
+            "memory access failed at guest PC 0x401027: page not mapped at 0x8 (Write), terminated by signal 11"
+        );
 
         let prot = fission_emulator::core::GuestFault {
             mapped: true,
