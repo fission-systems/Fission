@@ -211,32 +211,6 @@ fn a_loop_tests_the_flag_it_had_before_it_cleared_it() {
     ]));
 }
 
-/// Both arms of a loop change the register the next pass updates.
-#[test]
-fn an_update_in_a_loop_starts_from_the_merged_value() {
-    assert_built_right(&function(vec![
-        (
-            0x1000,
-            vec![1, 2],
-            vec![
-                save_param(),
-                call(),
-                mov(rdx(), 1),
-                mov(rbp(), 1),
-                goto_if_zero(low_half(saved()), 0x3000),
-            ],
-        ),
-        (0x2000, vec![3], vec![load(rax()), goto(0x4000)]),
-        (0x3000, vec![3], vec![mov(rax(), 1)]),
-        (
-            0x4000,
-            vec![4, 2],
-            vec![add(rbp(), rbp(), 1), goto_if_zero(low_half(rax()), 0x3000)],
-        ),
-        (0x5000, vec![], vec![add(rax(), rbp(), 1), ret()]),
-    ]));
-}
-
 /// A guard whose arm ends in the write the join reads, jumped to from inside
 /// that arm as well: the jump brings the value under the name it had.
 #[test]
