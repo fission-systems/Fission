@@ -145,12 +145,12 @@ impl<'a, 'b> NirFunc<'a, 'b> {
     }
 
     pub(crate) fn structured_body(&self) -> Option<&[PreHirStmt]> {
-        self.builder.structured_body.as_deref()
+        self.builder.structuring.structured_body.as_deref()
     }
 
     pub(crate) fn set_structured_body(&mut self, body: Vec<PreHirStmt>) {
         self.ir_version += 1;
-        self.builder.structured_body = Some(body);
+        self.builder.structuring.structured_body = Some(body);
     }
 }
 
