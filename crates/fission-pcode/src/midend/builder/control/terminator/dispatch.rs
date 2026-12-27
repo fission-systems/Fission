@@ -569,6 +569,33 @@ impl<'a> PreviewBuilder<'a> {
                                     switch_var,
                                 )
                             {
+                                // Record emulator-recovered jump-table cases just like
+                                // `infer_branchind_targets_from_jump_table_expr` so a later
+                                // lowering after materializing the loaded entry still
+                                // remembers the table expression and recovers the index
+                                // discriminant instead of switching on the label address.
+                                if let Some(selector) =
+                                    super::super::switch_table::recover_switch_discriminant(
+                                        &switch_expr,
+                                        &this.options,
+                                    )
+                                {
+                                    this.branchind_jump_table_targets.insert(
+                                        block_key,
+                                        (
+                                            recovered_targets.unique_targets.clone(),
+                                            recovered_targets
+                                                .recovered_cases
+                                                .iter()
+                                                .map(|(value, target)| {
+                                                    (value.wrapping_sub(selector.min_val), *target)
+                                                })
+                                                .collect(),
+                                            recovered_targets.selector_cardinality,
+                                            recovered_targets.decode_mode,
+                                        ),
+                                    );
+                                }
                                 merge_inferred_branchind_targets(
                                     &mut targets,
                                     recovered_targets,
@@ -779,11 +806,28 @@ impl<'a> PreviewBuilder<'a> {
                                 // Attempt to recover a proof-bearing selector before we synthesize
                                 // a switch. Single-target self-loop dispatcher shapes stay as
                                 // explicit indirect surfaces instead of becoming degenerate switches.
+                                let mut used_cached_table_selector = false;
                                 let recovered_selector =
                                     super::super::switch_table::recover_switch_discriminant(
                                         &switch_expr,
                                         &this.options,
-                                    );
+                                    )
+                                    .or_else(|| {
+                                        if targets.len() < 2 {
+                                            return None;
+                                        }
+                                        let cached = this
+                                            .branchind_jump_table_exprs
+                                            .get(&block_key)
+                                            .and_then(|cached| {
+                                                super::super::switch_table::recover_switch_discriminant(
+                                                    cached,
+                                                    &this.options,
+                                                )
+                                            })?;
+                                        used_cached_table_selector = true;
+                                        Some(cached)
+                                    });
                                 let single_target_dispatcher =
                                     super::super::switch_table::proves_single_target_dispatcher_surface(
                                         &switch_expr,
@@ -797,26 +841,27 @@ impl<'a> PreviewBuilder<'a> {
                                     recovered_selector
                                         .as_ref()
                                         .map(|selector| {
-                                            let render_expr =
-                                                if Self::selector_expr_is_side_effect_free(
+                                            let render_expr = if !used_cached_table_selector
+                                                && Self::selector_expr_is_side_effect_free(
                                                     &selector.discriminant,
-                                                ) {
-                                                    selector.discriminant.clone()
-                                                } else {
-                                                    selector_alias
-                                                        .as_ref()
-                                                        .map(|alias| {
-                                                            this.recover_branchind_render_selector_expr(
-                                                                idx,
-                                                                alias,
-                                                                selector.discriminant.clone(),
-                                                                &mut visiting,
-                                                            )
-                                                        })
-                                                        .unwrap_or_else(|| {
-                                                            selector.discriminant.clone()
-                                                        })
-                                                };
+                                                )
+                                            {
+                                                selector.discriminant.clone()
+                                            } else {
+                                                selector_alias
+                                                    .as_ref()
+                                                    .map(|alias| {
+                                                        this.recover_branchind_render_selector_expr(
+                                                            idx,
+                                                            alias,
+                                                            selector.discriminant.clone(),
+                                                            &mut visiting,
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        selector.discriminant.clone()
+                                                    })
+                                            };
                                             this.normalize_rendered_selector_expr(
                                                 render_expr,
                                                 selector.min_val,

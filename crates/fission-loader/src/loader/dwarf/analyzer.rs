@@ -6,7 +6,7 @@
 use super::sections::SectionData;
 use super::types::{
     DwarfFunctionTypeInfo, DwarfPointerTypeInfo, DwarfTypeInfo, finish_function_types,
-    finish_pointer_types,
+    finish_pointer_types, finish_typedef_aliases,
 };
 use crate::loader::LoadedBinary;
 use crate::loader::types::DwarfFunctionInfo;
@@ -21,6 +21,7 @@ pub struct DwarfAnalysis {
     pub types: Vec<DwarfTypeInfo>,
     pub function_types: Vec<DwarfFunctionTypeInfo>,
     pub pointer_types: Vec<DwarfPointerTypeInfo>,
+    pub typedef_aliases: Vec<(String, String)>,
     pub functions: Vec<DwarfFunctionInfo>,
 }
 
@@ -73,6 +74,27 @@ fn report_function_types(
         Err(error) => {
             tracing::warn!(
                 "[DwarfAnalyzer] Error parsing DWARF function typedefs: {}",
+                error
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn report_typedef_aliases(
+    result: Result<Vec<(String, String)>, gimli::Error>,
+) -> Vec<(String, String)> {
+    match result {
+        Ok(aliases) => {
+            tracing::info!(
+                "[DwarfAnalyzer] Extracted {} typedef aliases from DWARF",
+                aliases.len()
+            );
+            aliases
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[DwarfAnalyzer] Error parsing DWARF typedef aliases: {}",
                 error
             );
             Vec::new()
@@ -255,6 +277,16 @@ impl<'a> DwarfAnalyzer<'a> {
         report_pointer_types(self.analyze_pointer_types_inner())
     }
 
+    /// Analyze non-pointer, non-function typedef aliases so rendered C keeps
+    /// each typedef's DWARF underlying type instead of inferring one from a
+    /// narrow register use.
+    pub fn analyze_typedef_aliases(&self) -> Vec<(String, String)> {
+        if !self.has_debug {
+            return Vec::new();
+        }
+        report_typedef_aliases(self.analyze_typedef_aliases_inner())
+    }
+
     /// Analyze DWARF info and extract function information (name, params, locals)
     pub fn analyze_functions(&self) -> Vec<DwarfFunctionInfo> {
         if !self.has_debug {
@@ -280,6 +312,7 @@ impl<'a> DwarfAnalyzer<'a> {
         let mut types = Ok(Vec::new());
         let mut function_types = Ok(Vec::new());
         let mut pointer_types = Ok(Vec::new());
+        let mut typedef_aliases = Ok(Vec::new());
         let mut functions = Ok(Vec::new());
         let shared = (|| -> Result<(), gimli::Error> {
             let dwarf = self.build_dwarf()?;
@@ -293,6 +326,9 @@ impl<'a> DwarfAnalyzer<'a> {
                 });
                 run_pass(&mut function_types, |out| {
                     self.function_types_in_unit(&unit, &dwarf, &type_cache, out)
+                });
+                run_pass(&mut typedef_aliases, |out| {
+                    self.typedef_aliases_in_unit(&unit, &dwarf, &type_cache, out)
                 });
                 run_pass(&mut types, |out| {
                     self.types_in_unit(&unit, &dwarf, &type_cache, out)
@@ -309,12 +345,14 @@ impl<'a> DwarfAnalyzer<'a> {
             fail_pass(&mut types, error);
             fail_pass(&mut function_types, error);
             fail_pass(&mut pointer_types, error);
+            fail_pass(&mut typedef_aliases, error);
             fail_pass(&mut functions, error);
         }
         DwarfAnalysis {
             types: report_types(types),
             function_types: report_function_types(function_types.map(finish_function_types)),
             pointer_types: report_pointer_types(pointer_types.map(finish_pointer_types)),
+            typedef_aliases: report_typedef_aliases(typedef_aliases.map(finish_typedef_aliases)),
             functions: report_functions(functions),
         }
     }
@@ -886,6 +924,7 @@ mod dwarf5_string_offsets_tests {
                 format!("{:?}", analyzer.analyze_types()),
                 format!("{:?}", analyzer.analyze_function_types()),
                 format!("{:?}", analyzer.analyze_pointer_types()),
+                format!("{:?}", analyzer.analyze_typedef_aliases()),
                 format!("{:?}", analyzer.analyze_functions()),
             );
 
@@ -913,6 +952,7 @@ mod dwarf5_string_offsets_tests {
                 format!("{:?}", all.types),
                 format!("{:?}", all.function_types),
                 format!("{:?}", all.pointer_types),
+                format!("{:?}", all.typedef_aliases),
                 format!("{:?}", all.functions),
             );
             assert!(separate.0 == combined.0, "{fixture}: types differ");
@@ -924,7 +964,11 @@ mod dwarf5_string_offsets_tests {
                 separate.2 == combined.2,
                 "{fixture}: pointer typedefs differ"
             );
-            assert!(separate.3 == combined.3, "{fixture}: functions differ");
+            assert!(
+                separate.3 == combined.3,
+                "{fixture}: typedef aliases differ"
+            );
+            assert!(separate.4 == combined.4, "{fixture}: functions differ");
         }
     }
 }

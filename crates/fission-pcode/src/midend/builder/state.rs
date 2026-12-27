@@ -573,6 +573,9 @@ impl Default for CallArgumentMergePlan {
 pub(crate) struct StackFrameBacking {
     pub(crate) name: String,
     pub(crate) size: u32,
+    /// Lowest `StackBase::Rsp` byte offset covered by this backing object
+    /// (`0` for normal `sub rsp, N` frames, negative for red-zone buffers).
+    pub(crate) base_offset: i64,
 }
 
 impl<'a> PreviewBuilder<'a> {

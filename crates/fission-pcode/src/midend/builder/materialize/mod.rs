@@ -776,6 +776,20 @@ impl<'a> PreviewBuilder<'a> {
         self.address_to_index.get(&block.start_address).copied()
     }
 
+    fn may_write_global(&self, candidate: &PcodeOp, read_address: u64, addresses: &[u64]) -> bool {
+        (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+            && candidate.address != read_address)
+            || self.is_ordered_userop(candidate)
+            || candidate.output.as_ref().is_some_and(|written| {
+                !written.is_constant
+                    && self.output_is_mapped_global_memory(written)
+                    && addresses.iter().any(|address| {
+                        written.offset <= *address
+                            && *address < written.offset + u64::from(written.size)
+                    })
+            })
+    }
+
     /// Whether this op's output names a location in memory rather than a
     /// register or a temporary.
     ///
@@ -828,18 +842,7 @@ impl<'a> PreviewBuilder<'a> {
         if addresses.is_empty() {
             return false;
         }
-        let writes = |candidate: &PcodeOp| {
-            (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && candidate.address != op.address)
-                || candidate.output.as_ref().is_some_and(|written| {
-                    !written.is_constant
-                        && self.output_is_mapped_global_memory(written)
-                        && addresses.iter().any(|address| {
-                            written.offset <= *address
-                                && *address < written.offset + u64::from(written.size)
-                        })
-                })
-        };
+        let writes = |candidate: &PcodeOp| self.may_write_global(candidate, op.address, &addresses);
         // Reads of any part of `output`, until a write covers all of it: the
         // read that matters is often a narrower view (`mov edx, eax` after
         // `rax = zext(eax)`), which an exact-key use scan does not see.

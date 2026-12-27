@@ -427,6 +427,7 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
     assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
     assert!(image.dynlink.loaded_libs.is_empty());
 
+    let bias = image.load_addr.wrapping_sub(binary.inner().image_base);
     let entries = relocation_entries(&data);
     let (relative_slot, relative_addend) = entries
         .iter()
@@ -434,15 +435,15 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .map(|(slot, _, addend, _)| (*slot, *addend))
         .expect("fixture contains R_AARCH64_RELATIVE");
     let relocated = state
-        .read_space(state.ram_space(), relative_slot, 8)
+        .read_space(state.ram_space(), relative_slot.wrapping_add(bias), 8)
         .unwrap();
     assert_eq!(
         u64::from_le_bytes(relocated.try_into().unwrap()),
-        relative_addend as u64
+        (relative_addend as u64).wrapping_add(bias)
     );
 
     let sentinel = 0x0000_0000_0042_4242u64;
-    let stats = apply_rela_aarch64(&mut state, &data, 0, |name| {
+    let stats = apply_rela_aarch64(&mut state, &data, bias, |name| {
         (name == "puts").then_some(sentinel)
     })
     .expect("apply supported AArch64 relocations");
@@ -454,7 +455,9 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .find(|(_, kind, _, _)| *kind == R_AARCH64_JUMP_SLOT)
         .map(|(slot, _, _, _)| *slot)
         .expect("fixture contains R_AARCH64_JUMP_SLOT");
-    let imported = state.read_space(state.ram_space(), jump_slot, 8).unwrap();
+    let imported = state
+        .read_space(state.ram_space(), jump_slot.wrapping_add(bias), 8)
+        .unwrap();
     assert_eq!(u64::from_le_bytes(imported.try_into().unwrap()), sentinel);
 }
 
@@ -840,6 +843,103 @@ fn apply_rela_et_exec_does_not_bias_with_nonzero_arg_and_gnu_hash_checked() {
     assert_eq!(glob_val, 0x400777);
 }
 
+#[test]
+fn empty_gnu_hash_does_not_truncate_dynsym_to_symoffset() {
+    // ELF64 image with an empty `.gnu.hash` (nbuckets=1, symoffset=1,
+    // bucket[0]=0) and a R_X86_64_GLOB_DAT referencing symbol 1.
+    // `symoffset` is only a lower bound when no bucket is populated.
+    let mut elf = vec![0u8; 0x500];
+    elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    elf[4] = 2; // ELF64
+    elf[5] = 1; // LE
+    elf[6] = 1;
+    elf[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
+    elf[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+    let ph0 = 64;
+    elf[ph0..ph0 + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+    elf[ph0 + 4..ph0 + 8].copy_from_slice(&7u32.to_le_bytes());
+    elf[ph0 + 16..ph0 + 24].copy_from_slice(&0x400000u64.to_le_bytes());
+    elf[ph0 + 32..ph0 + 40].copy_from_slice(&0x500u64.to_le_bytes());
+    elf[ph0 + 40..ph0 + 48].copy_from_slice(&0x1000u64.to_le_bytes());
+
+    let ph1 = 64 + 56;
+    let dyn_off = 0x100u64;
+    let dyn_sz = 9 * 16u64;
+    elf[ph1..ph1 + 4].copy_from_slice(&PT_DYNAMIC.to_le_bytes());
+    elf[ph1 + 4..ph1 + 8].copy_from_slice(&6u32.to_le_bytes());
+    elf[ph1 + 8..ph1 + 16].copy_from_slice(&dyn_off.to_le_bytes());
+    elf[ph1 + 16..ph1 + 24].copy_from_slice(&(0x400000u64 + dyn_off).to_le_bytes());
+    elf[ph1 + 32..ph1 + 40].copy_from_slice(&dyn_sz.to_le_bytes());
+    elf[ph1 + 40..ph1 + 48].copy_from_slice(&dyn_sz.to_le_bytes());
+
+    let rela_off = 0x200u64;
+    let symtab_off = 0x260u64;
+    let strtab_off = 0x2c0u64;
+    let gnuhash_off = 0x300u64;
+    let entries = [
+        (DT_RELA, 0x400000 + rela_off),
+        (DT_RELASZ, 24),
+        (DT_RELAENT, 24),
+        (DT_SYMTAB, 0x400000 + symtab_off),
+        (DT_SYMENT, 24),
+        (DT_STRTAB, 0x400000 + strtab_off),
+        (DT_STRSZ, 16),
+        (DT_GNU_HASH, 0x400000 + gnuhash_off),
+        (DT_NULL, 0),
+    ];
+    for (i, &(tag, val)) in entries.iter().enumerate() {
+        let off = dyn_off as usize + i * 16;
+        elf[off..off + 8].copy_from_slice(&tag.to_le_bytes());
+        elf[off + 8..off + 16].copy_from_slice(&val.to_le_bytes());
+    }
+
+    elf[strtab_off as usize..strtab_off as usize + 10].copy_from_slice(b"\0local_fn\0");
+    let sym1 = symtab_off as usize + 24;
+    elf[sym1..sym1 + 4].copy_from_slice(&1u32.to_le_bytes());
+    elf[sym1 + 4] = 0x10;
+    elf[sym1 + 6..sym1 + 8].copy_from_slice(&1u16.to_le_bytes());
+    elf[sym1 + 8..sym1 + 16].copy_from_slice(&0x400777u64.to_le_bytes());
+
+    let r0 = rela_off as usize;
+    elf[r0..r0 + 8].copy_from_slice(&0x400908u64.to_le_bytes());
+    elf[r0 + 8..r0 + 16].copy_from_slice(&((1u64 << 32) | R_X86_64_GLOB_DAT as u64).to_le_bytes());
+
+    // Empty GNU_HASH: bucket[0] = 0, symoffset = 1.
+    let gh = gnuhash_off as usize;
+    elf[gh..gh + 4].copy_from_slice(&1u32.to_le_bytes()); // nbuckets
+    elf[gh + 4..gh + 8].copy_from_slice(&1u32.to_le_bytes()); // symoffset
+    elf[gh + 8..gh + 12].copy_from_slice(&1u32.to_le_bytes()); // bloom_size
+    elf[gh + 12..gh + 16].copy_from_slice(&1u32.to_le_bytes()); // bloom_shift
+
+    let mut state = MachineState::new();
+    state.page_map.map_region(0x400000, 0x1000, prot::RW, true);
+
+    let stats = super::reloc::apply_rela_x86_64_strict(
+        &mut state,
+        &elf,
+        0x400000,
+        "<main>",
+        |_| false,
+        |_| None,
+    )
+    .expect("empty GNU_HASH must not cap symbol_count at symoffset");
+    assert_eq!(stats.glob_dat, 1);
+    let glob_val = u64::from_le_bytes(
+        state
+            .read_space(state.ram_space(), 0x400908, 8)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(glob_val, 0x400777);
+}
+
 fn arm_dyn_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fission-loader/fixtures/arm_dyn_plt_arm.elf")
 }
@@ -1184,4 +1284,41 @@ fn riscv64_and_loongarch64_hle_relocators_apply_reject_and_rollback() {
         );
         assert_eq!(untouched, 0xdead_beef, "{label} rollback");
     }
+}
+
+#[test]
+fn is_bound_got_slot_preserves_main_data_section_and_rejects_exec_stub() {
+    let data = testdata("x64_needs_prelinked.elf");
+    let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
+    let exec_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| s.is_executable && s.virtual_size > 0)
+        .expect("executable section")
+        .virtual_address;
+    let data_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| !s.is_executable && s.virtual_address != 0 && s.virtual_size > 0)
+        .expect("data section")
+        .virtual_address;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(exec_addr & !0xfff, 0x1000, prot::RX, true);
+    state
+        .page_map
+        .map_region(data_addr & !0xfff, 0x1000, prot::RW, true);
+
+    assert!(
+        !super::is_bound_got_slot(&state, &binary, exec_addr),
+        "executable main-image address (PLT stub) {exec_addr:#x} must not be treated as bound"
+    );
+    assert!(
+        super::is_bound_got_slot(&state, &binary, data_addr),
+        "bound data-section global address {data_addr:#x} must be preserved (mapped={})",
+        state.page_map.is_mapped(data_addr)
+    );
 }

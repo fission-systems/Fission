@@ -3,6 +3,7 @@ use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 mod arg_merges;
 mod call_args;
+mod passed_through;
 mod reaching_defs;
 mod stack_args;
 mod store_classification;
@@ -168,6 +169,19 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         op: &PcodeOp,
     ) -> bool {
+        self.clobbers_call_registers(op)
+            && !self.is_callee_saved_register_varnode(vn)
+            && !self.call_preserves_argument_register(vn, op)
+    }
+
+    /// [`Self::call_clobbers_register_varnode`] for the scans that find what a
+    /// call is passed: there every user operation ends the reach of a
+    /// register, a classed one included.
+    ///
+    /// The argument registers are also where a function computes. Reaching
+    /// back past a barrier, `p[0] = a * b; __sync_synchronize(); f();` passed
+    /// the product to an `f` that takes nothing.
+    pub(in crate::midend) fn ends_argument_reach(&self, vn: &Varnode, op: &PcodeOp) -> bool {
         op.opcode.is_call()
             && !self.is_callee_saved_register_varnode(vn)
             && !self.call_preserves_argument_register(vn, op)

@@ -397,14 +397,15 @@ pub(super) fn stack_protector_pass_arm(stmts: &[PreHirStmt], idx: usize) -> Opti
 /// binary runs into as this decompiler models it, and deleting it would send
 /// that path on into whatever follows.
 pub fn drop_stack_protector_guards(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, bool) {
+    let checks = Checks::of(&body);
     // The check is dead code only while nothing writes the canary's copy: the
     // compiler never does, so the copy can differ from the guard word only by
     // an overflow the tree cannot express. A body that rewrites it
-    // (`local_10 ^= 1`) can fail the check, and the failing arm is behaviour.
-    if canary_copy_is_rewritten(&body) {
+    // (`local_10 ^= 1`, via an alias, via its address, or after a surfaced
+    // initializer) can fail the check, and the failing arm is behaviour.
+    if canary_copy_is_rewritten(&body, &checks) {
         return (body, false);
     }
-    let checks = Checks::of(&body);
     let mut changed = false;
     let out = checks.drop_in(body, false, &mut changed);
     if !changed {
@@ -414,43 +415,199 @@ pub fn drop_stack_protector_guards(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, b
     (checks.drop_unreached_handlers(out), true)
 }
 
-/// Whether the body assigns, more than once, a variable it loads from memory
-/// that it also reloads: the shape of a canary copy the body rewrites.
-///
-/// `v = *p; ...; v ^= 1; ...; v - *p` -- the prologue's load, the epilogue's
-/// reload of the same word, and a write to the copy between them. A copy
-/// assigned once is the compiler's.
-fn canary_copy_is_rewritten(body: &[PreHirStmt]) -> bool {
-    let mut loads: Vec<(String, PreHirExpr)> = Vec::new();
-    let mut assigns: HashMap<String, usize> = HashMap::default();
-    let mut reloads: Vec<PreHirExpr> = Vec::new();
-    scan_stmts(body, &mut |stmt| {
-        if let PreHirStmt::Assign {
-            lhs: fission_midend_prehir::PreHirLValue::Var(name),
+fn peel_casts(mut expr: &PreHirExpr) -> &PreHirExpr {
+    while let PreHirExpr::Cast { expr: inner, .. } = expr {
+        expr = inner;
+    }
+    expr
+}
+
+fn extract_canary_check_operands<'a>(
+    cond: &'a PreHirExpr,
+    defs: &'a HashMap<String, Vec<PreHirExpr>>,
+    visited: &mut std::collections::HashSet<String>,
+) -> Option<(String, PreHirExpr)> {
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirUnaryOp};
+    let mut expr = peel_casts(cond);
+    while let PreHirExpr::Unary {
+        op: PreHirUnaryOp::Not,
+        expr: inner,
+        ..
+    } = expr
+    {
+        expr = peel_casts(inner);
+    }
+    match expr {
+        PreHirExpr::Var(name) => {
+            if !visited.insert(name.clone()) {
+                return None;
+            }
+            let [rhs] = defs.get(name)?.as_slice() else {
+                return None;
+            };
+            extract_canary_check_operands(rhs, defs, visited)
+        }
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub | PreHirBinaryOp::Xor | PreHirBinaryOp::Eq | PreHirBinaryOp::Ne,
+            lhs,
             rhs,
             ..
-        } = stmt
-        {
-            *assigns.entry(name.clone()).or_default() += 1;
-            let mut value = rhs;
-            while let PreHirExpr::Cast { expr, .. } = value {
-                value = expr;
-            }
-            if let PreHirExpr::Load { ptr, .. } = value {
-                loads.push((name.clone(), ptr.as_ref().clone()));
+        } => {
+            let lhs = peel_casts(lhs);
+            let rhs = peel_casts(rhs);
+            match (lhs, rhs) {
+                (PreHirExpr::Var(name), PreHirExpr::Load { ptr, .. })
+                | (PreHirExpr::Load { ptr, .. }, PreHirExpr::Var(name)) => {
+                    Some((name.clone(), ptr.as_ref().clone()))
+                }
+                _ => None,
             }
         }
+        _ => None,
+    }
+}
+
+fn canary_copy_def_is_rewritten(
+    name: &str,
+    expected_ptr: &PreHirExpr,
+    defs: &HashMap<String, Vec<PreHirExpr>>,
+    address_taken: &std::collections::HashSet<String>,
+    has_indirect_write: bool,
+    visited: &mut std::collections::HashSet<String>,
+) -> bool {
+    if has_indirect_write && address_taken.contains(name) {
+        return true;
+    }
+    if !visited.insert(name.to_owned()) {
+        return true;
+    }
+    match defs.get(name).map(Vec::as_slice) {
+        // No assignment in body (e.g. surfaced initializer) and address not mutated.
+        None => false,
+        Some([rhs]) => match peel_casts(rhs) {
+            PreHirExpr::Load { ptr, .. } => ptr.as_ref() != expected_ptr,
+            PreHirExpr::Var(prev) => canary_copy_def_is_rewritten(
+                prev,
+                expected_ptr,
+                defs,
+                address_taken,
+                has_indirect_write,
+                visited,
+            ),
+            _ => true,
+        },
+        Some(_) => true,
+    }
+}
+
+fn collect_guard_check_operands(
+    checks: &Checks,
+    body: &[PreHirStmt],
+    tail_fails: bool,
+    defs: &HashMap<String, Vec<PreHirExpr>>,
+    out: &mut Vec<(String, PreHirExpr)>,
+) {
+    for (idx, stmt) in body.iter().enumerate() {
+        let rest = &body[idx + 1..];
+        let next_fails = if rest.iter().all(|s| matches!(s, PreHirStmt::Label(_))) {
+            tail_fails
+        } else {
+            checks.fail_at_front(rest).is_some()
+        };
+        if let PreHirStmt::If { cond, .. } = stmt
+            && checks.pass_arm(stmt, next_fails).is_some()
+        {
+            let mut visited = std::collections::HashSet::new();
+            if let Some(pair) = extract_canary_check_operands(cond, defs, &mut visited) {
+                out.push(pair);
+            }
+        }
+        match stmt {
+            PreHirStmt::Block(nested) => {
+                collect_guard_check_operands(checks, nested, next_fails, defs, out);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_guard_check_operands(checks, then_body, next_fails, defs, out);
+                collect_guard_check_operands(checks, else_body, next_fails, defs, out);
+            }
+            _ => {
+                for nested in child_sequences(stmt) {
+                    collect_guard_check_operands(checks, nested, false, defs, out);
+                }
+            }
+        }
+    }
+}
+
+/// Whether any canary copy compared by a check (or loaded from memory that is
+/// also reloaded) may have been rewritten:
+/// - assigned more than once,
+/// - assigned a value other than the guard word load (covers surfaced
+///   initializers followed by one body rewrite, alias copies, and single
+///   non-load assignments),
+/// - or address-taken in a body containing an indirect store or non-handler call.
+fn canary_copy_is_rewritten(body: &[PreHirStmt], checks: &Checks) -> bool {
+    let mut loads: Vec<(String, PreHirExpr)> = Vec::new();
+    let mut defs: HashMap<String, Vec<PreHirExpr>> = HashMap::default();
+    let mut reloads: Vec<PreHirExpr> = Vec::new();
+    let mut address_taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut has_indirect_write = false;
+    scan_stmts(body, &mut |stmt| {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: fission_midend_prehir::PreHirLValue::Var(name),
+                rhs,
+                ..
+            } => {
+                defs.entry(name.clone()).or_default().push(rhs.clone());
+                if let PreHirExpr::Load { ptr, .. } = peel_casts(rhs) {
+                    loads.push((name.clone(), ptr.as_ref().clone()));
+                }
+            }
+            PreHirStmt::Assign { .. } => {
+                // Any Deref/Index/FieldAccess write may mutate an address-taken copy.
+                has_indirect_write = true;
+            }
+            _ => {}
+        }
         for_each_stmt_expr(stmt, &mut |expr| {
-            visit_expr(expr, &mut |node| {
-                if let PreHirExpr::Load { ptr, .. } = node {
+            visit_expr(expr, &mut |node| match node {
+                PreHirExpr::Load { ptr, .. } => {
                     reloads.push(ptr.as_ref().clone());
                 }
+                PreHirExpr::AddressOfLocal(name) => {
+                    address_taken.insert(name.clone());
+                }
+                PreHirExpr::Call { target, .. } if !is_stack_chk_fail(target) => {
+                    has_indirect_write = true;
+                }
+                _ => {}
             })
         });
     });
-    loads.iter().any(|(name, ptr)| {
-        assigns.get(name).copied().unwrap_or(0) >= 2
-            && reloads.iter().filter(|other| *other == ptr).count() >= 2
+    if loads.iter().any(|(name, ptr)| {
+        let rewritten = defs.get(name).is_some_and(|list| list.len() >= 2)
+            || (has_indirect_write && address_taken.contains(name));
+        rewritten && reloads.iter().filter(|other| *other == ptr).count() >= 2
+    }) {
+        return true;
+    }
+    let mut check_operands = Vec::new();
+    collect_guard_check_operands(checks, body, false, &defs, &mut check_operands);
+    check_operands.iter().any(|(copy, ptr)| {
+        let mut visited = std::collections::HashSet::new();
+        canary_copy_def_is_rewritten(
+            copy,
+            ptr,
+            &defs,
+            &address_taken,
+            has_indirect_write,
+            &mut visited,
+        )
     })
 }
 
@@ -842,7 +999,7 @@ mod tests {
 
     /// The whole of what the finished body loses, in the order it loses it.
     fn settle(body: Vec<PreHirStmt>) -> Vec<PreHirStmt> {
-        super::super::settle_finished_body(body, &|_| false)
+        super::super::settle_finished_body(body, &crate::HashSet::default(), &|_| false)
     }
 
     #[test]
@@ -1087,5 +1244,109 @@ mod tests {
         // Not when something else comes first.
         let stmts = [if_else("ok", vec![ret("v")], vec![]), call("f"), fail()];
         assert_eq!(stack_protector_pass_arm(&stmts, 0), None);
+    }
+
+    #[test]
+    fn keeps_guard_when_check_operand_is_rewritten_indirectly_or_after_initializer() {
+        use fission_midend_core::NirType;
+        use fission_midend_prehir::{PreHirBinaryOp, PreHirLValue};
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let guard_ptr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("fs_offset".into())),
+            rhs: Box::new(PreHirExpr::Const(40, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        };
+        let guard_load = || PreHirExpr::Load {
+            ptr: Box::new(guard_ptr.clone()),
+            ty: u64_ty.clone(),
+        };
+        let assign_var = |name: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+        };
+        let check_diff = |var: &str| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(PreHirExpr::Var(var.into())),
+            rhs: Box::new(guard_load()),
+            ty: u64_ty.clone(),
+        };
+        let check_if = |cond: PreHirExpr| PreHirStmt::If {
+            origin: Default::default(),
+            cond,
+            then_body: Rc::new(vec![fail()]),
+            else_body: Rc::new(vec![]),
+        };
+
+        // 1. Surfaced initializer: single body rewrite `local_10 = local_10 ^ 1`.
+        let surfaced_rewrite = vec![
+            assign_var(
+                "local_10",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Xor,
+                    lhs: Box::new(PreHirExpr::Var("local_10".into())),
+                    rhs: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+            ),
+            check_if(check_diff("local_10")),
+            ret("v"),
+        ];
+        assert!(!drop_stack_protector_guards(surfaced_rewrite).1);
+
+        // 2. Rewrite through another variable `t = local_10; t = t ^ 1; if (t - *p)`.
+        let alias_rewrite = vec![
+            assign_var("local_10", guard_load()),
+            assign_var("t", PreHirExpr::Var("local_10".into())),
+            assign_var(
+                "t",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Xor,
+                    lhs: Box::new(PreHirExpr::Var("t".into())),
+                    rhs: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+            ),
+            check_if(check_diff("t")),
+            ret("v"),
+        ];
+        assert!(!drop_stack_protector_guards(alias_rewrite).1);
+
+        // 3. Rewrite through copy's address: `*(u64 *)&local_10 = 0;`.
+        let addr_rewrite = vec![
+            assign_var("local_10", guard_load()),
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Deref {
+                    ptr: Box::new(PreHirExpr::AddressOfLocal("local_10".into())),
+                    ty: u64_ty.clone(),
+                },
+                rhs: PreHirExpr::Const(0, u64_ty.clone()),
+            },
+            check_if(check_diff("local_10")),
+            ret("v"),
+        ];
+        assert!(!drop_stack_protector_guards(addr_rewrite).1);
+
+        // 4. Single non-load assign `local_10 = 0; if (local_10 - *p)`.
+        let single_non_load = vec![
+            assign_var("local_10", PreHirExpr::Const(0, u64_ty.clone())),
+            check_if(check_diff("local_10")),
+            ret("v"),
+        ];
+        assert!(!drop_stack_protector_guards(single_non_load).1);
+
+        // 5. Positive control: unmodified copy through `t` still drops the guard.
+        let unmodified_chain = vec![
+            assign_var("local_10", guard_load()),
+            assign_var("t", PreHirExpr::Var("local_10".into())),
+            check_if(check_diff("t")),
+            ret("v"),
+        ];
+        assert!(drop_stack_protector_guards(unmodified_chain).1);
     }
 }

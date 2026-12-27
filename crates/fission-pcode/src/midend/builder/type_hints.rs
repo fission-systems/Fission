@@ -3073,7 +3073,7 @@ pub(super) fn struct_base_name_for_single_pointer(type_name: &str) -> Option<&st
     if inner.is_empty() { None } else { Some(inner) }
 }
 
-fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
+pub(super) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
     let normalized = type_name
         .trim()
         .trim_start_matches("const ")

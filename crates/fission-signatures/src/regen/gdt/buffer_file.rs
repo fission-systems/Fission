@@ -100,14 +100,24 @@ pub fn read_string(buf: &[u8], off: usize) -> (Option<String>, usize) {
     (Some(text), off + length)
 }
 
+/// Maximum decompressed `.gdt` buffer-file size (256 MiB) before aborting
+/// inflation with [`GdtError::InflatedTooLarge`].
+pub const MAX_INFLATED_SIZE: usize = 256 * 1024 * 1024;
+
 /// Decompresses a `.gdt` archive into the raw `BufferFile` bytes
 /// (`read_gdt_buffer_file`): skips the Java `ObjectInputStream` header and the
-/// ZIP local file header, then inflates the raw DEFLATE stream.
+/// ZIP local file header, then inflates the raw DEFLATE stream up to
+/// [`MAX_INFLATED_SIZE`] bytes.
 ///
 /// A damaged or truncated stream yields what inflated before the damage, not
 /// an error. This differs from the oracle on a mid-stream error: Rust keeps the
-/// output already inflated, the oracle drops the failing 64 KiB chunk; [`BufferFile::parse`] then rejects what is left.
+/// output already inflated, the oracle drops the failing 64 KiB chunk;
+/// [`BufferFile::parse`] then rejects what is left.
 pub fn read_gdt_buffer_file(data: &[u8]) -> Result<Vec<u8>, GdtError> {
+    read_gdt_buffer_file_with_limit(data, MAX_INFLATED_SIZE)
+}
+
+fn read_gdt_buffer_file_with_limit(data: &[u8], limit: usize) -> Result<Vec<u8>, GdtError> {
     if data.get(..2) != Some(&[0xac, 0xed][..]) {
         return Err(GdtError::NotJavaStream);
     }
@@ -136,7 +146,12 @@ pub fn read_gdt_buffer_file(data: &[u8]) -> Result<Vec<u8>, GdtError> {
     loop {
         match decoder.read(&mut chunk) {
             Ok(0) | Err(_) => break,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if out.len().saturating_add(n) > limit {
+                    return Err(GdtError::InflatedTooLarge { limit });
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
         }
     }
     Ok(out)
@@ -181,8 +196,9 @@ const HEADER: usize = 13;
 const MAX_LEAF_KEYS: i32 = 5000;
 
 impl BufferFile {
-    /// Reads the buffer file header from the raw bytes (copied).
-    pub fn parse(bytes: &[u8]) -> Result<Self, GdtError> {
+    /// Reads the buffer file header from the raw bytes, taking ownership
+    /// without copying.
+    pub fn parse(bytes: Vec<u8>) -> Result<Self, GdtError> {
         let header = bytes
             .get(..24)
             .ok_or(GdtError::Truncated("buffer file header"))?;
@@ -195,14 +211,14 @@ impl BufferFile {
             return Err(GdtError::BadBlockSize(block_size));
         }
         Ok(Self {
-            raw: bytes.to_vec(),
+            raw: bytes,
             block_size: block_size as usize,
         })
     }
 
     /// Decompresses a `.gdt` archive and parses its buffer file.
     pub fn from_gdt(archive: &[u8]) -> Result<Self, GdtError> {
-        Self::parse(&read_gdt_buffer_file(archive)?)
+        Self::parse(read_gdt_buffer_file(archive)?)
     }
 
     /// The block size, in bytes.
@@ -372,7 +388,7 @@ pub(crate) mod tests {
         );
         let fixed_leaf = leaf_buffer(6, 16, &[(&key16, b"sixteen")]);
         let raw = buffer_file(&[(0, long_leaf), (0, fixed_leaf)]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         assert_eq!(bf.num_user_buffers(), 2);
 
         let leaves: Vec<_> = bf.leaves().collect();
@@ -404,7 +420,7 @@ pub(crate) mod tests {
         // after the entry reads as offset 0 and the record is the whole buffer.
         let leaf = leaf_buffer(6, 8, &[(&long_key(7), b"eight")]);
         let raw = buffer_file(&[(0, leaf.clone())]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         let leaves: Vec<_> = bf.leaves().collect();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].key_bytes.len(), 16);
@@ -415,7 +431,7 @@ pub(crate) mod tests {
         let mut leaf = leaf;
         leaf[13 + 16 + 4] = 1;
         let raw = buffer_file(&[(0, leaf)]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         let leaves: Vec<_> = bf.leaves().collect();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].key_bytes, &long_key(7));
@@ -427,7 +443,7 @@ pub(crate) mod tests {
         leaf4[13 + 16 + 4] = 1;
         leaf4[13 + 8 + 4] = 1;
         let raw = buffer_file(&[(0, leaf4)]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         let leaves: Vec<_> = bf.leaves().collect();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].key_bytes, &[0, 0, 0, 9]);
@@ -468,7 +484,7 @@ pub(crate) mod tests {
             (0, wild),
             (0, short),
         ]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         let leaves: Vec<_> = bf.leaves().collect();
         assert_eq!(leaves.len(), 1);
         assert_eq!(leaves[0].bytes, b"keep");
@@ -481,7 +497,7 @@ pub(crate) mod tests {
         let off0 = i32::from_be_bytes(leaf[21..25].try_into().unwrap());
         leaf[13 + 13 + 8..13 + 13 + 12].copy_from_slice(&off0.to_be_bytes());
         let raw = buffer_file(&[(0, leaf)]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         let keys: Vec<_> = bf.leaves().map(|l| l.key()).collect();
         assert_eq!(keys, [1]);
     }
@@ -489,7 +505,7 @@ pub(crate) mod tests {
     #[test]
     fn buffer_flagged_empty_or_beyond_the_file_is_none() {
         let raw = buffer_file(&[(1, vec![0; 4]), (0, vec![9; 4])]);
-        let bf = BufferFile::parse(&raw).unwrap();
+        let bf = BufferFile::parse(raw).unwrap();
         assert!(bf.buffer(0).is_none());
         assert_eq!(&bf.buffer(1).unwrap()[..4], &[9; 4]);
         assert_eq!(bf.buffer(1).unwrap().len(), DATA);
@@ -502,21 +518,21 @@ pub(crate) mod tests {
         let raw = buffer_file(&[(0, leaf_buffer(1, 8, &[(&long_key(1), b"x")]))]);
         for len in 0..24 {
             assert!(matches!(
-                BufferFile::parse(&raw[..len]),
+                BufferFile::parse(raw[..len].to_vec()),
                 Err(GdtError::Truncated(_))
             ));
         }
         let mut bad_magic = raw.clone();
         bad_magic[0] ^= 0xFF;
         assert!(matches!(
-            BufferFile::parse(&bad_magic),
+            BufferFile::parse(bad_magic),
             Err(GdtError::BadMagic(_))
         ));
         for size in [0i32, 5, -1] {
             let mut bad = raw.clone();
             bad[20..24].copy_from_slice(&size.to_be_bytes());
             assert_eq!(
-                BufferFile::parse(&bad).unwrap_err(),
+                BufferFile::parse(bad).unwrap_err(),
                 GdtError::BadBlockSize(size)
             );
         }
@@ -526,10 +542,10 @@ pub(crate) mod tests {
     fn a_buffer_file_cut_mid_block_walks_the_whole_blocks_only() {
         let leaf = leaf_buffer(1, 8, &[(&long_key(1), b"x")]);
         let raw = buffer_file(&[(0, leaf.clone()), (0, leaf)]);
-        let cut = BufferFile::parse(&raw[..raw.len() - 1]).unwrap();
+        let cut = BufferFile::parse(raw[..raw.len() - 1].to_vec()).unwrap();
         assert_eq!(cut.num_user_buffers(), 1);
         assert_eq!(cut.leaves().count(), 1);
-        let header_only = BufferFile::parse(&raw[..BLOCK - 1]).unwrap();
+        let header_only = BufferFile::parse(raw[..BLOCK - 1].to_vec()).unwrap();
         assert_eq!(header_only.num_user_buffers(), 0);
         assert_eq!(header_only.leaves().count(), 0);
     }
@@ -624,6 +640,14 @@ pub(crate) mod tests {
         // Header ends mid-way: nothing inflates, so there is no buffer file.
         let header_only = &archive[..30 + 1 + 6];
         let raw = read_gdt_buffer_file(header_only).unwrap();
-        assert!(BufferFile::parse(&raw).is_err());
+        assert!(BufferFile::parse(raw).is_err());
+    }
+
+    #[test]
+    fn deflate_bomb_fails_with_inflated_too_large() {
+        let bomb = vec![0u8; 256 * 1024];
+        let archive = gdt_archive(&bomb, 0, "n", 0);
+        let err = read_gdt_buffer_file_with_limit(&archive, 1024).unwrap_err();
+        assert_eq!(err, GdtError::InflatedTooLarge { limit: 1024 });
     }
 }
