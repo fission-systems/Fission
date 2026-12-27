@@ -492,6 +492,7 @@ fn table_bytes_at<'a>(
 pub(super) fn infer_branchind_jump_table_targets(
     branch_target: &Varnode,
     decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    lengths: &BTreeMap<u64, u64>,
     current_ops: &[PcodeOp],
     current_address: u64,
     entry_address: u64,
@@ -522,6 +523,7 @@ pub(super) fn infer_branchind_jump_table_targets(
     let Some(target) = resolve_straight_line_const_target(
         branch_target,
         decoded,
+        lengths,
         current_ops,
         current_address,
         entry_address,
@@ -614,8 +616,13 @@ impl TransferFacts {
         let value = self.value_result(op, out.size);
         let address = self.offset_result(op);
         self.written.insert(out.clone());
-        self.constants.remove(out);
-        self.offsets.remove(out);
+        let disjoint = |v: &Varnode| {
+            v.space_id != out.space_id
+                || v.offset.saturating_add(u64::from(v.size)) <= out.offset
+                || out.offset.saturating_add(u64::from(out.size)) <= v.offset
+        };
+        self.constants.retain(|v, _| disjoint(v));
+        self.offsets.retain(|v, _| disjoint(v));
         if let Some(v) = value {
             self.constants
                 .insert(out.clone(), truncate_transfer(v, out.size));
@@ -642,13 +649,19 @@ fn truncate_transfer(value: u64, size: u32) -> u64 {
 pub(super) fn resolve_straight_line_const_target(
     target_vn: &Varnode,
     decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    lengths: &BTreeMap<u64, u64>,
     current_ops: &[PcodeOp],
     current_address: u64,
     entry_address: u64,
     bytes: &[u8],
 ) -> Option<u64> {
     let mut prefix_runs: Vec<&[PcodeOp]> = Vec::new();
-    for (_addr, ops) in decoded.range(..current_address).rev() {
+    let mut next = current_address;
+    for (&addr, ops) in decoded.range(..current_address).rev().take(32) {
+        if lengths.get(&addr).and_then(|len| addr.checked_add(*len)) != Some(next) {
+            break;
+        }
+        next = addr;
         if ops.iter().any(|op| {
             matches!(
                 op.opcode,

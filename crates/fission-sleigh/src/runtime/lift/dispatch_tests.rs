@@ -455,6 +455,7 @@ fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
         super::jump_table::resolve_straight_line_const_target(
             &rax,
             &decoded_jmp,
+            &BTreeMap::from([(0x1000, 7), (0x1007, 4)]),
             &jmp_ops,
             0x100b,
             0x1000,
@@ -463,6 +464,18 @@ fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
         Some(0x100f)
     );
 
+    assert_eq!(
+        super::jump_table::resolve_straight_line_const_target(
+            &rax,
+            &decoded_jmp,
+            &BTreeMap::from([(0x1000, 6), (0x1007, 4)]),
+            &jmp_ops,
+            0x100b,
+            0x1000,
+            &bytes
+        ),
+        None
+    );
     // push_ret: mov rax, 0x100b; push rax; ret -> 0x100b
     let decoded_push = BTreeMap::from([
         (
@@ -523,6 +536,7 @@ fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
         super::jump_table::resolve_straight_line_const_target(
             &rip,
             &decoded_push,
+            &BTreeMap::from([(0x1000, 7), (0x1007, 1)]),
             &ret_ops,
             0x1008,
             0x1000,
@@ -532,6 +546,29 @@ fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
     );
 
     // Negative control: an intervening Call blocks constant propagation.
+    let mut partial = decoded_jmp.clone();
+    partial.get_mut(&0x1007).unwrap().push(op(
+        8,
+        0x1007,
+        PcodeOpcode::Copy,
+        Some(Varnode {
+            size: 1,
+            ..rax.clone()
+        }),
+        vec![Varnode::constant(0, 1)],
+    ));
+    assert_eq!(
+        super::jump_table::resolve_straight_line_const_target(
+            &rax,
+            &partial,
+            &BTreeMap::from([(0x1000, 7), (0x1007, 4)]),
+            &jmp_ops,
+            0x100b,
+            0x1000,
+            &bytes
+        ),
+        None
+    );
     let mut with_call = decoded_jmp;
     with_call.insert(
         0x1009,
@@ -539,7 +576,13 @@ fn resolve_straight_line_const_target_handles_jmp_reg_and_push_ret() {
     );
     assert_eq!(
         super::jump_table::resolve_straight_line_const_target(
-            &rax, &with_call, &jmp_ops, 0x100b, 0x1000, &bytes,
+            &rax,
+            &with_call,
+            &BTreeMap::from([(0x1000, 7), (0x1007, 2), (0x1009, 2)]),
+            &jmp_ops,
+            0x100b,
+            0x1000,
+            &bytes,
         ),
         None
     );
