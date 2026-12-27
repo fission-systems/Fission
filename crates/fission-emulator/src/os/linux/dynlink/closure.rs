@@ -402,7 +402,10 @@ pub(super) fn apply_main_fixups_without_closure(
     let main_data = binary.inner().data.as_slice();
     let main_is_dyn = Elf(main_data).u16(16) == Some(ET_DYN);
     let main_bias = if main_is_dyn {
-        binary.inner().image_base
+        binary
+            .inner()
+            .image_base
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()))
     } else {
         0
     };
@@ -449,7 +452,10 @@ pub(super) fn load_shared_libraries_with_paths(
     search_paths: &[PathBuf],
 ) -> Result<SharedLoadResult> {
     let main_data = binary.inner().data.as_slice();
-    let main_base = binary.inner().image_base;
+    let main_base = binary
+        .inner()
+        .image_base
+        .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()));
     let main_is_dyn = Elf(main_data).u16(16) == Some(ET_DYN);
     let main_bias = if main_is_dyn { main_base } else { 0 };
 
@@ -494,7 +500,7 @@ pub(super) fn load_shared_libraries_with_paths(
     let hle_got_only = loaded_libs.is_empty() && hle_modeled_libs.is_empty();
     let iat_symbols = &binary.inner().iat_symbols;
     let main_allows_hle_slot = |slot: u64| -> bool {
-        has_hle_runtime || (hle_got_only && iat_symbols.contains_key(&slot))
+        has_hle_runtime || (hle_got_only && iat_symbols.contains_key(&slot.wrapping_sub(main_bias)))
     };
 
     let mut bind_now_applied = false;

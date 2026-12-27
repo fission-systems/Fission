@@ -1353,15 +1353,6 @@ fn canonicalize_unsigned_compare_binding_casts_in_expr(
     else {
         return changed;
     };
-    // A direct variable-to-variable comparison already carries the best
-    // available ABI/type information.  Do not introduce casts merely because
-    // an earlier type pass conservatively rewrote those bindings as signed;
-    // this preserves the established flag-recovery surface.  The lost
-    // unsigned provenance this pass repairs is the mixed/compound form (for
-    // example a signed binding compared with a materialized range constant).
-    if matches!(lhs.as_ref(), PreHirExpr::Var(_)) && matches!(rhs.as_ref(), PreHirExpr::Var(_)) {
-        return changed;
-    }
     let Some(bits) = unsigned_compare_binding_width(lhs, rhs, binding_types) else {
         return changed;
     };
@@ -1731,6 +1722,71 @@ mod tests {
         for (arg, name) in args.iter().zip(["i", "j"]) {
             assert!(compares_through_unsigned_cast(arg, name), "{arg:?}");
         }
+    }
+
+    #[test]
+    fn restores_unsigned_casts_for_direct_signed_var_comparison() {
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let signed_i64_local = |name: &str| PreHirBinding {
+            name: name.to_string(),
+            ty: i64_ty.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        };
+        let unsigned_lt_vars = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Lt,
+            lhs: Box::new(PreHirExpr::Var("hi_a".to_string())),
+            rhs: Box::new(PreHirExpr::Var("hi_b".to_string())),
+            ty: NirType::Bool,
+        };
+        let mut func = PreHirFunction {
+            name: "u128_partial_cmp_hi".to_string(),
+            locals: vec![signed_i64_local("hi_a"), signed_i64_local("hi_b")],
+            body: vec![PreHirStmt::Return(
+                Some(unsigned_lt_vars),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        assert!(canonicalize_unsigned_compare_binding_casts(&mut func));
+        let PreHirStmt::Return(Some(PreHirExpr::Binary { lhs, rhs, .. }), _) = &func.body[0] else {
+            panic!("expected binary return");
+        };
+        assert!(
+            matches!(lhs.as_ref(), PreHirExpr::Cast { ty, expr } if *ty == u64_ty && matches!(expr.as_ref(), PreHirExpr::Var(n) if n == "hi_a")),
+            "{lhs:?}"
+        );
+        assert!(
+            matches!(rhs.as_ref(), PreHirExpr::Cast { ty, expr } if *ty == u64_ty && matches!(expr.as_ref(), PreHirExpr::Var(n) if n == "hi_b")),
+            "{rhs:?}"
+        );
+
+        // Negative control: signed comparison must not gain unsigned casts.
+        let mut signed_func = PreHirFunction {
+            name: "i128_partial_cmp_hi".to_string(),
+            locals: vec![signed_i64_local("hi_a"), signed_i64_local("hi_b")],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::SLt,
+                    lhs: Box::new(PreHirExpr::Var("hi_a".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("hi_b".to_string())),
+                    ty: NirType::Bool,
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        assert!(!canonicalize_unsigned_compare_binding_casts(
+            &mut signed_func
+        ));
     }
 }
 
