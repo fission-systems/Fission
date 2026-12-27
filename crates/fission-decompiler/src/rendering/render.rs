@@ -364,6 +364,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                     surface_names: Default::default(),
                     recovered_variables: None,
                     recovered_return_type: None,
+                    presentation_metrics: None,
                     build_stats,
                     hint_stats,
                 };
