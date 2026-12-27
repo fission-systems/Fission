@@ -343,64 +343,65 @@ fn is_low_bits_mask(expr: &PreHirExpr) -> bool {
 /// zero byte (`44 20 00 01` reads as `"D "`). Only an address with one
 /// unambiguous literal is restored, and only inside the arithmetic of a load's
 /// address, which is where a table base lives.
-/// Restore unambiguous global symbol / string-literal table bases inside a
-/// load's address arithmetic so jump-table recovery can inspect the target
-/// table bytes.
 pub(super) fn restore_literal_table_bases<S: std::hash::BuildHasher>(
     expr: PreHirExpr,
     known: &std::collections::HashMap<String, Option<u64>, S>,
     in_address: bool,
 ) -> PreHirExpr {
-    restore_table_bases(expr, known, None, in_address)
+    restore_table_base_symbols(expr, &|name| known.get(name).copied().flatten(), in_address)
 }
 
-pub(super) fn restore_table_bases<S: std::hash::BuildHasher>(
+fn fold_table_offset(base: PreHirExpr, offset: i64) -> PreHirExpr {
+    if let PreHirExpr::Const(addr, ref ty) = base
+        && let Some(sum) = (addr as u64).checked_add_signed(offset)
+    {
+        return PreHirExpr::Const(sum as i64, ty.clone());
+    }
+    PreHirExpr::PtrOffset {
+        base: Box::new(base),
+        offset,
+    }
+}
+
+/// Resolve unambiguous `AddressOfGlobal` symbols back to their numeric
+/// addresses inside jump-table load address arithmetic so
+/// [`recover_switch_discriminant`] can recognize computed-goto and named
+/// jump tables (e.g. `static const void *t[] = {&&a, &&b}; goto *t[*pc++];`).
+pub(super) fn restore_table_base_symbols(
     expr: PreHirExpr,
-    known: &std::collections::HashMap<String, Option<u64>, S>,
-    global_names: Option<&fission_midend_core::ir::SharedMap<u64, String>>,
+    resolve: &impl Fn(&str) -> Option<u64>,
     in_address: bool,
 ) -> PreHirExpr {
     match expr {
-        PreHirExpr::AddressOfGlobal(name) if in_address => {
-            let resolved = known.get(&name).copied().unwrap_or_else(|| {
-                let globals = global_names?;
-                let mut found: Option<u64> = None;
-                for (&addr, sym) in globals.iter() {
-                    if sym == &name {
-                        if found.is_some() {
-                            return None;
-                        }
-                        found = Some(addr);
-                    }
-                }
-                found
-            });
-            match resolved {
-                Some(address) => PreHirExpr::Const(
-                    address as i64,
-                    NirType::Int {
-                        bits: 64,
-                        signed: false,
-                    },
-                ),
-                None => PreHirExpr::AddressOfGlobal(name),
-            }
-        }
+        PreHirExpr::AddressOfGlobal(name) if in_address => match resolve(&name) {
+            Some(address) => PreHirExpr::Const(
+                address as i64,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            ),
+            None => PreHirExpr::AddressOfGlobal(name),
+        },
         PreHirExpr::Load { ptr, ty } => PreHirExpr::Load {
-            ptr: Box::new(restore_table_bases(*ptr, known, global_names, true)),
+            ptr: Box::new(restore_table_base_symbols(*ptr, resolve, true)),
             ty,
         },
         PreHirExpr::Cast { ty, expr } => PreHirExpr::Cast {
             ty,
-            expr: Box::new(restore_table_bases(*expr, known, global_names, in_address)),
+            expr: Box::new(restore_table_base_symbols(*expr, resolve, in_address)),
         },
+        PreHirExpr::PtrOffset { base, offset } if in_address => {
+            let base = restore_table_base_symbols(*base, resolve, true);
+            fold_table_offset(base, offset)
+        }
         PreHirExpr::Binary { op, lhs, rhs, ty }
             if in_address && matches!(op, PreHirBinaryOp::Add | PreHirBinaryOp::Mul) =>
         {
             PreHirExpr::Binary {
                 op,
-                lhs: Box::new(restore_table_bases(*lhs, known, global_names, true)),
-                rhs: Box::new(restore_table_bases(*rhs, known, global_names, true)),
+                lhs: Box::new(restore_table_base_symbols(*lhs, resolve, true)),
+                rhs: Box::new(restore_table_base_symbols(*rhs, resolve, true)),
                 ty,
             }
         }
@@ -1121,6 +1122,46 @@ mod tests {
 
     // Not a Load expression → should return None
     #[test]
+    fn named_table_base_symbol_and_ptr_offset_recover_discriminant() {
+        let u64_ty = uint64();
+        let entry = PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::AddressOfGlobal(
+                        "fission_symbol_run_x2E_t".to_string(),
+                    )),
+                    offset: 0x10,
+                }),
+                rhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Mul,
+                    lhs: Box::new(PreHirExpr::Var("opcode".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(8, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                }),
+                ty: u64_ty.clone(),
+            }),
+            ty: u64_ty,
+        };
+        let opts = options_with_section(0x1000100, 0x1000200);
+        assert!(recover_switch_discriminant(&entry, &opts).is_none());
+
+        let restored = restore_table_base_symbols(
+            entry,
+            &|name| (name == "fission_symbol_run_x2E_t").then_some(0x1000150),
+            false,
+        );
+        let recovered = recover_switch_discriminant(&restored, &opts)
+            .expect("named jump-table base should recover discriminant");
+        assert_eq!(recovered.table_base, 0x1000160);
+        assert_eq!(recovered.entry_size, 8);
+        assert_eq!(
+            recovered.discriminant,
+            PreHirExpr::Var("opcode".to_string())
+        );
+    }
+
+    #[test]
     fn rejects_non_load_expr() {
         let opts = options_with_section(0x40b000, 0x40c000);
         let expr = var("x");
@@ -1190,28 +1231,27 @@ mod tests {
         sym_opts
             .global_names
             .insert(0x1000160, "fission_symbol_run_x2E_t".to_string());
-        let empty_literals: std::collections::HashMap<String, Option<u64>> = Default::default();
-        let sym_restored = restore_table_bases(
-            entry(sym()),
-            &empty_literals,
-            Some(&sym_opts.global_names),
-            false,
-        );
+        let restore = |expr, opts: &NirRenderOptions| {
+            let index = fission_midend_core::ir::GlobalNameIndex::of(&opts.global_names);
+            restore_table_base_symbols(
+                expr,
+                &|name| match index.addresses(name) {
+                    [single] => Some(*single),
+                    _ => None,
+                },
+                false,
+            )
+        };
+        let sym_restored = restore(entry(sym()), &sym_opts);
         let sym_sel = recover_switch_discriminant(&sym_restored, &sym_opts).expect("sym table");
         assert_eq!(sym_sel.table_base, 0x1000160);
-        let bare_sym =
-            restore_table_bases(sym(), &empty_literals, Some(&sym_opts.global_names), false);
+        let bare_sym = restore(sym(), &sym_opts);
         assert!(matches!(bare_sym, PreHirExpr::AddressOfGlobal(_)));
         // Negative control: ambiguous symbol name shared by two addresses stays unresolved.
         sym_opts
             .global_names
             .insert(0x1000260, "fission_symbol_run_x2E_t".to_string());
-        let dup_sym = restore_table_bases(
-            entry(sym()),
-            &empty_literals,
-            Some(&sym_opts.global_names),
-            false,
-        );
+        let dup_sym = restore(entry(sym()), &sym_opts);
         assert!(recover_switch_discriminant(&dup_sym, &sym_opts).is_none());
     }
 
