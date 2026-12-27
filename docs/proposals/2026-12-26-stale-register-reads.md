@@ -55,7 +55,7 @@ ISA-agnostic check (ADR 0009):
 - [x] Synthetic tests state the dataflow shape and run the emitted body against
       the p-code.
 
-Comparable coverage: a merge with a call's result, a loop-carried update, a
+Comparable coverage: a merge with a call's result, a flag a loop tests, a
 partly read parameter, a shared `return`, a function without a return value.
 
 ## 4. Risk And Ownership Check
