@@ -356,15 +356,7 @@ impl<'a> PreviewBuilder<'a> {
             &irreducible_edges,
         );
 
-        // Remove irreducible edges from downstream structuring passes.
-        for &(src, dst) in &irreducible_edges {
-            if let Some(succs) = successors.get_mut(src) {
-                succs.retain(|&s| s != dst);
-            }
-            if let Some(preds) = predecessors.get_mut(dst) {
-                preds.retain(|&p| p != src);
-            }
-        }
+        prune_irreducible_edges(&mut successors, &mut predecessors, &irreducible_edges);
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.
         let cfg_facts =
@@ -454,6 +446,7 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             current_function_name: None,
             operand_metatypes: HashMap::default(),
+            refined_operand_metatype_names: HashSet::default(),
             defs,
             def_sites,
             use_counts,
@@ -531,26 +524,24 @@ impl<'a> PreviewBuilder<'a> {
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
-            stack_frame_size,
             stack_frame_backing: None,
-            entry_frame_pointer_established,
-            rbp_frame_bias,
-            rsp_prologue_delta_table,
-            rsp_frame_coordinate_table,
-            block_stack_pointer_deltas: block_stack_pointer_table.deltas,
-            stack_pointer_walk_gated,
-            stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
-            frame_pointer_holds_frame,
+            frame: super::state::FrameLayoutState {
+                stack_frame_size,
+                entry_frame_pointer_established,
+                rbp_frame_bias,
+                rsp_prologue_delta_table,
+                rsp_frame_coordinate_table,
+                block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+                stack_pointer_walk_gated,
+                stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+                frame_pointer_holds_frame,
+            },
             structuring: super::state::StructuringState::default(),
             dispatch: super::state::DispatchState::default(),
             jump_targets_cache: None,
             string_literal_addresses: HashMap::default(),
             global_entry_read_names: HashSet::default(),
-            active_trace_id: None,
-            last_trace_id: None,
-            next_trace_id: 1,
-            lowering_site_depth: 0,
-            placement_site: None,
+            lowering: super::state::LoweringContext::default(),
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),
@@ -583,11 +574,8 @@ impl<'a> PreviewBuilder<'a> {
             structuring_total_work_units: std::rc::Rc::new(std::cell::Cell::new(0)),
             resource_usage: std::rc::Rc::default(),
             active_loop_heads: Vec::new(),
-            varnode_redirect_depth: 0,
-            varnode_lowering_work: 0,
             phi_operand_values: Default::default(),
             explicit_def_sites: None,
-            diamond_select_depth: 0,
         };
         let mut b = b;
         // Before any isolated builder is forked from this one: each fork
@@ -595,5 +583,21 @@ impl<'a> PreviewBuilder<'a> {
         // out inside a fork can be handed out again by its sibling.
         b.prepare_instruction_loops();
         b
+    }
+}
+
+fn prune_irreducible_edges(
+    successors: &mut [Vec<usize>],
+    predecessors: &mut [Vec<usize>],
+    irreducible_edges: &HashSet<(usize, usize)>,
+) {
+    // Remove irreducible edges from downstream structuring passes.
+    for &(src, dst) in irreducible_edges {
+        if let Some(succs) = successors.get_mut(src) {
+            succs.retain(|&s| s != dst);
+        }
+        if let Some(preds) = predecessors.get_mut(dst) {
+            preds.retain(|&p| p != src);
+        }
     }
 }

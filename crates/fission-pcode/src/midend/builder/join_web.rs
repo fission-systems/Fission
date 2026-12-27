@@ -857,7 +857,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         };
         self.join_web.web_reads += 1;
-        let placed = self.join_web.pin.or(self.placement_site);
+        let placed = self.join_web.pin.or(self.lowering.placement_site);
         // The site the read belongs to for V5: the operation the call-argument
         // scan is lowering, when the read is lowered at the call's own site
         // (a read lowered at a site the lowering moved to is attributed there).
@@ -2101,7 +2101,7 @@ impl<'a> PreviewBuilder<'a> {
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        use fission_midend_core::{operand_metatypes, wave_stats};
+        use fission_midend_core::wave_stats;
         if !self.join_web.follows_reads {
             return self.build_hir_with_join_webs(name, address);
         }
@@ -2119,7 +2119,6 @@ impl<'a> PreviewBuilder<'a> {
         // The per-thread channels a lowering fills are the first one's again
         // if the rebuild is discarded.
         let origins = take_register_origins();
-        let metatype_names = operand_metatypes::snapshot_operand_metatype_names();
         let wave = wave_stats::snapshot_normalize_wave_stats();
         wave_stats::set_normalize_wave_stats(wave_before);
         let rebuild = || self.rebuild_with_stale_read_repairs(address);
@@ -2136,7 +2135,6 @@ impl<'a> PreviewBuilder<'a> {
                 (parent.into_iter().chain(own).collect(), second)
             }
             None => {
-                operand_metatypes::set_operand_metatype_names(metatype_names);
                 wave_stats::set_normalize_wave_stats(wave);
                 (origins, first)
             }
@@ -2178,13 +2176,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         });
         let first_origins = take_register_origins();
-        // The names seeded from operand metatypes are a per-thread channel the
-        // lowering overwrites; a discarded rebuild must give the first
-        // lowering's back, or normalization types its output from the
-        // rebuild's names.
-        let first_metatype_names =
-            fission_midend_core::operand_metatypes::snapshot_operand_metatype_names();
-        // The structuring wave counters are a per-thread channel too: the
+        // The structuring wave counters are a per-thread channel: the
         // rebuild starts from what the first lowering started from, and a
         // discarded rebuild gives the first lowering's back, so one function
         // is counted once.
@@ -2226,9 +2218,6 @@ impl<'a> PreviewBuilder<'a> {
             let origins = take_register_origins();
             let Some((fresh, second)) = rebuilt else {
                 restore(&parent, first_origins);
-                fission_midend_core::operand_metatypes::set_operand_metatype_names(
-                    first_metatype_names,
-                );
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 return first;
             };
@@ -2373,9 +2362,6 @@ impl<'a> PreviewBuilder<'a> {
             }
             (verdict, _) => {
                 restore(&parent, first_origins);
-                fission_midend_core::operand_metatypes::set_operand_metatype_names(
-                    first_metatype_names,
-                );
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);

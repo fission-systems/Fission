@@ -270,7 +270,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Where the expression being lowered for `site` will be read.
     fn point_of_expression(&self, site: LoweringSite) -> ReadAt {
-        let point = match (self.join_web.pin, self.placement_site) {
+        let point = match (self.join_web.pin, self.lowering.placement_site) {
             (Some(pin), _) => (self.pcode_block_idx(pin.block_idx), HEAD),
             (None, Some(placed)) => (self.pcode_block_idx(placed.block_idx), at_op(placed.op_idx)),
             (None, None) => (site.block_idx, at_op(site.op_idx)),

@@ -573,6 +573,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     // A body FCS nested can put two tests of one global into one nest.
     normalize_context.calls_change_storage = builder.structuring.block_layout
         == fission_midend_structuring::cleanup::BlockLayout::Decided;
+    normalize_context.operand_metatype_names =
+        std::mem::take(&mut builder.refined_operand_metatype_names);
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`
     // here (builder's native output) -- kept named `hir` through this
     // function for minimal diff, but its type is PreHIR until the explicit
