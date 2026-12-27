@@ -107,10 +107,11 @@ Within C, there were three choices for where the code lives:
    decodes the pack with `read_all`, repacks it with the Rust writer using the
    pack's own kind, codec and layout, and compares:
    - **zstd packs** (codec 2: `ordinals`, `ghidra_exports`, `go.fn`, `go.ty`)
-     must be identical bytes. They were written by Rust already
-     (`repack_signatures zstd`/`go-merge`), so this is reachable. The
-     block size and zstd level of each pack are found by trying the
-     subcommand's settings and are recorded in the test.
+     are currently checked at **content** parity in `tests/roundtrip.rs`
+     (header kind, codec, record/block counts, first keys and decompressed
+     text) rather than identical compressed bytes, because their writers take
+     upstream tables rather than raw pack bytes and zstd encoder output is
+     sensitive to library version/settings (amended for #2643).
    - **zlib packs** (codec 1, nine packs written by Python's
      `zlib.compress(..., 9)`) cannot be byte-identical. `flate2`'s default
      `miniz_oxide` backend does not produce C zlib's bytes (`fpk.rs` says so),

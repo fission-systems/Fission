@@ -286,7 +286,7 @@ mod tests {
             .iter()
             .map(|(k, r)| (&k[..], r.as_slice()))
             .collect();
-        BufferFile::parse(&buffer_file(&[(0, leaf_buffer(1, 8, &borrowed))])).unwrap()
+        BufferFile::parse(buffer_file(&[(0, leaf_buffer(1, 8, &borrowed))])).unwrap()
     }
 
     fn members(groups: &Groups, name: &str) -> Vec<(String, i64)> {
@@ -476,7 +476,7 @@ mod tests {
         let val = value_rec("W", 3, enum_id(5));
         let leaf = leaf_buffer(6, 16, &[(&key, &def)]);
         let leaf2 = leaf_buffer(1, 8, &[(&kind_key(0, 1), &val)]);
-        let bf = BufferFile::parse(&buffer_file(&[(0, leaf), (0, leaf2)])).unwrap();
+        let bf = BufferFile::parse(buffer_file(&[(0, leaf), (0, leaf2)])).unwrap();
         assert_eq!(members(&extract_enums(&bf), "WIDE"), [("W".to_string(), 3)]);
     }
 
@@ -489,7 +489,7 @@ mod tests {
         let val = value_rec("H", 3, enum_id(5));
         let leaf = leaf_buffer(6, 16, &[(&key, &def)]);
         let leaf2 = leaf_buffer(1, 8, &[(&kind_key(0, 1), &val)]);
-        let bf = BufferFile::parse(&buffer_file(&[(0, leaf), (0, leaf2)])).unwrap();
+        let bf = BufferFile::parse(buffer_file(&[(0, leaf), (0, leaf2)])).unwrap();
         assert!(extract_enums(&bf).is_empty());
     }
 

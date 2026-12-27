@@ -186,7 +186,7 @@ impl<'a> PreviewBuilder<'a> {
     /// numbering, at a mapped address -- the two lifter numberings give id 3
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
-    /// and then calls.
+    /// and then calls. An ordered user operation counts wherever it is.
     pub(in crate::midend::builder) fn call_may_write_global_between(
         &self,
         vn: &Varnode,
@@ -205,9 +205,12 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        // An ordered user operation is not a call, but it may write memory,
+        // within the defining instruction too (`lock xadd`).
         let is_call = |op: &PcodeOp| {
             matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 && op.address != def_address
+                || self.is_ordered_userop(op)
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
             return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
@@ -994,12 +997,55 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_varnode(&cond_vn, visiting),
         )?;
+        // `cond` was lowered at `branch_idx`, but the `Select` executes at
+        // the join block after one of the two arms has already run. If either
+        // arm overwrites a variable read by `cond` (for example `test`/`xor`
+        // clobbering `of`/`sf` after a `jge` branch), evaluating `cond` at the
+        // join reads the arm's flags instead of the branch's.
+        if self.expr_reads_var_written_in_block(&cond, true_succ_idx)
+            || self.expr_reads_var_written_in_block(&cond, false_succ_idx)
+        {
+            return Ok(None);
+        }
         Ok(Some(PreHirExpr::Select {
             cond: Box::new(cond),
             then_expr: Box::new(true_expr),
             else_expr: Box::new(false_expr),
             ty: type_from_size(vn.size, false),
         }))
+    }
+
+    fn expr_reads_var_written_in_block(&self, expr: &PreHirExpr, block_idx: usize) -> bool {
+        let mut vars = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut vars);
+        if vars.is_empty() {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(block_idx) else {
+            return false;
+        };
+        let term_idx = self
+            .block_terminator_index(block)
+            .unwrap_or(block.ops.len());
+        block.ops.iter().take(term_idx).any(|op| {
+            let Some(out) = op.output.as_ref() else {
+                return false;
+            };
+            if let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(out, op))
+                && vars.contains(name.as_str())
+            {
+                return true;
+            }
+            if is_register_space_id(out.space_id)
+                && let Some(hw_name) = self.sla_hw_name(out.offset, out.size)
+                && vars.contains(hw_name.as_str())
+            {
+                return true;
+            }
+            false
+        })
     }
 
     pub(in crate::midend::builder) fn find_diamond_branch_for_predecessors(
@@ -1055,23 +1101,29 @@ impl<'a> PreviewBuilder<'a> {
         // without a p-code write. Prefer the materialize-time call-result binding
         // over a pre-call EAX/RAX write that only staged arguments
         // (apply_binop: `rax = (*(fp))(a,b)` then join must not re-read `a`).
-        if self.register_namer().is_primary_return_register(vn)
-            && let Some(name) =
-                self.live_call_result_binding_in_block_for_return_register(vn, block_idx, end_idx)
-        {
-            return Ok(BlockValue::Known(PreHirExpr::Var(name)));
-        }
-        let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
-        // If a Call/CallInd occurs after the last register write, that call is the
-        // true producer of the return value (p-code does not model ABI out regs),
-        // and the check above found no name for its result.
-        if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
-            .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
-        {
-            return Ok(BlockValue::Clobbered);
-        }
-        let Some(def_idx) = def_idx else {
-            return Ok(BlockValue::Unwritten);
+        // A predicated call (`blgt callee`) still sits behind a same-block
+        // forward skip, so select against what the register held before it.
+        let call = self
+            .register_namer()
+            .is_primary_return_register(vn)
+            .then(|| self.live_call_result_in_block_for_return_register(vn, block_idx, end_idx))
+            .flatten();
+        let def_idx = if let Some((site, _)) = &call {
+            site.op_idx
+        } else {
+            let def_idx = self.last_alias_def_in_block(block, end_idx, vn);
+            // If a Call/CallInd occurs after the last register write, that call is the
+            // true producer of the return value (p-code does not model ABI out regs),
+            // and the check above found no name for its result.
+            if (def_idx.map_or(0, |idx| idx + 1)..end_idx.min(block.ops.len()))
+                .any(|idx| self.op_clobbers_return_register_definition(block, idx, vn))
+            {
+                return Ok(BlockValue::Clobbered);
+            }
+            let Some(def_idx) = def_idx else {
+                return Ok(BlockValue::Unwritten);
+            };
+            def_idx
         };
         // A write behind a same-block forward branch (a cmov's, a predicated
         // instruction's) does not happen on every path through the block: it
@@ -1090,7 +1142,20 @@ impl<'a> PreviewBuilder<'a> {
                 None => skips.push(branch_idx),
             }
         }
+        if let Some((_, name)) = call {
+            return self.wrap_value_with_cmov_skips(
+                block_idx,
+                block,
+                vn,
+                PreHirExpr::Var(name),
+                &skips,
+                visiting,
+            );
+        }
         let op = &block.ops[def_idx];
+        if let Some(value) = self.in_place_skip_value(block_idx, op, &skips, vn, visiting)? {
+            return Ok(BlockValue::Known(value));
+        }
         let written = self.lower_def_op_at(
             LoweringSite {
                 block_idx,
@@ -1099,7 +1164,54 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
-        let mut value = self.project_alias_def_expr(vn, op, written);
+        let value = self.project_alias_def_expr(vn, op, written);
+        self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+    }
+
+    /// When a predicated instruction was already emitted as an in-place
+    /// update to the same variable that holds `vn` on every skipped path
+    /// (e.g. `if (!v3) { a3 += 5; }`), reading that variable gives the
+    /// post-branch value without re-applying the operation a second time.
+    fn in_place_skip_value(
+        &mut self,
+        block_idx: usize,
+        op: &PcodeOp,
+        skips: &[usize],
+        vn: &Varnode,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if skips.is_empty() {
+            return Ok(None);
+        }
+        let Some(name) = op
+            .output
+            .as_ref()
+            .and_then(|output| {
+                self.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        for &idx in skips {
+            match self.lower_value_at_skip(block_idx, idx, vn, visiting)? {
+                BlockValue::Known(PreHirExpr::Var(kept)) if kept == name => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(PreHirExpr::Var(name)))
+    }
+
+    fn wrap_value_with_cmov_skips(
+        &mut self,
+        block_idx: usize,
+        block: &crate::pcode::PcodeBasicBlock,
+        vn: &Varnode,
+        mut value: PreHirExpr,
+        skips: &[usize],
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<BlockValue, MlilPreviewError> {
         for &branch_idx in skips.iter().rev() {
             let BlockValue::Known(kept) =
                 self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)?
@@ -1748,7 +1860,7 @@ impl<'a> PreviewBuilder<'a> {
             && input.size < output.size
     }
 
-    fn varnode_ranges_overlap(
+    pub(in crate::midend::builder) fn varnode_ranges_overlap(
         lhs_offset: u64,
         lhs_size: u32,
         rhs_offset: u64,
@@ -1919,6 +2031,7 @@ impl<'a> PreviewBuilder<'a> {
             mask & !sub_mask
         });
 
+        let mut base_var_name: Option<String> = None;
         let mut acc: Option<PreHirExpr> = if covered_bytes == full_mask {
             None
         } else {
@@ -1952,6 +2065,9 @@ impl<'a> PreviewBuilder<'a> {
                 let name = self.ensure_live_register_binding(&raw_name, vn.size);
                 PreHirExpr::Var(name)
             };
+            if let PreHirExpr::Var(name) = &raw_base {
+                base_var_name = Some(name.clone());
+            }
             Some(PreHirExpr::Binary {
                 op: PreHirBinaryOp::And,
                 lhs: Box::new(raw_base),
@@ -1964,6 +2080,14 @@ impl<'a> PreviewBuilder<'a> {
             let op = &block.ops[idx];
             let sub_expr =
                 self.partial_definition_value(&sub_out, op, site.block_idx, idx, visiting)?;
+            // If a partial write reused the same variable as `raw_base`, that
+            // variable no longer holds the untouched upper bits of the wider
+            // register (`eax = ...; al = ...; return (uVar & ~0xff) | (u8)uVar`).
+            if let Some(base_name) = base_var_name.as_deref()
+                && matches!(strip_casts(&sub_expr), PreHirExpr::Var(name) if name == base_name)
+            {
+                return Ok(None);
+            }
             let unsigned_sub = PreHirExpr::Cast {
                 ty: type_from_size(sub_out.size, false),
                 expr: Box::new(sub_expr),
