@@ -88,6 +88,13 @@ impl<'a> PreviewBuilder<'a> {
         if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
             return false;
         }
+        // A later guarded write may be skipped, and then this value is still
+        // the register's: inlining it into the reads before that write leaves
+        // the variable without its default (`mov r8d,7; cmovne rcx,r8;
+        // cmovne r8,rsi`).
+        if self.value_survives_a_guarded_write(block, op_idx, output) {
+            return false;
+        }
         let uses = self.output_use_sites_in_block(block, op_idx, output);
         uses.len() == 1
             && !self.def_input_written_before(block, op_idx, uses[0].0)
@@ -97,6 +104,35 @@ impl<'a> PreviewBuilder<'a> {
             } else {
                 Self::use_opcode_allows_single_use_builder_inline(uses[0].1.opcode)
             }
+    }
+
+    /// Whether a guarded write of `output`'s storage comes after `op_idx` in
+    /// this block, before anything overwrites all of it.
+    fn value_survives_a_guarded_write(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        let end = |v: &Varnode| v.offset.saturating_add(u64::from(v.size));
+        for (later_idx, later) in block.ops.iter().enumerate().skip(op_idx + 1) {
+            let Some(written) = later.output.as_ref() else {
+                continue;
+            };
+            if written.space_id != output.space_id
+                || written.offset >= end(output)
+                || output.offset >= end(written)
+            {
+                continue;
+            }
+            if self.op_is_inside_same_block_forward_cmov_body(block, later_idx) {
+                return true;
+            }
+            if written.offset <= output.offset && end(written) >= end(output) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether an op strictly between the definition at `op_idx` and its use

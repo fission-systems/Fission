@@ -78,6 +78,7 @@ struct StateIdentity {
     dwarf_functions: Weak<HashMap<u64, super::DwarfFunctionInfo>>,
     dwarf_function_types: Weak<HashMap<String, super::DwarfFunctionTypeInfo>>,
     dwarf_pointer_types: Weak<HashMap<String, super::DwarfPointerTypeInfo>>,
+    dwarf_typedef_aliases: Weak<HashMap<String, String>>,
     pdb_functions: Weak<HashMap<u64, super::PdbFunctionInfo>>,
     identity_report: Option<Weak<crate::loader::identity::BinaryIdentityReport>>,
     packing: Option<Weak<crate::loader::packers::PackingReport>>,
@@ -109,6 +110,7 @@ impl StateIdentity {
             dwarf_functions,
             dwarf_function_types,
             dwarf_pointer_types,
+            dwarf_typedef_aliases,
             pdb_functions,
             identity_report,
             packing,
@@ -125,6 +127,7 @@ impl StateIdentity {
             dwarf_functions: Arc::downgrade(dwarf_functions),
             dwarf_function_types: Arc::downgrade(dwarf_function_types),
             dwarf_pointer_types: Arc::downgrade(dwarf_pointer_types),
+            dwarf_typedef_aliases: Arc::downgrade(dwarf_typedef_aliases),
             pdb_functions: Arc::downgrade(pdb_functions),
             identity_report: identity_report.as_ref().map(Arc::downgrade),
             packing: packing.as_ref().map(Arc::downgrade),
@@ -143,6 +146,7 @@ impl StateIdentity {
             && same(&self.dwarf_functions, &binary.dwarf_functions)
             && same(&self.dwarf_function_types, &binary.dwarf_function_types)
             && same(&self.dwarf_pointer_types, &binary.dwarf_pointer_types)
+            && same(&self.dwarf_typedef_aliases, &binary.dwarf_typedef_aliases)
             && same(&self.pdb_functions, &binary.pdb_functions)
             && same_opt(&self.identity_report, &binary.identity_report)
             && same_opt(&self.packing, &binary.packing)
@@ -351,6 +355,7 @@ impl LoadedBinary {
             dwarf_functions,
             dwarf_function_types,
             dwarf_pointer_types,
+            dwarf_typedef_aliases,
             pdb_functions,
             identity_report,
             packing,
@@ -464,6 +469,9 @@ impl LoadedBinary {
         });
         map_sorted(out, dwarf_pointer_types, |out, name, info| {
             out.str(name).debug(info);
+        });
+        map_sorted(out, dwarf_typedef_aliases, |out, name, target| {
+            out.str(name).str(target);
         });
         map_sorted(out, pdb_functions, |out, address, info| {
             out.u64(*address).debug(info);
@@ -677,6 +685,13 @@ mod tests {
                             pointer_depth: 1,
                         },
                     );
+                }),
+            ),
+            (
+                "dwarf_typedef_aliases",
+                Box::new(|b| {
+                    Arc::make_mut(&mut b.dwarf_typedef_aliases)
+                        .insert("i32".into(), "int32_t".into());
                 }),
             ),
             (

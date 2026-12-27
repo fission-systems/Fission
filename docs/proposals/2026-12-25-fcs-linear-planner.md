@@ -66,6 +66,7 @@ Step 1 is close to #2842's `Partitioner::extent` but not the same. That one asks
 
 - **Irreducible.** No entry of a multi-entry cycle dominates the others, so the cycle is not a loop by 2.3. Its blocks are ordinary joins and the backward edge is a `goto`. No block is copied and no edge has to be cut first.
 - **`switch`.** Each target with one way in is an arm; a target shared between arms is a join and stands after the `switch`. As today, a case never runs into the next; that costs a `goto` when the source did fall through. How often is not measured.
+- **A comparison tree becomes a `switch` only up to a bound:** the sum of its comparison depths, which is what the check walks, may be at most 65,536 (361 comparisons in a row, or a balanced tree with 4,096 ways out). A larger one stays as comparisons.
 
 ### 2.5 Choices that affect readability
 
