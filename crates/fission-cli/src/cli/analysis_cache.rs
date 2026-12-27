@@ -118,6 +118,7 @@ mod tests {
             ParsedInvocation::ResourcesStatus {
                 json: true,
                 verbose: false,
+                verify: false,
             },
             ParsedInvocation::ResourcesNotices { json: false },
             ParsedInvocation::Mcp(Default::default()),
