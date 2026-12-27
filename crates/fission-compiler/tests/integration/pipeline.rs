@@ -1,6 +1,6 @@
 //! Public-API integration tests for `fission-compiler` (COMP-01).
 
-mod common;
+use crate::common;
 
 use common::{CONTROL_CASES, CONTROL_CORPUS};
 use fission_compiler::{
