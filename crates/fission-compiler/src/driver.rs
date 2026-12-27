@@ -49,6 +49,11 @@ impl Compiler {
         self
     }
 
+    pub fn emit(mut self, kind: crate::backend::ArtifactKind) -> Self {
+        self.options.emit = kind;
+        self
+    }
+
     pub fn compile_c(
         &self,
         file: &str,

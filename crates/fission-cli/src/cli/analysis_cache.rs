@@ -38,7 +38,8 @@ fn analyses_a_program(invocation: &ParsedInvocation) -> bool {
         | ParsedInvocation::Runtime(_)
         | ParsedInvocation::Mcp(_)
         | ParsedInvocation::Languages(_)
-        | ParsedInvocation::Api(_) => false,
+        | ParsedInvocation::Api(_)
+        | ParsedInvocation::Compile(_) => false,
     }
 }
 

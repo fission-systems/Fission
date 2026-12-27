@@ -1,6 +1,7 @@
 //! Pluggable codegen backend contract and Backend C (P-code interpreter).
 
 pub mod interpreter;
+pub mod llvm_ir;
 
 use serde::Serialize;
 

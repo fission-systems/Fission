@@ -7,6 +7,7 @@ mod assessment;
 mod binary_info;
 mod call;
 mod callgraph;
+mod compile;
 #[cfg(feature = "debugger")]
 mod debug;
 mod debug_bundle_extra;
@@ -284,6 +285,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
+        ParsedInvocation::Compile(args) => compile::run(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
 }

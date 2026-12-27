@@ -273,9 +273,13 @@ fn eval_data_op(
         PcodeOpcode::IntAnd => a & b,
         PcodeOpcode::IntOr => a | b,
         PcodeOpcode::IntXor => a ^ b,
-        PcodeOpcode::IntLeft => a.wrapping_shl((b & 63) as u32),
-        PcodeOpcode::IntRight => mask_bytes(a, a_size).wrapping_shr((b & 63) as u32),
-        PcodeOpcode::IntSRight => sext_bytes(a, a_size).wrapping_shr((b & 63) as u32) as u64,
+        PcodeOpcode::IntLeft => a.wrapping_shl((b & shift_mask(out_size)) as u32),
+        PcodeOpcode::IntRight => {
+            mask_bytes(a, a_size).wrapping_shr((b & shift_mask(a_size)) as u32)
+        }
+        PcodeOpcode::IntSRight => {
+            sext_bytes(a, a_size).wrapping_shr((b & shift_mask(a_size)) as u32) as u64
+        }
         PcodeOpcode::Int2Comp => a.wrapping_neg(),
         PcodeOpcode::IntNegate => !a,
         PcodeOpcode::BoolNegate => u64::from(a == 0),
@@ -319,6 +323,11 @@ fn read_vn(state: &BTreeMap<(u64, u64), u64>, vn: &Varnode) -> u64 {
 
 fn write_vn(state: &mut BTreeMap<(u64, u64), u64>, vn: &Varnode, value: u64) {
     state.insert((vn.space_id, vn.offset), mask_bytes(value, vn.size));
+}
+
+fn shift_mask(size_bytes: u32) -> u64 {
+    let bits = u64::from(size_bytes).saturating_mul(8);
+    if bits == 0 { 0 } else { bits - 1 }
 }
 
 fn mask_bytes(value: u64, size: u32) -> u64 {
