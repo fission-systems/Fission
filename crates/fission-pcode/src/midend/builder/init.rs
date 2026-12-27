@@ -356,15 +356,7 @@ impl<'a> PreviewBuilder<'a> {
             &irreducible_edges,
         );
 
-        // Remove irreducible edges from downstream structuring passes.
-        for &(src, dst) in &irreducible_edges {
-            if let Some(succs) = successors.get_mut(src) {
-                succs.retain(|&s| s != dst);
-            }
-            if let Some(preds) = predecessors.get_mut(dst) {
-                preds.retain(|&p| p != src);
-            }
-        }
+        prune_irreducible_edges(&mut successors, &mut predecessors, &irreducible_edges);
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.
         let cfg_facts =
@@ -542,17 +534,11 @@ impl<'a> PreviewBuilder<'a> {
             stack_pointer_walk_gated,
             stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
             frame_pointer_holds_frame,
-            linear_exit_cache: BuilderCacheMap::default(),
-            linear_body_cache: BuilderCacheMap::default(),
-            active_linear_body_keys: BuilderCacheSet::default(),
-            active_conditional_tail_keys: BuilderCacheSet::default(),
+            structuring: super::state::StructuringState::default(),
+            dispatch: super::state::DispatchState::default(),
             jump_targets_cache: None,
-            branchind_jump_table_exprs: HashMap::default(),
             string_literal_addresses: HashMap::default(),
             global_entry_read_names: HashSet::default(),
-            branchind_bound_probes: HashSet::default(),
-            branchind_jump_table_targets: HashMap::default(),
-            dispatch_entry_constants: None,
             active_trace_id: None,
             last_trace_id: None,
             next_trace_id: 1,
@@ -562,17 +548,10 @@ impl<'a> PreviewBuilder<'a> {
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),
             current_stack_home_ptr: None,
-            active_switch_targets: HashSet::default(),
             telemetry: super::telemetry::BuilderTelemetry::default(),
-            structuring_start: None,
-            fas_virtual_edges: Vec::new(),
             lowered_block_stmts_cache: Default::default(),
             partial_gpr_live_binding_cache: Default::default(),
-            follow_blocks: Vec::new(),
-            failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
-            structured_body: None,
-            block_layout: Default::default(),
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),
@@ -609,5 +588,21 @@ impl<'a> PreviewBuilder<'a> {
         // out inside a fork can be handed out again by its sibling.
         b.prepare_instruction_loops();
         b
+    }
+}
+
+fn prune_irreducible_edges(
+    successors: &mut [Vec<usize>],
+    predecessors: &mut [Vec<usize>],
+    irreducible_edges: &HashSet<(usize, usize)>,
+) {
+    // Remove irreducible edges from downstream structuring passes.
+    for &(src, dst) in irreducible_edges {
+        if let Some(succs) = successors.get_mut(src) {
+            succs.retain(|&s| s != dst);
+        }
+        if let Some(preds) = predecessors.get_mut(dst) {
+            preds.retain(|&p| p != src);
+        }
     }
 }

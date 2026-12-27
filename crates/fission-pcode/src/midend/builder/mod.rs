@@ -1461,7 +1461,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
         self.terminator_cache.clear();
         self.selector_representatives.clear();
-        self.linear_body_cache.clear();
+        self.structuring.linear_body_cache.clear();
         self.x86_branch_recovery_attempts = 0;
     }
 
