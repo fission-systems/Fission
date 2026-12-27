@@ -125,7 +125,7 @@ pub struct CompileArgs {
     /// Path to the C source file
     pub source: PathBuf,
 
-    /// Backend: `interpreter` (default) or `llvm`
+    /// Backend: `interpreter` (default), `llvm`, or `native`
     #[arg(long, value_name = "BACKEND")]
     pub backend: Option<String>,
 
@@ -133,7 +133,7 @@ pub struct CompileArgs {
     #[arg(long, value_name = "KIND")]
     pub emit: Option<String>,
 
-    /// Target triple for LLVM IR / object output
+    /// Target of LLVM IR / object output; `native` takes `riscv64` or `aarch64`
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
 

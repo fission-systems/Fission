@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Compile strict C subset (COMP-01/02) | `compile` |
+| Compile a strict C subset to P-code, LLVM IR, or a RV64I/AArch64 object | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
