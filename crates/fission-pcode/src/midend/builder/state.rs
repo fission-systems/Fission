@@ -35,6 +35,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// after the body is built -- see `apply_operand_metatypes`.
     pub(crate) operand_metatypes:
         HashMap<String, crate::midend::support::pcode_util::InputMetatype>,
+    /// Binding names refined from `operand_metatypes` during lowering, handed
+    /// explicitly to `NormalizeContext::operand_metatype_names` in
+    /// `orchestrate.rs` (no cross-crate TLS channel; BA-02).
+    pub(crate) refined_operand_metatype_names: HashSet<String>,
     pub(crate) defs: HashMap<VarnodeKey, DefSite<'a>>,
     pub(crate) def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>>,
     /// How many op inputs across the whole function read each storage key.

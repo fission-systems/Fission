@@ -356,15 +356,7 @@ impl<'a> PreviewBuilder<'a> {
             &irreducible_edges,
         );
 
-        // Remove irreducible edges from downstream structuring passes.
-        for &(src, dst) in &irreducible_edges {
-            if let Some(succs) = successors.get_mut(src) {
-                succs.retain(|&s| s != dst);
-            }
-            if let Some(preds) = predecessors.get_mut(dst) {
-                preds.retain(|&p| p != src);
-            }
-        }
+        prune_irreducible_edges(&mut successors, &mut predecessors, &irreducible_edges);
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.
         let cfg_facts =
@@ -454,6 +446,7 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             current_function_name: None,
             operand_metatypes: HashMap::default(),
+            refined_operand_metatype_names: HashSet::default(),
             defs,
             def_sites,
             use_counts,
@@ -590,5 +583,21 @@ impl<'a> PreviewBuilder<'a> {
         // out inside a fork can be handed out again by its sibling.
         b.prepare_instruction_loops();
         b
+    }
+}
+
+fn prune_irreducible_edges(
+    successors: &mut [Vec<usize>],
+    predecessors: &mut [Vec<usize>],
+    irreducible_edges: &HashSet<(usize, usize)>,
+) {
+    // Remove irreducible edges from downstream structuring passes.
+    for &(src, dst) in irreducible_edges {
+        if let Some(succs) = successors.get_mut(src) {
+            succs.retain(|&s| s != dst);
+        }
+        if let Some(preds) = predecessors.get_mut(dst) {
+            preds.retain(|&p| p != src);
+        }
     }
 }

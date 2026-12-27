@@ -600,7 +600,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
+            self.refined_operand_metatype_names.clear();
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -665,15 +665,10 @@ impl<'a> PreviewBuilder<'a> {
         if !renames.is_empty() {
             fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
         }
-        // Hand the refined names to the normalizer. Without this the seed
-        // enters `type_flow` indistinguishable from a width guess and can never
-        // propagate out of the temporary it landed on -- which is where 97.8%
-        // of them land, and why seeding alone moved the type metric by one
-        // variable across 24 binaries.
-        // Always set, never conditionally: an empty set has to overwrite the
-        // previous function's names, or a function with no evidence of its own
-        // inherits them.
-        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
+        // Store the refined names on this builder pass so `orchestrate.rs`
+        // passes them explicitly into `NormalizeContext::operand_metatype_names`.
+        // Always overwrite so a rebuild/empty pass clears any prior set.
+        self.refined_operand_metatype_names = refined_names;
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",
