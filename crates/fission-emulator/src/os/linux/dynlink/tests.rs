@@ -920,12 +920,13 @@ fn empty_gnu_hash_does_not_truncate_dynsym_to_symoffset() {
     let mut state = MachineState::new();
     state.page_map.map_region(0x400000, 0x1000, prot::RW, true);
 
-    let stats = super::reloc::apply_rela_x86_64_strict(
+    let stats = super::reloc::apply_rela_x86_64_strict_with_copy_scope(
         &mut state,
         &elf,
         0x400000,
         "<main>",
         |_| false,
+        |_| None,
         |_| None,
     )
     .expect("empty GNU_HASH must not cap symbol_count at symoffset");
