@@ -945,6 +945,10 @@
          <lastmod>2026-12-27</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-26-stale-register-reads/</loc>
+         <lastmod>2026-12-27</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-27-midend-builder-architecture-review/</loc>
          <lastmod>2026-12-27</lastmod>
     </url>
