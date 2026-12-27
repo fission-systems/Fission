@@ -296,17 +296,7 @@ impl<'a> PreviewBuilder<'a> {
             def_sites,
             block_defs,
         } = index_definitions(pcode, options);
-        let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
-        for block in &pcode.blocks {
-            for op in &block.ops {
-                for input in &op.inputs {
-                    if input.is_constant {
-                        continue;
-                    }
-                    *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
-                }
-            }
-        }
+        let use_counts = count_varnode_uses(pcode);
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
         let target_key_to_index: HashMap<u64, usize> = block_target_keys
@@ -601,4 +591,14 @@ fn prune_irreducible_edges(
             preds.retain(|&p| p != src);
         }
     }
+}
+
+/// How many p-code operands read each non-constant varnode.
+fn count_varnode_uses(pcode: &PcodeFunction) -> HashMap<VarnodeKey, usize> {
+    let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
+    let ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+    for input in ops.flat_map(|op| &op.inputs).filter(|i| !i.is_constant) {
+        *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
+    }
+    use_counts
 }
