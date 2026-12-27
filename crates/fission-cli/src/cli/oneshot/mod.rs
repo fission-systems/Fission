@@ -190,6 +190,30 @@ fn run() -> Result<()> {
     result
 }
 
+fn dispatch_resource_status(json: bool, verbose: bool, verify: bool) -> Result<()> {
+    if verbose || std::env::var_os("RUST_LOG").is_some() {
+        let mut logging_options =
+            fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
+        logging_options.level = if verbose { "info" } else { "warn" }.to_string();
+        logging_options.include_span_events = verbose;
+        fission_core::logging::init_with_options(logging_options);
+    }
+
+    let Err(error) = crate::cli::resources::print_resources_status(json, verify) else {
+        return Ok(());
+    };
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+    {
+        return Ok(());
+    }
+    Err(match fission_core::logging::span_trace_context() {
+        Some(context) => error.context(context),
+        None => error,
+    })
+}
+
 fn dispatch(parsed: ParsedInvocation) -> Result<()> {
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
@@ -204,30 +228,11 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
                 other => other,
             }
         }
-        ParsedInvocation::ResourcesStatus { json, verbose } => {
-            if verbose || std::env::var_os("RUST_LOG").is_some() {
-                let mut logging_options = fission_core::logging::LoggingOptions::from_config(
-                    &fission_core::CONFIG.logging,
-                );
-                logging_options.level = if verbose { "info" } else { "warn" }.to_string();
-                logging_options.include_span_events = verbose;
-                fission_core::logging::init_with_options(logging_options);
-            }
-
-            if let Err(error) = crate::cli::resources::print_resources_status(json) {
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
-                {
-                    return Ok(());
-                }
-                return Err(match fission_core::logging::span_trace_context() {
-                    Some(context) => error.context(context),
-                    None => error,
-                });
-            }
-            Ok(())
-        }
+        ParsedInvocation::ResourcesStatus {
+            json,
+            verbose,
+            verify,
+        } => dispatch_resource_status(json, verbose, verify),
         #[cfg(not(feature = "script"))]
         ParsedInvocation::Script(invocation) => {
             let _ = invocation;
