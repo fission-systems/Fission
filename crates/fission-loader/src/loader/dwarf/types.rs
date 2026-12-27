@@ -101,6 +101,24 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         Ok(finish_pointer_types(pointer_types))
     }
 
+    /// Extract named non-pointer, non-function typedef aliases from DWARF.
+    pub(super) fn analyze_typedef_aliases_inner(
+        &self,
+    ) -> Result<Vec<(String, String)>, gimli::Error> {
+        let dwarf = self.build_dwarf()?;
+        let mut aliases = Vec::new();
+
+        let mut units = dwarf.units();
+        while let Some(unit_header) = units.next()? {
+            let unit = dwarf.unit(unit_header)?;
+            let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
+            self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
+            self.typedef_aliases_in_unit(&unit, &dwarf, &type_cache, &mut aliases)?;
+        }
+
+        Ok(finish_typedef_aliases(aliases))
+    }
+
     /// Extract named function-pointer typedefs from DWARF.
     pub(super) fn analyze_function_types_inner(
         &self,
@@ -823,9 +841,80 @@ pub(super) fn finish_function_types(
     function_types
 }
 
+/// The name-sorted, name-unique list a plain typedef-alias pass returns.
+pub(super) fn finish_typedef_aliases(mut aliases: Vec<(String, String)>) -> Vec<(String, String)> {
+    aliases.sort();
+    aliases.dedup_by(|left, right| left.0 == right.0);
+    aliases
+}
+
+fn is_plain_c_typedef_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 /// Per-unit bodies of the passes above, so one walk over the units can run
 /// them all with one type-name map per unit (`DwarfAnalyzer::analyze_all`).
 impl<'a> super::analyzer::DwarfAnalyzer<'a> {
+    /// One unit of [`Self::analyze_typedef_aliases_inner`].
+    pub(super) fn typedef_aliases_in_unit(
+        &self,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+        dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+        type_cache: &HashMap<UnitOffset<usize>, String>,
+        aliases: &mut Vec<(String, String)>,
+    ) -> Result<(), gimli::Error> {
+        let mut pointer_dies = std::collections::HashSet::new();
+        let mut typedefs = Vec::new();
+        let mut entries = unit.entries();
+        while let Some(entry) = entries.next_dfs()? {
+            match entry.tag() {
+                DwTag(0x16) => {
+                    // DW_TAG_typedef
+                    let Some(name) = self
+                        .get_attr_string(entry, DwAt(0x03), unit, dwarf)?
+                        .filter(|name| is_plain_c_typedef_name(name))
+                    else {
+                        continue;
+                    };
+                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))
+                    else {
+                        continue;
+                    };
+                    typedefs.push((name, type_ref));
+                }
+                DwTag(0x0f) => {
+                    // DW_TAG_pointer_type (handled by `pointer_types_in_unit` /
+                    // `function_types_in_unit`)
+                    pointer_dies.insert(entry.offset());
+                }
+                _ => {}
+            }
+        }
+
+        for (name, type_ref) in typedefs {
+            if pointer_dies.contains(&type_ref) {
+                continue;
+            }
+            let Some(target) = type_cache.get(&type_ref) else {
+                continue;
+            };
+            let target = target.trim();
+            if target.is_empty()
+                || target == name
+                || target.contains("<anonymous>")
+                || target.contains(['(', '['])
+            {
+                continue;
+            }
+            aliases.push((name, target.to_string()));
+        }
+        Ok(())
+    }
     /// One unit of [`Self::analyze_pointer_types_inner`].
     pub(super) fn pointer_types_in_unit(
         &self,

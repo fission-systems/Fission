@@ -361,6 +361,8 @@ pub struct Emulator {
     pub gs_base: u64,
     /// `set_tid_address` clear_child_tid pointer (0 = none).
     pub clear_child_tid: u64,
+    /// Nanoseconds the guest has slept: how far its clocks are past the epoch.
+    pub slept_ns: u64,
     /// Linux guest thread id for the currently executing task.
     pub current_tid: u64,
     /// Last CallOther/userop data result (read after [`Self::call_other`]).

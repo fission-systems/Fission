@@ -142,24 +142,7 @@ pub(super) fn operand_casts(
     operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
     if op == HirBinaryOp::Shl {
-        // `4294967295 << 64` would be a shift of a 64-bit literal.
-        if matches!(
-            operands[0].0,
-            HirExpr::Const(_, NirType::Int { bits: 128, .. })
-        ) {
-            return [Some("unsigned __int128"), None];
-        }
-        if let (
-            NirType::Int {
-                bits: target_bits, ..
-            },
-            NirType::Int { bits: lhs_bits, .. },
-        ) = (result_ty, operands[0].1)
-            && *target_bits > (*lhs_bits).max(32)
-        {
-            return [unsigned_int_type_name(*target_bits), None];
-        }
-        return [None, None];
+        return left_shift_casts(result_ty, operands);
     }
     if op == HirBinaryOp::Shr {
         if let NirType::Int { bits, signed: true } = operands[0].1 {
@@ -327,6 +310,16 @@ pub(super) fn separate_unary_minus(symbol: &str, inner: String) -> String {
         format!("({inner})")
     } else {
         inner
+    }
+}
+
+/// Truncate a narrow left shift (`0 < bits < 32`) back to its IR width so C
+/// integer promotion does not leak shifted-out high bits into the result.
+pub(super) fn wrap_narrow_shift_left(rendered: String, ty: &NirType, prec: u8) -> (String, u8) {
+    if matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits < 32) {
+        (format!("({})({rendered})", print_type(ty)), 110)
+    } else {
+        (rendered, prec)
     }
 }
 
@@ -567,4 +560,36 @@ fn push_c_string_byte(literal: &mut String, byte: u8) {
         // C consumes at most three octal digits, even before another digit.
         _ => write!(literal, "\\{byte:03o}").unwrap(),
     }
+}
+
+fn left_shift_casts(
+    result_ty: &NirType,
+    operands: [(&HirExpr, &NirType); 2],
+) -> [Option<&'static str>; 2] {
+    // `4294967295 << 64` would be a shift of a 64-bit literal.
+    if matches!(
+        operands[0].0,
+        HirExpr::Const(_, NirType::Int { bits: 128, .. })
+    ) {
+        return [Some("unsigned __int128"), None];
+    }
+    if let (
+        NirType::Int {
+            bits: target_bits, ..
+        },
+        NirType::Int { bits: lhs_bits, .. },
+    ) = (result_ty, operands[0].1)
+        && *target_bits > (*lhs_bits).max(32)
+    {
+        return [unsigned_int_type_name(*target_bits), None];
+    }
+    // `1 << 32` would shift a 32-bit literal past its width (UB in C, 0 on x86-64).
+    if let (HirExpr::Const(_, NirType::Int { bits, .. }), HirExpr::Const(shift, _)) =
+        (operands[0].0, operands[1].0)
+        && *bits <= 64
+        && (32..64).contains(shift)
+    {
+        return [Some("unsigned long long"), None];
+    }
+    [None, None]
 }

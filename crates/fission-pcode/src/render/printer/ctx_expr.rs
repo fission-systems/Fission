@@ -246,12 +246,22 @@ pub(super) fn print_expr_prec_ctx(
             };
             let [lhs_cast, rhs_cast] =
                 operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
-            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
-                Some(cast) => format!(
-                    "({cast}){}",
-                    print_expr_prec_ctx(operand, 110, depth + 1, ctx)
-                ),
-                None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| {
+                if rejects_pointer_operands(*op)
+                    && let Some(numeric) = numeric_constant_text(operand, ctx)
+                {
+                    return match cast {
+                        Some(cast) => format!("({cast}){numeric}"),
+                        None => numeric,
+                    };
+                }
+                match cast {
+                    Some(cast) => format!(
+                        "({cast}){}",
+                        print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                    ),
+                    None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+                }
             };
             let mut lhs_str = print_operand(lhs, lhs_cast, prec);
             let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
@@ -282,9 +292,9 @@ pub(super) fn print_expr_prec_ctx(
             {
                 rhs_str = format!("(unsigned long long){rhs_str}");
             }
-            // Address arithmetic on a global is in bytes, while C steps `&g`
-            // by the size of `g`, which the declaration takes from the symbol
-            // (a whole array prints as one wide scalar). Only a typed pointer
+            // Address arithmetic on a global or local is in bytes, while C
+            // steps `&g` / `&v` by the declared size of the variable (a whole
+            // array can print as one wide scalar). Only a typed pointer
             // variable is rescaled to elements upstream.
             if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
                 lhs_str = as_byte_address(lhs, lhs_str);
@@ -303,8 +313,8 @@ pub(super) fn print_expr_prec_ctx(
                 }
             }
 
-            if *op == HirBinaryOp::Shr {
-                if let Some(count) = width_minus_shift_count(rhs) {
+            if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
+                let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
                         format!(
@@ -318,6 +328,11 @@ pub(super) fn print_expr_prec_ctx(
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                         prec,
                     )
+                };
+                if *op == HirBinaryOp::Shl {
+                    wrap_narrow_shift_left(rendered, ty, precedence)
+                } else {
+                    (rendered, precedence)
                 }
             } else {
                 (
@@ -452,12 +467,12 @@ pub(super) fn print_expr_prec_ctx(
     }
 }
 
-/// `printed`, stepping by bytes when it is the address of a global. A string
-/// literal is already a `char` array, and an operand that was turned into an
-/// integer no longer starts with `&`.
+/// `printed`, stepping by bytes when it is the address of a global or local.
+/// A string literal is already a `char` array, and an operand that was turned
+/// into an integer no longer starts with `&`.
 pub(super) fn as_byte_address(expr: &HirExpr, printed: String) -> String {
     match expr {
-        HirExpr::AddressOfGlobal(_) if printed.starts_with('&') => {
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) if printed.starts_with('&') => {
             format!("(uint8_t *){printed}")
         }
         _ => printed,
@@ -604,6 +619,40 @@ pub(super) fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
 /// for. Only pointer *and* pointer is the illegal shape, handled separately.
 pub(super) fn rejects_pointer_operands(op: HirBinaryOp) -> bool {
     is_integer_bitop(op) || matches!(op, HirBinaryOp::Mul | HirBinaryOp::Div | HirBinaryOp::Mod)
+}
+
+/// Format an integer constant (optionally wrapped in non-pointer casts) as a
+/// plain number, suppressing `global_names` substitution inside arithmetic
+/// and bitwise operators where a symbol name would be nonsensical (e.g.
+/// `a / &_init` instead of `a / 4096`). Returns `None` when the constant has
+/// no colliding symbol name so callers keep `widened_constant_literal` and
+/// cast-elision behavior unchanged.
+fn numeric_constant_text(expr: &HirExpr, ctx: &PrintCtx<'_>) -> Option<String> {
+    if !has_symbol_named_const(expr, ctx) {
+        return None;
+    }
+    match expr {
+        HirExpr::Const(value, ty) if !matches!(ty, NirType::Ptr(_) | NirType::Float { .. }) => {
+            Some(print_const(*value, ty))
+        }
+        HirExpr::Cast { ty, expr: inner } if !matches!(ty, NirType::Ptr(_)) => {
+            let num = numeric_constant_text(inner, ctx)?;
+            Some(format!("({}){num}", print_type(ty)))
+        }
+        _ => None,
+    }
+}
+
+fn has_symbol_named_const(expr: &HirExpr, ctx: &PrintCtx<'_>) -> bool {
+    match expr {
+        HirExpr::Const(value, ty) if !matches!(ty, NirType::Ptr(_) | NirType::Float { .. }) => {
+            ctx.constant_name(*value).is_some()
+        }
+        HirExpr::Cast { ty, expr: inner } if !matches!(ty, NirType::Ptr(_)) => {
+            has_symbol_named_const(inner, ctx)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn printed_operand_is_pointer_var(operand: &str, ctx: &PrintCtx<'_>) -> bool {

@@ -182,7 +182,8 @@ fn prepare_dynlink_inner(
     search_paths: &[PathBuf],
 ) -> Result<DynlinkInfo> {
     let data = binary.inner().data.as_slice();
-    let main_entry = binary.inner().entry_point;
+    let main_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
+    let main_entry = binary.inner().entry_point.wrapping_add(main_bias);
     let interp = parse_pt_interp(data);
     let has_got = !binary.inner().iat_symbols.is_empty();
     let has_dynamic = elf_has_pt_dynamic(data)?;
@@ -198,13 +199,24 @@ fn prepare_dynlink_inner(
     let class = elf_class(data)?;
     let machine = elf_machine(data)?;
     match (class, machine) {
-        (2, EM_X86_64) => prepare_dynlink_x86_64(state, binary, interp, has_got, search_paths),
-        (2, EM_AARCH64) => prepare_dynlink_elf64_hle(state, binary, interp, EM_AARCH64, "AArch64"),
-        (2, EM_RISCV) => prepare_dynlink_elf64_hle(state, binary, interp, EM_RISCV, "RISC-V64"),
-        (2, EM_LOONGARCH) => {
-            prepare_dynlink_elf64_hle(state, binary, interp, EM_LOONGARCH, "LoongArch64")
+        (2, EM_X86_64) => {
+            prepare_dynlink_x86_64(state, binary, interp, has_got, search_paths, main_bias)
         }
-        (1, EM_386) | (1, EM_ARM) => prepare_dynlink_elf32(state, binary, interp),
+        (2, EM_AARCH64) => {
+            prepare_dynlink_elf64_hle(state, binary, interp, EM_AARCH64, "AArch64", main_bias)
+        }
+        (2, EM_RISCV) => {
+            prepare_dynlink_elf64_hle(state, binary, interp, EM_RISCV, "RISC-V64", main_bias)
+        }
+        (2, EM_LOONGARCH) => prepare_dynlink_elf64_hle(
+            state,
+            binary,
+            interp,
+            EM_LOONGARCH,
+            "LoongArch64",
+            main_bias,
+        ),
+        (1, EM_386) | (1, EM_ARM) => prepare_dynlink_elf32(state, binary, interp, main_bias),
         (class, other) => anyhow::bail!(
             "unsupported ELF class {class} e_machine {other} in dynamic-link path (expected ELF64 x86-64 ({EM_X86_64})/AArch64 ({EM_AARCH64})/RISC-V ({EM_RISCV})/LoongArch ({EM_LOONGARCH}) or ELF32 i386 ({EM_386})/ARM ({EM_ARM}))"
         ),
@@ -215,6 +227,7 @@ fn prepare_dynlink_elf32(
     state: &mut MachineState,
     binary: &LoadedBinary,
     guest_interp: Option<String>,
+    main_bias: u64,
 ) -> Result<DynlinkInfo> {
     if dynlink_enabled() && guest_interp.is_some() {
         anyhow::bail!(
@@ -237,7 +250,7 @@ fn prepare_dynlink_elf32(
         host_interp_path: None,
         interp_base: 0,
         interp_entry: 0,
-        main_entry: binary.inner().entry_point,
+        main_entry: binary.inner().entry_point.wrapping_add(main_bias),
         loaded_libs: Vec::new(),
         loaded_lib_identities: Vec::new(),
         hle_modeled_libs: fixups.hle_modeled_libs,
@@ -256,8 +269,9 @@ fn prepare_dynlink_x86_64(
     guest_interp: Option<String>,
     has_got: bool,
     search_paths: &[PathBuf],
+    main_bias: u64,
 ) -> Result<DynlinkInfo> {
-    let main_entry = binary.inner().entry_point;
+    let main_entry = binary.inner().entry_point.wrapping_add(main_bias);
 
     if dynlink_enabled() {
         if let Some(ref gpath) = guest_interp {
@@ -379,6 +393,7 @@ fn prepare_dynlink_elf64_hle(
     guest_interp: Option<String>,
     machine: u16,
     label: &str,
+    main_bias: u64,
 ) -> Result<DynlinkInfo> {
     if dynlink_enabled() && guest_interp.is_some() {
         anyhow::bail!(
@@ -386,20 +401,25 @@ fn prepare_dynlink_elf64_hle(
         );
     }
 
-    // Image segments are mapped at their ELF virtual addresses, so this loader
-    // currently has no load bias to add. Imports not defined by the main image
-    // are left for LinuxEnv::patch_imports to bind to HLE trampolines.
-    let globals = collect_global_symbols(binary.inner().data.as_slice(), 0);
+    // Apply `main_bias` to ET_DYN images linked at 0 so segments and dynamic
+    // relocations agree with `image_info::load_elf_image`. Imports not defined
+    // by the main image are left for LinuxEnv::patch_imports to bind to HLE
+    // trampolines.
+    let globals = collect_global_symbols(binary.inner().data.as_slice(), main_bias);
     let stats = match machine {
-        EM_AARCH64 => apply_rela_aarch64(state, binary.inner().data.as_slice(), 0, |name| {
+        EM_AARCH64 => {
+            apply_rela_aarch64(state, binary.inner().data.as_slice(), main_bias, |name| {
+                globals.get(name).copied()
+            })?
+        }
+        EM_RISCV => apply_rela_riscv64(state, binary.inner().data.as_slice(), main_bias, |name| {
             globals.get(name).copied()
         })?,
-        EM_RISCV => apply_rela_riscv64(state, binary.inner().data.as_slice(), 0, |name| {
-            globals.get(name).copied()
-        })?,
-        EM_LOONGARCH => apply_rela_loongarch64(state, binary.inner().data.as_slice(), 0, |name| {
-            globals.get(name).copied()
-        })?,
+        EM_LOONGARCH => {
+            apply_rela_loongarch64(state, binary.inner().data.as_slice(), main_bias, |name| {
+                globals.get(name).copied()
+            })?
+        }
         other => anyhow::bail!("unexpected ELF64 HLE machine {other}"),
     };
     tracing::info!(
@@ -416,7 +436,7 @@ fn prepare_dynlink_elf64_hle(
         host_interp_path: None,
         interp_base: 0,
         interp_entry: 0,
-        main_entry: binary.inner().entry_point,
+        main_entry: binary.inner().entry_point.wrapping_add(main_bias),
         loaded_libs: Vec::new(),
         bind_now: !lazy_bind_enabled(),
         global_symbols: globals,

@@ -24,6 +24,7 @@ use fission_midend_normalize::prelude::{
     NirBindingOrigin, NirType, PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt,
     pre_hir_function_expr_nodes_fit_budget,
 };
+use fission_pcode::UseropClass;
 use fission_pcode::midend::cspec::register_namer_for_abi;
 use fission_signatures::win_types::WindowsStructures;
 use fission_static::analysis::decomp::facts::FactStore;
@@ -400,6 +401,7 @@ fn stable_prefix_only_supplements_missing_pointer_evidence() {
         signed: true,
     };
     let mut complete = NirCallPrototypeSummary {
+        param_register_offsets: Vec::new(),
         param_exceeds_stack_slot: Vec::new(),
         min_arity: 2,
         max_arity: 2,
@@ -411,6 +413,7 @@ fn stable_prefix_only_supplements_missing_pointer_evidence() {
         param_surface_type_names: vec![None, Some("long*".to_string())],
     };
     let supplemental = NirCallPrototypeSummary {
+        param_register_offsets: Vec::new(),
         param_exceeds_stack_slot: Vec::new(),
         min_arity: 3,
         max_arity: 3,
@@ -832,7 +835,7 @@ fn test_pcode(ops: Vec<PcodeOp>) -> PcodeFunction {
 #[test]
 fn preview_callee_effect_summary_marks_leaf_return_as_non_exiting() {
     let pcode = test_pcode(vec![op(0, PcodeOpcode::Copy), op(1, PcodeOpcode::Return)]);
-    let (summary, detail) = summarize_preview_callee_effects(&pcode);
+    let (summary, detail) = summarize_preview_callee_effects(&pcode, &Default::default());
     assert_eq!(summary.reads_memory, Some(false));
     assert_eq!(summary.writes_memory, Some(false));
     assert_eq!(summary.may_call_unknown, Some(false));
@@ -848,7 +851,7 @@ fn preview_callee_effect_summary_marks_store_and_nested_call_as_unsafe() {
         constant_call_op(2, 0x500000),
         op(3, PcodeOpcode::Return),
     ]);
-    let (summary, detail) = summarize_preview_callee_effects(&pcode);
+    let (summary, detail) = summarize_preview_callee_effects(&pcode, &Default::default());
     assert_eq!(summary.reads_memory, Some(true));
     assert_eq!(summary.writes_memory, Some(true));
     assert_eq!(summary.may_call_unknown, Some(true));
@@ -860,6 +863,28 @@ fn preview_callee_effect_summary_marks_store_and_nested_call_as_unsafe() {
         detail.first_call,
         Some((0x401002, Some(0x500000), PcodeOpcode::Call))
     );
+}
+
+fn userop(seq_num: u32, index: u32) -> PcodeOp {
+    let mut userop = op(seq_num, PcodeOpcode::CallOther);
+    userop.inputs = vec![Varnode::constant(index.into(), 4)];
+    userop
+}
+
+#[test]
+fn preview_callee_effect_summary_reads_an_ordered_user_operation_as_a_memory_access() {
+    let pcode = test_pcode(vec![userop(0, 3), op(1, PcodeOpcode::Return)]);
+
+    let classes = HashMap::from([(3, UseropClass::Ordered)]);
+    let (summary, _) = summarize_preview_callee_effects(&pcode, &classes);
+    assert_eq!(summary.reads_memory, Some(true));
+    assert_eq!(summary.writes_memory, Some(true));
+    assert_eq!(summary.may_call_unknown, Some(false));
+    assert_eq!(summary.may_exit, Some(false));
+
+    let (summary, _) = summarize_preview_callee_effects(&pcode, &Default::default());
+    assert_eq!(summary.may_call_unknown, Some(true));
+    assert_eq!(summary.may_exit, Some(true));
 }
 
 #[test]
@@ -1891,7 +1916,7 @@ fn a_value_user_operation_is_not_a_call_in_a_callee_summary() {
     let leaf =
         super::with_value_userops(&binary, test_pcode(vec![lanes, op(1, PcodeOpcode::Return)]));
 
-    let (summary, _) = summarize_preview_callee_effects(&leaf);
+    let (summary, _) = summarize_preview_callee_effects(&leaf, &Default::default());
     assert_eq!(summary.may_call_unknown, Some(false));
     assert_eq!(summary.may_exit, Some(false));
     let mut register_namer = register_namer_for_abi(CallingConvention::WindowsX64);
