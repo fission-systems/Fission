@@ -286,12 +286,10 @@ pub fn build_raw_hir(
     let thunk_returns =
         super::cfg::with_return_thunk_jumps(pcode, address, binary, type_context, options);
     let pcode = thunk_returns.as_ref().unwrap_or(pcode);
-    super::builder::with_discarded_register_origins(|| {
-        let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
-        // Only call arities and parameter types are read from this build.
-        builder.disable_join_web_repair();
-        builder.build_hir(name, address)
-    })
+    let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
+    // Only call arities and parameter types are read from this build.
+    builder.disable_join_web_repair();
+    builder.build_hir(name, address)
 }
 
 pub fn render_mlil_preview(
@@ -835,7 +833,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // wrongly satisfy a name lookup for the next function built on this
     // thread (register-derived binding names like a generic `uVar0` are
     // reused across unrelated functions' compilations).
-    let register_origins = super::builder::take_register_origins();
+    let register_origins = builder.take_register_origins();
     let mut hint_stats = None;
     let mut type_overlay = None;
     if let Some(context) = type_context {

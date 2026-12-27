@@ -281,7 +281,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Lower the function again with a variable for every stale read of
     /// `first`, this builder's lowering, and return the result if it is `first`
-    /// but for those. The caller owns the per-thread channels.
+    /// but for those. The caller owns the per-thread wave counters.
     pub(super) fn rebuild_with_stale_read_repairs(
         &self,
         address: u64,
@@ -297,7 +297,6 @@ impl<'a> PreviewBuilder<'a> {
         }
         // Few functions have a read to repair, so only those pay for a second
         // prelude, and none for a checkpoint.
-        take_register_origins();
         let mut fresh = PreviewBuilder::new_with_binary(
             self.pcode,
             self.options,
@@ -310,7 +309,7 @@ impl<'a> PreviewBuilder<'a> {
         fresh.run_prelude(name, address).ok()?;
         for (stale, carrier) in &repairs.carriers {
             let binding = carrier.binding.clone();
-            record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
+            fresh.record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
             fresh.temps.insert(binding.name.clone(), binding);
         }
         fresh.join_web.stale_reads = Some(Rc::new(repairs));
@@ -733,12 +732,10 @@ impl<'a> PreviewBuilder<'a> {
                 LoweredTerminator::Unsupported { target_expr, .. } => target_expr,
             })
         };
-        with_discarded_register_origins(|| {
-            (0..self.pcode.blocks.len())
-                .map(&mut read_by)
-                .collect::<Result<_, MlilPreviewError>>()
-        })
-        .ok()
+        (0..self.pcode.blocks.len())
+            .map(&mut read_by)
+            .collect::<Result<_, MlilPreviewError>>()
+            .ok()
     }
 
     /// Whether every read of a variable that follows a merge from write to

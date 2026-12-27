@@ -1038,7 +1038,7 @@ impl<'a> PreviewBuilder<'a> {
                     initializer: None,
                 },
             );
-            record_register_origin(&name, storage.offset, storage.size);
+            self.record_register_origin(&name, storage.offset, storage.size);
             for value in &values {
                 self.ssa_emission.bindings.insert(*value, name.clone());
             }
@@ -1059,7 +1059,7 @@ impl<'a> PreviewBuilder<'a> {
         // old name of a register a web leaf no longer writes under it. A
         // block that holds a web leaf, or whose condition mentions a variable
         // of a web's storage, is not repairable.
-        let origins = snapshot_register_origins();
+        let origins = &self.register_origins;
         for (block, condition) in self.ssa_conditional_edge_conditions() {
             // Redundant with touches_web for a valid web: each leaf writes
             // its storage. Keep the explicit check as defensive documentation,
@@ -1140,7 +1140,7 @@ impl<'a> PreviewBuilder<'a> {
             .collect();
         let blocks = &self.pcode.blocks;
         let mut probe = None;
-        let lowered = with_discarded_register_origins(|| {
+        let lowered: Result<bool, MlilPreviewError> = (|| {
             let mut bodies = Vec::with_capacity(blocks.len());
             let mut terminators = Vec::with_capacity(blocks.len());
             for block in blocks {
@@ -1165,8 +1165,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(|body| body.as_slice()).collect();
             let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
-            Ok::<_, MlilPreviewError>(self.ssa_names_are_initialized(&names, &bodies, &terminators))
-        });
+            Ok(self.ssa_names_are_initialized(&names, &bodies, &terminators))
+        })();
         matches!(lowered, Ok(true))
     }
 
@@ -2013,7 +2013,6 @@ thread_local! {
 ///   snapshot condition names a variable of one (`prepare#6`).
 pub(super) struct JoinWebCheckpoint<'a> {
     pub(super) builder: PreviewBuilder<'a>,
-    pub(super) origins: HashMap<String, (u64, u32)>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -2105,7 +2104,6 @@ impl<'a> PreviewBuilder<'a> {
         if !self.join_web.follows_reads {
             return self.build_hir_with_join_webs(name, address);
         }
-        let parent = snapshot_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = wave_stats::snapshot_normalize_wave_stats();
@@ -2116,9 +2114,8 @@ impl<'a> PreviewBuilder<'a> {
         let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
             return Ok(first);
         };
-        // The per-thread channels a lowering fills are the first one's again
-        // if the rebuild is discarded.
-        let origins = take_register_origins();
+        // The structuring wave counters are a per-thread channel: they are the
+        // first lowering's again if the rebuild is discarded.
         let wave = wave_stats::snapshot_normalize_wave_stats();
         wave_stats::set_normalize_wave_stats(wave_before);
         let rebuild = || self.rebuild_with_stale_read_repairs(address);
@@ -2127,23 +2124,17 @@ impl<'a> PreviewBuilder<'a> {
                 .filter(|_| scratch.exhausted().is_none()),
             None => rebuild(),
         };
-        let own = take_register_origins();
-        let (kept, body) = match rebuilt {
+        Ok(match rebuilt {
             Some((mut fresh, second)) => {
                 fresh.carry_join_web_counts(self);
                 *self = fresh;
-                (parent.into_iter().chain(own).collect(), second)
+                second
             }
             None => {
                 wave_stats::set_normalize_wave_stats(wave);
-                (origins, first)
+                first
             }
-        };
-        let kept: Vec<(String, (u64, u32))> = kept.into_iter().collect();
-        for (name, origin) in kept {
-            record_register_origin(&name, origin.0, origin.1);
-        }
-        Ok(body)
+        })
     }
 
     /// Build the function body, then rebuild it once when a join web was found
@@ -2163,7 +2154,6 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.repair_disabled {
             return self.build_hir_pass(name, address);
         }
-        let parent = take_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
@@ -2175,20 +2165,11 @@ impl<'a> PreviewBuilder<'a> {
                 hook();
             }
         });
-        let first_origins = take_register_origins();
         // The structuring wave counters are a per-thread channel: the
         // rebuild starts from what the first lowering started from, and a
         // discarded rebuild gives the first lowering's back, so one function
         // is counted once.
         let first_wave = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
-        let restore = |parent: &HashMap<String, (u64, u32)>, extra: HashMap<String, (u64, u32)>| {
-            for (name, origin) in parent.iter() {
-                record_register_origin(name, origin.0, origin.1);
-            }
-            for (name, origin) in extra {
-                record_register_origin(&name, origin.0, origin.1);
-            }
-        };
         let Some(seed) = (if first.is_ok() {
             self.join_web.repair.take()
         } else {
@@ -2215,19 +2196,15 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 _ => None,
             };
-            let origins = take_register_origins();
             let Some((fresh, second)) = rebuilt else {
-                restore(&parent, first_origins);
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 return first;
             };
-            restore(&parent, origins);
             *self = fresh;
             return Ok(second);
         };
         let webs = seed.webs.len();
         let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
-            restore(&parent, first_origins);
             self.telemetry
                 .materialization
                 .join_web_declined_budget_count += webs;
@@ -2241,10 +2218,6 @@ impl<'a> PreviewBuilder<'a> {
             fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
                 Some(checkpoint) => {
-                    take_register_origins();
-                    for (name, origin) in &checkpoint.origins {
-                        record_register_origin(name, origin.0, origin.1);
-                    }
                     let mut fresh = checkpoint.builder;
                     fresh.join_web.aborted = Default::default();
                     fresh.join_web.seed = Some(seed.clone());
@@ -2275,7 +2248,6 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 });
             }
-            let second_origins = take_register_origins();
             let verdict = if let Some(reason) = fresh.join_web.aborted.get() {
                 Err(reason)
             } else {
@@ -2331,9 +2303,9 @@ impl<'a> PreviewBuilder<'a> {
                     _ => Err(JoinWebRepairFailure::Validation),
                 }
             };
-            (fresh, second, second_origins, verdict)
+            (fresh, second, verdict)
         };
-        let (fresh, second, second_origins, verdict) = match &scratch {
+        let (fresh, second, verdict) = match &scratch {
             Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild),
             None => rebuild(),
         };
@@ -2349,7 +2321,6 @@ impl<'a> PreviewBuilder<'a> {
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {
                 let mut fresh = fresh;
-                restore(&parent, second_origins);
                 fresh.carry_join_web_counts(self);
                 let join = &mut fresh.telemetry.materialization;
                 join.join_web_repaired_count += webs;
@@ -2361,7 +2332,6 @@ impl<'a> PreviewBuilder<'a> {
                 Ok(hir)
             }
             (verdict, _) => {
-                restore(&parent, first_origins);
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);
