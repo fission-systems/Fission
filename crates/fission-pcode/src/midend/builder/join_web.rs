@@ -1096,7 +1096,7 @@ impl<'a> PreviewBuilder<'a> {
         // Remembered dispatch tables were lowered by the first pass, before
         // any web was named. Only a rebuild clears them (other callers of the
         // invalidation keep the remembered table the first pass relies on).
-        self.branchind_jump_table_exprs.clear();
+        self.dispatch.jump_table_exprs.clear();
         self.join_web.leaf_sites = applied
             .iter()
             .flat_map(|web| web.leaves.iter())

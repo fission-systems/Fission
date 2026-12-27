@@ -521,8 +521,8 @@ fn render_mlil_preview_with_binary_and_context_output(
         builder.lsda_landing_pad_labels(),
     );
     // A body FCS nested can put two tests of one global into one nest.
-    normalize_context.calls_change_storage =
-        builder.block_layout == fission_midend_structuring::cleanup::BlockLayout::Decided;
+    normalize_context.calls_change_storage = builder.structuring.block_layout
+        == fission_midend_structuring::cleanup::BlockLayout::Decided;
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`
     // here (builder's native output) -- kept named `hir` through this
     // function for minimal diff, but its type is PreHIR until the explicit
@@ -692,7 +692,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(
         &protected,
         body,
-        builder.block_layout,
+        builder.structuring.block_layout,
         &proven_no_return,
     );
     // Layout cleanup copies a join's tail into each arm of the branch above

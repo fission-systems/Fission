@@ -515,7 +515,7 @@ impl<'a> PreviewBuilder<'a> {
                                         &this.options,
                                     )
                                     .map_or(0, |recovered| recovered.min_val);
-                                    this.branchind_jump_table_targets.insert(
+                                    this.dispatch.jump_table_targets.insert(
                                         block_key,
                                         (
                                             found.unique_targets.clone(),
@@ -541,7 +541,7 @@ impl<'a> PreviewBuilder<'a> {
                                     )?
                                     .min_val;
                                     let (unique_targets, positions, cardinality, mode) =
-                                        this.branchind_jump_table_targets.get(&block_key)?.clone();
+                                        this.dispatch.jump_table_targets.get(&block_key)?.clone();
                                     let recovered_cases = positions
                                         .into_iter()
                                         .map(|(position, target)| {
@@ -580,7 +580,7 @@ impl<'a> PreviewBuilder<'a> {
                                         &this.options,
                                     )
                                 {
-                                    this.branchind_jump_table_targets.insert(
+                                    this.dispatch.jump_table_targets.insert(
                                         block_key,
                                         (
                                             recovered_targets.unique_targets.clone(),
@@ -817,7 +817,8 @@ impl<'a> PreviewBuilder<'a> {
                                             return None;
                                         }
                                         let cached = this
-                                            .branchind_jump_table_exprs
+                                            .dispatch
+                                            .jump_table_exprs
                                             .get(&block_key)
                                             .and_then(|cached| {
                                                 super::super::switch_table::recover_switch_discriminant(

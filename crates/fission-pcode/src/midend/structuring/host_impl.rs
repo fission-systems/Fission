@@ -105,10 +105,10 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         self.dom_tree = tree;
     }
     fn fas_virtual_edges(&self) -> &[(usize, usize)] {
-        &self.fas_virtual_edges
+        &self.structuring.fas_virtual_edges
     }
     fn fas_virtual_edges_mut(&mut self) -> &mut Vec<(usize, usize)> {
-        &mut self.fas_virtual_edges
+        &mut self.structuring.fas_virtual_edges
     }
     fn irreducible_edges(&self) -> &HashSet<(usize, usize)> {
         &self.irreducible_edges
@@ -126,16 +126,16 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         self.loop_bodies = bodies;
     }
     fn follow_blocks(&self) -> &[Option<usize>] {
-        &self.follow_blocks
+        &self.structuring.follow_blocks
     }
     fn set_follow_blocks(&mut self, blocks: Vec<Option<usize>>) {
-        self.follow_blocks = blocks;
+        self.structuring.follow_blocks = blocks;
     }
     fn active_switch_targets(&self) -> &HashSet<usize> {
-        &self.active_switch_targets
+        &self.dispatch.active_switch_targets
     }
     fn active_switch_targets_mut(&mut self) -> &mut HashSet<usize> {
-        &mut self.active_switch_targets
+        &mut self.dispatch.active_switch_targets
     }
     fn options(&self) -> &MlilPreviewOptions {
         self.options
@@ -151,10 +151,10 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         self.current_function_name.as_deref()
     }
     fn structuring_start(&self) -> Option<std::time::Instant> {
-        self.structuring_start
+        self.structuring.start
     }
     fn set_structuring_start(&mut self, t: Option<std::time::Instant>) {
-        self.structuring_start = t;
+        self.structuring.start = t;
     }
     fn reset_sese_region_proof_budget(&mut self) {
         PreviewBuilder::reset_sese_region_proof_budget(self)
@@ -398,32 +398,32 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         fission_midend_structuring::has_linear_body_cache(self, start_idx, exit)
     }
     fn linear_body_cache_get(&self, key: &LinearBodyCacheKey) -> Option<LinearBodyCachedOutcome> {
-        self.linear_body_cache.get(key).cloned()
+        self.structuring.linear_body_cache.get(key).cloned()
     }
     fn linear_body_cache_insert(
         &mut self,
         key: LinearBodyCacheKey,
         value: LinearBodyCachedOutcome,
     ) {
-        self.linear_body_cache.insert(key, value);
+        self.structuring.linear_body_cache.insert(key, value);
     }
     fn linear_body_active_insert(&mut self, key: LinearBodyCacheKey) -> bool {
-        self.active_linear_body_keys.insert(key)
+        self.structuring.active_linear_body_keys.insert(key)
     }
     fn linear_body_active_remove(&mut self, key: &LinearBodyCacheKey) {
-        self.active_linear_body_keys.remove(key);
+        self.structuring.active_linear_body_keys.remove(key);
     }
     fn conditional_tail_active_insert(&mut self, key: ConditionalTailKey) -> bool {
-        self.active_conditional_tail_keys.insert(key)
+        self.structuring.active_conditional_tail_keys.insert(key)
     }
     fn conditional_tail_active_remove(&mut self, key: &ConditionalTailKey) {
-        self.active_conditional_tail_keys.remove(key);
+        self.structuring.active_conditional_tail_keys.remove(key);
     }
     fn linear_exit_cache_get(&self, idx: usize) -> Option<Option<LinearExit>> {
-        self.linear_exit_cache.get(&idx).cloned()
+        self.structuring.linear_exit_cache.get(&idx).cloned()
     }
     fn linear_exit_cache_insert(&mut self, idx: usize, exit: Option<LinearExit>) {
-        self.linear_exit_cache.insert(idx, exit);
+        self.structuring.linear_exit_cache.insert(idx, exit);
     }
     fn can_inline_linear_successor(
         &self,
