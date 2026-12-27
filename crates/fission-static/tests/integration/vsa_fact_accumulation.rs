@@ -224,12 +224,40 @@ fn repeated_cfg_visits_deduplicate_without_quadratic_checks() {
 
     let mut analyzer = ValueSetAnalyzer::new();
     assert!(analyzer.analyze(&func));
+    assert_eq!(
+        analyzer.fact_count(),
+        0,
+        "widening loop must not emit speculative pre-widening facts"
+    );
+
+    // Direct repeated evaluations of constant-address memory ops still deduplicate
+    // in amortized linear time through the canonical hash index.
+    let mut state = fission_static::analysis::value_set::ValueState::default();
+    let base_ptr = Varnode::constant(0x5000, 8);
+    let load_op = op(
+        1,
+        PcodeOpcode::Load,
+        0x1010,
+        None,
+        vec![Varnode::constant(0, 4), base_ptr.clone()],
+    );
+    let store_op = op(
+        2,
+        PcodeOpcode::Store,
+        0x1014,
+        None,
+        vec![Varnode::constant(0, 4), base_ptr.clone(), base_ptr],
+    );
+    for _ in 0..16 {
+        analyzer.evaluate_op(&mut state, &load_op);
+        analyzer.evaluate_op(&mut state, &store_op);
+    }
     let stats = analyzer.fact_stats();
-    assert!(stats.unique_facts > 0);
-    assert!(stats.duplicate_emissions > 0);
+    assert_eq!(stats.unique_facts, 2);
+    assert_eq!(stats.duplicate_emissions, 30);
     assert!(
         stats.equality_checks <= stats.total_emissions + 16,
-        "expected linear equality checks under repeated CFG visits, got {stats:?}"
+        "expected linear equality checks under repeated evaluations, got {stats:?}"
     );
 }
 

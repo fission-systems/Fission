@@ -173,6 +173,7 @@ and logged here.
 | 2026-12-25 | `MIPS/*` (6) | microMIPS `eret`/`eretnc`/`deret` were empty; control: no other digest moved | `apply_mips_micro_exception_return.py` |
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | EVEX memory destinations under an opmask store the enabled elements only (one `masked_store` or `compress_store` userop per vector instruction), the register forms and compressed displacements of those families that were wrong, register `VPCOMPRESSB/W`/`VPEXPANDB/W` that dropped their merge value and `VSQRTSD/SS/SH` that ignored `{z}` (`scripts/sleigh/apply_x86_evex_masked_stores.py`); control: unchanged source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_evex_masked_stores.py` |
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
+| 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -825,6 +826,19 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
 - `MIPS/mipsmicro.sinc`: microMIPS `eret`, `eretnc` and `deret`, which were empty, return through
   EPC or DEPC as the MIPS32 `eret` does. Re-apply with
   `scripts/sleigh/apply_mips_micro_exception_return.py`.
+- `RISCV/riscv.{reg,table,rv32f,rv32d,rv32q,rvv}.sinc`: `fclass.{s,d,q}` write the one-bit class
+  mask as p-code (a single that is not NaN-boxed is the canonical NaN) and `fcvt.d.q` writes a
+  double; `vsetvli` and `vsetvl`, which were `unimpl`, and `vsetivli`, which had no constructor,
+  write `rd`, `vl`, `vtype` and `vstart`. The granted length is implementation-defined, so it comes
+  from the user operation `vsetvl(avl, vtype)`, and what `vtype` reads back (`vill` for an
+  unsupported setting) from `vsetvl_vtype(vtype)`; the emulator answers as QEMU does
+  (`vl = min(AVL, VLMAX)`, VLEN of the 256-bit vector registers, ELEN 64). The CSRs `vstart`, `vl`,
+  `vtype` and `vlenb` are named. Checked against QEMU 8.2.2 (`qemu_differential::riscv64`;
+  `risc_isa_semantics` holds the expected values); the manual was read from memory, not the PDF. Not changed: every other vector instruction
+  is still `unimpl`; `riscv.rv32q.sinc` belongs to no language (every entry has `FPSIZE` 64) and
+  does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
+  `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
+  `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

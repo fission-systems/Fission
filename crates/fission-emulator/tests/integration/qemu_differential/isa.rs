@@ -66,9 +66,10 @@ pub const RISCV64: Isa = Isa {
     elf_machine: 243,
     elf_flags: 5,
     triple: "riscv64",
-    attributes: "+m,+a,+f,+d,+c,+zba,+zbb,+zbs",
+    attributes: "+m,+a,+f,+d,+c,+v,+zba,+zbb,+zbs",
     qemu: "riscv64",
-    cpu: "rv64",
+    // The VLEN of the SLEIGH spec's vector registers.
+    cpu: "rv64,v=true,vlen=256",
     cases: include_str!("cases/riscv64.txt"),
     record: 256,
     record_register: "s0",

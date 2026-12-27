@@ -18,6 +18,7 @@ pub(super) fn collect_undefined_surface_types(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
+    ordinary: &HashSet<String>,
 ) -> Vec<(String, String)> {
     // A parameter and its O0 spill can carry the same debug spelling while
     // only the parameter has been promoted to an aggregate. Keep the most
@@ -49,9 +50,9 @@ pub(super) fn collect_undefined_surface_types(
         let Some(base) = surface_type_alias_name(surface) else {
             continue;
         };
-        // Anything C, the output's type declarations or an aggregate
-        // typedef already provides.
-        if is_aggregate_type_name(base) || is_known_c_type_name(base) {
+        // Anything C, the output's type declarations, an aggregate typedef,
+        // or an ordinary function/object name already provides.
+        if is_aggregate_type_name(base) || is_known_c_type_name(base) || ordinary.contains(base) {
             continue;
         }
         // A function-pointer alias spells its own signature, so it is
@@ -61,6 +62,7 @@ pub(super) fn collect_undefined_surface_types(
                 base,
                 options,
                 type_context,
+                ordinary,
                 &mut valid_memo,
                 &mut in_progress,
             )
@@ -91,7 +93,9 @@ pub(super) fn collect_undefined_surface_types(
     // Names whose uses recovered different layouts for the tag behind them.
     let mut disputed: HashSet<String> = HashSet::new();
     while let Some((name, stands_for)) = aliases.pop() {
-        if !declared.insert((name.clone(), stands_for.as_ref().map(print_type))) {
+        if ordinary.contains(&name)
+            || !declared.insert((name.clone(), stands_for.as_ref().map(print_type)))
+        {
             continue;
         }
         let mut behind_target = None;
@@ -124,7 +128,8 @@ pub(super) fn collect_undefined_surface_types(
             }
         }
         for dep in typedef_dependencies(&name, options, type_context) {
-            if is_aggregate_type_name(&dep) || is_known_c_type_name(&dep) {
+            if is_aggregate_type_name(&dep) || is_known_c_type_name(&dep) || ordinary.contains(&dep)
+            {
                 continue;
             }
             // Declaring an alias with a missing dependency would only move the
@@ -135,6 +140,7 @@ pub(super) fn collect_undefined_surface_types(
                     &dep,
                     options,
                     type_context,
+                    ordinary,
                     &mut valid_memo,
                     &mut in_progress,
                 )
@@ -203,13 +209,52 @@ fn typedef_dependencies(
     deps
 }
 
+/// Clear any debug-info surface type spelling whose alias name clashes with
+/// an ordinary function or object declared in the same output (#2787).
+///
+/// The binding then prints with its recovered type (e.g. `struct s8 *`) while
+/// `struct stat *` tag spellings are left untouched because they are not
+/// single-word typedef aliases.
+pub(super) fn strip_clashing_surface_types(hir: &mut HirFunction, ordinary: &HashSet<String>) {
+    let clashes = |surface: &str, ty: &NirType| {
+        let Some(surface) = c_surface_type_name(Some(surface), ty) else {
+            return false;
+        };
+        let declared = super::super::printer::surface_array_declarator(Some(surface.as_ref()))
+            .map_or(surface.as_ref(), |(base, _)| base);
+        surface_type_alias_name(declared).is_some_and(|name| {
+            !is_aggregate_type_name(name) && !is_known_c_type_name(name) && ordinary.contains(name)
+        })
+    };
+    if hir
+        .surface_return_type_name
+        .as_deref()
+        .is_some_and(|surface| clashes(surface, &hir.return_type))
+    {
+        hir.surface_return_type_name = None;
+    }
+    for binding in hir.params.iter_mut().chain(hir.locals.iter_mut()) {
+        if binding
+            .surface_type_name
+            .as_deref()
+            .is_some_and(|surface| clashes(surface, &binding.ty))
+        {
+            binding.surface_type_name = None;
+        }
+    }
+}
+
 fn typedef_dependencies_valid(
     name: &str,
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
+    ordinary: &HashSet<String>,
     memo: &mut BTreeMap<String, bool>,
     in_progress: &mut HashSet<String>,
 ) -> bool {
+    if ordinary.contains(name) {
+        return false;
+    }
     if let Some(&cached) = memo.get(name) {
         return cached;
     }
@@ -237,11 +282,13 @@ fn typedef_dependencies_valid(
                     || is_aggregate_type_name(&dep)
                     // The C library's headers define its own names, so a second
                     // definition here would conflict with theirs.
-                    || (!is_implementation_type_name(&dep)
+                    || (!ordinary.contains(&dep)
+                        && !is_implementation_type_name(&dep)
                         && typedef_dependencies_valid(
                             &dep,
                             options,
                             type_context,
+                            ordinary,
                             memo,
                             in_progress,
                         ))
