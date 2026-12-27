@@ -7,6 +7,8 @@
 pub(super) use super::support::*;
 use super::*;
 use indexmap::IndexMap;
+mod frame_state;
+mod lowering_context;
 mod state;
 pub(super) use state::PreviewBuilder;
 use state::RegisterParamWidthUndo;
@@ -427,29 +429,10 @@ impl<'a> PreviewBuilder<'a> {
     /// this knowledge because the CFA relation depends on the entry prologue;
     /// the loader must not guess it from a raw debug offset.
     pub(super) fn debug_cfa_stack_offset_bias(&self) -> Option<i64> {
-        let pointer_size = i64::from(self.options.pointer_size);
-        match self.options.calling_convention {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                if self.entry_frame_pointer_established {
-                    // The canonical RBP/RSP coordinate is one word below
-                    // entry RSP, while the x86 CFA is one word above it.
-                    Some(pointer_size.checked_mul(2)?)
-                } else {
-                    // Without a frame pointer, bindings are relative to the
-                    // steady-state RSP established by the prologue.
-                    self.stack_frame_size.checked_add(pointer_size)
-                }
-            }
-            CallingConvention::Arm32 | CallingConvention::AArch64 => {
-                // ARM-family calls keep the return address in a link
-                // register, so CFA is entry SP rather than entry SP plus a
-                // pushed return address.
-                Some(self.stack_frame_size)
-            }
-            _ => None,
-        }
+        self.frame.debug_cfa_stack_offset_bias(
+            self.options.calling_convention,
+            i64::from(self.options.pointer_size),
+        )
     }
 
     /// Each stack slot's offset from the canonical frame address (the stack
@@ -461,25 +444,10 @@ impl<'a> PreviewBuilder<'a> {
     /// So the relation is per slot, not per function. A slot whose base has
     /// no proven relation to the CFA (an ARM frame pointer) is left out.
     pub(super) fn stack_slot_cfa_offsets(&self) -> std::collections::BTreeMap<String, i64> {
-        let pointer_size = i64::from(self.options.pointer_size);
-        let (steady_to_cfa, frame_pointer_to_cfa) = match self.options.calling_convention {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => (
-                // The steady-state stack pointer sits the frame below entry,
-                // and entry sits the pushed return address below the CFA.
-                self.stack_frame_size.checked_add(pointer_size),
-                // The frame pointer is one word (the saved one) below entry.
-                self.entry_frame_pointer_established
-                    .then(|| pointer_size.checked_mul(2))
-                    .flatten(),
-            ),
-            // The return address stays in a link register: entry is the CFA.
-            CallingConvention::Arm32 | CallingConvention::AArch64 => {
-                (Some(self.stack_frame_size), None)
-            }
-            _ => (None, None),
-        };
+        let (steady_to_cfa, frame_pointer_to_cfa) = self.frame.slot_to_cfa_biases(
+            self.options.calling_convention,
+            i64::from(self.options.pointer_size),
+        );
         self.locals
             .iter()
             .filter_map(|(offset, slot)| {
@@ -1414,26 +1382,6 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    pub(in crate::midend) fn with_lowering_site<T>(
-        &mut self,
-        site: LoweringSite,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
-        let prev = self.current_lowering_site;
-        let prev_placement = self.placement_site;
-        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
-            self.placement_site = Some(site);
-        }
-        self.lowering_site_depth += 1;
-        self.current_lowering_site = Some(site);
-        let result = f(self);
-        self.current_lowering_site = prev;
-        self.placement_site = prev_placement;
-        self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
-        result
-    }
-
     /// Branch-target key of CFG node `idx`'s fall-through edge: the p-code
     /// body's layout successor, resolved to the CFG successor that carries
     /// that body. Without node splitting the two are the same block. After
@@ -1927,8 +1875,8 @@ mod debug_cfa_bias_tests {
             ..Default::default()
         };
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
-        builder.stack_frame_size = 0x40;
-        builder.entry_frame_pointer_established = true;
+        builder.frame.stack_frame_size = 0x40;
+        builder.frame.entry_frame_pointer_established = true;
         assert_eq!(builder.debug_cfa_stack_offset_bias(), Some(0x40));
     }
 }

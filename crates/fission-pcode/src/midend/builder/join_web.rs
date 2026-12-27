@@ -838,7 +838,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         };
         self.join_web.web_reads += 1;
-        let placed = self.join_web.pin.or(self.placement_site);
+        let placed = self.join_web.pin.or(self.lowering.placement_site);
         // The site the read belongs to for V5: the operation the call-argument
         // scan is lowering, when the read is lowered at the call's own site
         // (a read lowered at a site the lowering moved to is attributed there).

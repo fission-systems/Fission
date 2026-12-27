@@ -4327,15 +4327,15 @@ fn recursive_stack_address_uses_producer_site() {
     options.calling_convention = CallingConvention::SystemVAmd64;
     options.selection_axis = fission_midend_core::ir::SelectionAxis::Jumps;
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    builder.stack_frame_size = 0x40;
-    builder.rsp_prologue_delta_table.insert(
+    builder.frame.stack_frame_size = 0x40;
+    builder.frame.rsp_prologue_delta_table.insert(
         LoweringSite {
             block_idx: 0,
             op_idx: 1,
         },
         -0x10,
     );
-    builder.rsp_prologue_delta_table.insert(
+    builder.frame.rsp_prologue_delta_table.insert(
         LoweringSite {
             block_idx: 0,
             op_idx: 3,
@@ -10108,7 +10108,8 @@ fn the_escape_scan_visits_a_reused_value_once_and_finds_the_same_origins() {
     options.calling_convention = CallingConvention::WindowsX64;
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     assert!(
-        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        builder.frame.rsp_frame_coordinate_table.is_some()
+            && builder.frame.stack_frame_size == 0x100,
         "the prologue should prove a fixed frame"
     );
 
@@ -10239,7 +10240,8 @@ fn with_frame_walks(check: impl FnOnce(&PreviewBuilder<'_>, &FrameWalkValues)) {
     options.calling_convention = CallingConvention::WindowsX64;
     let builder = PreviewBuilder::new(&pcode, &options, None);
     assert!(
-        builder.rsp_frame_coordinate_table.is_some() && builder.stack_frame_size == 0x100,
+        builder.frame.rsp_frame_coordinate_table.is_some()
+            && builder.frame.stack_frame_size == 0x100,
         "the prologue should prove a fixed frame"
     );
     check(&builder, &values);
