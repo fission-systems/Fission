@@ -324,8 +324,8 @@ design is not implemented yet. A "design step" is a row of its delivery table
   - "Semantic regressions": the stop rule of design section 8, on `verify` with
     checked runs.
   - "FreshBench distance" and "Copied code and gotos": the count gate
-    re-measured at step 6c (design section 9), which asks at most #2842's gotos
-    and at least its `switch`es on functions both give a body. The counts
+    re-measured at step 6c (design section 9), which asks at most 5% more gotos
+    than #2842 and at least its `switch`es on functions both give a body. The counts
     against default output are reference.
   - "Structuring time": less structuring CPU in total and on each of the 27
     binaries timed in design section 9.

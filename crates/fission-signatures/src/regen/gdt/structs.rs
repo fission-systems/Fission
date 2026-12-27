@@ -505,7 +505,7 @@ mod tests {
             .collect();
         let mut buffers = vec![(0, leaf_buffer(1, 8, &borrowed))];
         buffers.extend(extra.into_iter().map(|b| (0, b)));
-        BufferFile::parse(&buffer_file(&buffers)).unwrap()
+        BufferFile::parse(buffer_file(&buffers)).unwrap()
     }
 
     fn int_builtin() -> ([u8; 8], Vec<u8>) {
@@ -1031,7 +1031,7 @@ mod tests {
             composite_rec("Small", false, 2),
         );
         let wide = leaf_buffer(6, 16, &[(&huge, &rec_huge), (&small, &rec_small)]);
-        let bf = BufferFile::parse(&buffer_file(&[(0, wide)])).unwrap();
+        let bf = BufferFile::parse(buffer_file(&[(0, wide)])).unwrap();
         let tables = scan(&bf);
         let order: Vec<_> = tables
             .composites
@@ -1043,7 +1043,7 @@ mod tests {
 
     #[test]
     fn extraction_of_an_empty_archive_is_empty() {
-        let bf = BufferFile::parse(&buffer_file(&[])).unwrap();
+        let bf = BufferFile::parse(buffer_file(&[])).unwrap();
         assert!(extract(&bf).is_empty());
     }
 }

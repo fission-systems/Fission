@@ -5,7 +5,7 @@
 //! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
 use fission_midend_core::ir::{NirType, StmtOrigin};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::bdd::GuardBdds;
 use fission_midend_structuring::boolean;
 use fission_midend_structuring::cfg_analysis::DominanceFrontier;
@@ -15,10 +15,11 @@ use fission_midend_structuring::cfg_analysis::util::{
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
 use fission_midend_structuring::fcs::host::HostConfig;
+use fission_midend_structuring::fcs::planner::{self, Nodes};
 use fission_midend_structuring::fcs::seed::all_gotos;
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 use fission_midend_structuring::fcs::{
-    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan, planner,
+    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -331,7 +332,8 @@ fn fcs_checking() {
             });
         }
     }
-    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    fcs_views(&sizes);
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
     for n in sizes {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
         let tables = host_tables(&cfg);
@@ -351,6 +353,113 @@ fn fcs_checking() {
     }
 }
 
+/// `tests` of `x` and then `returns` blocks that return. Each test assigns a
+/// variable that nothing reads.
+fn deciding(tests: Vec<(PreHirBinaryOp, usize, Term)>, returns: usize) -> (Cfg, HostTables) {
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let constant = |value: usize| PreHirExpr::Const(value as i64, u32_ty.clone());
+    let ways = tests.iter().map(|(_, _, way)| way.clone());
+    let ways = ways.chain((0..returns).map(|_| Term::Ret));
+    let cfg = Cfg::new(ways.collect()).expect("an admitted graph");
+    let mut tables = host_tables(&cfg);
+    for (b, (op, value, _)) in tests.into_iter().enumerate() {
+        let test = PreHirExpr::Binary {
+            op,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(constant(value)),
+            ty: NirType::Bool,
+        };
+        tables.terms[b] = Some(HostTerm::Cond(test, StmtOrigin::NONE));
+        tables.bodies[b].push(PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(format!("t{b}")),
+            rhs: constant(1),
+            origin: StmtOrigin::NONE,
+        });
+        tables.empty[b] = false;
+    }
+    (cfg, tables)
+}
+
+/// `n` blocks: comparisons, each asked when the one before it said no, and
+/// three `return`s. Block `b` asks `x op step * (b + 1)`.
+fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
+    let count = n - 3;
+    let next = |b: usize| if b + 1 < count { b + 1 } else { n - 1 };
+    let asked = |b: usize| (op, step * (b + 1), Term::Cond(count + b % 2, next(b)));
+    deciding((0..count).map(asked).collect(), 3)
+}
+
+/// A balanced tree of `x < k` that tells `n` values apart, a power of two.
+fn balanced(n: usize) -> (Cfg, HostTables) {
+    let count = n - 1;
+    let to = |b: usize| {
+        if b < count {
+            b
+        } else {
+            count + (b - count) % 2
+        }
+    };
+    let asked = |b: usize| {
+        let level = (b + 1).ilog2();
+        let place = b + 1 - (1 << level);
+        let middle = (2 * place + 1) * (n >> (level + 1));
+        let way = Term::Cond(to(2 * b + 1), to(2 * b + 2));
+        (PreHirBinaryOp::Lt, middle, way)
+    };
+    deciding((0..count).map(asked).collect(), 2)
+}
+
+/// The view with its check, and without.
+fn fcs_views(sizes: &[usize]) {
+    use PreHirBinaryOp::{Eq, Lt};
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
+    let joined = |n| {
+        let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
+        let tables = host_tables(&cfg);
+        (cfg, tables)
+    };
+    type Shape<'a> = (&'a str, &'a [usize], &'a dyn Fn(usize) -> (Cfg, HostTables));
+    // The first two are one `switch`: the longest row that may be, half of it and
+    // a quarter; and balanced trees. The rest is none: rows that are too much
+    // work, of values next to each other, of values far apart and of short
+    // ranges, and a row of ranges too long to list.
+    let shapes: [Shape; 7] = [
+        ("row", &[93, 183, 364], &|n| comparisons(n, Eq, 100_003)),
+        ("balanced", sizes, &balanced),
+        ("diamonds", sizes, &joined),
+        ("comparisons", sizes, &|n| comparisons(n, Eq, 1)),
+        ("sparse", sizes, &|n| comparisons(n, Eq, 100_003)),
+        ("short_ranges", sizes, &|n| comparisons(n, Lt, 5)),
+        ("ranges", sizes, &|n| comparisons(n, Lt, 100_003)),
+    ];
+    for (shape, sizes, function) in shapes {
+        for &n in sizes {
+            let (cfg, tables) = function(n);
+            let from = Original {
+                cfg: &cfg,
+                tables: &tables,
+                own: &own,
+                computes_only: &vec![true; cfg.n()],
+                widths: &widths,
+            };
+            let view = rewrite(from).expect("a view");
+            assert_eq!(check_view(from, &view), Ok(()));
+            let is_switch = view.tables.cases[0].is_some();
+            assert_eq!(is_switch, ["row", "balanced"].contains(&shape));
+            measure_for_a_while(&format!("fcs_view_rewrite_{shape}_n{n}"), || {
+                let _ = black_box(rewrite(black_box(from)));
+            });
+            measure_for_a_while(&format!("fcs_view_{shape}_n{n}"), || {
+                let view = rewrite(black_box(from)).expect("a view");
+                let _ = black_box(check_view(from, &view));
+            });
+        }
+    }
+}
+
 /// A row of tests, each of which may leave for a block of its own, and one last
 /// `switch` that leads to all of those: each has a shallow and a deep way in.
 fn shallow_and_deep(n: usize) -> Vec<Term> {
@@ -365,21 +474,103 @@ fn shallow_and_deep(n: usize) -> Vec<Term> {
         .collect()
 }
 
+/// `while (c) { .. }` in a row, three blocks each.
+fn loops(n: usize) -> Vec<Term> {
+    let last = (n - 1) / 3 * 3;
+    (0..=last)
+        .map(|b| match b % 3 {
+            _ if b == last => Term::Ret,
+            0 => Term::Cond(b + 1, b + 3),
+            1 => Term::Br(b + 1),
+            _ => Term::Br(b - 2),
+        })
+        .collect()
+}
+
+/// The same, but each loop may also be left for one exit that all share.
+fn loops_shared_exit(n: usize) -> Vec<Term> {
+    let mut terms = loops(n);
+    let exit = terms.len();
+    let bodies = terms.iter_mut().skip(1).step_by(3);
+    bodies.for_each(|term| {
+        if let Term::Br(next) = *term {
+            *term = Term::Cond(next, exit);
+        }
+    });
+    terms.push(Term::Ret);
+    terms
+}
+
+/// Loops in one another: n/2 heads, each the first block of the body of the one
+/// before, and then their last blocks, which repeat them from the inside out.
+fn loop_nest(n: usize) -> Vec<Term> {
+    let depth = (n - 1) / 2;
+    (0..=2 * depth)
+        .map(|b| match b {
+            _ if b < depth => Term::Br(b + 1),
+            _ if b == 2 * depth => Term::Ret,
+            _ => Term::Cond(2 * depth - 1 - b, b + 1),
+        })
+        .collect()
+}
+
+/// One loop in which every second block may leave for a `return` of its own.
+fn exits(n: usize) -> Vec<Term> {
+    // Block 0, the loop's blocks `1..=end`, then one `return` for each test.
+    let tests = (n - 1) / 3;
+    let end = 2 * tests;
+    (0..=end + tests)
+        .map(|b| match b {
+            0 => Term::Br(1),
+            _ if b > end => Term::Ret,
+            _ if b % 2 == 1 => Term::Cond(b + 1, end + 1 + b / 2),
+            _ if b == end => Term::Br(1),
+            _ => Term::Br(b + 1),
+        })
+        .collect()
+}
+
+/// Loops nested sixteen deep, as [`loop_nest`], one nest after another.
+fn nest(n: usize) -> Vec<Term> {
+    // A nest is `loop_nest` without its `return`, so it goes on to the next one.
+    const NEST: usize = 32;
+    let row = n / NEST;
+    let shifted = |i: usize| {
+        let by = move |to: usize| i * NEST + to;
+        let nest = loop_nest(NEST + 1).into_iter().take(NEST);
+        nest.map(move |term| match term {
+            Term::Br(x) => Term::Br(by(x)),
+            Term::Cond(t, f) => Term::Cond(by(t), by(f)),
+            other => other,
+        })
+    };
+    (0..row).flat_map(shifted).chain([Term::Ret]).collect()
+}
+
 /// The one-pass planner: on the diamonds of [`fcs_planning`], and how it grows
 /// with the function. In a `ladder` all tests share one exit.
 fn fcs_linear_planning() {
     type Shape = (&'static str, fn(usize) -> Vec<Term>);
-    let shapes: [Shape; 5] = [
+    let shapes: [Shape; 10] = [
         ("diamonds", diamonds),
         ("crossing", crossing),
         ("dispatch", dispatch),
         ("ladder", ladder),
         ("shallow_and_deep", shallow_and_deep),
+        ("loops", loops),
+        ("loops_shared_exit", loops_shared_exit),
+        ("exits", exits),
+        ("nest", nest),
+        ("loop_nest", loop_nest),
     ];
     let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {
-        let cfg = Cfg::new(terms(n)).expect("the shape is admitted");
+        let cfg = Cfg::whole(terms(n), vec![0]).expect("the shape is admitted");
+        let nodes = Nodes {
+            named: cfg.n(),
+            empty: &vec![false; cfg.n()],
+        };
         let plan_once = || {
-            black_box(planner::plan(black_box(&cfg), cfg.n())).expect("planned");
+            black_box(planner::plan(black_box(&cfg), nodes)).expect("planned");
         };
         measure(&format!("fcs_linear_plan_{shape}_n{n}"), iters, plan_once);
         measure_alloc(&format!("alloc_fcs_linear_plan_{shape}_n{n}"), 1, plan_once);
