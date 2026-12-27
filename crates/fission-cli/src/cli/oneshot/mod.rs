@@ -1792,6 +1792,10 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // run; the machine at the sought step is `ttd_state`.
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
+    let run_fault = emu
+        .exit_signal
+        .zip(emu.last_fault)
+        .filter(|_| emu.metrics.exit_reason.as_deref() == Some("memory_fault"));
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1930,19 +1934,38 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         ));
     }
 
-    if let Some(path) = args.srd_out {
-        let label = args.srd_label.clone().unwrap_or_else(|| {
+    write_run_snapshot(
+        &mut emu,
+        args.srd_out,
+        args.srd_label,
+        binary_path,
+        binary_label,
+        args.srd_mallocng,
+    )?;
+    report_guest_fault(run_fault, args.json)
+}
+
+fn write_run_snapshot(
+    emu: &mut fission_emulator::core::Emulator,
+    out: Option<std::path::PathBuf>,
+    label: Option<String>,
+    binary_path: &std::path::Path,
+    binary_label: String,
+    probe_mallocng: bool,
+) -> Result<()> {
+    if let Some(path) = out {
+        let label = label.unwrap_or_else(|| {
             binary_path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "run".into())
         });
         let snap = fission_emulator::SemanticReplaySnapshot::capture(
-            &mut emu,
+            emu,
             fission_emulator::CaptureOpts {
                 label,
                 binary: binary_label,
-                probe_mallocng: args.srd_mallocng,
+                probe_mallocng,
                 ..Default::default()
             },
         );
@@ -1952,6 +1975,34 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn report_guest_fault(
+    fault: Option<(i32, fission_emulator::core::GuestFault)>,
+    json: bool,
+) -> Result<()> {
+    let Some((signal, fault)) = fault else {
+        return Ok(());
+    };
+    let message = format_unhandled_guest_fault(signal, fault);
+    // Contract consumers must still receive the machine-readable report.
+    if !json {
+        anyhow::bail!("{message}");
+    }
+    eprintln!("{message}");
+    Ok(())
+}
+
+fn format_unhandled_guest_fault(sig: i32, fault: fission_emulator::core::GuestFault) -> String {
+    let reason = if fault.mapped {
+        "permission violation"
+    } else {
+        "page not mapped"
+    };
+    format!(
+        "memory access failed at guest PC 0x{:X}: {reason} at 0x{:X} ({:?}), terminated by signal {sig}",
+        fault.pc, fault.addr, fault.access
+    )
 }
 
 /// Returns whether this one-shot command reads `binary.functions` or
@@ -2953,5 +3004,26 @@ mod disasm_discovery_tests {
             before, after,
             "discovery must change the decode context here"
         );
+    }
+
+    #[test]
+    fn format_unhandled_guest_fault_reports_pc_address_and_reason() {
+        let fault = fission_emulator::core::GuestFault {
+            pc: 0x401027,
+            addr: 0x8,
+            access: fission_emulator::pcode::page_map::AccessKind::Write,
+            mapped: false,
+        };
+        let msg = super::format_unhandled_guest_fault(11, fault);
+        assert_eq!(
+            msg,
+            "memory access failed at guest PC 0x401027: page not mapped at 0x8 (Write), terminated by signal 11"
+        );
+
+        let prot = fission_emulator::core::GuestFault {
+            mapped: true,
+            ..fault
+        };
+        assert!(super::format_unhandled_guest_fault(11, prot).contains("permission violation"));
     }
 }
