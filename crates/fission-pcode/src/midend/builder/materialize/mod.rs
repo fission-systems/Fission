@@ -49,6 +49,22 @@ pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    fn saved_register_input<'b>(&self, def: &'b PcodeOp) -> Option<&'b Varnode> {
+        let namer = self.register_namer();
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                def.inputs.first()
+            }
+            // An encoded link-register save XORs the register with a frame key.
+            PcodeOpcode::IntXor => def.inputs.iter().find(|input| {
+                namer.is_return_target_register(input)
+                    || namer.is_frame_pointer_varnode(input)
+                    || namer.is_stack_pointer_varnode(input)
+            }),
+            _ => None,
+        }
+    }
+
     fn saved_register_origin(&self, saved: &Varnode) -> (Varnode, bool) {
         let register_namer = self.register_namer();
         let mut saved_origin = saved.clone();
@@ -61,29 +77,10 @@ impl<'a> PreviewBuilder<'a> {
             let Some((_, def)) = self.lookup_def_site(&saved_origin) else {
                 break;
             };
-            match def.opcode {
-                PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt
-                    if !def.inputs.is_empty() =>
-                {
-                    saved_origin = def.inputs[0].clone();
-                }
-                // Encoded link-register save (`LR ^ FRAMEKEY`): peel the XOR
-                // back to the architectural register it protects.
-                PcodeOpcode::IntXor => {
-                    let Some(chosen) = def.inputs.iter().find(|input| {
-                        register_namer.is_return_target_register(input)
-                            || register_namer.is_frame_pointer_varnode(input)
-                            || register_namer.is_stack_pointer_varnode(input)
-                    }) else {
-                        break;
-                    };
-                    saved_origin = chosen.clone();
-                }
-                _ => break,
-            }
+            let Some(input) = self.saved_register_input(def) else {
+                break;
+            };
+            saved_origin = input.clone();
         }
         // Frame-prologue save of the link register or frame pointer (Hexagon
         // `allocframe`, ARM `stmfd sp!, {.., lr}`): `unaffected` does not list
