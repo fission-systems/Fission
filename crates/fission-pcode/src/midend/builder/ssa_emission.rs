@@ -1701,7 +1701,7 @@ impl<'a> PreviewBuilder<'a> {
                 use_site,
                 &mut HashSet::default(),
             ),
-            Some((StackBase::Rsp, offset)) if offset > self.stack_frame_size
+            Some((StackBase::Rsp, offset)) if offset > self.frame.stack_frame_size
         )
     }
 

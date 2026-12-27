@@ -492,6 +492,7 @@ fn table_bytes_at<'a>(
 pub(super) fn infer_branchind_jump_table_targets(
     branch_target: &Varnode,
     decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    lengths: &BTreeMap<u64, u64>,
     current_ops: &[PcodeOp],
     current_address: u64,
     entry_address: u64,
@@ -514,17 +515,153 @@ pub(super) fn infer_branchind_jump_table_targets(
     }
     // A computed jump to one fixed address is also an indirect CFG edge:
     // Hexagon's hardware-loop tail branches through SA0, which its `loop0`
-    // setup writes from a constant. Only follow constants defined in the
-    // current straight-line run (stop at any control transfer in an earlier
-    // instruction), so an unrelated block's definition of the same register
-    // cannot turn a genuine computed jump into a bogus direct edge.
-    let mut local_defs: HashMap<Varnode, &PcodeOp> = HashMap::new();
-    for op in current_ops {
-        if let Some(output) = &op.output {
-            local_defs.insert(output.clone(), op);
+    // setup writes from a constant, and x86 obfuscated jumps compute
+    // `lea rax, [rip+delta]; add rax, k; jmp rax`. Only follow constants
+    // defined in the current straight-line run (stop at any control transfer
+    // in an earlier instruction), so an unrelated block's definition of the
+    // same register cannot turn a genuine computed jump into a bogus edge.
+    let Some(target) = resolve_straight_line_const_target(
+        branch_target,
+        decoded,
+        lengths,
+        current_ops,
+        current_address,
+        entry_address,
+        bytes,
+    ) else {
+        return Vec::new();
+    };
+    vec![target]
+}
+
+#[derive(Default)]
+struct TransferFacts {
+    constants: HashMap<Varnode, u64>,
+    offsets: HashMap<Varnode, (Varnode, i64)>,
+    last_store: Option<((Varnode, i64), u32, u64)>,
+    written: std::collections::HashSet<Varnode>,
+}
+
+impl TransferFacts {
+    fn constant(&self, vn: &Varnode) -> Option<u64> {
+        if vn.is_constant {
+            Some(vn.constant_val as u64)
+        } else {
+            self.constants.get(vn).copied()
         }
     }
-    for (_addr, ops) in decoded.range(..current_address).rev() {
+
+    fn address(&self, vn: &Varnode) -> Option<(Varnode, i64)> {
+        self.offsets.get(vn).cloned().or_else(|| {
+            (!vn.is_constant && vn.space_id == 4 && !self.written.contains(vn))
+                .then(|| (vn.clone(), 0))
+        })
+    }
+
+    fn offset_result(&self, op: &PcodeOp) -> Option<(Varnode, i64)> {
+        let lhs = op.inputs.first()?;
+        if op.opcode == PcodeOpcode::Copy {
+            return self.address(lhs);
+        }
+        let rhs = op.inputs.get(1)?;
+        let (base, off) = self.address(lhs)?;
+        let delta = self.constant(rhs)? as i64;
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some((base, off.wrapping_add(delta))),
+            PcodeOpcode::IntSub => Some((base, off.wrapping_sub(delta))),
+            _ => None,
+        }
+    }
+
+    fn value_result(&self, op: &PcodeOp, size: u32) -> Option<u64> {
+        let lhs = op.inputs.first()?;
+        if op.opcode == PcodeOpcode::Load {
+            let (address, width, value) = self.last_store.as_ref()?;
+            return (size == *width && self.address(op.inputs.get(1)?)? == *address)
+                .then_some(*value);
+        }
+        let l = self.constant(lhs)?;
+        if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::IntZExt) {
+            return Some(truncate_transfer(l, lhs.size));
+        }
+        let r = self.constant(op.inputs.get(1)?)?;
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some(l.wrapping_add(r)),
+            PcodeOpcode::IntSub => Some(l.wrapping_sub(r)),
+            PcodeOpcode::IntAnd => Some(l & r),
+            PcodeOpcode::IntOr => Some(l | r),
+            PcodeOpcode::IntXor => Some(l ^ r),
+            _ => None,
+        }
+    }
+
+    fn stored(&self, op: &PcodeOp) -> Option<((Varnode, i64), u32, u64)> {
+        let [_, addr, val] = op.inputs.as_slice() else {
+            return None;
+        };
+        Some((
+            self.address(addr)?,
+            val.size,
+            truncate_transfer(self.constant(val)?, val.size),
+        ))
+    }
+
+    fn apply(&mut self, op: &PcodeOp) {
+        if op.opcode == PcodeOpcode::Store {
+            self.last_store = self.stored(op);
+        }
+        let Some(out) = op.output.as_ref() else {
+            return;
+        };
+        let value = self.value_result(op, out.size);
+        let address = self.offset_result(op);
+        self.written.insert(out.clone());
+        let disjoint = |v: &Varnode| {
+            v.space_id != out.space_id
+                || v.offset.saturating_add(u64::from(v.size)) <= out.offset
+                || out.offset.saturating_add(u64::from(out.size)) <= v.offset
+        };
+        self.constants.retain(|v, _| disjoint(v));
+        self.offsets.retain(|v, _| disjoint(v));
+        if let Some(v) = value {
+            self.constants
+                .insert(out.clone(), truncate_transfer(v, out.size));
+        } else if let Some(addr) = address {
+            self.offsets.insert(out.clone(), addr);
+        }
+    }
+}
+
+fn truncate_transfer(value: u64, size: u32) -> u64 {
+    if size >= 8 {
+        value
+    } else {
+        value & ((1u64 << (size * 8)) - 1)
+    }
+}
+
+/// Forward constant and stack-slot propagation across the straight-line run
+/// ending at `current_address` (stopping at any earlier control transfer).
+///
+/// Handles both:
+/// - constant register jumps (`lea rax, [rip+delta]; add rax, 5; jmp rax`)
+/// - pushed constant returns (`lea rax, [rip+delta]; push rax; ret`)
+pub(super) fn resolve_straight_line_const_target(
+    target_vn: &Varnode,
+    decoded: &BTreeMap<u64, Vec<PcodeOp>>,
+    lengths: &BTreeMap<u64, u64>,
+    current_ops: &[PcodeOp],
+    current_address: u64,
+    entry_address: u64,
+    bytes: &[u8],
+) -> Option<u64> {
+    let mut prefix_runs: Vec<&[PcodeOp]> = Vec::new();
+    let mut next = current_address;
+    for (&addr, ops) in decoded.range(..current_address).rev().take(32) {
+        if lengths.get(&addr).and_then(|len| addr.checked_add(*len)) != Some(next) {
+            break;
+        }
+        next = addr;
         if ops.iter().any(|op| {
             matches!(
                 op.opcode,
@@ -538,22 +675,23 @@ pub(super) fn infer_branchind_jump_table_targets(
         }) {
             break;
         }
-        for op in ops.iter().rev() {
-            if let Some(output) = &op.output {
-                local_defs.entry(output.clone()).or_insert(op);
-            }
+        prefix_runs.push(ops.as_slice());
+    }
+    prefix_runs.reverse();
+
+    let mut facts = TransferFacts::default();
+    for ops in prefix_runs.into_iter().chain(std::iter::once(current_ops)) {
+        for op in ops {
+            facts.apply(op);
         }
     }
-    let Some(target) = eval_const_expr(branch_target, &local_defs, 0) else {
-        return Vec::new();
-    };
+    let target = facts.constant(target_vn)?;
     if target == current_address
         || internal_byte_offset(entry_address, bytes.len(), target).is_none()
-        || !decoded.contains_key(&target)
     {
-        return Vec::new();
+        return None;
     }
-    vec![target]
+    Some(target)
 }
 
 /// Targets a `BranchInd` reads out of a jump table, given the definitions that

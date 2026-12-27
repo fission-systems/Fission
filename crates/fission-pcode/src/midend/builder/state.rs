@@ -1,3 +1,5 @@
+pub(crate) use super::frame_state::{FixedFrameOffset, FrameLayoutState};
+pub(crate) use super::lowering_context::LoweringContext;
 use super::*;
 use fission_loader::loader::LoadedBinary;
 use std::cell::RefCell;
@@ -33,6 +35,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// after the body is built -- see `apply_operand_metatypes`.
     pub(crate) operand_metatypes:
         HashMap<String, crate::midend::support::pcode_util::InputMetatype>,
+    /// Binding names refined from `operand_metatypes` during lowering, handed
+    /// explicitly to `NormalizeContext::operand_metatype_names` in
+    /// `orchestrate.rs` (no cross-crate TLS channel; BA-02).
+    pub(crate) refined_operand_metatype_names: HashSet<String>,
     pub(crate) defs: HashMap<VarnodeKey, DefSite<'a>>,
     pub(crate) def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>>,
     /// How many op inputs across the whole function read each storage key.
@@ -274,44 +280,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// access itself already resolves to the slot, and rewriting the pointer
     /// into `&local` only puts a dereference back around it.
     pub(crate) lowering_memory_pointer: bool,
-    pub(crate) stack_frame_size: i64,
-    pub(crate) entry_frame_pointer_established: bool,
-    /// Constant `K` when the prologue establishes `rbp`/`ebp` via
-    /// `lea rbp, [rsp+K]` (`K != 0`) rather than plain `mov rbp, rsp`
-    /// (`K == 0`, the default). See `entry_analysis::infer_entry_stack_
-    /// layout` and its use in `resolve_stack_address_inner`.
-    pub(crate) rbp_frame_bias: i64,
-    /// Per-op-site cumulative RSP delta (bytes subtracted from entry-rsp)
-    /// for ops within the function's recognized entry-block prologue
-    /// push/sub chain, keyed by `LoweringSite`. Lets
-    /// `resolve_stack_address_inner`'s register-space branch resolve a
-    /// bare RSP register-space varnode per-occurrence instead of returning
-    /// the same static `(StackBase::Rsp, 0)` for every occurrence -- which
-    /// previously collapsed a `push`-chain's distinct store targets onto
-    /// the same stack-slot offset, since p-code doesn't SSA-rename
-    /// registers. See `entry_analysis::infer_entry_stack_layout` and its
-    /// use in `resolve_stack_address_inner`.
-    pub(crate) rsp_prologue_delta_table: HashMap<LoweringSite, i64>,
-    /// Exact per-op RSP byte offsets from the bottom of a fixed local frame,
-    /// available only when CFG propagation proves every reachable stack
-    /// adjustment and join.
-    pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
-    /// Past the entry block, the stack pointer's coordinate at each op where
-    /// the walk proves one. See
-    /// `entry_analysis::infer_block_stack_pointer_table`.
-    pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
-    /// Whether a call whose pop is not proven reaches a stack-pointer read,
-    /// so every site of the function keeps the old reading of the stack
-    /// pointer. See `entry_analysis::unproven_call_pop_reaches_stack_pointer`.
-    pub(crate) stack_pointer_walk_gated: bool,
-    /// Blocks two predecessors reach with the stack pointer proven at
-    /// different depths, and the blocks past them. See
-    /// `entry_analysis::BlockStackPointerTable`.
-    pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
-    /// Whether the frame pointer holds this function's frame wherever it is
-    /// read, so `[ebp+k]` names a frame slot. See
-    /// `entry_analysis::frame_pointer_holds_frame`.
-    pub(crate) frame_pointer_holds_frame: bool,
+    pub(crate) frame: FrameLayoutState,
     pub(crate) structuring: StructuringState,
     pub(crate) dispatch: DispatchState,
     pub(crate) jump_targets_cache: Option<HashSet<u64>>,
@@ -324,13 +293,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// reaches (`tmp_<address>`). Memory holds a value on entry, so these are
     /// defined at the start of the function like a parameter.
     pub(crate) global_entry_read_names: HashSet<String>,
-    pub(crate) active_trace_id: Option<u64>,
-    pub(crate) last_trace_id: Option<u64>,
-    pub(crate) next_trace_id: u64,
-    pub(crate) lowering_site_depth: usize,
-    /// The outermost site being lowered: the site the lowered expression is
-    /// placed at, whatever nested sites its operands are lowered at.
-    pub(crate) placement_site: Option<LoweringSite>,
+    pub(crate) lowering: LoweringContext,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
@@ -443,43 +406,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// `Vec` (not shared like the work counter): a builder cloned for an observation inherits the
     /// path it was cloned on, so the trial cannot re-enter a head either.
     pub(crate) active_loop_heads: Vec<usize>,
-    /// Hard cap on `lower_varnode_inner`'s "re-enter via a different lowering
-    /// site" redirect (`expr/lower_expr.rs`). That redirect clones `visiting`
-    /// rather than sharing it, on purpose (revisiting a key through a
-    /// genuinely different site can be legitimate, not a cycle) -- but that
-    /// means the clone resets `visiting`'s own cycle detection for the new
-    /// call, so a pcode shape where the def-site keeps differing on each
-    /// re-entry (observed on a real loop-heavy string-compare function,
-    /// register reuse across iterations since pcode doesn't SSA-rename
-    /// registers) recurses with no bound `visiting` alone can catch,
-    /// overflowing the stack. This counts nesting through that specific
-    /// path; past the cap, `lower_varnode_inner` falls back to the same
-    /// synthetic `tmp_*` placeholder the immediate-cycle case already uses,
-    /// same as `depth > 8` guards a different recursive walk in the same
-    /// file.
-    pub(crate) varnode_redirect_depth: u32,
-    /// Hard cap on `try_lower_diamond_select_for_varnode`'s recursion
-    /// (`expr/lower_expr.rs`). Its own `visiting` insert only blocks a
-    /// varnode from recursing into itself; a long real-world function with
-    /// many sequential two-predecessor if-diamonds each touching a
-    /// different varnode (observed on `bash`'s option-parsing code, ~9GB
-    /// RSS growth within minutes) chains through distinct keys with no
-    /// bound on total depth. Past the cap, the function returns `Ok(None)`
-    /// (its normal "not a diamond select" outcome) so callers fall back to
-    /// `lower_varnode_inner`'s other resolution paths.
-    pub(crate) diamond_select_depth: u32,
-    /// Total `lower_varnode_inner` entries spent on the current top-level
-    /// lowering.
-    ///
-    /// The two depth caps above bound how *deep* a chain may go; neither
-    /// bounds how *wide* it gets. `visiting` is path-scoped -- a key is
-    /// removed on the way back out -- so a value reachable by many paths is
-    /// lowered once per path, and the work is exponential in the number of
-    /// joins rather than linear in the ops. Measured on `coreutils/fmt`'s
-    /// `put_line`, four blocks and 162 p-code ops in 201 bytes:
-    /// `lower_varnode_inner` was entered more than 14 million times and the
-    /// function never finished, holding 1.4GB.
-    pub(crate) varnode_lowering_work: u64,
     /// The SSA values that are an operand of a phi some real op reads,
     /// directly or through other phis (`output_is_read_by_phi`). Read off the
     /// scalar SSA alone, so every fork of a builder shares the one set.

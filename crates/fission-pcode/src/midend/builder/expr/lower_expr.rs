@@ -323,8 +323,8 @@ impl<'a> PreviewBuilder<'a> {
     fn stack_pointer_read(&self, name: String, vn: &Varnode) -> PreHirExpr {
         let read = PreHirExpr::Var(name);
         let Some(entry_offset) = self.current_lowering_site.and_then(|site| {
-            let coordinate = self.rsp_frame_coordinate_table.as_ref()?.get(&site)?;
-            coordinate.checked_sub(self.stack_frame_size)
+            let coordinate = self.frame.rsp_frame_coordinate_table.as_ref()?.get(&site)?;
+            coordinate.checked_sub(self.frame.stack_frame_size)
         }) else {
             return read;
         };
@@ -773,22 +773,13 @@ impl<'a> PreviewBuilder<'a> {
                 "join web rebuild discarded",
             ));
         }
-        let created_trace = if self.active_trace_id.is_none() {
-            let trace_id = self.next_trace_id();
-            self.active_trace_id = Some(trace_id);
-            true
-        } else {
-            false
-        };
-        let result = self.lower_varnode_inner(vn, visiting);
-        if !self.join_web.applied_is_empty() {
-            self.note_join_web_read_result(vn, &result);
-        }
-        if created_trace {
-            self.last_trace_id = self.active_trace_id;
-            self.active_trace_id = None;
-        }
-        result
+        self.with_lowering_trace(false, |this| {
+            let result = this.lower_varnode_inner(vn, visiting);
+            if !this.join_web.applied_is_empty() {
+                this.note_join_web_read_result(vn, &result);
+            }
+            result
+        })
     }
 
     /// The variable a definition's value was emitted under, if it was.
@@ -1741,21 +1732,21 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(expr);
         }
         const VARNODE_REDIRECT_DEPTH_CAP: u32 = 64;
-        self.varnode_lowering_work += 1;
+        self.lowering.varnode_lowering_work += 1;
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let work_limit = self.options.resource_limits.varnode_lowering_work;
         self.resource_usage
             .varnode_lowering_work
-            .observe(self.varnode_lowering_work, work_limit);
-        let over_budget = self.varnode_lowering_work > work_limit;
+            .observe(self.lowering.varnode_lowering_work, work_limit);
+        let over_budget = self.lowering.varnode_lowering_work > work_limit;
         if over_budget || !visiting.insert(key.clone()) {
             if !over_budget
                 && let Some((site, op)) = def_site
                 && Some(site) != self.current_lowering_site
-                && self.varnode_redirect_depth < VARNODE_REDIRECT_DEPTH_CAP
+                && self.lowering.varnode_redirect_depth < VARNODE_REDIRECT_DEPTH_CAP
             {
                 let mut prior_visiting = visiting.clone();
-                self.varnode_redirect_depth += 1;
+                self.lowering.varnode_redirect_depth += 1;
                 let result = self
                     .lower_def_op_at(site, op, &mut prior_visiting)
                     .map(|expr| self.project_alias_def_expr(vn, op, expr))
@@ -1775,7 +1766,7 @@ impl<'a> PreviewBuilder<'a> {
                         }
                         classified
                     });
-                self.varnode_redirect_depth -= 1;
+                self.lowering.varnode_redirect_depth -= 1;
                 return result;
             }
             let cycle_name = if is_unique_space_id(vn.space_id) {
