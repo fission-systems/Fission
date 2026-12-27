@@ -1934,19 +1934,38 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         ));
     }
 
-    if let Some(path) = args.srd_out {
-        let label = args.srd_label.clone().unwrap_or_else(|| {
+    write_run_snapshot(
+        &mut emu,
+        args.srd_out,
+        args.srd_label,
+        binary_path,
+        binary_label,
+        args.srd_mallocng,
+    )?;
+    report_guest_fault(run_fault, args.json)
+}
+
+fn write_run_snapshot(
+    emu: &mut fission_emulator::core::Emulator,
+    out: Option<std::path::PathBuf>,
+    label: Option<String>,
+    binary_path: &std::path::Path,
+    binary_label: String,
+    probe_mallocng: bool,
+) -> Result<()> {
+    if let Some(path) = out {
+        let label = label.unwrap_or_else(|| {
             binary_path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "run".into())
         });
         let snap = fission_emulator::SemanticReplaySnapshot::capture(
-            &mut emu,
+            emu,
             fission_emulator::CaptureOpts {
                 label,
                 binary: binary_label,
-                probe_mallocng: args.srd_mallocng,
+                probe_mallocng,
                 ..Default::default()
             },
         );
@@ -1955,7 +1974,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         tracing::info!("Wrote SRD snapshot to {}", path.display());
     }
 
-    report_guest_fault(run_fault, args.json)
+    Ok(())
 }
 
 fn report_guest_fault(
