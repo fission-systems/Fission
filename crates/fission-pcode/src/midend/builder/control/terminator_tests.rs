@@ -2348,11 +2348,11 @@ fn a_dispatch_already_being_bounded_gets_no_bound_on_re_entry() {
     let selector = builder
         .lower_wrapped_varnode(&selector_vn, &mut visiting)
         .expect("selector");
-    builder.branchind_bound_probes.insert(1);
+    builder.dispatch.bound_probes.insert(1);
     let bound = builder.infer_branchind_selector_upper_bound(1, &selector, Some(&selector_vn), 0);
     assert_eq!(bound, None);
     // The probe that was already running is not ours to clear.
-    assert!(builder.branchind_bound_probes.contains(&1));
+    assert!(builder.dispatch.bound_probes.contains(&1));
 }
 
 #[test]

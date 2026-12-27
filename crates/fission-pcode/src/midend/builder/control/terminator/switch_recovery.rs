@@ -49,11 +49,11 @@ impl<'a> PreviewBuilder<'a> {
     /// dispatcher that loops to itself, or two dispatchers guarding each
     /// other), so the probe shares the re-entry guard of the bound probes.
     fn switch_guard_exit_target(&mut self, idx: usize) -> Option<u64> {
-        if !self.branchind_bound_probes.insert(idx) {
+        if !self.dispatch.bound_probes.insert(idx) {
             return None;
         }
         let exit = self.switch_guard_exit_target_unguarded(idx);
-        self.branchind_bound_probes.remove(&idx);
+        self.dispatch.bound_probes.remove(&idx);
         exit
     }
 
@@ -416,7 +416,8 @@ impl<'a> PreviewBuilder<'a> {
         let block_key = self.block_target_key(idx);
         let best_jump_table_expr = match best_jump_table_expr {
             Some(expr) => {
-                self.branchind_jump_table_exprs
+                self.dispatch
+                    .jump_table_exprs
                     .insert(block_key, expr.clone());
                 Some(expr)
             }
@@ -424,9 +425,9 @@ impl<'a> PreviewBuilder<'a> {
             // targets behind it the recovered selector would be the only thing
             // the dispatch had, and a dispatch with a selector and no targets
             // lowers to a bare `return`.
-            None if self.branchind_jump_table_targets.contains_key(&block_key) => {
+            None if self.dispatch.jump_table_targets.contains_key(&block_key) => {
                 self.guard_cached_expr_at_own_block(idx);
-                self.branchind_jump_table_exprs.get(&block_key).cloned()
+                self.dispatch.jump_table_exprs.get(&block_key).cloned()
             }
             // A relative table (`base + table[idx]`) is not decoded into
             // `branchind_jump_table_targets`; the lifter attaches its targets
@@ -437,7 +438,8 @@ impl<'a> PreviewBuilder<'a> {
             // `table[idx] & ~1` dispatch.
             None if self.pcode_block_has_successors(idx) => {
                 self.guard_cached_expr_at_own_block(idx);
-                self.branchind_jump_table_exprs
+                self.dispatch
+                    .jump_table_exprs
                     .get(&block_key)
                     .filter(|expr| {
                         super::super::switch_table::is_relative_table_surface(expr, &self.options)
@@ -503,7 +505,7 @@ impl<'a> PreviewBuilder<'a> {
                 written.push(output);
             }
         }
-        if self.dispatch_entry_constants.is_none() {
+        if self.dispatch.entry_constants.is_none() {
             use fission_pcode_ir::pcode::optimizer::passes::{
                 AnalysisOutcome, ByteOrder, ConditionalConstConfig, ConditionalConstantAnalysis,
             };
@@ -552,7 +554,7 @@ impl<'a> PreviewBuilder<'a> {
                 ..ConditionalConstConfig::default()
             })
             .analyze(self.pcode);
-            self.dispatch_entry_constants =
+            self.dispatch.entry_constants =
                 Some((facts.outcome == AnalysisOutcome::Converged).then_some(facts));
         }
         // A block whose inputs are all unknown (an index reloaded from the
@@ -561,7 +563,8 @@ impl<'a> PreviewBuilder<'a> {
         // dispatch value as a variable, and the rebuild is used only when it
         // shows a table.
         let entry_constants: Vec<(Varnode, u64)> = match self
-            .dispatch_entry_constants
+            .dispatch
+            .entry_constants
             .as_ref()
             .and_then(Option::as_ref)
         {
@@ -1712,7 +1715,7 @@ impl<'a> PreviewBuilder<'a> {
         selector_alias: Option<&Varnode>,
         min_val: i64,
     ) -> Option<u64> {
-        if !self.branchind_bound_probes.insert(idx) {
+        if !self.dispatch.bound_probes.insert(idx) {
             return None;
         }
         let bound = self.infer_branchind_selector_upper_bound_unguarded(
@@ -1721,7 +1724,7 @@ impl<'a> PreviewBuilder<'a> {
             selector_alias,
             min_val,
         );
-        self.branchind_bound_probes.remove(&idx);
+        self.dispatch.bound_probes.remove(&idx);
         bound
     }
 
@@ -1870,7 +1873,7 @@ impl<'a> PreviewBuilder<'a> {
         selector_alias: &Varnode,
         min_val: i64,
     ) -> Option<u64> {
-        if !self.branchind_bound_probes.insert(idx) {
+        if !self.dispatch.bound_probes.insert(idx) {
             return None;
         }
         let bound = self.infer_branchind_selector_upper_bound_from_alias_family_unguarded(
@@ -1878,7 +1881,7 @@ impl<'a> PreviewBuilder<'a> {
             selector_alias,
             min_val,
         );
-        self.branchind_bound_probes.remove(&idx);
+        self.dispatch.bound_probes.remove(&idx);
         bound
     }
 

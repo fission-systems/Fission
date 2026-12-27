@@ -2464,3 +2464,61 @@ fn presentation_preserves_protected_landing_pad_after_return() {
         func.body
     );
 }
+
+#[test]
+fn presentation_report_records_convergence_and_metrics() {
+    let mut func = HirFunction {
+        name: "identity".into(),
+        params: vec![param("param_1")],
+        locals: vec![],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int_ty(32, true),
+                expr: Box::new(HirExpr::Var("param_1".into())),
+            }),
+            Default::default(),
+        )],
+        return_type: int_ty(32, true),
+        ..Default::default()
+    };
+
+    let report = apply_hir_presentation_with_globals_reported(&mut func, &HashSet::new());
+
+    assert!(!report.rolled_back);
+    assert!(report.violation_codes.is_empty());
+    assert_eq!(
+        report.termination,
+        fission_midend_core::ir::FixpointTermination::Converged
+    );
+    assert_eq!(report.rounds, 1);
+    assert_eq!(report.metrics.before.stmts, 1);
+    assert_eq!(report.metrics.after.stmts, 1);
+    assert_eq!(report.metrics.before.casts, 1);
+    assert_eq!(report.metrics.after.casts, 0);
+    assert_eq!(report.metrics.candidate, None);
+    assert_eq!(report.metrics.effect_candidate, None);
+}
+
+#[test]
+fn presentation_report_records_firewall_rollback_and_sorted_violation_codes() {
+    let mut func = HirFunction {
+        name: "dangling".into(),
+        params: vec![],
+        locals: vec![],
+        body: vec![HirStmt::Goto("L_missing".into())],
+        return_type: int_ty(32, true),
+        ..Default::default()
+    };
+    let original = func.clone();
+
+    let report = apply_hir_presentation_with_globals_reported(&mut func, &HashSet::new());
+
+    assert!(report.rolled_back);
+    assert_eq!(report.renames, Vec::new());
+    assert_eq!(report.violation_codes, vec!["dangling_goto"]);
+    assert_eq!(report.metrics.before.gotos, 1);
+    assert_eq!(report.metrics.after, report.metrics.before);
+    assert!(report.metrics.candidate.is_some());
+    assert!(report.metrics.effect_candidate.is_some());
+    assert_eq!(func, original);
+}

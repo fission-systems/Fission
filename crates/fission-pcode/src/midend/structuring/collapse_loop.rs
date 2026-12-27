@@ -191,7 +191,7 @@ mod tests {
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
         builder.successors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         builder.predecessors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        builder.fas_virtual_edges.push((0, 2));
+        builder.structuring.fas_virtual_edges.push((0, 2));
 
         let targets = builder.collect_jump_targets().expect("target inventory");
         assert!(targets.contains(&builder.block_target_key(2)));
