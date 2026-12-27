@@ -1,8 +1,10 @@
 pub mod abi;
 pub mod dynlink;
 pub mod image_info;
+pub mod irelative;
 pub mod libc;
 pub mod loader;
+pub mod process_io;
 pub mod signal;
 pub mod stdio;
 pub mod syscall;
@@ -43,6 +45,9 @@ pub(crate) fn guest_load(emu: &Emulator, bytes: &[u8]) -> u64 {
     crate::pcode::state::decode_u64(bytes, emu.state.spaces_layout.big_endian)
 }
 use fission_loader::loader::LoadedBinary;
+
+/// The wall-clock second a guest starts at. Fixed, so runs repeat.
+pub(crate) const GUEST_EPOCH_SECONDS: u64 = 1_700_000_000;
 
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
 pub const MAGIC_BASE_32: u64 = 0x7FFF_0000;
@@ -106,13 +111,26 @@ impl LinuxEnv {
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
         simos.register_procedure("strchr", Box::new(libc::Strchr));
         simos.register_procedure("strcpy", Box::new(libc::Strcpy));
+        simos.register_procedure("__strcpy_chk", Box::new(libc::StrcpyChk));
+        simos.register_procedure("__strncpy_chk", Box::new(libc::StrncpyChk));
         simos.register_procedure("strcat", Box::new(libc::Strcat));
+        simos.register_procedure("__strcat_chk", Box::new(libc::StrcatChk));
         simos.register_procedure("rindex", Box::new(libc::Rindex));
         simos.register_procedure("strrchr", Box::new(libc::Rindex));
         simos.register_procedure("strtol", Box::new(libc::Strtol));
+        simos.register_procedure("atoi", Box::new(libc::Atoi));
         simos.register_procedure("isatty", Box::new(libc::Isatty));
         simos.register_procedure("signal", Box::new(libc::Signal));
+        simos.register_procedure("__fprintf_chk", Box::new(stdio::FprintfChk));
+        simos.register_procedure("__vfprintf_chk", Box::new(stdio::VfprintfChk));
         simos.register_procedure("fprintf", Box::new(stdio::Fprintf));
+        simos.register_procedure("scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc99_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("__isoc23_scanf", Box::new(stdio::Scanf));
+        simos.register_procedure("fgets", Box::new(stdio::Fgets));
+        simos.register_procedure("getchar", Box::new(stdio::Getchar));
+        simos.register_procedure("gets", Box::new(stdio::Gets));
+        simos.register_procedure("fputs", Box::new(stdio::Fputs));
         simos.register_procedure("fwrite", Box::new(stdio::Fwrite));
         simos.register_procedure("putc", Box::new(stdio::Fputc));
         simos.register_procedure("fputc", Box::new(stdio::Fputc));
@@ -123,11 +141,15 @@ impl LinuxEnv {
         // zero vs non-zero; memcmp's answer satisfies it.
         simos.register_procedure("bcmp", Box::new(libc::Memcmp));
         simos.register_procedure("memcpy", Box::new(libc::Memcpy));
+        simos.register_procedure("__memcpy_chk", Box::new(libc::MemcpyChk));
         simos.register_procedure("memmove", Box::new(libc::Memmove));
         simos.register_procedure("memset", Box::new(libc::Memset));
+        simos.register_procedure("__memset_chk", Box::new(libc::MemsetChk));
         simos.register_procedure("mmap", Box::new(libc::Mmap));
         simos.register_procedure("puts", Box::new(libc::Puts));
         simos.register_procedure("printf", Box::new(libc::Printf));
+        simos.register_procedure("__printf_chk", Box::new(libc::PrintfChk));
+        simos.register_procedure("__sprintf_chk", Box::new(libc::SprintfChk));
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
         simos.register_procedure("__snprintf_chk", Box::new(libc::SnprintfChk));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
@@ -210,6 +232,23 @@ impl LinuxEnv {
         simos.register_syscall(262, Box::new(syscall::SysNewfstatat));
         simos.register_syscall(302, Box::new(syscall::SysPrlimit64));
         simos.register_syscall(318, Box::new(syscall::SysGetrandom));
+        for (number, procedure) in [
+            (
+                7,
+                Box::new(process_io::SysPoll) as Box<dyn crate::os::procedure::SimProcedure>,
+            ),
+            (23, Box::new(process_io::SysSelect)),
+            (28, Box::new(process_io::SysMadvise)),
+            (72, Box::new(process_io::SysFcntl)),
+            (89, Box::new(syscall::SysReadlink)),
+            (99, Box::new(process_io::SysSysinfo)),
+            (131, Box::new(process_io::SysSigaltstack)),
+            (204, Box::new(process_io::SysSchedGetaffinity)),
+            (270, Box::new(process_io::SysPselect6)),
+            (271, Box::new(process_io::SysPpoll)),
+        ] {
+            simos.register_syscall(number, procedure);
+        }
 
         simos
     }
@@ -249,6 +288,7 @@ impl LinuxEnv {
             syscall,
             14 | 15
                 | 24
+                | 35
                 | 39
                 | 56
                 | 60
@@ -261,6 +301,7 @@ impl LinuxEnv {
                 | 200
                 | 202
                 | 218
+                | 230
                 | 231
                 | 234
         ) {
@@ -280,6 +321,18 @@ impl LinuxEnv {
                 syscall::SysRtSigreturn.run(emu)
             }
             24 => scheduler.sched_yield(emu),
+            35 => {
+                use crate::os::procedure::SimProcedure;
+                process_io::SysNanosleep
+                    .run(emu)
+                    .and_then(|_| scheduler.yield_to_next(emu))
+            }
+            230 => {
+                use crate::os::procedure::SimProcedure;
+                process_io::SysClockNanosleep
+                    .run(emu)
+                    .and_then(|_| scheduler.yield_to_next(emu))
+            }
             39 => scheduler.getpid(emu),
             56 => scheduler.clone_thread(emu),
             60 => scheduler.exit_thread(emu),
@@ -419,6 +472,7 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
+        let load_bias = image_info::elf_load_bias(binary.inner());
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -433,7 +487,7 @@ impl OsEnvironment for LinuxEnv {
                 is_64bit,
             };
             for (i, (addr, name)) in plt_entries.iter().enumerate() {
-                let addr = **addr;
+                let addr = (**addr).wrapping_add(load_bias);
                 let bare = name
                     .split('@')
                     .next()
@@ -459,6 +513,7 @@ impl OsEnvironment for LinuxEnv {
         }
 
         for (i, (&addr, name)) in plt_entries.into_iter().enumerate() {
+            let addr = addr.wrapping_add(load_bias);
             // Preserve mini-dynlink BIND_NOW / SharedLibs resolutions: if the GOT
             // already holds a non-magic guest VA, leave it alone.
             if let Ok(cur) = state.read_space(state.ram_space(), addr, ptr_size) {
