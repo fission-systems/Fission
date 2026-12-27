@@ -32,6 +32,9 @@ pub struct MachineFlow {
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
+    /// Jumps to a return thunk. Each is the function's `ret`: not a call, and
+    /// the thunk's code is not run.
+    pub return_jumps: BTreeSet<u64>,
     /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
     /// address it jumps to. Such a site is a tail call only on the runs where
     /// the jump is taken; on the others execution goes on in this function.
@@ -144,8 +147,18 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     let mut calls = BTreeMap::new();
     let mut prefix_calls = BTreeSet::new();
     let mut tail_jumps = BTreeSet::new();
+    let mut return_jumps = BTreeSet::new();
     let mut conditional_exits = BTreeMap::new();
     let mut delay_slots = BTreeMap::new();
+    // A jump to a return thunk is the function's `ret`, as the decompiler reads
+    // it: the machine runs the thunk and returns, with no call to stub.
+    let thunks = fission_decompiler::pipeline::rust_sleigh::return_thunk_targets(binary);
+    let is_return_thunk = |target: u64| {
+        binary.function_at_exact(target).is_some_and(|function| {
+            let name = function.name.trim_start_matches('_');
+            thunks.iter().any(|thunk| thunk == name)
+        })
+    };
     for insn in &decoded.instructions {
         let flow_len = decoded
             .instruction_lengths
@@ -185,11 +198,15 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                 }
             }
             DecodedFlowKind::Jump => {
-                if insn
+                if let Some(target) = insn
                     .direct_target
-                    .is_some_and(|target| !instructions.contains(&target))
+                    .filter(|target| !instructions.contains(target))
                 {
-                    tail_jumps.insert(insn.address);
+                    if is_return_thunk(target) {
+                        return_jumps.insert(insn.address);
+                    } else {
+                        tail_jumps.insert(insn.address);
+                    }
                     if let Some(slot) = delay_slot {
                         delay_slots.insert(insn.address, slot);
                     }
@@ -213,6 +230,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         calls,
         prefix_calls,
         tail_jumps,
+        return_jumps,
         conditional_exits,
         instructions,
         delay_slots,
