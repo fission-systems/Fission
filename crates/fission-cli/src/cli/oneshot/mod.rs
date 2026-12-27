@@ -1459,6 +1459,14 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+fn guest_termination(signal: Option<i32>, code: Option<u32>) -> Option<String> {
+    match (signal, code) {
+        (Some(sig), _) => Some(format!("guest terminated by signal {sig}")),
+        (_, Some(code)) => Some(format!("guest exited with status {code}")),
+        _ => None,
+    }
+}
+
 /// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
 fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
     let info = emu
@@ -1790,9 +1798,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // exit and halt state and the guest's output included, but the report's
     // top-level `exit_code`, `halt_requested` and `guest_output` describe the
     // run; the machine at the sought step is `ttd_state`.
+    let run_exit_signal = emu.exit_signal;
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
-    let run_exit_signal = emu.exit_signal;
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1879,10 +1887,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(sig) = run_exit_signal {
-        tracing::info!("Guest terminated by signal {sig}");
-    } else if let Some(code) = run_exit_code {
-        tracing::info!("Guest exited with code {code}");
+    let termination = guest_termination(run_exit_signal, run_exit_code);
+    if let Some(message) = &termination {
+        tracing::info!("{message}");
     }
     let report = report
         .with_exit_code(run_exit_code)
@@ -1922,10 +1929,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 .to_json_pretty()
                 .context("serialize sandbox metrics report")?
         );
-    } else if let Some(sig) = run_exit_signal {
-        eprintln!("guest terminated by signal {sig}");
-    } else if let Some(code) = run_exit_code {
-        eprintln!("guest exited with status {code}");
+    } else if let Some(message) = termination {
+        eprintln!("{message}");
     }
     if args.fail_on_budget && !report.budget_ok() {
         let err = report
