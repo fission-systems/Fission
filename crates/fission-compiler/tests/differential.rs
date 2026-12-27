@@ -323,3 +323,83 @@ fn u64_val(module: &fission_compiler::LoweredModule, name: &str, args: &[i64]) -
         other => panic!("{name}({args:?}) failed: {other:?}"),
     }
 }
+
+#[test]
+fn llvm_ir_traps_on_div_by_zero_and_signed_div_overflow() {
+    let source = r#"
+int32_t sdiv(int32_t a, int32_t b) { return a / b; }
+uint32_t udiv(uint32_t a, uint32_t b) { return a / b; }
+"#;
+    let out = Compiler::new()
+        .emit(ArtifactKind::LlvmIr)
+        .optimization(OptLevel::O2)
+        .compile_c("trap.c", source, &LlvmIrBackend)
+        .expect("emit llvm ir");
+    let text = String::from_utf8(out.artifact.bytes.clone()).expect("utf8");
+    assert!(
+        text.contains("@llvm.trap()"),
+        "missing llvm.trap guard:\n{text}"
+    );
+
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping external clang trap execution test: clang not found");
+        return;
+    };
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir =
+        std::env::temp_dir().join(format!("fission-llvm-trap-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ll = dir.join("trap.ll");
+    let main = dir.join("main.c");
+    let bin = dir.join("trap_bin");
+
+    std::fs::write(&ll, &out.artifact.bytes).expect("write ll");
+    std::fs::write(
+        &main,
+        r#"
+#include <stdint.h>
+#include <stdlib.h>
+int32_t sdiv(int32_t, int32_t);
+uint32_t udiv(uint32_t, uint32_t);
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (argv[1][0] == '0') return (int)udiv(10u, 0u);
+    if (argv[1][0] == '1') return (int)sdiv((int32_t)0x80000000u, -1);
+    return 0;
+}
+"#,
+    )
+    .expect("write main.c");
+
+    let build = Command::new(&clang)
+        .args(["-O2", "-Wno-override-module"])
+        .arg(&ll)
+        .arg(&main)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("clang trap build");
+    assert!(
+        build.status.success(),
+        "clang trap build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let div0 = Command::new(&bin).arg("0").output().expect("run div0");
+    let ovf = Command::new(&bin).arg("1").output().expect("run ovf");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        !div0.status.success(),
+        "udiv(10, 0) must trap, got {:?}",
+        div0.status
+    );
+    assert!(
+        !ovf.status.success(),
+        "sdiv(INT_MIN, -1) must trap, got {:?}",
+        ovf.status
+    );
+}

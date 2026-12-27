@@ -392,15 +392,15 @@ fn v3_solver_checks_fault_definedness_and_masked_shifts() {
 }
 
 #[test]
-fn v0_validator_rejects_use_not_dominated_by_definition() {
+fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
     use fission_compiler::{
         BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticModule, SemanticOp,
         SemanticParam, SemanticTerminator, Span, ValueId, validate_module,
     };
 
-    // Value `v1` is defined only on `then` branch (bb1), then returned in `merge` (bb3).
-    let func = SemanticFunction {
-        name: "bad_dom".to_string(),
+    // Negative control: `v1` defined only on `then` branch (bb1), returned in `merge` (bb3).
+    let one_arm = SemanticFunction {
+        name: "one_arm".to_string(),
         params: vec![SemanticParam {
             name: "c".to_string(),
             ty: ScalarType::Bool,
@@ -440,16 +440,35 @@ fn v0_validator_rejects_use_not_dominated_by_definition() {
                 },
             },
         ],
-        span: Span::synthetic("dom.c"),
+        span: Span::synthetic("da.c"),
     };
-    let module = SemanticModule {
-        name: "dom.c".to_string(),
+    let bad_mod = SemanticModule {
+        name: "da.c".to_string(),
         contract: SemanticContract::default(),
-        functions: vec![func],
+        functions: vec![one_arm.clone()],
     };
-    let errs = validate_module(&module).expect_err("non-dominated use must fail V0");
+    let errs = validate_module(&bad_mod).expect_err("one-arm init must fail V0");
     assert!(
-        errs.iter().any(|e| e.code == "V0_USE_NOT_DOMINATED"),
+        errs.iter()
+            .any(|e| e.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
         "{errs:?}"
+    );
+
+    // Positive control: `v1` defined on BOTH incoming arms before returning in `merge`.
+    let mut both_arms = one_arm;
+    both_arms.name = "both_arms".to_string();
+    both_arms.blocks[2].ops.push(SemanticOp::Const {
+        dest: ValueId(1),
+        ty: ScalarType::I32,
+        bits: 9,
+    });
+    let ok_mod = SemanticModule {
+        name: "da.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![both_arms],
+    };
+    assert!(
+        validate_module(&ok_mod).is_ok(),
+        "both-arms definite assignment must pass V0"
     );
 }

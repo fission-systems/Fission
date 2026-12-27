@@ -91,6 +91,9 @@ pub fn emit_llvm_ir(
     if !options.target.is_empty() && options.target != "pcode-virtual" {
         writeln!(out, "target triple = {:?}", options.target).expect("fmt");
     }
+    if module_uses_div_rem(module) {
+        writeln!(out, "declare void @llvm.trap() cold noreturn nounwind").expect("fmt");
+    }
     writeln!(out).expect("fmt");
 
     let fn_sigs: BTreeMap<&str, (Vec<ScalarType>, ScalarType)> = module
@@ -221,17 +224,10 @@ fn emit_function(
                         BinOp::Add => writeln!(out, "  {res} = add {ot} {lv}, {rv}").expect("fmt"),
                         BinOp::Sub => writeln!(out, "  {res} = sub {ot} {lv}, {rv}").expect("fmt"),
                         BinOp::Mul => writeln!(out, "  {res} = mul {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::SDiv => {
-                            writeln!(out, "  {res} = sdiv {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::UDiv => {
-                            writeln!(out, "  {res} = udiv {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::SRem => {
-                            writeln!(out, "  {res} = srem {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::URem => {
-                            writeln!(out, "  {res} = urem {ot} {lv}, {rv}").expect("fmt")
+                        BinOp::SDiv | BinOp::SRem | BinOp::UDiv | BinOp::URem => {
+                            emit_guarded_div_rem(
+                                out, *kind, op_ty, &ot, &lv, &rv, &res, &mut fresh,
+                            );
                         }
                         BinOp::And => writeln!(out, "  {res} = and {ot} {lv}, {rv}").expect("fmt"),
                         BinOp::Or => writeln!(out, "  {res} = or {ot} {lv}, {rv}").expect("fmt"),
@@ -390,6 +386,70 @@ fn emit_function(
 
     writeln!(out, "}}").expect("fmt");
     Ok(())
+}
+
+fn module_uses_div_rem(module: &SemanticModule) -> bool {
+    module.functions.iter().any(|func| {
+        func.blocks.iter().any(|block| {
+            block.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    SemanticOp::Binary {
+                        kind: BinOp::SDiv | BinOp::UDiv | BinOp::SRem | BinOp::URem,
+                        ..
+                    }
+                )
+            })
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_guarded_div_rem(
+    out: &mut String,
+    kind: BinOp,
+    op_ty: ScalarType,
+    ot: &str,
+    lv: &str,
+    rv: &str,
+    res: &str,
+    fresh: &mut impl FnMut() -> String,
+) {
+    let is_zero = fresh();
+    writeln!(out, "  {is_zero} = icmp eq {ot} {rv}, 0").expect("fmt");
+    let bad = match kind {
+        BinOp::SDiv | BinOp::SRem => {
+            let bits = op_ty.bits().max(1);
+            let min_val = 1u64 << (bits - 1);
+            let neg_one = op_ty.mask_u64();
+            let is_min = fresh();
+            let is_neg_one = fresh();
+            let is_ovf = fresh();
+            let bad = fresh();
+            writeln!(out, "  {is_min} = icmp eq {ot} {lv}, {min_val}").expect("fmt");
+            writeln!(out, "  {is_neg_one} = icmp eq {ot} {rv}, {neg_one}").expect("fmt");
+            writeln!(out, "  {is_ovf} = and i1 {is_min}, {is_neg_one}").expect("fmt");
+            writeln!(out, "  {bad} = or i1 {is_zero}, {is_ovf}").expect("fmt");
+            bad
+        }
+        _ => is_zero,
+    };
+    let tag = fresh().trim_start_matches('%').to_string();
+    let trap_lbl = format!("div_trap_{tag}");
+    let ok_lbl = format!("div_ok_{tag}");
+    writeln!(out, "  br i1 {bad}, label %{trap_lbl}, label %{ok_lbl}").expect("fmt");
+    writeln!(out, "{trap_lbl}:").expect("fmt");
+    writeln!(out, "  call void @llvm.trap()").expect("fmt");
+    writeln!(out, "  unreachable").expect("fmt");
+    writeln!(out, "{ok_lbl}:").expect("fmt");
+    let mnem = match kind {
+        BinOp::SDiv => "sdiv",
+        BinOp::UDiv => "udiv",
+        BinOp::SRem => "srem",
+        BinOp::URem => "urem",
+        _ => unreachable!(),
+    };
+    writeln!(out, "  {res} = {mnem} {ot} {lv}, {rv}").expect("fmt");
 }
 
 fn llvm_type(ty: ScalarType) -> String {

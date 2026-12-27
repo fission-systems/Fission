@@ -626,8 +626,8 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
             }
         }
 
-        // COMP-IR-01: dominance and definite-assignment check across reachable blocks.
-        check_dominance(func, &mut errors);
+        // COMP-IR-01: forward must-definite-assignment analysis across reachable blocks.
+        check_definite_assignment(func, &mut errors);
     }
 
     if errors.is_empty() {
@@ -637,16 +637,13 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
     }
 }
 
-/// Verify that every use of a value in a reachable block is defined either as
-/// a function parameter, earlier in the same block, or in a block that
-/// dominates the using block.
-fn check_dominance(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
-    let block_map: BTreeMap<BlockId, &SemanticBlock> =
-        func.blocks.iter().map(|b| (b.id, b)).collect();
-    if !block_map.contains_key(&func.entry) {
-        return;
-    }
-
+fn build_cfg_edges(
+    func: &SemanticFunction,
+    block_map: &BTreeMap<BlockId, &SemanticBlock>,
+) -> (
+    BTreeMap<BlockId, Vec<BlockId>>,
+    BTreeMap<BlockId, Vec<BlockId>>,
+) {
     let mut succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
     let mut preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
     for block in &func.blocks {
@@ -666,11 +663,16 @@ fn check_dominance(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
         }
         succs.insert(block.id, targets);
     }
+    (succs, preds)
+}
 
-    // BFS from entry to collect reachable blocks.
-    let mut reachable: BTreeSet<BlockId> = BTreeSet::new();
-    let mut work = vec![func.entry];
-    reachable.insert(func.entry);
+fn compute_reachable(
+    entry: BlockId,
+    block_map: &BTreeMap<BlockId, &SemanticBlock>,
+    succs: &BTreeMap<BlockId, Vec<BlockId>>,
+) -> BTreeSet<BlockId> {
+    let mut reachable = BTreeSet::from([entry]);
+    let mut work = vec![entry];
     while let Some(bb) = work.pop() {
         if let Some(targets) = succs.get(&bb) {
             for &t in targets {
@@ -680,16 +682,52 @@ fn check_dominance(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
             }
         }
     }
+    reachable
+}
 
-    // Iterative fixed-point dominator computation over reachable blocks.
-    let mut dom: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
+/// Forward must-definite-assignment analysis (`in[B] = ⋂ out[P]`, `out[B] = in[B] ∪ defs[B]`).
+///
+/// Unlike single-def-block SSA dominance, this accurately accepts values
+/// initialized on *every* incoming path (for example, both arms of an
+/// `if`/`else`) while still rejecting any use that can be reached without a
+/// prior definition.
+fn check_definite_assignment(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
+    let block_map: BTreeMap<BlockId, &SemanticBlock> =
+        func.blocks.iter().map(|b| (b.id, b)).collect();
+    if !block_map.contains_key(&func.entry) {
+        return;
+    }
+
+    let (succs, preds) = build_cfg_edges(func, &block_map);
+    let reachable = compute_reachable(func.entry, &block_map, &succs);
+    let params: BTreeSet<ValueId> = func.params.iter().map(|p| p.value).collect();
+
+    let mut defs_by_block: BTreeMap<BlockId, BTreeSet<ValueId>> = BTreeMap::new();
+    let mut all_values: BTreeSet<ValueId> = params.clone();
+    for &bb in &reachable {
+        let defs: BTreeSet<ValueId> = block_map[&bb]
+            .ops
+            .iter()
+            .filter_map(|op| op.dest().map(|(v, _)| v))
+            .collect();
+        all_values.extend(defs.iter().copied());
+        defs_by_block.insert(bb, defs);
+    }
+
+    let mut in_sets: BTreeMap<BlockId, BTreeSet<ValueId>> = BTreeMap::new();
+    let mut out_sets: BTreeMap<BlockId, BTreeSet<ValueId>> = BTreeMap::new();
     for &bb in &reachable {
         if bb == func.entry {
-            dom.insert(bb, BTreeSet::from([bb]));
+            let mut out = params.clone();
+            out.extend(defs_by_block[&bb].iter().copied());
+            in_sets.insert(bb, params.clone());
+            out_sets.insert(bb, out);
         } else {
-            dom.insert(bb, reachable.clone());
+            in_sets.insert(bb, all_values.clone());
+            out_sets.insert(bb, all_values.clone());
         }
     }
+
     let mut changed = true;
     while changed {
         changed = false;
@@ -704,94 +742,97 @@ fn check_dominance(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
                 .copied()
                 .filter(|p| reachable.contains(p))
                 .collect();
-            let mut next = if let Some(&first) = r_preds.first() {
-                dom[&first].clone()
+            let mut next_in = if let Some(&first) = r_preds.first() {
+                out_sets[&first].clone()
             } else {
                 BTreeSet::new()
             };
             for &p in r_preds.iter().skip(1) {
-                next.retain(|d| dom[&p].contains(d));
+                next_in.retain(|v| out_sets[&p].contains(v));
             }
-            next.insert(bb);
-            if next != dom[&bb] {
-                dom.insert(bb, next);
+            let mut next_out = next_in.clone();
+            next_out.extend(defs_by_block[&bb].iter().copied());
+            if next_in != in_sets[&bb] || next_out != out_sets[&bb] {
+                in_sets.insert(bb, next_in);
+                out_sets.insert(bb, next_out);
                 changed = true;
             }
         }
     }
 
-    // Record defining blocks for every value (parameters dominate everything).
-    let param_vals: BTreeSet<ValueId> = func.params.iter().map(|p| p.value).collect();
-    let mut def_blocks: BTreeMap<ValueId, BTreeSet<BlockId>> = BTreeMap::new();
-    for &bb in &reachable {
-        for op in &block_map[&bb].ops {
-            if let Some((dest, _)) = op.dest() {
-                def_blocks.entry(dest).or_default().insert(bb);
-            }
-        }
-    }
-
-    // Check every use in every reachable block.
     for &bb in &reachable {
         let block = block_map[&bb];
-        let mut defined_here: BTreeSet<ValueId> = BTreeSet::new();
-        let dominators = &dom[&bb];
-
-        let mut check_use = |v: ValueId, defined_here: &BTreeSet<ValueId>| {
-            if param_vals.contains(&v) || defined_here.contains(&v) {
-                return;
-            }
-            let dominated = def_blocks
-                .get(&v)
-                .is_some_and(|dbs| dbs.iter().any(|d| *d != bb && dominators.contains(d)));
-            if !dominated {
-                errors.push(Diagnostic::error(
-                    "V0_USE_NOT_DOMINATED",
-                    format!(
-                        "value {:?} used in block {:?} is not definitely defined by a dominating block",
-                        v, bb
-                    ),
-                    func.span.clone(),
-                ));
-            }
-        };
-
+        let mut defined = in_sets[&bb].clone();
         for op in &block.ops {
-            match op {
-                SemanticOp::Const { .. } => {}
-                SemanticOp::Copy { src, .. } => check_use(*src, &defined_here),
-                SemanticOp::Binary { lhs, rhs, .. } => {
-                    check_use(*lhs, &defined_here);
-                    check_use(*rhs, &defined_here);
-                }
-                SemanticOp::Unary { src, .. } | SemanticOp::Cast { src, .. } => {
-                    check_use(*src, &defined_here);
-                }
-                SemanticOp::Select {
-                    cond,
-                    when_true,
-                    when_false,
-                    ..
-                } => {
-                    check_use(*cond, &defined_here);
-                    check_use(*when_true, &defined_here);
-                    check_use(*when_false, &defined_here);
-                }
-                SemanticOp::Call { args, .. } => {
-                    for &arg in args {
-                        check_use(arg, &defined_here);
-                    }
-                }
-            }
+            check_op_uses(op, &defined, bb, &func.span, errors);
             if let Some((dest, _)) = op.dest() {
-                defined_here.insert(dest);
+                defined.insert(dest);
             }
         }
         match &block.terminator {
-            SemanticTerminator::Branch { cond, .. } => check_use(*cond, &defined_here),
-            SemanticTerminator::Return { value: Some(v) } => check_use(*v, &defined_here),
+            SemanticTerminator::Branch { cond, .. } => {
+                check_value_defined(*cond, &defined, bb, &func.span, errors);
+            }
+            SemanticTerminator::Return { value: Some(v) } => {
+                check_value_defined(*v, &defined, bb, &func.span, errors);
+            }
             SemanticTerminator::Jump { .. } | SemanticTerminator::Return { value: None } => {}
         }
+    }
+}
+
+fn check_op_uses(
+    op: &SemanticOp,
+    defined: &BTreeSet<ValueId>,
+    bb: BlockId,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    match op {
+        SemanticOp::Const { .. } => {}
+        SemanticOp::Copy { src, .. }
+        | SemanticOp::Unary { src, .. }
+        | SemanticOp::Cast { src, .. } => {
+            check_value_defined(*src, defined, bb, span, errors);
+        }
+        SemanticOp::Binary { lhs, rhs, .. } => {
+            check_value_defined(*lhs, defined, bb, span, errors);
+            check_value_defined(*rhs, defined, bb, span, errors);
+        }
+        SemanticOp::Select {
+            cond,
+            when_true,
+            when_false,
+            ..
+        } => {
+            check_value_defined(*cond, defined, bb, span, errors);
+            check_value_defined(*when_true, defined, bb, span, errors);
+            check_value_defined(*when_false, defined, bb, span, errors);
+        }
+        SemanticOp::Call { args, .. } => {
+            for &arg in args {
+                check_value_defined(arg, defined, bb, span, errors);
+            }
+        }
+    }
+}
+
+fn check_value_defined(
+    v: ValueId,
+    defined: &BTreeSet<ValueId>,
+    bb: BlockId,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if !defined.contains(&v) {
+        errors.push(Diagnostic::error(
+            "V0_USE_NOT_DEFINITELY_ASSIGNED",
+            format!(
+                "value {:?} used in block {:?} is not definitely assigned on all incoming paths",
+                v, bb
+            ),
+            span.clone(),
+        ));
     }
 }
 
