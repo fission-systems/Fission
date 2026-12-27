@@ -20,6 +20,7 @@ mod intrinsic_registry_integration;
 mod subtable_context_effects;
 mod unimplemented_pcode;
 mod unlace_provenance;
+mod userop_classes;
 mod word_addressed_branch_targets;
 mod x86_decode_gaps;
 mod x86_evex_masked_stores;
