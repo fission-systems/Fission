@@ -1459,6 +1459,51 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+fn emit_sandbox_report(
+    report: &fission_emulator::SandboxMetricsReport,
+    metrics_out: Option<std::path::PathBuf>,
+    json: bool,
+    termination: Option<String>,
+) -> Result<()> {
+    // On stderr in every mode: after the guest's own console output for a
+    // person, and beside the JSON document (which carries the same warnings)
+    // for a program.
+    for warning in &report.warnings {
+        eprintln!(
+            "warning [{}]: the verdict may be wrong: {}",
+            warning.code, warning.message
+        );
+    }
+
+    if let Some(path) = metrics_out {
+        let json = report
+            .to_json_pretty()
+            .context("serialize sandbox metrics report")?;
+        std::fs::write(&path, json)
+            .with_context(|| format!("write metrics to {}", path.display()))?;
+        tracing::info!("Wrote sandbox metrics to {}", path.display());
+    }
+    if json {
+        println!(
+            "{}",
+            report
+                .to_json_pretty()
+                .context("serialize sandbox metrics report")?
+        );
+    } else if let Some(message) = termination {
+        eprintln!("{message}");
+    }
+    Ok(())
+}
+
+fn guest_termination(signal: Option<i32>, code: Option<u32>) -> Option<String> {
+    match (signal, code) {
+        (Some(sig), _) => Some(format!("guest terminated by signal {sig}")),
+        (_, Some(code)) => Some(format!("guest exited with status {code}")),
+        _ => None,
+    }
+}
+
 /// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
 fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
     let info = emu
@@ -1790,6 +1835,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // exit and halt state and the guest's output included, but the report's
     // top-level `exit_code`, `halt_requested` and `guest_output` describe the
     // run; the machine at the sought step is `ttd_state`.
+    let run_exit_signal = emu.exit_signal;
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
     let run_fault = emu
@@ -1882,11 +1928,13 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = run_exit_code {
-        tracing::info!("Guest exited with code {code}");
+    let termination = guest_termination(run_exit_signal, run_exit_code);
+    if let Some(message) = &termination {
+        tracing::info!("{message}");
     }
     let report = report
         .with_exit_code(run_exit_code)
+        .with_exit_signal(run_exit_signal)
         .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
@@ -1897,32 +1945,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         None => report,
     };
 
-    // On stderr in every mode: after the guest's own console output for a
-    // person, and beside the JSON document (which carries the same warnings)
-    // for a program.
-    for warning in &report.warnings {
-        eprintln!(
-            "warning [{}]: the verdict may be wrong: {}",
-            warning.code, warning.message
-        );
-    }
-
-    if let Some(path) = args.metrics_out {
-        let json = report
-            .to_json_pretty()
-            .context("serialize sandbox metrics report")?;
-        std::fs::write(&path, json)
-            .with_context(|| format!("write metrics to {}", path.display()))?;
-        tracing::info!("Wrote sandbox metrics to {}", path.display());
-    }
-    if args.json {
-        println!(
-            "{}",
-            report
-                .to_json_pretty()
-                .context("serialize sandbox metrics report")?
-        );
-    }
+    emit_sandbox_report(&report, args.metrics_out, args.json, termination)?;
     if args.fail_on_budget && !report.budget_ok() {
         let err = report
             .budget
