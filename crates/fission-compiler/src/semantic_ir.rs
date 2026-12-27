@@ -90,15 +90,23 @@ impl Default for SemanticContract {
 pub enum PointeeKind {
     Void,
     Bool,
-    Int { bits: u16, signed: bool },
+    Int {
+        bits: u16,
+        signed: bool,
+    },
+    /// Index into [`SemanticModule::structs`].
+    Struct {
+        struct_id: u32,
+    },
 }
 
 impl PointeeKind {
-    pub fn into_scalar(self) -> ScalarType {
+    pub fn into_scalar(self) -> Option<ScalarType> {
         match self {
-            Self::Void => ScalarType::Void,
-            Self::Bool => ScalarType::Bool,
-            Self::Int { bits, signed } => ScalarType::Int { bits, signed },
+            Self::Void => Some(ScalarType::Void),
+            Self::Bool => Some(ScalarType::Bool),
+            Self::Int { bits, signed } => Some(ScalarType::Int { bits, signed }),
+            Self::Struct { .. } => None,
         }
     }
 }
@@ -219,14 +227,40 @@ impl ScalarType {
         }
     }
 
+    pub fn struct_ptr(struct_id: u32) -> Self {
+        Self::Ptr {
+            base: PointeeKind::Struct { struct_id },
+            depth: 1,
+        }
+    }
+
     pub fn deref_type(self) -> Option<Self> {
         match self {
-            Self::Ptr { base, depth: 1 } => Some(base.into_scalar()),
+            Self::Ptr { base, depth: 1 } => base.into_scalar(),
             Self::Ptr { base, depth } if depth > 1 => Some(Self::Ptr {
                 base,
                 depth: depth - 1,
             }),
             _ => None,
+        }
+    }
+
+    pub fn deref_struct_id(self) -> Option<u32> {
+        match self {
+            Self::Ptr {
+                base: PointeeKind::Struct { struct_id },
+                depth: 1,
+            } => Some(struct_id),
+            _ => None,
+        }
+    }
+
+    pub fn align_bytes_with_layout(self, layout: DataLayout) -> u32 {
+        match self {
+            Self::Void => 1,
+            Self::Bool => 1,
+            Self::Int { bits, .. } => u32::from(bits).div_ceil(8).clamp(1, 8),
+            Self::Ptr { .. } => layout.pointer_bytes.max(1),
         }
     }
 
@@ -350,6 +384,26 @@ pub enum SemanticOp {
         elem_ty: ScalarType,
         count: u64,
     },
+    /// Allocate stack storage for `count` contiguous structs of `struct_id`.
+    StructAlloc {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        struct_id: u32,
+        count: u64,
+    },
+    /// Materialize the address of a module global variable.
+    GlobalAddr {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        name: String,
+    },
+    /// Compute field pointer `base + byte_offset`.
+    FieldAddr {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        base: ValueId,
+        byte_offset: u32,
+    },
     /// Compute pointer offset `base + index * stride_bytes`.
     PtrAdd {
         dest: ValueId,
@@ -388,9 +442,11 @@ impl SemanticOp {
             | Self::Cast { dest, to: ty, .. }
             | Self::Select { dest, ty, .. }
             | Self::Load { dest, ty, .. } => Some((dest, ty)),
-            Self::StackAlloc { dest, ptr_ty, .. } | Self::PtrAdd { dest, ptr_ty, .. } => {
-                Some((dest, ptr_ty))
-            }
+            Self::StackAlloc { dest, ptr_ty, .. }
+            | Self::StructAlloc { dest, ptr_ty, .. }
+            | Self::GlobalAddr { dest, ptr_ty, .. }
+            | Self::FieldAddr { dest, ptr_ty, .. }
+            | Self::PtrAdd { dest, ptr_ty, .. } => Some((dest, ptr_ty)),
             Self::Store { .. } => None,
             Self::Call { dest, ret_ty, .. } => dest.map(|id| (id, ret_ty)),
         }
@@ -475,16 +531,104 @@ impl SemanticFunction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AggregateKind {
+    Scalar { ty: ScalarType },
+    Struct { struct_id: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructField {
+    pub name: String,
+    pub kind: AggregateKind,
+    /// `None` for non-array fields, `Some(len)` for fixed-size array fields.
+    pub array_len: Option<u64>,
+    pub byte_offset: u32,
+    pub byte_size: u32,
+    pub align_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructLayout {
+    pub id: u32,
+    pub name: String,
+    pub fields: Vec<StructField>,
+    pub total_bytes: u32,
+    pub align_bytes: u32,
+}
+
+impl StructLayout {
+    pub fn field_by_name(&self, name: &str) -> Option<&StructField> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+}
+
+/// Round `offset` up to the next multiple of `align` (when `align > 0`).
+pub fn align_up_u32(offset: u32, align: u32) -> u32 {
+    if align <= 1 {
+        offset
+    } else {
+        let rem = offset % align;
+        if rem == 0 {
+            offset
+        } else {
+            offset.saturating_add(align - rem)
+        }
+    }
+}
+
+/// Encode a scalar integer/pointer constant into `size` bytes with `big_endian`.
+pub fn encode_scalar_bytes(value: u64, size: u32, big_endian: bool, out: &mut [u8]) {
+    let n = (size as usize).min(out.len());
+    for (i, slot) in out.iter_mut().take(n).enumerate() {
+        let shift = if big_endian { (n - 1 - i) * 8 } else { i * 8 };
+        *slot = ((value >> shift) & 0xFF) as u8;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalVar {
+    pub name: String,
+    pub kind: AggregateKind,
+    /// Element count (`1` for single scalar/struct, `N` for array global).
+    pub count: u64,
+    pub total_bytes: u64,
+    pub align_bytes: u32,
+    /// `None` means zero-initialized BSS storage.
+    pub init_bytes: Option<Vec<u8>>,
+    pub is_extern: bool,
+    pub span: Span,
+}
+
+impl GlobalVar {
+    pub fn base_ptr_type(&self) -> Option<ScalarType> {
+        match self.kind {
+            AggregateKind::Scalar { ty } => ty.pointer_to(),
+            AggregateKind::Struct { struct_id } => Some(ScalarType::struct_ptr(struct_id)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SemanticModule {
     pub name: String,
     pub contract: SemanticContract,
+    pub structs: Vec<StructLayout>,
+    pub globals: Vec<GlobalVar>,
     pub functions: Vec<SemanticFunction>,
 }
 
 /// V0 structural validation of a [`SemanticModule`].
 pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
+    validate_structs(module, &mut errors);
+    validate_globals(module, &mut errors);
+    let global_map: BTreeMap<&str, &GlobalVar> = module
+        .globals
+        .iter()
+        .map(|g| (g.name.as_str(), g))
+        .collect();
     let fn_sigs: BTreeMap<&str, (Vec<ScalarType>, ScalarType)> = module
         .functions
         .iter()
@@ -505,7 +649,7 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                 func.span.clone(),
             ));
         }
-        validate_function(func, &fn_sigs, &mut errors);
+        validate_function(func, &module.structs, &global_map, &fn_sigs, &mut errors);
     }
 
     if errors.is_empty() {
@@ -515,8 +659,86 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
     }
 }
 
+fn validate_structs(module: &SemanticModule, errors: &mut Vec<Diagnostic>) {
+    let mut seen = BTreeSet::new();
+    for (idx, st) in module.structs.iter().enumerate() {
+        if st.id as usize != idx {
+            errors.push(Diagnostic::error(
+                "V0_BAD_STRUCT_ID",
+                format!("struct `{}` id {} != index {idx}", st.name, st.id),
+                Span::synthetic(&module.name),
+            ));
+        }
+        if !seen.insert(st.name.as_str()) {
+            errors.push(Diagnostic::error(
+                "V0_DUP_STRUCT",
+                format!("duplicate struct `{}`", st.name),
+                Span::synthetic(&module.name),
+            ));
+        }
+        for field in &st.fields {
+            let end = field.byte_offset.saturating_add(field.byte_size);
+            if end > st.total_bytes {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_FIELD_OFFSET",
+                    format!(
+                        "struct `{}` field `{}` extends past total size {}",
+                        st.name, field.name, st.total_bytes
+                    ),
+                    Span::synthetic(&module.name),
+                ));
+            }
+        }
+    }
+}
+
+fn validate_globals(module: &SemanticModule, errors: &mut Vec<Diagnostic>) {
+    let mut seen = BTreeSet::new();
+    for g in &module.globals {
+        if !seen.insert(g.name.as_str()) {
+            errors.push(Diagnostic::error(
+                "V0_DUP_GLOBAL",
+                format!("duplicate global `{}`", g.name),
+                g.span.clone(),
+            ));
+        }
+        if g.count == 0 || g.total_bytes == 0 {
+            errors.push(Diagnostic::error(
+                "V0_BAD_GLOBAL",
+                format!("global `{}` must have non-zero size", g.name),
+                g.span.clone(),
+            ));
+        }
+        if let AggregateKind::Struct { struct_id } = g.kind
+            && module.structs.get(struct_id as usize).is_none()
+        {
+            errors.push(Diagnostic::error(
+                "V0_BAD_STRUCT_ID",
+                format!("global `{}` references unknown struct {struct_id}", g.name),
+                g.span.clone(),
+            ));
+        }
+        if let Some(bytes) = &g.init_bytes
+            && bytes.len() as u64 != g.total_bytes
+        {
+            errors.push(Diagnostic::error(
+                "V0_BAD_GLOBAL",
+                format!(
+                    "global `{}` init length {} != total_bytes {}",
+                    g.name,
+                    bytes.len(),
+                    g.total_bytes
+                ),
+                g.span.clone(),
+            ));
+        }
+    }
+}
+
 fn validate_function(
     func: &SemanticFunction,
+    structs: &[StructLayout],
+    globals: &BTreeMap<&str, &GlobalVar>,
     fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
     errors: &mut Vec<Diagnostic>,
 ) {
@@ -535,7 +757,7 @@ fn validate_function(
     let value_types = collect_and_validate_value_types(func, errors);
     for block in &func.blocks {
         for op in &block.ops {
-            validate_op(op, func, &value_types, fn_sigs, errors);
+            validate_op(op, func, structs, globals, &value_types, fn_sigs, errors);
         }
         validate_terminator(&block.terminator, func, &block_ids, &value_types, errors);
     }
@@ -607,6 +829,8 @@ fn validate_dest_type(ty: ScalarType, span: &Span, errors: &mut Vec<Diagnostic>)
 fn validate_op(
     op: &SemanticOp,
     func: &SemanticFunction,
+    structs: &[StructLayout],
+    globals: &BTreeMap<&str, &GlobalVar>,
     value_types: &BTreeMap<ValueId, ScalarType>,
     fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
     errors: &mut Vec<Diagnostic>,
@@ -657,6 +881,29 @@ fn validate_op(
             count,
             ..
         } => validate_stack_alloc(*ptr_ty, *elem_ty, *count, span, errors),
+        SemanticOp::StructAlloc {
+            ptr_ty,
+            struct_id,
+            count,
+            ..
+        } => validate_struct_alloc(*ptr_ty, *struct_id, *count, structs, span, errors),
+        SemanticOp::GlobalAddr { ptr_ty, name, .. } => {
+            validate_global_addr(*ptr_ty, name, globals, span, errors);
+        }
+        SemanticOp::FieldAddr {
+            ptr_ty,
+            base,
+            byte_offset,
+            ..
+        } => validate_field_addr(
+            *ptr_ty,
+            *base,
+            *byte_offset,
+            structs,
+            value_types,
+            span,
+            errors,
+        ),
         SemanticOp::PtrAdd {
             ptr_ty,
             base,
@@ -768,6 +1015,114 @@ fn validate_stack_alloc(
     }
 }
 
+fn validate_struct_alloc(
+    ptr_ty: ScalarType,
+    struct_id: u32,
+    count: u64,
+    structs: &[StructLayout],
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if count == 0 {
+        errors.push(Diagnostic::error(
+            "V0_BAD_ALLOC_COUNT",
+            format!("invalid struct allocation count {count}"),
+            span.clone(),
+        ));
+    }
+    if structs.get(struct_id as usize).is_none() {
+        errors.push(Diagnostic::error(
+            "V0_BAD_STRUCT_ID",
+            format!("unknown struct id {struct_id}"),
+            span.clone(),
+        ));
+    }
+    if ptr_ty.deref_struct_id() != Some(struct_id) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_ALLOC_TYPE",
+            format!("struct alloc pointer type {ptr_ty:?} does not point to struct {struct_id}"),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_global_addr(
+    ptr_ty: ScalarType,
+    name: &str,
+    globals: &BTreeMap<&str, &GlobalVar>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let Some(g) = globals.get(name) else {
+        errors.push(Diagnostic::error(
+            "V0_BAD_GLOBAL",
+            format!("GlobalAddr references unknown global `{name}`"),
+            span.clone(),
+        ));
+        return;
+    };
+    if g.base_ptr_type() != Some(ptr_ty) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_GLOBAL",
+            format!(
+                "GlobalAddr for `{name}` expected {:?}, got {ptr_ty:?}",
+                g.base_ptr_type()
+            ),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_field_addr(
+    ptr_ty: ScalarType,
+    base: ValueId,
+    byte_offset: u32,
+    structs: &[StructLayout],
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if !ptr_ty.is_pointer() {
+        errors.push(Diagnostic::error(
+            "V0_BAD_FIELD_OFFSET",
+            format!("FieldAddr result must be pointer, got {ptr_ty:?}"),
+            span.clone(),
+        ));
+    }
+    let Some(base_ty) = value_types.get(&base).copied() else {
+        errors.push(Diagnostic::error(
+            "V0_UNDEF_VALUE",
+            "FieldAddr reads an undefined base pointer",
+            span.clone(),
+        ));
+        return;
+    };
+    let Some(struct_id) = base_ty.deref_struct_id() else {
+        errors.push(Diagnostic::error(
+            "V0_BAD_FIELD_OFFSET",
+            format!("FieldAddr base must be a struct pointer, got {base_ty:?}"),
+            span.clone(),
+        ));
+        return;
+    };
+    match structs.get(struct_id as usize) {
+        Some(layout) if byte_offset < layout.total_bytes => {}
+        Some(layout) => errors.push(Diagnostic::error(
+            "V0_BAD_FIELD_OFFSET",
+            format!(
+                "FieldAddr offset {byte_offset} >= struct `{}` size {}",
+                layout.name, layout.total_bytes
+            ),
+            span.clone(),
+        )),
+        None => errors.push(Diagnostic::error(
+            "V0_BAD_STRUCT_ID",
+            format!("FieldAddr references unknown struct id {struct_id}"),
+            span.clone(),
+        )),
+    }
+}
+
 fn validate_ptr_add(
     ptr_ty: ScalarType,
     base: ValueId,
@@ -788,7 +1143,10 @@ fn validate_ptr_add(
             span.clone(),
         ));
     }
-    if stride_bytes == 0 || matches!(ptr_ty.deref_type(), None | Some(ScalarType::Void)) {
+    if stride_bytes == 0
+        || (ptr_ty.deref_struct_id().is_none()
+            && matches!(ptr_ty.deref_type(), None | Some(ScalarType::Void)))
+    {
         errors.push(Diagnostic::error(
             "V0_BAD_PTR_ARITH",
             format!("invalid PtrAdd on {ptr_ty:?} with stride {stride_bytes}"),
@@ -1080,10 +1438,14 @@ fn check_op_uses(
     errors: &mut Vec<Diagnostic>,
 ) {
     match op {
-        SemanticOp::Const { .. } | SemanticOp::StackAlloc { .. } => {}
+        SemanticOp::Const { .. }
+        | SemanticOp::StackAlloc { .. }
+        | SemanticOp::StructAlloc { .. }
+        | SemanticOp::GlobalAddr { .. } => {}
         SemanticOp::Copy { src, .. }
         | SemanticOp::Unary { src, .. }
         | SemanticOp::Cast { src, .. }
+        | SemanticOp::FieldAddr { base: src, .. }
         | SemanticOp::Load { addr: src, .. } => {
             check_value_defined(*src, defined, bb, span, errors);
         }

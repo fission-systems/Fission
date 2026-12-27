@@ -173,6 +173,8 @@ fn v0_validator_rejects_malformed_memory_ops() {
     let bad = SemanticModule {
         name: "bad_mem.c".to_string(),
         contract: SemanticContract::default(),
+        structs: vec![],
+        globals: vec![],
         functions: vec![SemanticFunction {
             name: "bad_mem".to_string(),
             params: vec![],
@@ -232,6 +234,113 @@ fn v0_validator_rejects_malformed_memory_ops() {
         "V0_BAD_LOAD",
         "V0_BAD_STORE",
     ] {
+        assert!(
+            errs.iter().any(|e| e.code == code),
+            "missing {code} in {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_structs_and_globals_explicitly() {
+    let contract = SemanticContract::default();
+    let cases = [
+        (
+            "unknown_field",
+            "struct S { int x; }; int f(struct S *p) { return p->y; }",
+            "C_UNKNOWN_FIELD",
+        ),
+        ("empty_struct", "struct S {};", "C_EMPTY_STRUCT"),
+        ("void_field", "struct S { void x; };", "C_VOID_FIELD"),
+        (
+            "incomplete_field",
+            "struct A; struct B { struct A a; };",
+            "C_INCOMPLETE_STRUCT",
+        ),
+        ("non_const_global", "int g = 1 + 2;", "C_NON_CONST_INIT"),
+        ("extern_init", "extern int g = 1;", "C_EXTERN_INIT"),
+        ("dup_global", "int g = 1; int g = 2;", "C_DUP_GLOBAL"),
+        (
+            "struct_by_value_param",
+            "struct S { int x; }; int f(struct S s) { return 0; }",
+            "C_UNSUPPORTED_STRUCT_VALUE",
+        ),
+    ];
+    for (label, src, expected) in cases {
+        let err = compile_c_to_ir("bad.c", src, contract)
+            .expect_err(&format!("{label} must fail explicitly"));
+        assert!(
+            err.diagnostics.iter().any(|d| d.code == expected),
+            "{label}: expected {expected}, got {err}"
+        );
+    }
+}
+
+#[test]
+fn global_oob_and_v0_struct_global_errors_and_v3_unknown() {
+    let contract = SemanticContract::default();
+    let oob_src = "int g_arr[2] = {1, 2}; int f(void) { return g_arr[2]; }";
+    let oob_out = Compiler::new()
+        .compile_c("goob.c", oob_src, &InterpreterBackend)
+        .expect("compile global oob");
+    assert_eq!(
+        execute_pcode(&oob_out.pcode, "f", &[], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Fault {
+            reason: "out_of_bounds_memory_access".to_string(),
+        }
+    );
+
+    let v3_ir = compile_c_to_ir("g.c", "int g = 5; int f(void) { return g; }", contract)
+        .expect("compile global v3");
+    let report = prove_equivalent_functions(&v3_ir.functions[0], &v3_ir.functions[0]);
+    assert_eq!(report.verdict, EquivalenceVerdict::Unknown, "{report:?}");
+    assert_eq!(report.reason.as_deref(), Some("lhs:unsupported_memory_op"));
+
+    let bad = SemanticModule {
+        name: "bad_sg.c".to_string(),
+        contract,
+        structs: vec![],
+        globals: vec![],
+        functions: vec![SemanticFunction {
+            name: "bad_sg".to_string(),
+            params: vec![],
+            return_type: ScalarType::I32,
+            entry: BlockId(0),
+            blocks: vec![SemanticBlock {
+                id: BlockId(0),
+                ops: vec![
+                    SemanticOp::StructAlloc {
+                        dest: ValueId(0),
+                        ptr_ty: ScalarType::struct_ptr(9),
+                        struct_id: 9,
+                        count: 0,
+                    },
+                    SemanticOp::GlobalAddr {
+                        dest: ValueId(1),
+                        ptr_ty: ScalarType::I32.pointer_to().unwrap(),
+                        name: "missing".to_string(),
+                    },
+                    SemanticOp::FieldAddr {
+                        dest: ValueId(2),
+                        ptr_ty: ScalarType::I32.pointer_to().unwrap(),
+                        base: ValueId(0),
+                        byte_offset: 0,
+                    },
+                    SemanticOp::Const {
+                        dest: ValueId(3),
+                        ty: ScalarType::I32,
+                        bits: 0,
+                    },
+                ],
+                terminator: SemanticTerminator::Return {
+                    value: Some(ValueId(3)),
+                },
+            }],
+            span: Span::synthetic("bad_sg.c"),
+        }],
+    };
+    let errs = validate_module(&bad).expect_err("bad struct/global ops must fail V0");
+    for code in ["V0_BAD_ALLOC_COUNT", "V0_BAD_STRUCT_ID", "V0_BAD_GLOBAL"] {
         assert!(
             errs.iter().any(|e| e.code == code),
             "missing {code} in {errs:?}"

@@ -94,6 +94,7 @@ pub fn emit_llvm_ir(
     if module_needs_trap(module) {
         writeln!(out, "declare void @llvm.trap() cold noreturn nounwind").expect("fmt");
     }
+    emit_globals(&mut out, module);
     writeln!(out).expect("fmt");
 
     let fn_sigs: BTreeMap<&str, (Vec<ScalarType>, ScalarType)> = module
@@ -111,15 +112,54 @@ pub fn emit_llvm_ir(
         if idx > 0 {
             writeln!(out).expect("fmt");
         }
-        emit_function(&mut out, func, &fn_sigs)?;
+        emit_function(&mut out, func, &module.structs, &fn_sigs)?;
     }
 
     Ok(out)
 }
 
+fn emit_globals(out: &mut String, module: &SemanticModule) {
+    for g in &module.globals {
+        let len = g.total_bytes;
+        let align = g.align_bytes.max(1);
+        if g.is_extern {
+            writeln!(
+                out,
+                "@{} = external global [{len} x i8], align {align}",
+                g.name
+            )
+            .expect("fmt");
+            continue;
+        }
+        match &g.init_bytes {
+            None => {
+                writeln!(
+                    out,
+                    "@{} = global [{len} x i8] zeroinitializer, align {align}",
+                    g.name
+                )
+                .expect("fmt");
+            }
+            Some(bytes) => {
+                let mut lit = String::with_capacity(bytes.len() * 3);
+                for &b in bytes {
+                    let _ = write!(lit, "\\{b:02X}");
+                }
+                writeln!(
+                    out,
+                    "@{} = global [{len} x i8] c\"{lit}\", align {align}",
+                    g.name
+                )
+                .expect("fmt");
+            }
+        }
+    }
+}
+
 struct FnEmitter<'a> {
     out: &'a mut String,
     func: &'a SemanticFunction,
+    structs: &'a [crate::semantic_ir::StructLayout],
     fn_sigs: &'a BTreeMap<&'a str, (Vec<ScalarType>, ScalarType)>,
     value_types: BTreeMap<ValueId, ScalarType>,
     next_tmp: usize,
@@ -139,17 +179,25 @@ impl<'a> FnEmitter<'a> {
                 writeln!(self.out, "  %v{} = alloca {}", val_id.0, llvm_type(ty)).expect("fmt");
             }
         }
-        // Hoist StackAlloc backing buffers into entry_setup so allocations inside
-        // loops never grow the stack frame dynamically.
-        for block in &self.func.blocks {
-            for op in &block.ops {
-                if let SemanticOp::StackAlloc {
+        self.emit_hoisted_stack_allocs();
+        for (idx, param) in self.func.params.iter().enumerate() {
+            let ty = llvm_type(param.ty);
+            writeln!(self.out, "  store {ty} %p{idx}, ptr %v{}", param.value.0).expect("fmt");
+        }
+        writeln!(self.out, "  br label %bb{}", self.func.entry.0).expect("fmt");
+    }
+
+    /// Hoist `StackAlloc` / `StructAlloc` backing buffers into `entry_setup` so
+    /// allocations inside loops never grow the stack frame dynamically.
+    fn emit_hoisted_stack_allocs(&mut self) {
+        for op in self.func.blocks.iter().flat_map(|b| b.ops.iter()) {
+            match op {
+                SemanticOp::StackAlloc {
                     dest,
                     elem_ty,
                     count,
                     ..
-                } = op
-                {
+                } => {
                     let et = llvm_type(*elem_ty);
                     let decl = if *count == 1 {
                         et
@@ -158,13 +206,25 @@ impl<'a> FnEmitter<'a> {
                     };
                     writeln!(self.out, "  %stk{} = alloca {decl}", dest.0).expect("fmt");
                 }
+                SemanticOp::StructAlloc {
+                    dest,
+                    struct_id,
+                    count,
+                    ..
+                } => {
+                    let st = &self.structs[*struct_id as usize];
+                    let total = u64::from(st.total_bytes).saturating_mul(*count);
+                    let align = st.align_bytes.max(1);
+                    writeln!(
+                        self.out,
+                        "  %stk{} = alloca [{total} x i8], align {align}",
+                        dest.0
+                    )
+                    .expect("fmt");
+                }
+                _ => {}
             }
         }
-        for (idx, param) in self.func.params.iter().enumerate() {
-            let ty = llvm_type(param.ty);
-            writeln!(self.out, "  store {ty} %p{idx}, ptr %v{}", param.value.0).expect("fmt");
-        }
-        writeln!(self.out, "  br label %bb{}", self.func.entry.0).expect("fmt");
     }
 
     fn emit_op(&mut self, op: &SemanticOp) -> Result<(), CompilerError> {
@@ -202,8 +262,31 @@ impl<'a> FnEmitter<'a> {
                 when_true,
                 when_false,
             } => self.emit_select(*dest, *ty, *cond, *when_true, *when_false),
-            SemanticOp::StackAlloc { dest, .. } => {
+            SemanticOp::StackAlloc { dest, .. } | SemanticOp::StructAlloc { dest, .. } => {
                 writeln!(self.out, "  store ptr %stk{}, ptr %v{}", dest.0, dest.0).expect("fmt");
+            }
+            SemanticOp::GlobalAddr { dest, name, .. } => {
+                writeln!(self.out, "  store ptr @{name}, ptr %v{}", dest.0).expect("fmt");
+            }
+            SemanticOp::FieldAddr {
+                dest,
+                base,
+                byte_offset,
+                ..
+            } => {
+                let bv = self.fresh();
+                writeln!(self.out, "  {bv} = load ptr, ptr %v{}", base.0).expect("fmt");
+                if *byte_offset == 0 {
+                    writeln!(self.out, "  store ptr {bv}, ptr %v{}", dest.0).expect("fmt");
+                } else {
+                    let res = self.fresh();
+                    writeln!(
+                        self.out,
+                        "  {res} = getelementptr i8, ptr {bv}, i64 {byte_offset}"
+                    )
+                    .expect("fmt");
+                    writeln!(self.out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
+                }
             }
             SemanticOp::PtrAdd {
                 dest,
@@ -534,6 +617,7 @@ fn simple_binop_mnemonic(kind: BinOp) -> &'static str {
 fn emit_function(
     out: &mut String,
     func: &SemanticFunction,
+    structs: &[crate::semantic_ir::StructLayout],
     fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
 ) -> Result<(), CompilerError> {
     let ret_ty = llvm_type(func.return_type);
@@ -563,6 +647,7 @@ fn emit_function(
     let mut emitter = FnEmitter {
         out,
         func,
+        structs,
         fn_sigs,
         value_types,
         next_tmp: 0,

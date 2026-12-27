@@ -13,12 +13,14 @@ use serde::Serialize;
 use crate::diagnostic::{CompilerError, Diagnostic};
 use crate::semantic_ir::{
     BinOp, BlockId, DataLayout, MemoryModel, ScalarType, SemanticFunction, SemanticModule,
-    SemanticOp, SemanticTerminator, UnOp, ValueId,
+    SemanticOp, SemanticTerminator, StructLayout, UnOp, ValueId,
 };
 
 const SLOT_STRIDE: u64 = 8;
 /// Address space ID representing flat byte-addressed RAM in emitted P-code.
 pub const RAM_SPACE_ID: u64 = 0;
+/// Base RAM address for module globals (well above `NULL = 0` and below stack `0x0010_0000`).
+pub const GLOBAL_BASE_ADDR: u64 = 0x0001_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FrameAlloc {
@@ -26,6 +28,15 @@ pub struct FrameAlloc {
     pub offset: u64,
     /// Exact requested byte size (used for bounds checking).
     pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoweredGlobal {
+    pub name: String,
+    pub addr: u64,
+    pub size: u64,
+    /// `None` means zero-initialized BSS storage.
+    pub init_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,6 +74,7 @@ pub struct LoweredModule {
     pub name: String,
     pub memory_model: MemoryModel,
     pub big_endian: bool,
+    pub globals: Vec<LoweredGlobal>,
     pub functions: Vec<LoweredFunction>,
     pub fn_addresses: BTreeMap<String, u64>,
 }
@@ -77,6 +89,28 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
         call_targets.insert(addr, func.name.clone());
     }
 
+    let mut globals = Vec::with_capacity(module.globals.len());
+    let mut global_addrs: BTreeMap<String, u64> = BTreeMap::new();
+    let mut global_cursor = GLOBAL_BASE_ADDR;
+    for g in &module.globals {
+        let align = u64::from(g.align_bytes.max(1));
+        let rem = global_cursor % align;
+        if rem != 0 {
+            global_cursor = global_cursor.saturating_add(align - rem);
+        }
+        let addr = global_cursor;
+        global_addrs.insert(g.name.clone(), addr);
+        globals.push(LoweredGlobal {
+            name: g.name.clone(),
+            addr,
+            size: g.total_bytes,
+            init_bytes: g.init_bytes.clone(),
+        });
+        // Leave a 16-byte guard gap between globals so OOB accesses fault cleanly.
+        let step = g.total_bytes.div_ceil(16).saturating_mul(16).max(16);
+        global_cursor = global_cursor.saturating_add(step).saturating_add(16);
+    }
+
     let mut lowered_fns = Vec::with_capacity(module.functions.len());
     for (idx, func) in module.functions.iter().enumerate() {
         let base_addr = 0x1000u64 + (idx as u64) * 0x100;
@@ -84,6 +118,8 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
             func,
             base_addr,
             module.contract.target_layout,
+            &module.structs,
+            &global_addrs,
             &fn_addresses,
             &call_targets,
         )?);
@@ -93,6 +129,7 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
         name: module.name.clone(),
         memory_model: module.contract.memory_model,
         big_endian: module.contract.target_layout.big_endian,
+        globals,
         functions: lowered_fns,
         fn_addresses,
     })
@@ -102,6 +139,8 @@ fn lower_function(
     func: &SemanticFunction,
     base_addr: u64,
     layout: DataLayout,
+    structs: &[StructLayout],
+    global_addrs: &BTreeMap<String, u64>,
     fn_addresses: &BTreeMap<String, u64>,
     call_targets: &BTreeMap<u64, String>,
 ) -> Result<LoweredFunction, CompilerError> {
@@ -119,9 +158,12 @@ fn lower_function(
     }
 
     let has_stack_allocs = func.blocks.iter().any(|b| {
-        b.ops
-            .iter()
-            .any(|op| matches!(op, SemanticOp::StackAlloc { .. }))
+        b.ops.iter().any(|op| {
+            matches!(
+                op,
+                SemanticOp::StackAlloc { .. } | SemanticOp::StructAlloc { .. }
+            )
+        })
     });
 
     let mut value_slots: BTreeMap<u32, Varnode> = BTreeMap::new();
@@ -378,6 +420,81 @@ fn lower_function(
                         .expect("frame_base_slot present when StackAlloc exists");
                     let off_vn = Varnode::constant(offset as i64, ptr_bytes);
                     push_op(PcodeOpcode::IntAdd, Some(out), vec![base_vn, off_vn]);
+                }
+                SemanticOp::StructAlloc {
+                    dest,
+                    ptr_ty,
+                    struct_id,
+                    count,
+                } => {
+                    let st = structs.get(*struct_id as usize).ok_or_else(|| {
+                        CompilerError::single(Diagnostic::error(
+                            "LOWER_BAD_STRUCT_ID",
+                            format!("unknown struct id {struct_id}"),
+                            func.span.clone(),
+                        ))
+                    })?;
+                    let exact_size =
+                        u64::from(st.total_bytes)
+                            .checked_mul(*count)
+                            .ok_or_else(|| {
+                                CompilerError::single(Diagnostic::error(
+                                    "LOWER_ALLOC_OVERFLOW",
+                                    "struct stack allocation size overflow",
+                                    func.span.clone(),
+                                ))
+                            })?;
+                    let align = u64::from(st.align_bytes.max(1));
+                    let rem = frame_cursor % align;
+                    if rem != 0 {
+                        frame_cursor = frame_cursor.saturating_add(align - rem);
+                    }
+                    let offset = frame_cursor;
+                    frame_allocs.push(FrameAlloc {
+                        offset,
+                        size: exact_size,
+                    });
+                    let aligned_step = exact_size.div_ceil(8).saturating_mul(8).max(8);
+                    frame_cursor = frame_cursor.saturating_add(aligned_step);
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    let base_vn = frame_base_slot
+                        .clone()
+                        .expect("frame_base_slot present when StructAlloc exists");
+                    let off_vn = Varnode::constant(offset as i64, ptr_bytes);
+                    push_op(PcodeOpcode::IntAdd, Some(out), vec![base_vn, off_vn]);
+                }
+                SemanticOp::GlobalAddr { dest, ptr_ty, name } => {
+                    let Some(&addr) = global_addrs.get(name) else {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "LOWER_UNKNOWN_GLOBAL",
+                            format!("unknown global `{name}`"),
+                            func.span.clone(),
+                        )));
+                    };
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    push_op(
+                        PcodeOpcode::Copy,
+                        Some(out),
+                        vec![Varnode::constant(addr as i64, ptr_bytes)],
+                    );
+                }
+                SemanticOp::FieldAddr {
+                    dest,
+                    ptr_ty,
+                    base,
+                    byte_offset,
+                } => {
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    let (bv, _) = lookup_vn(*base, &value_types, &mut value_slots)?;
+                    if *byte_offset == 0 {
+                        push_op(PcodeOpcode::Copy, Some(out), vec![bv]);
+                    } else {
+                        push_op(
+                            PcodeOpcode::IntAdd,
+                            Some(out),
+                            vec![bv, Varnode::constant(i64::from(*byte_offset), ptr_bytes)],
+                        );
+                    }
                 }
                 SemanticOp::PtrAdd {
                     dest,

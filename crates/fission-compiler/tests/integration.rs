@@ -485,6 +485,8 @@ fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
     let bad_mod = SemanticModule {
         name: "da.c".to_string(),
         contract: SemanticContract::default(),
+        structs: vec![],
+        globals: vec![],
         functions: vec![one_arm.clone()],
     };
     let errs = validate_module(&bad_mod).expect_err("one-arm init must fail V0");
@@ -505,6 +507,8 @@ fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
     let ok_mod = SemanticModule {
         name: "da.c".to_string(),
         contract: SemanticContract::default(),
+        structs: vec![],
+        globals: vec![],
         functions: vec![both_arms],
     };
     assert!(
@@ -601,6 +605,8 @@ fn v0_validator_rejects_non_byte_aligned_integer_width() {
     let module = SemanticModule {
         name: "w.c".to_string(),
         contract: SemanticContract::default(),
+        structs: vec![],
+        globals: vec![],
         functions: vec![func],
     };
     let errs = validate_module(&module).expect_err("12-bit integer must fail V0");
@@ -719,6 +725,130 @@ int rec_frame_isolation(int n) {
         ExecOutcome::Value {
             value: 30,
             signed_value: 30
+        }
+    );
+}
+
+#[test]
+fn structs_nested_fields_linked_lists_and_globals_execute_correctly() {
+    let source = r#"
+struct Inner {
+    int8_t tag;
+    int32_t val;
+};
+
+struct Outer {
+    struct Inner head;
+    int data[3];
+};
+
+struct Node {
+    int value;
+    struct Node *next;
+};
+
+int g_counter = 10;
+int g_bss;
+int g_arr[4] = {2, 4};
+struct Inner g_in = {-3, 100};
+extern int g_late;
+int g_late = 7;
+
+void bump(int delta) {
+    g_counter += delta;
+    g_bss += 1;
+}
+
+int test_globals(int n) {
+    for (int i = 0; i < n; i += 1) {
+        bump(g_arr[i]);
+    }
+    return g_counter + g_bss * 100 + g_in.tag + g_in.val + g_late;
+}
+
+int test_nested_struct(int base) {
+    struct Outer o = {{1, base}, {base + 1, base + 2}};
+    struct Outer *op = &o;
+    op->data[2] = 50;
+    (*op).head.val += 5;
+    int *vp = &o.head.val;
+    *vp += 3;
+    return o.head.tag + o.head.val + o.data[0] + o.data[1] + o.data[2];
+}
+
+int test_linked_list(void) {
+    struct Node n3 = {30, NULL};
+    struct Node n2 = {20, &n3};
+    struct Node n1 = {10, &n2};
+    int sum = 0;
+    struct Node *cur = &n1;
+    while (cur != NULL) {
+        sum += cur->value;
+        cur = cur->next;
+    }
+    return sum;
+}
+
+int test_struct_array_and_ptr_diff(void) {
+    struct Inner arr[3] = {{1, 10}, {2, 20}, {3, 30}};
+    struct Inner *p = &arr[0];
+    struct Inner *q = p + 2;
+    q->val += 5;
+    int span = (int)(q - p);
+    return arr[0].val + arr[1].val + arr[2].val + span;
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("struct_global.c", source, &InterpreterBackend)
+        .expect("compile structs and globals");
+
+    for func in &out.pcode.functions {
+        assert!(
+            func.pcode.validate().is_ok(),
+            "invalid pcode for {}",
+            func.name
+        );
+    }
+
+    // LP64 alignment: Inner { i8 @ 0, pad 3, i32 @ 4 } => size 8, align 4.
+    assert_eq!(out.semantic.structs[0].total_bytes, 8);
+    assert_eq!(out.semantic.structs[0].align_bytes, 4);
+    assert_eq!(out.semantic.structs[0].fields[1].byte_offset, 4);
+
+    // g_counter=10+(2+4+0)=16, g_bss=3 => 300, g_in.tag=-3, g_in.val=100, g_late=7 => 420
+    assert_eq!(
+        execute_pcode(&out.pcode, "test_globals", &[3], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 420,
+            signed_value: 420
+        }
+    );
+    // tag=1, val=10+5+3=18, data={11,12,50} => 92
+    assert_eq!(
+        execute_pcode(&out.pcode, "test_nested_struct", &[10], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 92,
+            signed_value: 92
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "test_linked_list", &[], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 60,
+            signed_value: 60
+        }
+    );
+    // 10 + 20 + 35 + 2 = 67
+    assert_eq!(
+        execute_pcode(
+            &out.pcode,
+            "test_struct_array_and_ptr_diff",
+            &[],
+            DEFAULT_STEP_BUDGET
+        ),
+        ExecOutcome::Value {
+            value: 67,
+            signed_value: 67
         }
     );
 }

@@ -7,7 +7,9 @@ use fission_pcode_ir::pcode::{PcodeOpcode, Varnode};
 use serde::Serialize;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
-use crate::lowering::pcode::{FrameAlloc, LoweredFunction, LoweredModule, lower_module_to_pcode};
+use crate::lowering::pcode::{
+    FrameAlloc, LoweredFunction, LoweredGlobal, LoweredModule, lower_module_to_pcode,
+};
 use crate::semantic_ir::{MemoryModel, SemanticModule};
 
 use super::{
@@ -90,6 +92,8 @@ struct MemoryState {
     /// Pointer provenance persisted for pointer-sized stores (enables `int **pp`
     /// round-trips under `MemoryModel::StrictProvenance`).
     ptr_provs: BTreeMap<u64, u64>,
+    /// Global variable base address -> allocation ID (for `StrictProvenance`).
+    global_alloc_ids: BTreeMap<u64, u64>,
     big_endian: bool,
     strict_provenance: bool,
 }
@@ -103,8 +107,35 @@ impl MemoryState {
             allocs: Vec::new(),
             bytes: BTreeMap::new(),
             ptr_provs: BTreeMap::new(),
+            global_alloc_ids: BTreeMap::new(),
             big_endian,
             strict_provenance: memory_model == MemoryModel::StrictProvenance,
+        }
+    }
+
+    fn init_globals(&mut self, globals: &[LoweredGlobal]) {
+        for g in globals {
+            let id = self.next_alloc_id;
+            self.next_alloc_id += 1;
+            self.allocs.push(Allocation {
+                id,
+                base: g.addr,
+                size: g.size,
+                alive: true,
+            });
+            self.global_alloc_ids.insert(g.addr, id);
+            match &g.init_bytes {
+                Some(data) => {
+                    for (idx, &byte) in data.iter().enumerate() {
+                        self.bytes.insert(g.addr.saturating_add(idx as u64), byte);
+                    }
+                }
+                None => {
+                    for idx in 0..g.size {
+                        self.bytes.insert(g.addr.saturating_add(idx), 0);
+                    }
+                }
+            }
         }
     }
 
@@ -251,6 +282,7 @@ pub fn execute_pcode(
 ) -> ExecOutcome {
     let mut steps = 0usize;
     let mut mem = MemoryState::new(module.memory_model, module.big_endian);
+    mem.init_globals(&module.globals);
     let arg_provs = vec![None; args.len()];
     let (outcome, _prov) = exec_fn(
         module,
@@ -417,10 +449,14 @@ fn run_fn_blocks(
                             pending_call_valid = false;
                             pending_call_result.take().unwrap_or((0, None))
                         } else {
-                            (
-                                read_vn(state, &op.inputs[0]),
-                                read_prov(prov_state, &op.inputs[0]),
-                            )
+                            let src = &op.inputs[0];
+                            let v = read_vn(state, src);
+                            let p = if src.is_constant {
+                                mem.global_alloc_ids.get(&v).copied()
+                            } else {
+                                read_prov(prov_state, src)
+                            };
+                            (v, p)
                         };
                         write_vn(state, prov_state, out, val, prov);
                     }
