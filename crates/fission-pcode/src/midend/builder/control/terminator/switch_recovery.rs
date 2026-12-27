@@ -354,9 +354,29 @@ impl<'a> PreviewBuilder<'a> {
 
     /// See [`restore_literal_table_bases`].
     pub(super) fn restore_table_base_literals(&self, expr: PreHirExpr) -> PreHirExpr {
-        super::super::switch_table::restore_literal_table_bases(
+        let symbols = self.global_name_index.get_or_init(|| {
+            fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+        });
+        super::super::switch_table::restore_table_base_symbols(
             expr,
-            &self.string_literal_addresses,
+            &|name| {
+                if let Some(addr) = self.string_literal_addresses.get(name) {
+                    return *addr;
+                }
+                match symbols.addresses(name) {
+                    [single] => Some(*single),
+                    [] if name.starts_with("fission_symbol_") => {
+                        let mut matches =
+                            self.options.global_names.iter().filter_map(|(&addr, raw)| {
+                                (fission_midend_core::ir::sanitize_c_identifier(raw) == name)
+                                    .then_some(addr)
+                            });
+                        let first = matches.next()?;
+                        matches.next().is_none().then_some(first)
+                    }
+                    _ => None,
+                }
+            },
             false,
         )
     }
