@@ -505,357 +505,426 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                 func.span.clone(),
             ));
         }
-        let block_ids: BTreeSet<BlockId> = func.blocks.iter().map(|b| b.id).collect();
-        if !block_ids.contains(&func.entry) {
-            errors.push(Diagnostic::error(
-                "V0_MISSING_ENTRY",
-                format!(
-                    "function `{}` entry block {:?} does not exist",
-                    func.name, func.entry
-                ),
-                func.span.clone(),
-            ));
-        }
-
-        let mut value_types: BTreeMap<ValueId, ScalarType> = BTreeMap::new();
-        for param in &func.params {
-            if !matches!(
-                param.ty,
-                ScalarType::Bool | ScalarType::Int { .. } | ScalarType::Ptr { .. }
-            ) {
-                errors.push(Diagnostic::error(
-                    "V0_BAD_PARAM_TYPE",
-                    format!(
-                        "function `{}` parameter `{}` has invalid type {:?}",
-                        func.name, param.name, param.ty
-                    ),
-                    func.span.clone(),
-                ));
-            }
-            if matches!(param.ty, ScalarType::Ptr { depth: 0, .. }) {
-                errors.push(Diagnostic::error(
-                    "V0_BAD_PTR_DEPTH",
-                    format!("parameter `{}` pointer depth must be >= 1", param.name),
-                    func.span.clone(),
-                ));
-            }
-            value_types.insert(param.value, param.ty);
-        }
-
-        for block in &func.blocks {
-            for op in &block.ops {
-                if let Some((dest, ty)) = op.dest() {
-                    if let ScalarType::Int { bits, .. } = ty
-                        && !matches!(bits, 8 | 16 | 32 | 64)
-                    {
-                        errors.push(Diagnostic::error(
-                            "V0_BAD_WIDTH",
-                            format!(
-                                "unsupported integer width {bits} (expected byte-aligned 8, 16, 32, or 64)"
-                            ),
-                            func.span.clone(),
-                        ));
-                    }
-                    if matches!(ty, ScalarType::Ptr { depth: 0, .. }) {
-                        errors.push(Diagnostic::error(
-                            "V0_BAD_PTR_DEPTH",
-                            "pointer depth must be >= 1".to_string(),
-                            func.span.clone(),
-                        ));
-                    }
-                    value_types.entry(dest).or_insert(ty);
-                }
-            }
-        }
-
-        for block in &func.blocks {
-            for op in &block.ops {
-                match op {
-                    SemanticOp::Const { .. } => {}
-                    SemanticOp::Copy { ty, src, .. } => {
-                        check_val_type(&value_types, *src, Some(*ty), &func.span, &mut errors);
-                    }
-                    SemanticOp::Binary {
-                        ty, kind, lhs, rhs, ..
-                    } => {
-                        let lt = value_types.get(lhs).copied();
-                        let rt = value_types.get(rhs).copied();
-                        if lt.is_none() || rt.is_none() {
-                            errors.push(Diagnostic::error(
-                                "V0_UNDEF_VALUE",
-                                "binary op reads an undefined value",
-                                func.span.clone(),
-                            ));
-                        } else if lt != rt {
-                            errors.push(Diagnostic::error(
-                                "V0_TYPE_MISMATCH",
-                                format!("binary op {kind:?} operand mismatch: {lt:?} vs {rt:?}"),
-                                func.span.clone(),
-                            ));
-                        }
-                        if kind.is_comparison() && *ty != ScalarType::Bool {
-                            errors.push(Diagnostic::error(
-                                "V0_CMP_TYPE",
-                                format!("comparison {kind:?} must yield Bool, got {ty:?}"),
-                                func.span.clone(),
-                            ));
-                        }
-                        if matches!(lt, Some(ScalarType::Ptr { .. })) && !kind.is_comparison() {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_PTR_OP",
-                                format!("binary op {kind:?} is not valid on pointers; use PtrAdd"),
-                                func.span.clone(),
-                            ));
-                        }
-                    }
-                    SemanticOp::Unary { kind, src, ty, .. } => {
-                        let expected = if *kind == UnOp::BoolNot {
-                            ScalarType::Bool
-                        } else {
-                            *ty
-                        };
-                        check_val_type(&value_types, *src, Some(expected), &func.span, &mut errors);
-                    }
-                    SemanticOp::Cast { from, to, src, .. } => {
-                        check_val_type(&value_types, *src, Some(*from), &func.span, &mut errors);
-                        // Align with fission-dir::scalar_semantics: narrowing multi-bit -> Bool
-                        // is ambiguous (truncate vs `!= 0`) and must be rejected explicitly.
-                        if *to == ScalarType::Bool && from.bits() > 1 {
-                            errors.push(Diagnostic::error(
-                                "V0_AMBIGUOUS_BOOL_CAST",
-                                "narrowing multi-bit integer to bool is ambiguous; compare with `!= 0`",
-                                func.span.clone(),
-                            ));
-                        }
-                    }
-                    SemanticOp::Select {
-                        ty,
-                        cond,
-                        when_true,
-                        when_false,
-                        ..
-                    } => {
-                        check_val_type(
-                            &value_types,
-                            *cond,
-                            Some(ScalarType::Bool),
-                            &func.span,
-                            &mut errors,
-                        );
-                        check_val_type(
-                            &value_types,
-                            *when_true,
-                            Some(*ty),
-                            &func.span,
-                            &mut errors,
-                        );
-                        check_val_type(
-                            &value_types,
-                            *when_false,
-                            Some(*ty),
-                            &func.span,
-                            &mut errors,
-                        );
-                    }
-                    SemanticOp::StackAlloc {
-                        ptr_ty,
-                        elem_ty,
-                        count,
-                        ..
-                    } => {
-                        if *count == 0 || *elem_ty == ScalarType::Void {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_ALLOC_COUNT",
-                                format!("invalid stack allocation: {count} x {elem_ty:?}"),
-                                func.span.clone(),
-                            ));
-                        }
-                        if ptr_ty.deref_type() != Some(*elem_ty) {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_ALLOC_TYPE",
-                                format!(
-                                    "stack alloc pointer type {ptr_ty:?} does not point to {elem_ty:?}"
-                                ),
-                                func.span.clone(),
-                            ));
-                        }
-                    }
-                    SemanticOp::PtrAdd {
-                        ptr_ty,
-                        base,
-                        index,
-                        stride_bytes,
-                        ..
-                    } => {
-                        check_val_type(&value_types, *base, Some(*ptr_ty), &func.span, &mut errors);
-                        match value_types.get(index).copied() {
-                            Some(ty) if ty.is_integer() => {}
-                            other => errors.push(Diagnostic::error(
-                                "V0_BAD_PTR_ARITH",
-                                format!("PtrAdd index must be integer, got {other:?}"),
-                                func.span.clone(),
-                            )),
-                        }
-                        if *stride_bytes == 0
-                            || matches!(ptr_ty.deref_type(), None | Some(ScalarType::Void))
-                        {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_PTR_ARITH",
-                                format!("invalid PtrAdd on {ptr_ty:?} with stride {stride_bytes}"),
-                                func.span.clone(),
-                            ));
-                        }
-                    }
-                    SemanticOp::Load { ty, addr, .. } => {
-                        if *ty == ScalarType::Void {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_LOAD",
-                                "cannot load Void from memory",
-                                func.span.clone(),
-                            ));
-                        }
-                        match value_types.get(addr).copied() {
-                            Some(ptr_ty) if ptr_ty.deref_type() == Some(*ty) => {}
-                            other => errors.push(Diagnostic::error(
-                                "V0_BAD_LOAD",
-                                format!("cannot load {ty:?} from pointer type {other:?}"),
-                                func.span.clone(),
-                            )),
-                        }
-                    }
-                    SemanticOp::Store { ty, addr, value } => {
-                        if *ty == ScalarType::Void {
-                            errors.push(Diagnostic::error(
-                                "V0_BAD_STORE",
-                                "cannot store Void to memory",
-                                func.span.clone(),
-                            ));
-                        }
-                        match value_types.get(addr).copied() {
-                            Some(ptr_ty) if ptr_ty.deref_type() == Some(*ty) => {}
-                            other => errors.push(Diagnostic::error(
-                                "V0_BAD_STORE",
-                                format!("cannot store {ty:?} to pointer type {other:?}"),
-                                func.span.clone(),
-                            )),
-                        }
-                        check_val_type(&value_types, *value, Some(*ty), &func.span, &mut errors);
-                    }
-                    SemanticOp::Call {
-                        dest,
-                        ret_ty,
-                        callee,
-                        args,
-                    } => {
-                        let Some((param_tys, expected_ret)) = fn_sigs.get(callee.as_str()) else {
-                            errors.push(Diagnostic::error(
-                                "V0_UNKNOWN_CALLEE",
-                                format!("call to unknown function `{callee}`"),
-                                func.span.clone(),
-                            ));
-                            continue;
-                        };
-                        if args.len() != param_tys.len() {
-                            errors.push(Diagnostic::error(
-                                "V0_ARITY_MISMATCH",
-                                format!(
-                                    "call to `{callee}` expected {} args, got {}",
-                                    param_tys.len(),
-                                    args.len()
-                                ),
-                                func.span.clone(),
-                            ));
-                        } else {
-                            for (&arg, &pty) in args.iter().zip(param_tys.iter()) {
-                                check_val_type(
-                                    &value_types,
-                                    arg,
-                                    Some(pty),
-                                    &func.span,
-                                    &mut errors,
-                                );
-                            }
-                        }
-                        if ret_ty != expected_ret {
-                            errors.push(Diagnostic::error(
-                                "V0_RET_TYPE_MISMATCH",
-                                format!(
-                                    "call to `{callee}` return type {ret_ty:?} != declared {expected_ret:?}"
-                                ),
-                                func.span.clone(),
-                            ));
-                        }
-                        if *ret_ty == ScalarType::Void && dest.is_some() {
-                            errors.push(Diagnostic::error(
-                                "V0_VOID_DEST",
-                                format!("void call `{callee}` cannot assign a value"),
-                                func.span.clone(),
-                            ));
-                        }
-                    }
-                }
-            }
-            match &block.terminator {
-                SemanticTerminator::Jump { target } => {
-                    if !block_ids.contains(target) {
-                        errors.push(Diagnostic::error(
-                            "V0_BAD_TARGET",
-                            format!("jump target {:?} does not exist", target),
-                            func.span.clone(),
-                        ));
-                    }
-                }
-                SemanticTerminator::Branch {
-                    cond,
-                    then_block,
-                    else_block,
-                } => {
-                    check_val_type(
-                        &value_types,
-                        *cond,
-                        Some(ScalarType::Bool),
-                        &func.span,
-                        &mut errors,
-                    );
-                    if !block_ids.contains(then_block) || !block_ids.contains(else_block) {
-                        errors.push(Diagnostic::error(
-                            "V0_BAD_TARGET",
-                            "branch target block does not exist",
-                            func.span.clone(),
-                        ));
-                    }
-                }
-                SemanticTerminator::Return { value } => match (func.return_type, value) {
-                    (ScalarType::Void, Some(_)) => {
-                        errors.push(Diagnostic::error(
-                            "V0_RET_MISMATCH",
-                            format!("void function `{}` cannot return a value", func.name),
-                            func.span.clone(),
-                        ));
-                    }
-                    (ScalarType::Void, None) => {}
-                    (expected, Some(v)) => {
-                        check_val_type(&value_types, *v, Some(expected), &func.span, &mut errors);
-                    }
-                    (expected, None) => {
-                        errors.push(Diagnostic::error(
-                            "V0_RET_MISSING",
-                            format!("function `{}` must return {:?}", func.name, expected),
-                            func.span.clone(),
-                        ));
-                    }
-                },
-            }
-        }
-
-        // COMP-IR-01: forward must-definite-assignment analysis across reachable blocks.
-        check_definite_assignment(func, &mut errors);
+        validate_function(func, &fn_sigs, &mut errors);
     }
 
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn validate_function(
+    func: &SemanticFunction,
+    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let block_ids: BTreeSet<BlockId> = func.blocks.iter().map(|b| b.id).collect();
+    if !block_ids.contains(&func.entry) {
+        errors.push(Diagnostic::error(
+            "V0_MISSING_ENTRY",
+            format!(
+                "function `{}` entry block {:?} does not exist",
+                func.name, func.entry
+            ),
+            func.span.clone(),
+        ));
+    }
+
+    let value_types = collect_and_validate_value_types(func, errors);
+    for block in &func.blocks {
+        for op in &block.ops {
+            validate_op(op, func, &value_types, fn_sigs, errors);
+        }
+        validate_terminator(&block.terminator, func, &block_ids, &value_types, errors);
+    }
+
+    // COMP-IR-01: forward must-definite-assignment analysis across reachable blocks.
+    check_definite_assignment(func, errors);
+}
+
+fn collect_and_validate_value_types(
+    func: &SemanticFunction,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeMap<ValueId, ScalarType> {
+    let mut value_types: BTreeMap<ValueId, ScalarType> = BTreeMap::new();
+    for param in &func.params {
+        if !matches!(
+            param.ty,
+            ScalarType::Bool | ScalarType::Int { .. } | ScalarType::Ptr { .. }
+        ) {
+            errors.push(Diagnostic::error(
+                "V0_BAD_PARAM_TYPE",
+                format!(
+                    "function `{}` parameter `{}` has invalid type {:?}",
+                    func.name, param.name, param.ty
+                ),
+                func.span.clone(),
+            ));
+        }
+        if matches!(param.ty, ScalarType::Ptr { depth: 0, .. }) {
+            errors.push(Diagnostic::error(
+                "V0_BAD_PTR_DEPTH",
+                format!("parameter `{}` pointer depth must be >= 1", param.name),
+                func.span.clone(),
+            ));
+        }
+        value_types.insert(param.value, param.ty);
+    }
+
+    for block in &func.blocks {
+        for op in &block.ops {
+            let Some((dest, ty)) = op.dest() else {
+                continue;
+            };
+            validate_dest_type(ty, &func.span, errors);
+            value_types.entry(dest).or_insert(ty);
+        }
+    }
+    value_types
+}
+
+fn validate_dest_type(ty: ScalarType, span: &Span, errors: &mut Vec<Diagnostic>) {
+    if let ScalarType::Int { bits, .. } = ty
+        && !matches!(bits, 8 | 16 | 32 | 64)
+    {
+        errors.push(Diagnostic::error(
+            "V0_BAD_WIDTH",
+            format!("unsupported integer width {bits} (expected byte-aligned 8, 16, 32, or 64)"),
+            span.clone(),
+        ));
+    }
+    if matches!(ty, ScalarType::Ptr { depth: 0, .. }) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_PTR_DEPTH",
+            "pointer depth must be >= 1".to_string(),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_op(
+    op: &SemanticOp,
+    func: &SemanticFunction,
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let span = &func.span;
+    match op {
+        SemanticOp::Const { .. } => {}
+        SemanticOp::Copy { ty, src, .. } => {
+            check_val_type(value_types, *src, Some(*ty), span, errors);
+        }
+        SemanticOp::Binary {
+            ty, kind, lhs, rhs, ..
+        } => validate_binary_op(*ty, *kind, *lhs, *rhs, value_types, span, errors),
+        SemanticOp::Unary { kind, src, ty, .. } => {
+            let expected = if *kind == UnOp::BoolNot {
+                ScalarType::Bool
+            } else {
+                *ty
+            };
+            check_val_type(value_types, *src, Some(expected), span, errors);
+        }
+        SemanticOp::Cast { from, to, src, .. } => {
+            check_val_type(value_types, *src, Some(*from), span, errors);
+            // Align with fission-dir::scalar_semantics: narrowing multi-bit -> Bool
+            // is ambiguous (truncate vs `!= 0`) and must be rejected explicitly.
+            if *to == ScalarType::Bool && from.bits() > 1 {
+                errors.push(Diagnostic::error(
+                    "V0_AMBIGUOUS_BOOL_CAST",
+                    "narrowing multi-bit integer to bool is ambiguous; compare with `!= 0`",
+                    span.clone(),
+                ));
+            }
+        }
+        SemanticOp::Select {
+            ty,
+            cond,
+            when_true,
+            when_false,
+            ..
+        } => {
+            check_val_type(value_types, *cond, Some(ScalarType::Bool), span, errors);
+            check_val_type(value_types, *when_true, Some(*ty), span, errors);
+            check_val_type(value_types, *when_false, Some(*ty), span, errors);
+        }
+        SemanticOp::StackAlloc {
+            ptr_ty,
+            elem_ty,
+            count,
+            ..
+        } => validate_stack_alloc(*ptr_ty, *elem_ty, *count, span, errors),
+        SemanticOp::PtrAdd {
+            ptr_ty,
+            base,
+            index,
+            stride_bytes,
+            ..
+        } => validate_ptr_add(
+            *ptr_ty,
+            *base,
+            *index,
+            *stride_bytes,
+            value_types,
+            span,
+            errors,
+        ),
+        SemanticOp::Load { ty, addr, .. } => {
+            validate_mem_access("V0_BAD_LOAD", "load", *ty, *addr, value_types, span, errors);
+        }
+        SemanticOp::Store { ty, addr, value } => {
+            validate_mem_access(
+                "V0_BAD_STORE",
+                "store",
+                *ty,
+                *addr,
+                value_types,
+                span,
+                errors,
+            );
+            check_val_type(value_types, *value, Some(*ty), span, errors);
+        }
+        SemanticOp::Call {
+            dest,
+            ret_ty,
+            callee,
+            args,
+        } => validate_call(
+            dest.is_some(),
+            *ret_ty,
+            callee,
+            args,
+            value_types,
+            fn_sigs,
+            span,
+            errors,
+        ),
+    }
+}
+
+fn validate_binary_op(
+    ty: ScalarType,
+    kind: BinOp,
+    lhs: ValueId,
+    rhs: ValueId,
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let lt = value_types.get(&lhs).copied();
+    let rt = value_types.get(&rhs).copied();
+    if lt.is_none() || rt.is_none() {
+        errors.push(Diagnostic::error(
+            "V0_UNDEF_VALUE",
+            "binary op reads an undefined value",
+            span.clone(),
+        ));
+    } else if lt != rt {
+        errors.push(Diagnostic::error(
+            "V0_TYPE_MISMATCH",
+            format!("binary op {kind:?} operand mismatch: {lt:?} vs {rt:?}"),
+            span.clone(),
+        ));
+    }
+    if kind.is_comparison() && ty != ScalarType::Bool {
+        errors.push(Diagnostic::error(
+            "V0_CMP_TYPE",
+            format!("comparison {kind:?} must yield Bool, got {ty:?}"),
+            span.clone(),
+        ));
+    }
+    if matches!(lt, Some(ScalarType::Ptr { .. })) && !kind.is_comparison() {
+        errors.push(Diagnostic::error(
+            "V0_BAD_PTR_OP",
+            format!("binary op {kind:?} is not valid on pointers; use PtrAdd"),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_stack_alloc(
+    ptr_ty: ScalarType,
+    elem_ty: ScalarType,
+    count: u64,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if count == 0 || elem_ty == ScalarType::Void {
+        errors.push(Diagnostic::error(
+            "V0_BAD_ALLOC_COUNT",
+            format!("invalid stack allocation: {count} x {elem_ty:?}"),
+            span.clone(),
+        ));
+    }
+    if ptr_ty.deref_type() != Some(elem_ty) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_ALLOC_TYPE",
+            format!("stack alloc pointer type {ptr_ty:?} does not point to {elem_ty:?}"),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_ptr_add(
+    ptr_ty: ScalarType,
+    base: ValueId,
+    index: ValueId,
+    stride_bytes: u64,
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    check_val_type(value_types, base, Some(ptr_ty), span, errors);
+    if !matches!(value_types.get(&index).copied(), Some(ty) if ty.is_integer()) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_PTR_ARITH",
+            format!(
+                "PtrAdd index must be integer, got {:?}",
+                value_types.get(&index).copied()
+            ),
+            span.clone(),
+        ));
+    }
+    if stride_bytes == 0 || matches!(ptr_ty.deref_type(), None | Some(ScalarType::Void)) {
+        errors.push(Diagnostic::error(
+            "V0_BAD_PTR_ARITH",
+            format!("invalid PtrAdd on {ptr_ty:?} with stride {stride_bytes}"),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_mem_access(
+    code: &str,
+    verb: &str,
+    ty: ScalarType,
+    addr: ValueId,
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if ty == ScalarType::Void {
+        errors.push(Diagnostic::error(
+            code,
+            format!("cannot {verb} Void in memory"),
+            span.clone(),
+        ));
+    }
+    let ptr_ty = value_types.get(&addr).copied();
+    if !matches!(ptr_ty, Some(p) if p.deref_type() == Some(ty)) {
+        errors.push(Diagnostic::error(
+            code,
+            format!("cannot {verb} {ty:?} with pointer type {ptr_ty:?}"),
+            span.clone(),
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_call(
+    has_dest: bool,
+    ret_ty: ScalarType,
+    callee: &str,
+    args: &[ValueId],
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
+    span: &Span,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let Some((param_tys, expected_ret)) = fn_sigs.get(callee) else {
+        errors.push(Diagnostic::error(
+            "V0_UNKNOWN_CALLEE",
+            format!("call to unknown function `{callee}`"),
+            span.clone(),
+        ));
+        return;
+    };
+    if args.len() != param_tys.len() {
+        errors.push(Diagnostic::error(
+            "V0_ARITY_MISMATCH",
+            format!(
+                "call to `{callee}` expected {} args, got {}",
+                param_tys.len(),
+                args.len()
+            ),
+            span.clone(),
+        ));
+    } else {
+        for (&arg, &pty) in args.iter().zip(param_tys.iter()) {
+            check_val_type(value_types, arg, Some(pty), span, errors);
+        }
+    }
+    if ret_ty != *expected_ret {
+        errors.push(Diagnostic::error(
+            "V0_RET_TYPE_MISMATCH",
+            format!("call to `{callee}` return type {ret_ty:?} != declared {expected_ret:?}"),
+            span.clone(),
+        ));
+    }
+    if ret_ty == ScalarType::Void && has_dest {
+        errors.push(Diagnostic::error(
+            "V0_VOID_DEST",
+            format!("void call `{callee}` cannot assign a value"),
+            span.clone(),
+        ));
+    }
+}
+
+fn validate_terminator(
+    terminator: &SemanticTerminator,
+    func: &SemanticFunction,
+    block_ids: &BTreeSet<BlockId>,
+    value_types: &BTreeMap<ValueId, ScalarType>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let span = &func.span;
+    match terminator {
+        SemanticTerminator::Jump { target } => {
+            if !block_ids.contains(target) {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_TARGET",
+                    format!("jump target {:?} does not exist", target),
+                    span.clone(),
+                ));
+            }
+        }
+        SemanticTerminator::Branch {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            check_val_type(value_types, *cond, Some(ScalarType::Bool), span, errors);
+            if !block_ids.contains(then_block) || !block_ids.contains(else_block) {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_TARGET",
+                    "branch target block does not exist",
+                    span.clone(),
+                ));
+            }
+        }
+        SemanticTerminator::Return { value } => match (func.return_type, value) {
+            (ScalarType::Void, Some(_)) => {
+                errors.push(Diagnostic::error(
+                    "V0_RET_MISMATCH",
+                    format!("void function `{}` cannot return a value", func.name),
+                    span.clone(),
+                ));
+            }
+            (ScalarType::Void, None) => {}
+            (expected, Some(v)) => {
+                check_val_type(value_types, *v, Some(expected), span, errors);
+            }
+            (expected, None) => {
+                errors.push(Diagnostic::error(
+                    "V0_RET_MISSING",
+                    format!("function `{}` must return {:?}", func.name, expected),
+                    span.clone(),
+                ));
+            }
+        },
     }
 }
 

@@ -98,129 +98,144 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Vec<SemanticFunction>, CompilerError> {
         let mut functions = Vec::new();
         while !matches!(self.peek().kind, TokKind::Eof) {
-            let (ret_ty, fn_span) = self.parse_type()?;
-            let name_tok = self.bump();
-            let TokKind::Ident(name) = name_tok.kind else {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_EXPECTED_IDENT",
-                    format!("expected function name, got {:?}", name_tok.kind),
-                    name_tok.span,
-                )));
-            };
-            let params = self.parse_param_list()?;
-            let sig = FnSig {
-                params: params.iter().map(|(_, ty)| *ty).collect(),
-                ret: ret_ty,
-            };
-            self.sigs.insert(name.clone(), sig);
-
-            if self.eat_punct(";") {
-                continue;
+            if let Some(func) = self.parse_function_or_proto()? {
+                functions.push(func);
             }
-            let address_taken = self.collect_address_taken_in_body();
-            let mut fb = FuncBuilder::new(ret_ty, self.layout, address_taken);
-            let mut sem_params = Vec::with_capacity(params.len());
-            for (pname, pty) in params {
-                let val = fb.fresh_val();
-                if fb.is_address_taken(&pname) {
-                    let (addr, ptr_ty) = fb.emit_stack_alloc(pty, 1, &fn_span)?;
-                    fb.emit_store(addr, ptr_ty, val, pty, &fn_span)?;
-                    fb.define_var(
-                        pname.clone(),
-                        VarBinding {
-                            id: addr,
-                            ty: pty,
-                            storage: VarStorage::StackScalar,
-                        },
-                    );
-                } else {
-                    fb.define_slot_var(pname.clone(), val, pty);
-                }
-                sem_params.push(SemanticParam {
-                    name: pname,
-                    ty: pty,
-                    value: val,
-                });
-            }
-            let terminated = self.parse_block(&mut fb)?;
-            if !terminated {
-                if ret_ty == ScalarType::Void {
-                    fb.seal(SemanticTerminator::Return { value: None });
-                } else {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_MISSING_RETURN",
-                        format!("non-void function `{name}` may fall off end without returning"),
-                        fn_span,
-                    )));
-                }
-            }
-            functions.push(SemanticFunction {
-                name,
-                params: sem_params,
-                return_type: ret_ty,
-                entry: BlockId(0),
-                blocks: fb.blocks,
-                span: fn_span,
-            });
         }
         Ok(functions)
+    }
+
+    fn parse_function_or_proto(&mut self) -> Result<Option<SemanticFunction>, CompilerError> {
+        let (ret_ty, fn_span) = self.parse_type()?;
+        let name_tok = self.bump();
+        let TokKind::Ident(name) = name_tok.kind else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_EXPECTED_IDENT",
+                format!("expected function name, got {:?}", name_tok.kind),
+                name_tok.span,
+            )));
+        };
+        let params = self.parse_param_list()?;
+        let sig = FnSig {
+            params: params.iter().map(|(_, ty)| *ty).collect(),
+            ret: ret_ty,
+        };
+        self.sigs.insert(name.clone(), sig);
+
+        if self.eat_punct(";") {
+            return Ok(None);
+        }
+        let func = self.parse_function_body(name, ret_ty, params, fn_span)?;
+        Ok(Some(func))
+    }
+
+    fn parse_function_body(
+        &mut self,
+        name: String,
+        ret_ty: ScalarType,
+        params: Vec<(String, ScalarType)>,
+        fn_span: Span,
+    ) -> Result<SemanticFunction, CompilerError> {
+        let address_taken = self.collect_address_taken_in_body();
+        let mut fb = FuncBuilder::new(ret_ty, self.layout, address_taken);
+        let sem_params = bind_function_params(&mut fb, params, &fn_span)?;
+        let terminated = self.parse_block(&mut fb)?;
+        if !terminated {
+            if ret_ty != ScalarType::Void {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_MISSING_RETURN",
+                    format!("non-void function `{name}` may fall off end without returning"),
+                    fn_span,
+                )));
+            }
+            fb.seal(SemanticTerminator::Return { value: None });
+        }
+        Ok(SemanticFunction {
+            name,
+            params: sem_params,
+            return_type: ret_ty,
+            entry: BlockId(0),
+            blocks: fb.blocks,
+            span: fn_span,
+        })
     }
 
     fn parse_param_list(&mut self) -> Result<Vec<(String, ScalarType)>, CompilerError> {
         self.expect_punct("(")?;
         let mut params = Vec::new();
-        if matches!(self.peek().kind, TokKind::Kw("void"))
-            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokKind::Punct(")")))
-        {
-            self.bump();
-        } else if !matches!(self.peek().kind, TokKind::Punct(")")) {
-            loop {
-                let (pty, pspan) = self.parse_type()?;
-                if pty == ScalarType::Void {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_VOID_PARAM",
-                        "parameter cannot have type `void`",
-                        pspan,
-                    )));
-                }
-                let pname_tok = self.bump();
-                let TokKind::Ident(pname) = pname_tok.kind else {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_EXPECTED_IDENT",
-                        format!("expected parameter name, got {:?}", pname_tok.kind),
-                        pname_tok.span,
-                    )));
-                };
-                let mut pty = pty;
-                // C array parameters `int a[]` / `int a[N]` decay to pointers.
-                if self.eat_punct("[") {
-                    if !matches!(self.peek().kind, TokKind::Punct("]")) {
-                        let len_tok = self.bump();
-                        if !matches!(len_tok.kind, TokKind::Int { value, .. } if value > 0) {
-                            return Err(CompilerError::single(Diagnostic::error(
-                                "C_BAD_ARRAY_SIZE",
-                                "array parameter size must be a positive integer literal",
-                                len_tok.span,
-                            )));
-                        }
-                    }
-                    self.expect_punct("]")?;
-                    pty = pty.pointer_to().ok_or_else(|| {
-                        CompilerError::single(Diagnostic::error(
-                            "C_BAD_PTR_DEPTH",
-                            "pointer indirection depth overflow",
-                            pspan,
-                        ))
-                    })?;
-                }
-                params.push((pname, pty));
-                if !self.eat_punct(",") {
-                    break;
-                }
+        if self.eat_void_param_list() || matches!(self.peek().kind, TokKind::Punct(")")) {
+            self.expect_punct(")")?;
+            return Ok(params);
+        }
+        loop {
+            params.push(self.parse_single_param()?);
+            if !self.eat_punct(",") {
+                break;
             }
         }
         self.expect_punct(")")?;
         Ok(params)
+    }
+
+    fn eat_void_param_list(&mut self) -> bool {
+        if matches!(self.peek().kind, TokKind::Kw("void"))
+            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokKind::Punct(")")))
+        {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_single_param(&mut self) -> Result<(String, ScalarType), CompilerError> {
+        let (pty, pspan) = self.parse_type()?;
+        if pty == ScalarType::Void {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_VOID_PARAM",
+                "parameter cannot have type `void`",
+                pspan,
+            )));
+        }
+        let pname_tok = self.bump();
+        let TokKind::Ident(pname) = pname_tok.kind else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_EXPECTED_IDENT",
+                format!("expected parameter name, got {:?}", pname_tok.kind),
+                pname_tok.span,
+            )));
+        };
+        let pty = self.maybe_parse_array_param_decay(pty, &pspan)?;
+        Ok((pname, pty))
+    }
+
+    /// C array parameters `int a[]` / `int a[N]` decay to pointers.
+    fn maybe_parse_array_param_decay(
+        &mut self,
+        pty: ScalarType,
+        pspan: &Span,
+    ) -> Result<ScalarType, CompilerError> {
+        if !self.eat_punct("[") {
+            return Ok(pty);
+        }
+        if !matches!(self.peek().kind, TokKind::Punct("]")) {
+            let len_tok = self.bump();
+            if !matches!(len_tok.kind, TokKind::Int { value, .. } if value > 0) {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_BAD_ARRAY_SIZE",
+                    "array parameter size must be a positive integer literal",
+                    len_tok.span,
+                )));
+            }
+        }
+        self.expect_punct("]")?;
+        pty.pointer_to().ok_or_else(|| {
+            CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_DEPTH",
+                "pointer indirection depth overflow",
+                pspan.clone(),
+            ))
+        })
     }
 
     /// Pre-scan the upcoming function body `{ ... }` for identifiers whose
@@ -244,33 +259,9 @@ impl Parser {
                         break;
                     }
                 }
-                TokKind::Punct("&") => {
-                    let prev_is_value = p > self.pos
-                        && match &self.tokens[p - 1].kind {
-                            TokKind::Ident(_)
-                            | TokKind::Int { .. }
-                            | TokKind::Punct("]")
-                            | TokKind::Kw("true" | "false" | "NULL") => true,
-                            // `(int *) &x` is a unary address-of after a cast, not bitwise AND.
-                            TokKind::Punct(")") => !self.is_cast_paren_ending_at(p - 1),
-                            _ => false,
-                        };
-                    if !prev_is_value {
-                        let mut q = p + 1;
-                        while matches!(
-                            self.tokens.get(q).map(|t| &t.kind),
-                            Some(TokKind::Punct("("))
-                        ) {
-                            q += 1;
-                        }
-                        if let Some(TokKind::Ident(name)) = self.tokens.get(q).map(|t| &t.kind)
-                            && !matches!(
-                                self.tokens.get(q + 1).map(|t| &t.kind),
-                                Some(TokKind::Punct("[" | "("))
-                            )
-                        {
-                            set.insert(name.clone());
-                        }
+                TokKind::Punct("&") if self.is_unary_amp(p) => {
+                    if let Some(name) = self.extract_address_taken_ident(p + 1) {
+                        set.insert(name);
                     }
                 }
                 _ => {}
@@ -278,6 +269,40 @@ impl Parser {
             p += 1;
         }
         set
+    }
+
+    fn is_unary_amp(&self, amp_idx: usize) -> bool {
+        if amp_idx <= self.pos {
+            return true;
+        }
+        match &self.tokens[amp_idx - 1].kind {
+            TokKind::Ident(_)
+            | TokKind::Int { .. }
+            | TokKind::Punct("]")
+            | TokKind::Kw("true" | "false" | "NULL") => false,
+            // `(int *) &x` is a unary address-of after a cast, not bitwise AND.
+            TokKind::Punct(")") => self.is_cast_paren_ending_at(amp_idx - 1),
+            _ => true,
+        }
+    }
+
+    fn extract_address_taken_ident(&self, mut idx: usize) -> Option<String> {
+        while matches!(
+            self.tokens.get(idx).map(|t| &t.kind),
+            Some(TokKind::Punct("("))
+        ) {
+            idx += 1;
+        }
+        let Some(TokKind::Ident(name)) = self.tokens.get(idx).map(|t| &t.kind) else {
+            return None;
+        };
+        if matches!(
+            self.tokens.get(idx + 1).map(|t| &t.kind),
+            Some(TokKind::Punct("[" | "("))
+        ) {
+            return None;
+        }
+        Some(name.clone())
     }
 
     fn is_cast_paren_ending_at(&self, close_idx: usize) -> bool {
@@ -294,4 +319,35 @@ impl Parser {
         }
         false
     }
+}
+
+fn bind_function_params(
+    fb: &mut FuncBuilder,
+    params: Vec<(String, ScalarType)>,
+    fn_span: &Span,
+) -> Result<Vec<SemanticParam>, CompilerError> {
+    let mut sem_params = Vec::with_capacity(params.len());
+    for (pname, pty) in params {
+        let val = fb.fresh_val();
+        if fb.is_address_taken(&pname) {
+            let (addr, ptr_ty) = fb.emit_stack_alloc(pty, 1, fn_span)?;
+            fb.emit_store(addr, ptr_ty, val, pty, fn_span)?;
+            fb.define_var(
+                pname.clone(),
+                VarBinding {
+                    id: addr,
+                    ty: pty,
+                    storage: VarStorage::StackScalar,
+                },
+            );
+        } else {
+            fb.define_slot_var(pname.clone(), val, pty);
+        }
+        sem_params.push(SemanticParam {
+            name: pname,
+            ty: pty,
+            value: val,
+        });
+    }
+    Ok(sem_params)
 }

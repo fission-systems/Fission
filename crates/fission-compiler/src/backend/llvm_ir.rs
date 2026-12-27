@@ -117,6 +117,420 @@ pub fn emit_llvm_ir(
     Ok(out)
 }
 
+struct FnEmitter<'a> {
+    out: &'a mut String,
+    func: &'a SemanticFunction,
+    fn_sigs: &'a BTreeMap<&'a str, (Vec<ScalarType>, ScalarType)>,
+    value_types: BTreeMap<ValueId, ScalarType>,
+    next_tmp: usize,
+}
+
+impl<'a> FnEmitter<'a> {
+    fn fresh(&mut self) -> String {
+        let id = self.next_tmp;
+        self.next_tmp += 1;
+        format!("%t{id}")
+    }
+
+    fn emit_entry_setup(&mut self) {
+        writeln!(self.out, "entry_setup:").expect("fmt");
+        for (&val_id, &ty) in &self.value_types {
+            if ty != ScalarType::Void {
+                writeln!(self.out, "  %v{} = alloca {}", val_id.0, llvm_type(ty)).expect("fmt");
+            }
+        }
+        // Hoist StackAlloc backing buffers into entry_setup so allocations inside
+        // loops never grow the stack frame dynamically.
+        for block in &self.func.blocks {
+            for op in &block.ops {
+                if let SemanticOp::StackAlloc {
+                    dest,
+                    elem_ty,
+                    count,
+                    ..
+                } = op
+                {
+                    let et = llvm_type(*elem_ty);
+                    let decl = if *count == 1 {
+                        et
+                    } else {
+                        format!("[{count} x {et}]")
+                    };
+                    writeln!(self.out, "  %stk{} = alloca {decl}", dest.0).expect("fmt");
+                }
+            }
+        }
+        for (idx, param) in self.func.params.iter().enumerate() {
+            let ty = llvm_type(param.ty);
+            writeln!(self.out, "  store {ty} %p{idx}, ptr %v{}", param.value.0).expect("fmt");
+        }
+        writeln!(self.out, "  br label %bb{}", self.func.entry.0).expect("fmt");
+    }
+
+    fn emit_op(&mut self, op: &SemanticOp) -> Result<(), CompilerError> {
+        match op {
+            SemanticOp::Const { dest, ty, bits } => self.emit_const(*dest, *ty, *bits),
+            SemanticOp::Copy { dest, ty, src } => {
+                let lt = llvm_type(*ty);
+                let tmp = self.fresh();
+                writeln!(self.out, "  {tmp} = load {lt}, ptr %v{}", src.0).expect("fmt");
+                writeln!(self.out, "  store {lt} {tmp}, ptr %v{}", dest.0).expect("fmt");
+            }
+            SemanticOp::Unary {
+                dest,
+                ty,
+                kind,
+                src,
+            } => self.emit_unary(*dest, *ty, *kind, *src),
+            SemanticOp::Binary {
+                dest,
+                ty,
+                kind,
+                lhs,
+                rhs,
+            } => self.emit_binary(*dest, *ty, *kind, *lhs, *rhs),
+            SemanticOp::Cast {
+                dest,
+                from,
+                to,
+                src,
+            } => self.emit_cast(*dest, *from, *to, *src)?,
+            SemanticOp::Select {
+                dest,
+                ty,
+                cond,
+                when_true,
+                when_false,
+            } => self.emit_select(*dest, *ty, *cond, *when_true, *when_false),
+            SemanticOp::StackAlloc { dest, .. } => {
+                writeln!(self.out, "  store ptr %stk{}, ptr %v{}", dest.0, dest.0).expect("fmt");
+            }
+            SemanticOp::PtrAdd {
+                dest,
+                base,
+                index,
+                stride_bytes,
+                ..
+            } => self.emit_ptr_add(*dest, *base, *index, *stride_bytes),
+            SemanticOp::Load { dest, ty, addr } => self.emit_load(*dest, *ty, *addr),
+            SemanticOp::Store { ty, addr, value } => self.emit_store(*ty, *addr, *value),
+            SemanticOp::Call {
+                dest,
+                ret_ty,
+                callee,
+                args,
+            } => self.emit_call(*dest, *ret_ty, callee, args)?,
+        }
+        Ok(())
+    }
+
+    fn emit_const(&mut self, dest: ValueId, ty: ScalarType, bits: u64) {
+        let masked = ty.truncate_u64(bits);
+        if ty.is_pointer() {
+            if masked == 0 {
+                writeln!(self.out, "  store ptr null, ptr %v{}", dest.0).expect("fmt");
+            } else {
+                writeln!(
+                    self.out,
+                    "  store ptr inttoptr (i64 {masked} to ptr), ptr %v{}",
+                    dest.0
+                )
+                .expect("fmt");
+            }
+            return;
+        }
+        let lt = llvm_type(ty);
+        writeln!(self.out, "  store {lt} {masked}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_unary(&mut self, dest: ValueId, ty: ScalarType, kind: UnOp, src: ValueId) {
+        let lt = llvm_type(ty);
+        let s = self.fresh();
+        let r = self.fresh();
+        writeln!(self.out, "  {s} = load {lt}, ptr %v{}", src.0).expect("fmt");
+        match kind {
+            UnOp::Neg => writeln!(self.out, "  {r} = sub {lt} 0, {s}").expect("fmt"),
+            UnOp::BitNot => {
+                writeln!(self.out, "  {r} = xor {lt} {s}, {}", ty.mask_u64()).expect("fmt");
+            }
+            UnOp::BoolNot => writeln!(self.out, "  {r} = xor i1 {s}, true").expect("fmt"),
+        }
+        writeln!(self.out, "  store {lt} {r}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_binary(
+        &mut self,
+        dest: ValueId,
+        ty: ScalarType,
+        kind: BinOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) {
+        let op_ty = self.value_types.get(&lhs).copied().unwrap_or(ty);
+        let ot = llvm_type(op_ty);
+        let rt = llvm_type(ty);
+        let lv = self.fresh();
+        let rv = self.fresh();
+        let res = self.fresh();
+        writeln!(self.out, "  {lv} = load {ot}, ptr %v{}", lhs.0).expect("fmt");
+        writeln!(self.out, "  {rv} = load {ot}, ptr %v{}", rhs.0).expect("fmt");
+        match kind {
+            BinOp::SDiv | BinOp::SRem | BinOp::UDiv | BinOp::URem => {
+                let mut next = self.next_tmp;
+                let mut fresh = || {
+                    let id = next;
+                    next += 1;
+                    format!("%t{id}")
+                };
+                emit_guarded_div_rem(self.out, kind, op_ty, &ot, &lv, &rv, &res, &mut fresh);
+                self.next_tmp = next;
+            }
+            BinOp::Shl | BinOp::LShr | BinOp::AShr => {
+                let mask = op_ty.bits().saturating_sub(1);
+                let masked = self.fresh();
+                let mnem = shift_mnemonic(kind);
+                writeln!(self.out, "  {masked} = and {ot} {rv}, {mask}").expect("fmt");
+                writeln!(self.out, "  {res} = {mnem} {ot} {lv}, {masked}").expect("fmt");
+            }
+            other => {
+                let mnem = simple_binop_mnemonic(other);
+                writeln!(self.out, "  {res} = {mnem} {ot} {lv}, {rv}").expect("fmt");
+            }
+        }
+        writeln!(self.out, "  store {rt} {res}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_cast(
+        &mut self,
+        dest: ValueId,
+        from: ScalarType,
+        to: ScalarType,
+        src: ValueId,
+    ) -> Result<(), CompilerError> {
+        if to == ScalarType::Bool && from.bits() > 1 {
+            return Err(CompilerError::single(Diagnostic::error(
+                "LLVM_AMBIGUOUS_BOOL_CAST",
+                "narrowing multi-bit integer to bool is ambiguous; compare with `!= 0`",
+                self.func.span.clone(),
+            )));
+        }
+        let ft = llvm_type(from);
+        let tt = llvm_type(to);
+        let sv = self.fresh();
+        writeln!(self.out, "  {sv} = load {ft}, ptr %v{}", src.0).expect("fmt");
+        let cast_kind = match (from.is_pointer(), to.is_pointer()) {
+            (true, true) => None,
+            (true, false) => Some("ptrtoint"),
+            (false, true) => Some("inttoptr"),
+            (false, false) if from.bits() == to.bits() => None,
+            (false, false) if to.bits() < from.bits() => Some("trunc"),
+            (false, false) if from.is_signed() => Some("sext"),
+            (false, false) => Some("zext"),
+        };
+        match cast_kind {
+            None => writeln!(self.out, "  store {tt} {sv}, ptr %v{}", dest.0).expect("fmt"),
+            Some(op_name) => {
+                let res = self.fresh();
+                writeln!(self.out, "  {res} = {op_name} {ft} {sv} to {tt}").expect("fmt");
+                writeln!(self.out, "  store {tt} {res}, ptr %v{}", dest.0).expect("fmt");
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_select(
+        &mut self,
+        dest: ValueId,
+        ty: ScalarType,
+        cond: ValueId,
+        when_true: ValueId,
+        when_false: ValueId,
+    ) {
+        let lt = llvm_type(ty);
+        let cv = self.fresh();
+        let tv = self.fresh();
+        let fv = self.fresh();
+        let res = self.fresh();
+        writeln!(self.out, "  {cv} = load i1, ptr %v{}", cond.0).expect("fmt");
+        writeln!(self.out, "  {tv} = load {lt}, ptr %v{}", when_true.0).expect("fmt");
+        writeln!(self.out, "  {fv} = load {lt}, ptr %v{}", when_false.0).expect("fmt");
+        writeln!(self.out, "  {res} = select i1 {cv}, {lt} {tv}, {lt} {fv}").expect("fmt");
+        writeln!(self.out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_ptr_add(&mut self, dest: ValueId, base: ValueId, index: ValueId, stride_bytes: u64) {
+        let idx_ty = self
+            .value_types
+            .get(&index)
+            .copied()
+            .unwrap_or(ScalarType::I64);
+        let it = llvm_type(idx_ty);
+        let bv = self.fresh();
+        let iv = self.fresh();
+        writeln!(self.out, "  {bv} = load ptr, ptr %v{}", base.0).expect("fmt");
+        writeln!(self.out, "  {iv} = load {it}, ptr %v{}", index.0).expect("fmt");
+        let idx64 = if idx_ty.bits() == 64 {
+            iv
+        } else {
+            let ext = self.fresh();
+            let op_name = if idx_ty.bits() > 64 {
+                "trunc"
+            } else if idx_ty.is_signed() {
+                "sext"
+            } else {
+                "zext"
+            };
+            writeln!(self.out, "  {ext} = {op_name} {it} {iv} to i64").expect("fmt");
+            ext
+        };
+        let offset = if stride_bytes == 1 {
+            idx64
+        } else {
+            let scaled = self.fresh();
+            writeln!(self.out, "  {scaled} = mul i64 {idx64}, {stride_bytes}").expect("fmt");
+            scaled
+        };
+        let res = self.fresh();
+        writeln!(
+            self.out,
+            "  {res} = getelementptr i8, ptr {bv}, i64 {offset}"
+        )
+        .expect("fmt");
+        writeln!(self.out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_load(&mut self, dest: ValueId, ty: ScalarType, addr: ValueId) {
+        let lt = llvm_type(ty);
+        let pv = self.fresh();
+        writeln!(self.out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
+        self.emit_null_check(&pv);
+        let res = self.fresh();
+        writeln!(self.out, "  {res} = load {lt}, ptr {pv}").expect("fmt");
+        writeln!(self.out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
+    }
+
+    fn emit_store(&mut self, ty: ScalarType, addr: ValueId, value: ValueId) {
+        let lt = llvm_type(ty);
+        let pv = self.fresh();
+        let vv = self.fresh();
+        writeln!(self.out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
+        self.emit_null_check(&pv);
+        writeln!(self.out, "  {vv} = load {lt}, ptr %v{}", value.0).expect("fmt");
+        writeln!(self.out, "  store {lt} {vv}, ptr {pv}").expect("fmt");
+    }
+
+    fn emit_null_check(&mut self, ptr_val: &str) {
+        let mut next = self.next_tmp;
+        let mut fresh = || {
+            let id = next;
+            next += 1;
+            format!("%t{id}")
+        };
+        emit_null_trap(self.out, ptr_val, &mut fresh);
+        self.next_tmp = next;
+    }
+
+    fn emit_call(
+        &mut self,
+        dest: Option<ValueId>,
+        ret_ty: ScalarType,
+        callee: &str,
+        args: &[ValueId],
+    ) -> Result<(), CompilerError> {
+        let Some((param_tys, _)) = self.fn_sigs.get(callee) else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "LLVM_UNKNOWN_CALLEE",
+                format!("call to unknown function `{callee}`"),
+                self.func.span.clone(),
+            )));
+        };
+        let mut rendered_args = Vec::with_capacity(args.len());
+        for (arg, &pty) in args.iter().zip(param_tys.iter()) {
+            let pt = llvm_type(pty);
+            let av = self.fresh();
+            writeln!(self.out, "  {av} = load {pt}, ptr %v{}", arg.0).expect("fmt");
+            rendered_args.push(format!("{pt} {av}"));
+        }
+        let rt = llvm_type(ret_ty);
+        if let Some(dest) = dest {
+            let res = self.fresh();
+            writeln!(
+                self.out,
+                "  {res} = call {rt} @{callee}({})",
+                rendered_args.join(", ")
+            )
+            .expect("fmt");
+            writeln!(self.out, "  store {rt} {res}, ptr %v{}", dest.0).expect("fmt");
+        } else {
+            writeln!(
+                self.out,
+                "  call void @{callee}({})",
+                rendered_args.join(", ")
+            )
+            .expect("fmt");
+        }
+        Ok(())
+    }
+
+    fn emit_terminator(&mut self, terminator: &SemanticTerminator) {
+        match terminator {
+            SemanticTerminator::Jump { target } => {
+                writeln!(self.out, "  br label %bb{}", target.0).expect("fmt");
+            }
+            SemanticTerminator::Branch {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                let cv = self.fresh();
+                writeln!(self.out, "  {cv} = load i1, ptr %v{}", cond.0).expect("fmt");
+                writeln!(
+                    self.out,
+                    "  br i1 {cv}, label %bb{}, label %bb{}",
+                    then_block.0, else_block.0
+                )
+                .expect("fmt");
+            }
+            SemanticTerminator::Return { value: Some(val) } => {
+                let rt = llvm_type(self.func.return_type);
+                let rv = self.fresh();
+                writeln!(self.out, "  {rv} = load {rt}, ptr %v{}", val.0).expect("fmt");
+                writeln!(self.out, "  ret {rt} {rv}").expect("fmt");
+            }
+            SemanticTerminator::Return { value: None } => {
+                writeln!(self.out, "  ret void").expect("fmt");
+            }
+        }
+    }
+}
+
+fn shift_mnemonic(kind: BinOp) -> &'static str {
+    match kind {
+        BinOp::Shl => "shl",
+        BinOp::LShr => "lshr",
+        BinOp::AShr => "ashr",
+        _ => unreachable!(),
+    }
+}
+
+fn simple_binop_mnemonic(kind: BinOp) -> &'static str {
+    match kind {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+        BinOp::Xor => "xor",
+        BinOp::Eq => "icmp eq",
+        BinOp::Ne => "icmp ne",
+        BinOp::SLt => "icmp slt",
+        BinOp::ULt => "icmp ult",
+        BinOp::SLe => "icmp sle",
+        BinOp::ULe => "icmp ule",
+        _ => unreachable!(),
+    }
+}
+
 fn emit_function(
     out: &mut String,
     func: &SemanticFunction,
@@ -146,348 +560,22 @@ fn emit_function(
         }
     }
 
-    writeln!(out, "entry_setup:").expect("fmt");
-    for (&val_id, &ty) in &value_types {
-        if ty == ScalarType::Void {
-            continue;
-        }
-        writeln!(out, "  %v{} = alloca {}", val_id.0, llvm_type(ty)).expect("fmt");
-    }
-    // Hoist StackAlloc backing buffers into entry_setup so allocations inside
-    // loops never grow the stack frame dynamically.
-    for block in &func.blocks {
-        for op in &block.ops {
-            if let SemanticOp::StackAlloc {
-                dest,
-                elem_ty,
-                count,
-                ..
-            } = op
-            {
-                let et = llvm_type(*elem_ty);
-                if *count == 1 {
-                    writeln!(out, "  %stk{} = alloca {et}", dest.0).expect("fmt");
-                } else {
-                    writeln!(out, "  %stk{} = alloca [{count} x {et}]", dest.0).expect("fmt");
-                }
-            }
-        }
-    }
-    for (idx, param) in func.params.iter().enumerate() {
-        let ty = llvm_type(param.ty);
-        writeln!(out, "  store {ty} %p{idx}, ptr %v{}", param.value.0).expect("fmt");
-    }
-    writeln!(out, "  br label %bb{}", func.entry.0).expect("fmt");
-
-    let mut next_tmp = 0usize;
-    let mut fresh = || {
-        let id = next_tmp;
-        next_tmp += 1;
-        format!("%t{id}")
+    let mut emitter = FnEmitter {
+        out,
+        func,
+        fn_sigs,
+        value_types,
+        next_tmp: 0,
     };
-
+    emitter.emit_entry_setup();
     for block in &func.blocks {
-        writeln!(out, "\nbb{}:", block.id.0).expect("fmt");
+        writeln!(emitter.out, "\nbb{}:", block.id.0).expect("fmt");
         for op in &block.ops {
-            match op {
-                SemanticOp::Const { dest, ty, bits } => {
-                    let lt = llvm_type(*ty);
-                    let masked = ty.truncate_u64(*bits);
-                    if ty.is_pointer() {
-                        if masked == 0 {
-                            writeln!(out, "  store ptr null, ptr %v{}", dest.0).expect("fmt");
-                        } else {
-                            writeln!(
-                                out,
-                                "  store ptr inttoptr (i64 {masked} to ptr), ptr %v{}",
-                                dest.0
-                            )
-                            .expect("fmt");
-                        }
-                    } else {
-                        writeln!(out, "  store {lt} {masked}, ptr %v{}", dest.0).expect("fmt");
-                    }
-                }
-                SemanticOp::Copy { dest, ty, src } => {
-                    let lt = llvm_type(*ty);
-                    let tmp = fresh();
-                    writeln!(out, "  {tmp} = load {lt}, ptr %v{}", src.0).expect("fmt");
-                    writeln!(out, "  store {lt} {tmp}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::Unary {
-                    dest,
-                    ty,
-                    kind,
-                    src,
-                } => {
-                    let lt = llvm_type(*ty);
-                    let s = fresh();
-                    let r = fresh();
-                    writeln!(out, "  {s} = load {lt}, ptr %v{}", src.0).expect("fmt");
-                    match kind {
-                        UnOp::Neg => {
-                            writeln!(out, "  {r} = sub {lt} 0, {s}").expect("fmt");
-                        }
-                        UnOp::BitNot => {
-                            let all_ones = ty.mask_u64();
-                            writeln!(out, "  {r} = xor {lt} {s}, {all_ones}").expect("fmt");
-                        }
-                        UnOp::BoolNot => {
-                            writeln!(out, "  {r} = xor i1 {s}, true").expect("fmt");
-                        }
-                    }
-                    writeln!(out, "  store {lt} {r}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::Binary {
-                    dest,
-                    ty,
-                    kind,
-                    lhs,
-                    rhs,
-                } => {
-                    let op_ty = value_types.get(lhs).copied().unwrap_or(*ty);
-                    let ot = llvm_type(op_ty);
-                    let rt = llvm_type(*ty);
-                    let lv = fresh();
-                    let rv = fresh();
-                    let res = fresh();
-                    writeln!(out, "  {lv} = load {ot}, ptr %v{}", lhs.0).expect("fmt");
-                    writeln!(out, "  {rv} = load {ot}, ptr %v{}", rhs.0).expect("fmt");
-                    match kind {
-                        BinOp::Add => writeln!(out, "  {res} = add {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::Sub => writeln!(out, "  {res} = sub {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::Mul => writeln!(out, "  {res} = mul {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::SDiv | BinOp::SRem | BinOp::UDiv | BinOp::URem => {
-                            emit_guarded_div_rem(
-                                out, *kind, op_ty, &ot, &lv, &rv, &res, &mut fresh,
-                            );
-                        }
-                        BinOp::And => writeln!(out, "  {res} = and {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::Or => writeln!(out, "  {res} = or {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::Xor => writeln!(out, "  {res} = xor {ot} {lv}, {rv}").expect("fmt"),
-                        BinOp::Shl | BinOp::LShr | BinOp::AShr => {
-                            let mask = op_ty.bits().saturating_sub(1);
-                            let masked = fresh();
-                            let mnem = match kind {
-                                BinOp::Shl => "shl",
-                                BinOp::LShr => "lshr",
-                                BinOp::AShr => "ashr",
-                                _ => unreachable!(),
-                            };
-                            writeln!(out, "  {masked} = and {ot} {rv}, {mask}").expect("fmt");
-                            writeln!(out, "  {res} = {mnem} {ot} {lv}, {masked}").expect("fmt");
-                        }
-                        BinOp::Eq => {
-                            writeln!(out, "  {res} = icmp eq {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::Ne => {
-                            writeln!(out, "  {res} = icmp ne {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::SLt => {
-                            writeln!(out, "  {res} = icmp slt {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::ULt => {
-                            writeln!(out, "  {res} = icmp ult {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::SLe => {
-                            writeln!(out, "  {res} = icmp sle {ot} {lv}, {rv}").expect("fmt")
-                        }
-                        BinOp::ULe => {
-                            writeln!(out, "  {res} = icmp ule {ot} {lv}, {rv}").expect("fmt")
-                        }
-                    }
-                    writeln!(out, "  store {rt} {res}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::Cast {
-                    dest,
-                    from,
-                    to,
-                    src,
-                } => {
-                    if *to == ScalarType::Bool && from.bits() > 1 {
-                        return Err(CompilerError::single(Diagnostic::error(
-                            "LLVM_AMBIGUOUS_BOOL_CAST",
-                            "narrowing multi-bit integer to bool is ambiguous; compare with `!= 0`",
-                            func.span.clone(),
-                        )));
-                    }
-                    let ft = llvm_type(*from);
-                    let tt = llvm_type(*to);
-                    let sv = fresh();
-                    writeln!(out, "  {sv} = load {ft}, ptr %v{}", src.0).expect("fmt");
-                    if from.is_pointer() && to.is_pointer() {
-                        writeln!(out, "  store ptr {sv}, ptr %v{}", dest.0).expect("fmt");
-                    } else if from.is_pointer() && to.is_integer() {
-                        let res = fresh();
-                        writeln!(out, "  {res} = ptrtoint ptr {sv} to {tt}").expect("fmt");
-                        writeln!(out, "  store {tt} {res}, ptr %v{}", dest.0).expect("fmt");
-                    } else if from.is_integer() && to.is_pointer() {
-                        let res = fresh();
-                        writeln!(out, "  {res} = inttoptr {ft} {sv} to ptr").expect("fmt");
-                        writeln!(out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
-                    } else if from.bits() == to.bits() {
-                        writeln!(out, "  store {tt} {sv}, ptr %v{}", dest.0).expect("fmt");
-                    } else {
-                        let res = fresh();
-                        let op_name = if to.bits() < from.bits() {
-                            "trunc"
-                        } else if from.is_signed() {
-                            "sext"
-                        } else {
-                            "zext"
-                        };
-                        writeln!(out, "  {res} = {op_name} {ft} {sv} to {tt}").expect("fmt");
-                        writeln!(out, "  store {tt} {res}, ptr %v{}", dest.0).expect("fmt");
-                    }
-                }
-                SemanticOp::Select {
-                    dest,
-                    ty,
-                    cond,
-                    when_true,
-                    when_false,
-                } => {
-                    let lt = llvm_type(*ty);
-                    let cv = fresh();
-                    let tv = fresh();
-                    let fv = fresh();
-                    let res = fresh();
-                    writeln!(out, "  {cv} = load i1, ptr %v{}", cond.0).expect("fmt");
-                    writeln!(out, "  {tv} = load {lt}, ptr %v{}", when_true.0).expect("fmt");
-                    writeln!(out, "  {fv} = load {lt}, ptr %v{}", when_false.0).expect("fmt");
-                    writeln!(out, "  {res} = select i1 {cv}, {lt} {tv}, {lt} {fv}").expect("fmt");
-                    writeln!(out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::StackAlloc { dest, .. } => {
-                    writeln!(out, "  store ptr %stk{}, ptr %v{}", dest.0, dest.0).expect("fmt");
-                }
-                SemanticOp::PtrAdd {
-                    dest,
-                    base,
-                    index,
-                    stride_bytes,
-                    ..
-                } => {
-                    let idx_ty = value_types.get(index).copied().unwrap_or(ScalarType::I64);
-                    let it = llvm_type(idx_ty);
-                    let bv = fresh();
-                    let iv = fresh();
-                    writeln!(out, "  {bv} = load ptr, ptr %v{}", base.0).expect("fmt");
-                    writeln!(out, "  {iv} = load {it}, ptr %v{}", index.0).expect("fmt");
-                    let idx64 = if idx_ty.bits() == 64 {
-                        iv
-                    } else {
-                        let ext = fresh();
-                        let op_name = if idx_ty.bits() > 64 {
-                            "trunc"
-                        } else if idx_ty.is_signed() {
-                            "sext"
-                        } else {
-                            "zext"
-                        };
-                        writeln!(out, "  {ext} = {op_name} {it} {iv} to i64").expect("fmt");
-                        ext
-                    };
-                    let offset = if *stride_bytes == 1 {
-                        idx64
-                    } else {
-                        let scaled = fresh();
-                        writeln!(out, "  {scaled} = mul i64 {idx64}, {stride_bytes}").expect("fmt");
-                        scaled
-                    };
-                    let res = fresh();
-                    writeln!(out, "  {res} = getelementptr i8, ptr {bv}, i64 {offset}")
-                        .expect("fmt");
-                    writeln!(out, "  store ptr {res}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::Load { dest, ty, addr } => {
-                    let lt = llvm_type(*ty);
-                    let pv = fresh();
-                    writeln!(out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
-                    emit_null_trap(out, &pv, &mut fresh);
-                    let res = fresh();
-                    writeln!(out, "  {res} = load {lt}, ptr {pv}").expect("fmt");
-                    writeln!(out, "  store {lt} {res}, ptr %v{}", dest.0).expect("fmt");
-                }
-                SemanticOp::Store { ty, addr, value } => {
-                    let lt = llvm_type(*ty);
-                    let pv = fresh();
-                    let vv = fresh();
-                    writeln!(out, "  {pv} = load ptr, ptr %v{}", addr.0).expect("fmt");
-                    emit_null_trap(out, &pv, &mut fresh);
-                    writeln!(out, "  {vv} = load {lt}, ptr %v{}", value.0).expect("fmt");
-                    writeln!(out, "  store {lt} {vv}, ptr {pv}").expect("fmt");
-                }
-                SemanticOp::Call {
-                    dest,
-                    ret_ty,
-                    callee,
-                    args,
-                } => {
-                    let Some((param_tys, _)) = fn_sigs.get(callee.as_str()) else {
-                        return Err(CompilerError::single(Diagnostic::error(
-                            "LLVM_UNKNOWN_CALLEE",
-                            format!("call to unknown function `{callee}`"),
-                            func.span.clone(),
-                        )));
-                    };
-                    let mut rendered_args = Vec::with_capacity(args.len());
-                    for (arg, &pty) in args.iter().zip(param_tys.iter()) {
-                        let pt = llvm_type(pty);
-                        let av = fresh();
-                        writeln!(out, "  {av} = load {pt}, ptr %v{}", arg.0).expect("fmt");
-                        rendered_args.push(format!("{pt} {av}"));
-                    }
-                    let rt = llvm_type(*ret_ty);
-                    if let Some(dest) = dest {
-                        let res = fresh();
-                        writeln!(
-                            out,
-                            "  {res} = call {rt} @{callee}({})",
-                            rendered_args.join(", ")
-                        )
-                        .expect("fmt");
-                        writeln!(out, "  store {rt} {res}, ptr %v{}", dest.0).expect("fmt");
-                    } else {
-                        writeln!(out, "  call void @{callee}({})", rendered_args.join(", "))
-                            .expect("fmt");
-                    }
-                }
-            }
+            emitter.emit_op(op)?;
         }
-        match &block.terminator {
-            SemanticTerminator::Jump { target } => {
-                writeln!(out, "  br label %bb{}", target.0).expect("fmt");
-            }
-            SemanticTerminator::Branch {
-                cond,
-                then_block,
-                else_block,
-            } => {
-                let cv = fresh();
-                writeln!(out, "  {cv} = load i1, ptr %v{}", cond.0).expect("fmt");
-                writeln!(
-                    out,
-                    "  br i1 {cv}, label %bb{}, label %bb{}",
-                    then_block.0, else_block.0
-                )
-                .expect("fmt");
-            }
-            SemanticTerminator::Return { value } => match value {
-                Some(val) => {
-                    let rt = llvm_type(func.return_type);
-                    let rv = fresh();
-                    writeln!(out, "  {rv} = load {rt}, ptr %v{}", val.0).expect("fmt");
-                    writeln!(out, "  ret {rt} {rv}").expect("fmt");
-                }
-                None => {
-                    writeln!(out, "  ret void").expect("fmt");
-                }
-            },
-        }
+        emitter.emit_terminator(&block.terminator);
     }
-
-    writeln!(out, "}}").expect("fmt");
+    writeln!(emitter.out, "}}").expect("fmt");
     Ok(())
 }
 
