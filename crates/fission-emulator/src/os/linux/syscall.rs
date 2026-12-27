@@ -382,31 +382,48 @@ impl SimProcedure for SysOpenat {
 }
 
 /// Read only symlinks explicitly present in the guest VFS; never follow a host path.
+fn read_guest_link(
+    emu: &mut Emulator,
+    path_ptr: u64,
+    buf: u64,
+    bufsiz: usize,
+) -> Result<HleResult> {
+    let path = match read_string(emu, path_ptr) {
+        Ok(path) => path,
+        Err(_) => {
+            emu.set_syscall_return((-14i64) as u64)?; // EFAULT
+            return Ok(HleResult::Continue);
+        }
+    };
+    let Some(target) = emu.vfs.readlink(&path) else {
+        emu.set_syscall_return((-2i64) as u64)?; // ENOENT
+        return Ok(HleResult::Continue);
+    };
+    let bytes = target.as_bytes();
+    let count = bytes.len().min(bufsiz);
+    if count > 0 {
+        ram_write(emu, buf, &bytes[..count])?;
+    }
+    emu.set_syscall_return(count as u64)?;
+    Ok(HleResult::Continue)
+}
+
 pub struct SysReadlinkat;
 impl SimProcedure for SysReadlinkat {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let _dirfd = emu.syscall_arg(0) as i64;
-        let path_ptr = emu.syscall_arg(1);
-        let buf = emu.syscall_arg(2);
+        let (path, buf) = (emu.syscall_arg(1), emu.syscall_arg(2));
         let bufsiz = emu.syscall_arg(3) as usize;
-        let path = match read_string(emu, path_ptr) {
-            Ok(path) => path,
-            Err(_) => {
-                emu.set_syscall_return((-14i64) as u64)?; // EFAULT
-                return Ok(HleResult::Continue);
-            }
-        };
-        let Some(target) = emu.vfs.readlink(&path) else {
-            emu.set_syscall_return((-2i64) as u64)?; // ENOENT
-            return Ok(HleResult::Continue);
-        };
-        let bytes = target.as_bytes();
-        let count = bytes.len().min(bufsiz);
-        if count > 0 {
-            ram_write(emu, buf, &bytes[..count])?;
-        }
-        emu.set_syscall_return(count as u64)?;
-        Ok(HleResult::Continue)
+        read_guest_link(emu, path, buf, bufsiz)
+    }
+}
+
+pub struct SysReadlink;
+impl SimProcedure for SysReadlink {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let (path, buf) = (emu.syscall_arg(0), emu.syscall_arg(1));
+        let bufsiz = emu.syscall_arg(2) as usize;
+        read_guest_link(emu, path, buf, bufsiz)
     }
 }
 
@@ -1120,11 +1137,11 @@ impl SimProcedure for SysClockGettime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tp = emu.syscall_arg(1);
         // timespec { time_t tv_sec; long tv_nsec; }: two guest words.
-        let sec: i64 = 1_700_000_000;
-        let nsec: i64 = 0;
+        let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+        let nsec = emu.slept_ns % 1_000_000_000;
         let mut buf = Vec::with_capacity(16);
-        buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-        buf.extend_from_slice(&super::guest_word(emu, nsec as u64));
+        buf.extend_from_slice(&super::guest_word(emu, sec));
+        buf.extend_from_slice(&super::guest_word(emu, nsec));
         ram_write(emu, tp, &buf)?;
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -1136,11 +1153,11 @@ impl SimProcedure for SysGettimeofday {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tv = emu.syscall_arg(0);
         if tv != 0 {
-            let sec: i64 = 1_700_000_000;
-            let usec: i64 = 0;
+            let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+            let usec = emu.slept_ns % 1_000_000_000 / 1_000;
             let mut buf = Vec::with_capacity(16);
-            buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-            buf.extend_from_slice(&super::guest_word(emu, usec as u64));
+            buf.extend_from_slice(&super::guest_word(emu, sec));
+            buf.extend_from_slice(&super::guest_word(emu, usec));
             ram_write(emu, tv, &buf)?;
         }
         emu.set_syscall_return(0)?;
@@ -1152,12 +1169,12 @@ pub struct SysTime;
 impl SimProcedure for SysTime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tloc = emu.syscall_arg(0);
-        let t: i64 = 1_700_000_000;
+        let t = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
         if tloc != 0 {
-            let bytes = super::guest_word(emu, t as u64);
+            let bytes = super::guest_word(emu, t);
             ram_write(emu, tloc, &bytes)?;
         }
-        emu.set_syscall_return(t as u64)?;
+        emu.set_syscall_return(t)?;
         Ok(HleResult::Continue)
     }
 }
@@ -1518,5 +1535,115 @@ mod lseek_tests {
         assert_eq!(lseek_target(3, 100, -4, 1), None);
         assert_eq!(lseek_target(0, 100, -1, 0), None);
         assert_eq!(lseek_target(0, 100, 0, 9), None);
+    }
+}
+
+#[cfg(test)]
+mod common_syscall_tests {
+    use super::*;
+    use crate::os::linux::process_io::{SysNanosleep, SysPoll, SysSchedGetaffinity, SysSysinfo};
+    const POLLIN: i16 = 1;
+    const POLLOUT: i16 = 4;
+    const POLLNVAL: i16 = 32;
+
+    fn tiny_emu() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/linux_x64_hello_sys.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("fixture");
+        let mut state = crate::MachineState::new();
+        crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
+        let spec = binary.load_spec().expect("load_spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &spec,
+            )
+            .unwrap()
+            .remove(0);
+        let arch =
+            crate::arch::ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary))
+                .unwrap();
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .unwrap();
+        emu.set_host_stdout_echo(false);
+        emu
+    }
+
+    #[test]
+    fn poll_reports_ready_std_fds_and_pollnval_for_closed_fd() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        let mut fds = [0u8; 24];
+        // fd 1, POLLOUT
+        fds[0..4].copy_from_slice(&1i32.to_le_bytes());
+        fds[4..6].copy_from_slice(&POLLOUT.to_le_bytes());
+        // fd 99, POLLIN (not open -> POLLNVAL)
+        fds[8..12].copy_from_slice(&99i32.to_le_bytes());
+        fds[12..14].copy_from_slice(&POLLIN.to_le_bytes());
+        // fd -1 (ignored -> revents 0)
+        fds[16..20].copy_from_slice(&(-1i32).to_le_bytes());
+        fds[20..22].copy_from_slice(&POLLIN.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &fds).unwrap();
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 3).unwrap();
+        SysPoll.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 2);
+
+        let ram = emu.state.ram_space();
+        let out = emu.state.read_space(ram, base, 24).unwrap();
+        assert_eq!(i16::from_le_bytes([out[6], out[7]]), POLLOUT);
+        assert_eq!(i16::from_le_bytes([out[14], out[15]]), POLLNVAL);
+        assert_eq!(i16::from_le_bytes([out[22], out[23]]), 0);
+    }
+
+    #[test]
+    fn nanosleep_validates_timespec_and_sysinfo_writes_memory_unit() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        // Valid {2, 0}
+        let mut ts = [0u8; 16];
+        ts[0..8].copy_from_slice(&2i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x20).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+
+        // Invalid nsec >= 1e9 -> EINVAL (-22)
+        ts[8..16].copy_from_slice(&1_000_000_000i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i64, -22);
+
+        // sched_getaffinity writes bit 0
+        emu.write_register_u64("RDI", 0).unwrap();
+        emu.write_register_u64("RSI", 8).unwrap();
+        emu.write_register_u64("RDX", base + 0x40).unwrap();
+        SysSchedGetaffinity.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 8);
+        let ram = emu.state.ram_space();
+        assert_eq!(emu.state.read_space(ram, base + 0x40, 1).unwrap(), [0x01]);
+
+        // sysinfo populates mem_unit = 1 and procs = 1
+        emu.write_register_u64("RDI", base + 0x80).unwrap();
+        SysSysinfo.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+        let si = emu.state.read_space(ram, base + 0x80, 112).unwrap();
+        assert_eq!(u32::from_le_bytes(si[104..108].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(si[80..82].try_into().unwrap()), 1);
     }
 }

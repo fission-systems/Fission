@@ -94,3 +94,70 @@ fn test_stack_slot_coalescing_and_domain_separation() {
     assert!(names.contains(&"derived_08".to_string()));
     assert_eq!(func.locals.len(), 2);
 }
+
+#[test]
+fn overlapping_stack_views_at_different_offsets_do_not_merge_when_one_is_read() {
+    // Write a 32-byte aggregate at stack offset 0, then read a 4-byte dword at
+    // stack offset 8. Renaming the dword read to the enclosing aggregate drops
+    // the +8 offset and compares a 32-byte struct with a scalar.
+    let agg_ty = NirType::Aggregate {
+        size: 32,
+        fields: Vec::new(),
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let mut func = PreHirFunction {
+        name: "spare_for_like".to_string(),
+        locals: vec![
+            PreHirBinding {
+                name: "local_50".to_string(),
+                ty: agg_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::StackOffset(0)),
+                initializer: None,
+            },
+            PreHirBinding {
+                name: "local_48".to_string(),
+                ty: u32_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::StackOffset(8)),
+                initializer: None,
+            },
+        ],
+        return_type: u32_ty.clone(),
+        body: vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("local_50".to_string()),
+                rhs: PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("p".to_string())),
+                    ty: agg_ty,
+                },
+            },
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("local_48".to_string())),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+
+    apply_variable_merge_pass(&mut func);
+
+    assert_eq!(
+        func.locals.len(),
+        2,
+        "overlapping stack views at different offsets must stay distinct when one is read: {:?}",
+        func.locals
+    );
+    assert!(
+        matches!(
+            func.body.last(),
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) if name == "local_48"
+        ),
+        "dword read at offset 8 must not be renamed to aggregate at offset 0: {:?}",
+        func.body
+    );
+}

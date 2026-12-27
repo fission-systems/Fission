@@ -107,6 +107,8 @@ pub(super) struct TypeFlowGraph {
     edges: Vec<TypeFlowEdge>,
     incident: HashMap<String, Vec<usize>>,
     address_nodes: HashSet<String>,
+    /// Names a `+` or `-` takes directly as an operand.
+    arithmetic_operands: HashSet<String>,
     definition_counts: HashMap<String, usize>,
     self_referential: HashSet<String>,
     address_taken: HashSet<String>,
@@ -114,6 +116,125 @@ pub(super) struct TypeFlowGraph {
     has_copy_value: bool,
     /// Bindings that must not turn into a float (`integer_viewed_memory`).
     integer_viewed: super::integer_viewed_memory::IntegerViewed,
+}
+
+/// The names a `+` or `-` anywhere in `stmts` takes directly as an operand. On
+/// a pointer such an operator counts elements of the pointee.
+fn collect_arithmetic_operands(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
+                match lhs {
+                    PreHirLValue::Var(_) => {}
+                    PreHirLValue::Deref { ptr: expr, .. }
+                    | PreHirLValue::FieldAccess { base: expr, .. } => {
+                        collect_arithmetic_operands_expr(expr, out);
+                    }
+                    PreHirLValue::Index { base, index, .. } => {
+                        collect_arithmetic_operands_expr(base, out);
+                        collect_arithmetic_operands_expr(index, out);
+                    }
+                }
+                collect_arithmetic_operands_expr(rhs, out);
+            }
+            PreHirStmt::VaStart { va_list: expr, .. }
+            | PreHirStmt::Expr(expr, _)
+            | PreHirStmt::Return(Some(expr), _) => collect_arithmetic_operands_expr(expr, out),
+            PreHirStmt::Block(body) => collect_arithmetic_operands(body, out),
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+                collect_arithmetic_operands_expr(cond, out);
+                collect_arithmetic_operands(body, out);
+            }
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_arithmetic_operands_expr(cond, out);
+                collect_arithmetic_operands(then_body, out);
+                collect_arithmetic_operands(else_body, out);
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                for part in [init, update].into_iter().flatten() {
+                    collect_arithmetic_operands(std::slice::from_ref(part.as_ref()), out);
+                }
+                if let Some(cond) = cond {
+                    collect_arithmetic_operands_expr(cond, out);
+                }
+                collect_arithmetic_operands(body, out);
+            }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                collect_arithmetic_operands_expr(expr, out);
+                for case in cases {
+                    collect_arithmetic_operands(&case.body, out);
+                }
+                collect_arithmetic_operands(default, out);
+            }
+            PreHirStmt::Return(None, _)
+            | PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+}
+
+fn collect_arithmetic_operands_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
+    match expr {
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::Const(_, _) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => {
+            collect_arithmetic_operands_expr(expr, out)
+        }
+        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            for operand in [lhs, rhs] {
+                if matches!(op, PreHirBinaryOp::Add | PreHirBinaryOp::Sub)
+                    && let Some(name) = direct_var(operand)
+                {
+                    out.insert(name.to_owned());
+                }
+                collect_arithmetic_operands_expr(operand, out);
+            }
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_arithmetic_operands_expr(arg, out);
+            }
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            collect_arithmetic_operands_expr(base, out);
+            collect_arithmetic_operands_expr(index, out);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_arithmetic_operands_expr(cond, out);
+            collect_arithmetic_operands_expr(then_expr, out);
+            collect_arithmetic_operands_expr(else_expr, out);
+        }
+    }
 }
 
 fn collect_addr_taken_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
@@ -368,10 +489,13 @@ impl TypeFlowGraph {
                 }
             }
         }
+        let mut arithmetic_operands = HashSet::default();
+        collect_arithmetic_operands(&func.body, &mut arithmetic_operands);
         Self {
             edges,
             incident,
             address_nodes,
+            arithmetic_operands,
             definition_counts,
             self_referential,
             address_taken,
@@ -474,6 +598,13 @@ impl TypeFlowState {
         if graph.address_nodes.contains(name)
             && matches!(current.ty, NirType::Ptr(_))
             && !matches!(candidate.ty, NirType::Ptr(_))
+        {
+            return false;
+        }
+        // A `+` written on a pointer to a byte counts bytes. A wider element
+        // type would leave the text and multiply what it reaches.
+        if graph.arithmetic_operands.contains(name)
+            && widens_byte_element(&current.ty, &candidate.ty, self.pointer_bits)
         {
             return false;
         }
@@ -792,6 +923,14 @@ pub(super) fn ptr_nesting_depth(ty: &NirType) -> u32 {
         NirType::Ptr(inner) => 1 + ptr_nesting_depth(inner),
         _ => 0,
     }
+}
+
+fn widens_byte_element(current: &NirType, candidate: &NirType, pointer_bits: u32) -> bool {
+    let (NirType::Ptr(current), NirType::Ptr(candidate)) = (current, candidate) else {
+        return false;
+    };
+    type_bits(current, pointer_bits) == Some(8)
+        && type_bits(candidate, pointer_bits).is_some_and(|bits| bits > 8)
 }
 
 fn refine_fact(current: &TypeFact, candidate: &TypeFact, pointer_bits: u32) -> Option<TypeFact> {
@@ -2023,6 +2162,73 @@ mod tests {
 
         assert!(apply_type_flow_pass(&mut func));
         assert_eq!(func.params[0].ty, NirType::Ptr(Box::new(value_ty)));
+    }
+
+    /// Arithmetic on a byte pointer counts bytes. A four-byte store through
+    /// the pointer says nothing about the units of a `+` already written on
+    /// it: under a four-byte element the same text reaches four times as far.
+    #[test]
+    fn a_byte_pointer_with_written_arithmetic_keeps_its_element_width() {
+        let byte_ptr = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+        let word = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let element = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("element".to_owned()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("base".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(4, word.clone())),
+                ty: byte_ptr.clone(),
+            },
+        };
+        let store = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::Var("base".to_owned())),
+                ty: word.clone(),
+            },
+            rhs: PreHirExpr::Var("value".to_owned()),
+        };
+        // The same `+` inside a loop condition, where no assignment names it.
+        let looped = PreHirStmt::While {
+            origin: Default::default(),
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(PreHirExpr::Var("element".to_owned())),
+                rhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("base".to_owned())),
+                    rhs: Box::new(PreHirExpr::Const(4, word.clone())),
+                    ty: byte_ptr.clone(),
+                }),
+                ty: NirType::Bool,
+            },
+            body: std::rc::Rc::new(vec![store.clone()]),
+        };
+        for body in [vec![element, store], vec![looped]] {
+            let mut func = function(
+                vec![binding(
+                    "base",
+                    byte_ptr.clone(),
+                    NirBindingOrigin::ParamIndex(0),
+                )],
+                vec![
+                    binding("element", byte_ptr.clone(), NirBindingOrigin::Temp),
+                    binding("value", word.clone(), NirBindingOrigin::Temp),
+                ],
+                body,
+            );
+
+            apply_type_flow_pass(&mut func);
+
+            assert_eq!(func.params[0].ty, byte_ptr, "{:?}", func.body);
+        }
     }
 
     #[test]

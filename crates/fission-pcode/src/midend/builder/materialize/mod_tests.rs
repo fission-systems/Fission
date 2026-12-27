@@ -290,6 +290,50 @@ fn frame_pointer_setup_is_not_an_escaped_local_address() {
 }
 
 #[test]
+fn overlapping_partial_fixed_frame_access_registers_stack_frame_backing() {
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let ymm = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1240, 32);
+    let ptr8 = crate::midend::builder::materialize::test_support::varnode(0x9d00);
+    let dword = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+
+    let pcode = PcodeFunction {
+        blocks: vec![block(vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(0x50)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), ymm],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(ptr8.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(3, PcodeOpcode::Load, Some(dword), vec![constant(3), ptr8]),
+        ])],
+    };
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder
+        .run_incremental_heritage()
+        .expect("overlapping fixed-frame accesses should classify");
+
+    assert!(
+        builder.stack_frame_backing.is_some(),
+        "a 32-byte store at [rsp+0] overlapped by a 4-byte load at [rsp+8] requires byte-addressable stack_frame backing"
+    );
+}
+
+#[test]
 fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
     let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
@@ -384,6 +428,7 @@ fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
     builder.stack_frame_backing = Some(crate::midend::builder::state::StackFrameBacking {
         name: "stack_frame".to_string(),
         size: 0x100,
+        base_offset: 0,
     });
 
     let call_site = LoweringSite {
@@ -399,6 +444,179 @@ fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
         builder.with_lowering_site(call_site, |builder| builder.resolve_stack_address(&rsi)),
         Some((StackBase::Rsp, 0x30)),
         "RSI resolves to the later rsp + 0x30 definition"
+    );
+}
+
+#[test]
+fn red_zone_loop_pointer_creates_negative_base_stack_frame_backing() {
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rcx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let al = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 1);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let tmp_addr = register(UNIQUE_SPACE_ID, 0x9d00, 8);
+    let tmp_ptr = register(UNIQUE_SPACE_ID, 0x22300, 8);
+    let tmp_cmp = register(UNIQUE_SPACE_ID, 0x26900, 1);
+    let tmp_val = register(UNIQUE_SPACE_ID, 0x23d00, 4);
+
+    let op = |seq_num: u32, address: u64, opcode: PcodeOpcode, output, inputs| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        0x1000,
+                        PcodeOpcode::IntAdd,
+                        Some(tmp_addr.clone()),
+                        vec![Varnode::constant(-16, 8), rsp.clone()],
+                    ),
+                    op(
+                        1,
+                        0x1000,
+                        PcodeOpcode::Copy,
+                        Some(rdi.clone()),
+                        vec![tmp_addr.clone()],
+                    ),
+                    op(
+                        2,
+                        0x1004,
+                        PcodeOpcode::Copy,
+                        Some(rcx.clone()),
+                        vec![Varnode::constant(8, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1009,
+                successors: vec![2, 3],
+                ops: vec![
+                    op(
+                        3,
+                        0x1009,
+                        PcodeOpcode::IntEqual,
+                        Some(tmp_cmp.clone()),
+                        vec![rcx.clone(), Varnode::constant(0, 8)],
+                    ),
+                    op(
+                        4,
+                        0x1009,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1010, 8), tmp_cmp],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x100b,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        5,
+                        0x100b,
+                        PcodeOpcode::IntSub,
+                        Some(rcx.clone()),
+                        vec![rcx, Varnode::constant(1, 8)],
+                    ),
+                    op(
+                        6,
+                        0x100b,
+                        PcodeOpcode::Copy,
+                        Some(tmp_ptr.clone()),
+                        vec![rdi.clone()],
+                    ),
+                    op(
+                        7,
+                        0x100b,
+                        PcodeOpcode::IntAdd,
+                        Some(rdi.clone()),
+                        vec![rdi, Varnode::constant(1, 8)],
+                    ),
+                    op(
+                        8,
+                        0x100b,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![Varnode::constant(3, 4), tmp_ptr, al],
+                    ),
+                    op(
+                        9,
+                        0x100b,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x1009, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1010,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        10,
+                        0x1010,
+                        PcodeOpcode::IntAdd,
+                        Some(tmp_addr.clone()),
+                        vec![Varnode::constant(-12, 8), rsp],
+                    ),
+                    op(
+                        11,
+                        0x1010,
+                        PcodeOpcode::Load,
+                        Some(tmp_val.clone()),
+                        vec![Varnode::constant(3, 4), tmp_addr],
+                    ),
+                    op(
+                        12,
+                        0x1010,
+                        PcodeOpcode::Copy,
+                        Some(eax.clone()),
+                        vec![tmp_val],
+                    ),
+                    op(13, 0x1014, PcodeOpcode::Return, None, vec![eax]),
+                ],
+            },
+        ],
+    };
+
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF".to_string();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    fission_cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .run_incremental_heritage()
+        .expect("incremental heritage succeeds");
+    let backing = builder
+        .stack_frame_backing
+        .as_ref()
+        .expect("red-zone loop pointer must allocate stack_frame_backing");
+    assert_eq!(backing.base_offset, -16);
+    assert_eq!(backing.size, 16);
+    assert_eq!(
+        builder.fixed_frame_byte_offset(StackBase::Rsp, -16),
+        Some(0)
+    );
+    assert_eq!(
+        builder.fixed_frame_byte_offset(StackBase::Rsp, -12),
+        Some(4)
     );
 }
 
@@ -7926,6 +8144,70 @@ fn ssa_admission_rejects_return_register_across_a_callother_in_an_arm() {
             .storages
             .contains(&return_register_storage()),
         "a CallOther in an arm keeps the admission restriction: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// An ordered user operation keeps every register, but emission admission
+/// takes it for a barrier as it does any `CALLOTHER`, so that the loops around
+/// one keep the form they had. Here the return register is refused.
+#[test]
+fn ssa_admission_takes_an_ordered_userop_in_an_arm_for_a_barrier() {
+    let mut pcode = implicit_return_diamond(Vec::new());
+    pcode.blocks[1]
+        .ops
+        .insert(1, op(5, PcodeOpcode::CallOther, None, vec![constant(7)]));
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// The same for a value live across one: in a function that also makes a
+/// call, a register live across an ordered user operation, and across no
+/// call, is refused.
+#[test]
+fn ssa_admission_refuses_a_register_live_across_an_ordered_userop() {
+    let rcx = register(REGISTER_SPACE_ID, 8, 8);
+    let mut pcode = implicit_return_diamond_at(
+        8,
+        8,
+        vec![
+            op(4, PcodeOpcode::CallOther, None, vec![constant(7)]),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), constant(0x9100), rcx],
+            ),
+        ],
+    );
+    pcode.blocks[0]
+        .ops
+        .insert(0, op(6, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[0].ops[0].address = 0xff8;
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    let storage = SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 8,
+        size: 8,
+    };
+    assert!(
+        !builder.ssa_emission.storages.contains(&storage),
+        "{:?}",
         builder.ssa_emission.storages
     );
 }

@@ -793,11 +793,35 @@ pub struct NirBuildStats {
     /// Edges virtualized via iterative select-bad-edge during collapse loop.
     #[serde(default)]
     pub structuring_select_bad_edge_count: usize,
+    /// Functions whose HIR presentation polish failed the structural firewall
+    /// and was rolled back to the pre-polish tree.
+    #[serde(default)]
+    pub presentation_rollback_count: usize,
+    /// Structural firewall violation counts recorded during HIR presentation,
+    /// keyed by invariant code (e.g. `call_count_increased`, `dangling_goto`).
+    #[serde(default)]
+    pub presentation_violation_counts: std::collections::BTreeMap<String, usize>,
+    /// Net structural AST deltas (`after - before`) across HIR presentation.
+    #[serde(default)]
+    pub presentation_stmts_delta: isize,
+    #[serde(default)]
+    pub presentation_gotos_delta: isize,
+    #[serde(default)]
+    pub presentation_labels_delta: isize,
+    #[serde(default)]
+    pub presentation_locals_delta: isize,
+    #[serde(default)]
+    pub presentation_casts_delta: isize,
+    #[serde(default)]
+    pub presentation_calls_delta: isize,
+    #[serde(default)]
+    pub presentation_loads_delta: isize,
     #[serde(default)]
     pub pass_metrics: std::collections::BTreeMap<String, PassAggregate>,
     /// Per iterative loop: runs, gate skips, rounds and why each run stopped.
     /// Keys are `group:<action group>` for normalize action groups and the
-    /// loop's name for fixed-point loops (`type_signature`, `merge_type`).
+    /// loop's name for fixed-point loops (`type_signature`, `merge_type`,
+    /// `presentation`).
     /// See [`FixpointAggregate`].
     #[serde(default)]
     pub fixpoint_metrics: std::collections::BTreeMap<String, FixpointAggregate>,

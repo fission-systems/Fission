@@ -859,6 +859,10 @@ impl Solver {
     /// more answers `Unknown` instead of searching on. `None`, the default,
     /// never gives up. A budget is counted in conflicts so that a verdict
     /// does not depend on how busy the machine is.
+    pub(crate) fn conflict_budget(&self) -> Option<u64> {
+        self.conflict_budget
+    }
+
     pub fn set_conflict_budget(&mut self, budget: Option<u64>) {
         self.conflict_budget = budget;
         self.sat.set_conflict_budget(budget);
@@ -1167,6 +1171,30 @@ impl Solver {
         bindings: &[MemoryBinding],
         extra: &[SymExpr],
     ) -> Result<SatResult> {
+        let mut remaining_conflicts = self.sat.conflict_budget();
+        self.check_sat_with_memory_bindings_and_budget(
+            oracle,
+            bindings,
+            extra,
+            &mut remaining_conflicts,
+        )
+    }
+
+    pub(crate) fn check_sat_with_remaining_budget(
+        &mut self,
+        extra: &[SymExpr],
+        remaining_conflicts: &mut Option<u64>,
+    ) -> Result<SatResult> {
+        self.check_sat_with_memory_bindings_and_budget(None, &[], extra, remaining_conflicts)
+    }
+
+    fn check_sat_with_memory_bindings_and_budget(
+        &mut self,
+        oracle: Option<&dyn MemoryOracle>,
+        bindings: &[MemoryBinding],
+        extra: &[SymExpr],
+        remaining_conflicts: &mut Option<u64>,
+    ) -> Result<SatResult> {
         self.query_epoch = self.query_epoch.saturating_add(1);
         let oracle_epoch = oracle.map(|_| {
             self.oracle_epoch = self.oracle_epoch.saturating_add(1);
@@ -1176,7 +1204,13 @@ impl Solver {
         self.last_oracle_scope = None;
         let recording = crate::record::enabled()
             .then(|| (std::time::Instant::now(), self.sat.total_conflicts()));
-        let result = match self.check_sat_inner(oracle, bindings, extra, oracle_epoch) {
+        let result = match self.check_sat_inner(
+            oracle,
+            bindings,
+            extra,
+            oracle_epoch,
+            remaining_conflicts,
+        ) {
             Ok(result) => result,
             Err(error) => {
                 if let Some(started) = recording {
@@ -1235,10 +1269,10 @@ impl Solver {
         explicit_bindings: &[MemoryBinding],
         extra: &[SymExpr],
         oracle_epoch: Option<u64>,
+        remaining_conflicts: &mut Option<u64>,
     ) -> Result<SatResult> {
         self.last_unknown = None;
         let mut loop_count = 0;
-        let mut remaining_conflicts = self.sat.conflict_budget();
 
         let mem_config = match self.resolve_memory_config(oracle, explicit_bindings, extra) {
             Ok(cfg) => cfg,
@@ -1320,7 +1354,7 @@ impl Solver {
             match self.sat.solve_with_remaining_budget(
                 Some(theory),
                 &query_assumptions,
-                &mut remaining_conflicts,
+                remaining_conflicts,
             ) {
                 Some(true) => {}
                 Some(false) => return Ok(self.refuted()),

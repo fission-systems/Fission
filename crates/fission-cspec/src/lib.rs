@@ -52,6 +52,7 @@ mod entry_fp;
 pub use entry_arity::{
     ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
     infer_entry_register_param_arity, infer_entry_register_param_use,
+    infer_x86_32_register_param_offsets,
 };
 pub use entry_fp::{EntryFpEvidence, EntryFpRead, infer_entry_fp_reads};
 mod stack_frame;

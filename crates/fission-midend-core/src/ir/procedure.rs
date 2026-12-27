@@ -471,6 +471,13 @@ pub struct NirCallPrototypeSummary {
     /// arity inferred from the callee's own slot reads counts slots already).
     #[serde(default)]
     pub param_exceeds_stack_slot: Vec<bool>,
+    /// Per-callee integer argument register offsets (REGISTER space) when the
+    /// callee uses a different register convention from the binary's default
+    /// prototype (e.g. x86-32 `regparm` `[EAX, EDX, ECX]` or `fastcall`
+    /// `[ECX, EDX]` in an otherwise `__cdecl` binary). Empty means use the
+    /// active calling convention's default register slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_register_offsets: Vec<u64>,
 }
 
 /// Stack facts read off a direct callee's own body
@@ -817,6 +824,11 @@ pub struct HirFunction {
     /// compare equal without being walked. A writer goes through
     /// [`Arc::make_mut`].
     pub callee_summaries: Arc<IndexMap<String, CallSummary>>,
+    /// Labels reachable via edges with no `HirStmt` representation (e.g. C++
+    /// exception landing pads from `.gcc_except_table` / LSDA). Presentation
+    /// passes must not prune these labels or code placed after a preceding
+    /// `return` / diverging call behind them. Sorted for determinism.
+    pub protected_labels: Vec<String>,
 }
 
 impl Default for HirFunction {
@@ -839,6 +851,7 @@ impl Default for HirFunction {
             suppress_entry_register_params: false,
             callee_observed_max_arity: IndexMap::new(),
             callee_summaries: Arc::default(),
+            protected_labels: Vec::new(),
         }
     }
 }

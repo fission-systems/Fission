@@ -23,7 +23,7 @@ use super::{
 use fission_midend_core::ir::{
     NirCallPrototypeSummary, NirTypeContext, StructField, sanitize_c_identifier,
 };
-use fission_presentation::apply_hir_presentation_with_globals;
+use fission_presentation::{PresentationReport, apply_hir_presentation_with_globals_reported};
 use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
@@ -94,6 +94,15 @@ pub(crate) fn printed_hir_tree_with_renames(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
 ) -> (HirFunction, Vec<(String, String)>) {
+    let (tree, report) = printed_hir_tree_with_report(hir, options);
+    (tree, report.renames)
+}
+
+/// [`printed_hir_tree`], plus presentation convergence and firewall telemetry.
+pub(crate) fn printed_hir_tree_with_report(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (HirFunction, PresentationReport) {
     let mut hir_tree = hir.clone();
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
@@ -118,8 +127,8 @@ pub(crate) fn printed_hir_tree_with_renames(
     // the write back in reach of the dead-assignment pass -- which is the
     // whole reason the set exists.
     collect_address_named_globals(hir, options, &mut global_names);
-    let renames = apply_hir_presentation_with_globals(&mut hir_tree, &global_names);
-    (hir_tree, renames)
+    let report = apply_hir_presentation_with_globals_reported(&mut hir_tree, &global_names);
+    (hir_tree, report)
 }
 
 /// Test helper: the mechanical print next to the final surface, so the

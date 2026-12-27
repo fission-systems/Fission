@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
-use super::view::{case_table, edges_with_own_return, host_term, leaves_function};
+use super::view::{case_table, edges_with_own_return, falls_off_end, host_term, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 
@@ -93,7 +93,7 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
         let mut out = BTreeSet::new();
         for (b, pred) in preds.iter().enumerate() {
             let t = h.lower_block_terminator(b)?;
-            let leaves = leaves_function(h, b, &t);
+            let leaves = leaves_function(h, b, &t) || falls_off_end(h, b, &t);
             if !leaves && case_table(h, b, &t).is_none() {
                 out.extend(terminator_reason(&t));
             }

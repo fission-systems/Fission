@@ -305,15 +305,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// read, so `[ebp+k]` names a frame slot. See
     /// `entry_analysis::frame_pointer_holds_frame`.
     pub(crate) frame_pointer_holds_frame: bool,
-    pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
-    pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
-    pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,
-    pub(crate) active_conditional_tail_keys: BuilderCacheSet<ConditionalTailKey>,
+    pub(crate) structuring: StructuringState,
+    pub(crate) dispatch: DispatchState,
     pub(crate) jump_targets_cache: Option<HashSet<u64>>,
-    /// The table-load expression a jump-table dispatch was first lowered to,
-    /// by block. Once the load is materialised into a variable, lowering the
-    /// same `BranchInd` yields only that variable, which names no table.
-    pub(crate) branchind_jump_table_exprs: HashMap<u64, PreHirExpr>,
     /// Where each string literal a constant was read as came from; `None` when
     /// one text sits at several addresses. A jump table whose first entry's
     /// bytes happen to spell a short string is lowered as that literal, and the
@@ -323,25 +317,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// reaches (`tmp_<address>`). Memory holds a value on entry, so these are
     /// defined at the start of the function like a parameter.
     pub(crate) global_entry_read_names: HashSet<String>,
-    /// What decoding that table gave, by block: the unique targets, the
-    /// `(table position, target)` map, the selector cardinality and the decode
-    /// mode. The bound that proves the table's length is the guard in front of
-    /// the dispatch, which structuring has consumed by the time the dispatch is
-    /// lowered again, so a second decode finds no bound and gives up.
-    pub(crate) branchind_jump_table_targets:
-        HashMap<u64, (Vec<u64>, Vec<(i64, u64)>, usize, &'static str)>,
-    /// Constants every path into each block agrees on (conditional constant
-    /// propagation over this function's p-code), computed on first use: only
-    /// a dispatch whose own block does not name its table asks. `Some(None)`
-    /// once the analysis ran and gave nothing usable.
-    pub(crate) dispatch_entry_constants:
-        Option<Option<fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts>>,
     pub(crate) active_trace_id: Option<u64>,
     pub(crate) last_trace_id: Option<u64>,
     pub(crate) next_trace_id: u64,
-    /// Dispatch blocks whose predecessors' terminators are being lowered to
-    /// bound the selector; a re-entry for the same block gets no bound.
-    pub(crate) branchind_bound_probes: HashSet<usize>,
     pub(crate) lowering_site_depth: usize,
     /// The outermost site being lowered: the site the lowered expression is
     /// placed at, whatever nested sites its operands are lowered at.
@@ -349,24 +327,12 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
-    pub(crate) active_switch_targets: HashSet<usize>,
     pub(crate) telemetry: super::telemetry::BuilderTelemetry,
-    pub(crate) structuring_start: Option<std::time::Instant>,
-    /// FAS-computed back-edges to virtualize as gotos when node-splitting is
-    /// over budget. These edges are skipped during normal block terminator
-    /// lowering and emitted as explicit `PreHirStmt::Goto` stmts instead.
-    pub(crate) fas_virtual_edges: Vec<(usize, usize)>,
     /// Values are shared with trial forks and copied only when a fork edits
     /// one (`Rc::make_mut`), so forking does not copy every lowered block.
     pub(crate) lowered_block_stmts_cache: BuilderCacheMap<usize, std::rc::Rc<Vec<PreHirStmt>>>,
     pub(crate) partial_gpr_live_binding_cache: BuilderCacheMap<usize, bool>,
-    pub(crate) follow_blocks: Vec<Option<usize>>,
-    pub(crate) failed_loop_subgraphs: HashSet<(usize, usize)>,
     pub(crate) lower_varnode_cache: BuilderCacheMap<(Option<LoweringSite>, VarnodeKey), PreHirExpr>,
-    pub(crate) structured_body: Option<Vec<PreHirStmt>>,
-    /// Whether the cleanup after normalize may still move `structured_body`'s
-    /// blocks.
-    pub(crate) block_layout: fission_midend_structuring::cleanup::BlockLayout,
     /// `options` is fixed for the builder's lifetime, so the `RegisterNamer`
     /// it derives from (including a `sla_map` clone) only needs building
     /// once instead of on every `register_namer()` call — that call is on
@@ -528,6 +494,51 @@ pub(crate) struct PreviewBuilder<'a> {
         Option<std::collections::HashSet<fission_midend_core::ir::SsaOpSite>>,
 }
 
+/// Control-flow structuring caches, virtualized edges, and layout outcome
+/// owned separately from lowering/recovery state (BA-01).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StructuringState {
+    pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
+    pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
+    pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,
+    pub(crate) active_conditional_tail_keys: BuilderCacheSet<ConditionalTailKey>,
+    pub(crate) start: Option<std::time::Instant>,
+    /// FAS-computed back-edges to virtualize as gotos when node-splitting is
+    /// over budget. These edges are skipped during normal block terminator
+    /// lowering and emitted as explicit `PreHirStmt::Goto` stmts instead.
+    pub(crate) fas_virtual_edges: Vec<(usize, usize)>,
+    pub(crate) follow_blocks: Vec<Option<usize>>,
+    pub(crate) structured_body: Option<Vec<PreHirStmt>>,
+    /// Whether the cleanup after normalize may still move `structured_body`'s
+    /// blocks.
+    pub(crate) block_layout: fission_midend_structuring::cleanup::BlockLayout,
+}
+
+/// Indirect-dispatch / jump-table recovery caches and re-entry guards (BA-01).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DispatchState {
+    /// The table-load expression a jump-table dispatch was first lowered to,
+    /// by block. Once the load is materialised into a variable, lowering the
+    /// same `BranchInd` yields only that variable, which names no table.
+    pub(crate) jump_table_exprs: HashMap<u64, PreHirExpr>,
+    /// What decoding that table gave, by block: the unique targets, the
+    /// `(table position, target)` map, the selector cardinality and the decode
+    /// mode. The bound that proves the table's length is the guard in front of
+    /// the dispatch, which structuring has consumed by the time the dispatch is
+    /// lowered again, so a second decode finds no bound and gives up.
+    pub(crate) jump_table_targets: HashMap<u64, (Vec<u64>, Vec<(i64, u64)>, usize, &'static str)>,
+    /// Constants every path into each block agrees on (conditional constant
+    /// propagation over this function's p-code), computed on first use: only
+    /// a dispatch whose own block does not name its table asks. `Some(None)`
+    /// once the analysis ran and gave nothing usable.
+    pub(crate) entry_constants:
+        Option<Option<fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts>>,
+    /// Dispatch blocks whose predecessors' terminators are being lowered to
+    /// bound the selector; a re-entry for the same block gets no bound.
+    pub(crate) bound_probes: HashSet<usize>,
+    pub(crate) active_switch_targets: HashSet<usize>,
+}
+
 /// The writes of an argument register that meet at an exact call, grouped
 /// so that every group is emitted under one variable.
 ///
@@ -573,6 +584,9 @@ impl Default for CallArgumentMergePlan {
 pub(crate) struct StackFrameBacking {
     pub(crate) name: String,
     pub(crate) size: u32,
+    /// Lowest `StackBase::Rsp` byte offset covered by this backing object
+    /// (`0` for normal `sub rsp, N` frames, negative for red-zone buffers).
+    pub(crate) base_offset: i64,
 }
 
 impl<'a> PreviewBuilder<'a> {
