@@ -165,7 +165,7 @@ pub fn lazy_mark_index(addr: u64) -> Option<usize> {
     if addr == PLT_RESOLVER_STUB || addr == PLT_RESOLVER_STUB_32 {
         return None;
     }
-    if addr & 0xFFFF_FFFF_8000_0000 == PLT_LAZY_MARK {
+    if (PLT_LAZY_MARK..PLT_RESOLVER_STUB).contains(&addr) {
         Some(((addr - PLT_LAZY_MARK) >> 3) as usize)
     } else if (PLT_LAZY_MARK_32..PLT_RESOLVER_STUB_32).contains(&addr) {
         Some(((addr - PLT_LAZY_MARK_32) >> 3) as usize)
@@ -233,8 +233,10 @@ pub fn is_bound_got_slot(state: &MachineState, binary: &LoadedBinary, val: u64) 
     {
         return false;
     }
+    let load_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
     let in_main_image = binary.inner().sections.iter().any(|section| {
-        val >= section.virtual_address && val - section.virtual_address < section.virtual_size
+        let va = section.virtual_address.wrapping_add(load_bias);
+        val >= va && val - va < section.virtual_size
     });
     !in_main_image && state.page_map.is_mapped(val)
 }
