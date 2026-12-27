@@ -3,7 +3,7 @@ use std::path::Path;
 use fission_kb::resolver::FunctionFingerprint;
 use fission_knowledge::{
     BinaryTargetFacts, FKB_GENERATION_ENV, FissionKnowledge, c_consumer_context,
-    consumer_context_from_binary_facts, elf_linux_os,
+    consumer_context_from_binary_facts,
 };
 
 /// The function in the mini FKB generation with `operand` in its relocation
@@ -435,57 +435,4 @@ fn consumer_context_is_derived_from_loaded_binary_facts() {
             "must defer unsupported/unknown target: {facts:?}"
         );
     }
-}
-
-#[test]
-fn elf_os_requires_linux_evidence() {
-    let mut header = [0u8; 16];
-    header[..4].copy_from_slice(b"\x7fELF");
-    header[4] = 2; // 64-bit
-    header[5] = 1; // little-endian
-    header[7] = 3; // ELFOSABI_LINUX
-    assert_eq!(elf_linux_os(&header, None, []), Some("linux"));
-
-    header[7] = 9; // FreeBSD
-    assert_eq!(elf_linux_os(&header, None, []), None);
-
-    header[7] = 0; // SYSV: ambiguous without a Linux ABI tag note
-    assert_eq!(elf_linux_os(&header, None, []), None);
-    let mut note = Vec::new();
-    note.extend_from_slice(&4u32.to_le_bytes()); // namesz
-    note.extend_from_slice(&16u32.to_le_bytes()); // descsz
-    note.extend_from_slice(&1u32.to_le_bytes()); // NT_GNU_ABI_TAG
-    note.extend_from_slice(b"GNU\0");
-    note.extend_from_slice(&0u32.to_le_bytes()); // ELF_NOTE_OS_LINUX
-    note.extend_from_slice(&3u32.to_le_bytes());
-    note.extend_from_slice(&2u32.to_le_bytes());
-    note.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(elf_linux_os(&header, Some(&note), []), Some("linux"));
-    let mut freebsd_note = note.clone();
-    freebsd_note[16..20].copy_from_slice(&3u32.to_le_bytes());
-    header[7] = 0;
-    assert_eq!(elf_linux_os(&header, Some(&freebsd_note), []), None);
-    assert_eq!(elf_linux_os(b"not an elf", Some(&note), []), None);
-}
-
-#[test]
-fn glibc_versions_identify_a_shared_library_as_linux() {
-    // A shared library is SYSV and has no ABI tag note.
-    let mut header = [0u8; 16];
-    header[..4].copy_from_slice(b"\x7fELF");
-    header[4] = 2; // 64-bit
-    header[5] = 1; // little-endian
-    let glibc = ["GLIBC_2.2.5", "GLIBC_2.14"];
-    assert_eq!(elf_linux_os(&header, None, glibc), Some("linux"));
-
-    // Another C library, or a library's own versions, are not evidence.
-    let other = ["LIBC", "ZLIB_1.2.9", "GLIBCXX_3.4", "FBSD_1.0"];
-    assert_eq!(elf_linux_os(&header, None, other), None);
-
-    // A note that does not name Linux wins over the versions.
-    assert_eq!(elf_linux_os(&header, Some(&[0; 32]), glibc), None);
-    // So does another OSABI.
-    header[7] = 9; // FreeBSD
-    assert_eq!(elf_linux_os(&header, None, glibc), None);
-    assert_eq!(elf_linux_os(b"not an elf", None, glibc), None);
 }

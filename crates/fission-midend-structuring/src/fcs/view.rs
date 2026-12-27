@@ -376,6 +376,15 @@ pub(super) fn leaves_function(
         && host.successors().get(b).is_some_and(Vec::is_empty)
 }
 
+/// Whether block `b` falls off the end of the function with no successor (for
+/// example a trailing runtime or no-return call whose CFG block has no outgoing
+/// edge, matching `collapse_driver`). A `Fallthrough(None)` whose block still
+/// has successors lost its CFG edge and must be declined.
+pub(super) fn falls_off_end(host: &impl StructuringHost, b: usize, t: &LoweredTerminator) -> bool {
+    matches!(t, LoweredTerminator::Fallthrough(None))
+        && host.successors().get(b).is_some_and(Vec::is_empty)
+}
+
 /// Whether running `stmt` always ends the function by a `Return` in it.
 fn ends_in_return(stmt: &PreHirStmt) -> bool {
     match stmt {
@@ -453,7 +462,7 @@ pub(super) fn terms_of(
                 Term::Cond(t, f)
             }
             LoweredTerminator::Return(..) => Term::Ret,
-            t if leaves_function(host, b, t) => Term::Ret,
+            t if leaves_function(host, b, t) || falls_off_end(host, b, t) => Term::Ret,
             LoweredTerminator::Switch { .. } => {
                 let table = case_table(host, b, t).ok_or(HostDecline::UnsupportedTerminator(b))?;
                 Term::switch(table.targets())
@@ -492,6 +501,9 @@ pub(super) fn host_term<H: StructuringHost>(
             Some(HostTerm::Switch(expr.clone(), *origin))
         }
         LoweredTerminator::Return(e, origin) => Some(HostTerm::Ret(e.clone(), *origin)),
+        LoweredTerminator::Fallthrough(None) if falls_off_end(host, b, t) => {
+            Some(HostTerm::Ret(None, StmtOrigin::NONE))
+        }
         LoweredTerminator::Unsupported {
             evidence,
             target_expr,
