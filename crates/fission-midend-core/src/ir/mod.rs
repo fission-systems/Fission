@@ -19,6 +19,7 @@ mod frame_reach;
 mod global_names;
 mod hir;
 pub mod inference;
+mod metrics;
 mod options;
 mod procedure;
 mod resource_usage;
@@ -35,6 +36,7 @@ pub use global_names::{
     DerivedTables, FileScopeStorageNames, GlobalNameIndex, TableHandle, is_c_identifier,
 };
 pub use hir::*;
+pub use metrics::*;
 pub use options::*;
 pub use procedure::*;
 pub use resource_usage::*;

@@ -8,6 +8,7 @@
 //! so HIR never ships a worse-than-NIR broken form from a bad pass interaction.
 
 use super::{HirExpr, HirFunction, HirLValue, HirStmt};
+use fission_midend_core::ir::PresentationEffectMetrics;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::HashSet as StdHashSet;
 
@@ -19,11 +20,26 @@ pub(crate) struct PresentationViolation {
 }
 
 /// Validate presentation output against the pre-polish tree and local structure.
+#[cfg(test)]
 pub(crate) fn check_hir_presentation_invariants(
     before: &HirFunction,
     after: &HirFunction,
     globals: &StdHashSet<String>,
 ) -> Result<(), Vec<PresentationViolation>> {
+    check_hir_presentation_invariants_with_effects(before, after, globals).2
+}
+
+/// Validate presentation output and return the firewall's effect counts for
+/// both trees so callers do not traverse the AST a second time.
+pub(crate) fn check_hir_presentation_invariants_with_effects(
+    before: &HirFunction,
+    after: &HirFunction,
+    globals: &StdHashSet<String>,
+) -> (
+    PresentationEffectMetrics,
+    PresentationEffectMetrics,
+    Result<(), Vec<PresentationViolation>>,
+) {
     let mut violations = Vec::new();
 
     let before_calls = count_real_calls_in_stmts(&before.body);
@@ -43,6 +59,15 @@ pub(crate) fn check_hir_presentation_invariants(
             detail: format!("loads before={before_loads} after={after_loads}"),
         });
     }
+
+    let effect_before = PresentationEffectMetrics {
+        real_calls: before_calls,
+        observable_loads: before_loads,
+    };
+    let effect_after = PresentationEffectMetrics {
+        real_calls: after_calls,
+        observable_loads: after_loads,
+    };
 
     // Only flag *new* use-without-def introduced by polish. Pre-polish trees may
     // already contain fixture `Var("0")` homes or under-defined temps; presentation
@@ -87,11 +112,12 @@ pub(crate) fn check_hir_presentation_invariants(
         });
     }
 
-    if violations.is_empty() {
+    let result = if violations.is_empty() {
         Ok(())
     } else {
         Err(violations)
-    }
+    };
+    (effect_before, effect_after, result)
 }
 
 fn collect_goto_targets_in_stmts(stmts: &[HirStmt], out: &mut HashSet<String>) {
@@ -361,7 +387,7 @@ fn is_presentation_pure_intrinsic(target: &str) -> bool {
     )
 }
 
-pub(crate) fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
+fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
     stmts.iter().map(count_real_calls_in_stmt).sum()
 }
 
@@ -449,7 +475,7 @@ fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     }
 }
 
-pub(crate) fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
+fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
     stmts.iter().map(|s| count_loads_in_stmt(s, globals)).sum()
 }
 

@@ -2126,10 +2126,12 @@ fn presentation_report_records_convergence_and_metrics() {
         fission_midend_core::ir::FixpointTermination::Converged
     );
     assert_eq!(report.rounds, 1);
-    assert_eq!(report.before.stmts, 1);
-    assert_eq!(report.after.stmts, 1);
-    assert_eq!(report.before.casts, 1);
-    assert_eq!(report.after.casts, 0);
+    assert_eq!(report.metrics.before.stmts, 1);
+    assert_eq!(report.metrics.after.stmts, 1);
+    assert_eq!(report.metrics.before.casts, 1);
+    assert_eq!(report.metrics.after.casts, 0);
+    assert_eq!(report.metrics.candidate, None);
+    assert_eq!(report.metrics.effect_candidate, None);
 }
 
 #[test]
@@ -2149,7 +2151,9 @@ fn presentation_report_records_firewall_rollback_and_sorted_violation_codes() {
     assert!(report.rolled_back);
     assert_eq!(report.renames, Vec::new());
     assert_eq!(report.violation_codes, vec!["dangling_goto"]);
-    assert_eq!(report.before.gotos, 1);
-    assert_eq!(report.after, report.before);
+    assert_eq!(report.metrics.before.gotos, 1);
+    assert_eq!(report.metrics.after, report.metrics.before);
+    assert!(report.metrics.candidate.is_some());
+    assert!(report.metrics.effect_candidate.is_some());
     assert_eq!(func, original);
 }

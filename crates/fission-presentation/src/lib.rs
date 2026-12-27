@@ -46,11 +46,11 @@ use counts::*;
 use fission_midend_core::ir::HirSwitchCase;
 use fission_midend_core::ir::{
     FixpointTermination, HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp,
-    NirBindingOrigin, NirType,
+    IrStructuralMetrics, NirBindingOrigin, NirType, PresentationStageMetrics,
 };
 use frame_memory::exposed_locals;
 use inline::*;
-use invariants::check_hir_presentation_invariants;
+use invariants::check_hir_presentation_invariants_with_effects;
 use loop_folds::*;
 pub use positional_names::{KeptNames, PositionalNames, apply_positional_names, rename_variables};
 use purity::*;
@@ -79,16 +79,13 @@ pub fn apply_hir_presentation(func: &mut HirFunction) {
 /// can write it, so its value does not move across a call. Such names join the
 /// set for every pass that moves a value.
 ///
-/// Structural summary counts for one HIR snapshot before or after presentation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PresentationMetrics {
-    pub stmts: usize,
-    pub gotos: usize,
-    pub labels: usize,
-    pub locals: usize,
-    pub casts: usize,
-    pub calls: usize,
-    pub loads: usize,
+/// Returns the semantic renames the polished tree carries, as `(old, new)`:
+/// none when the firewall restored the tree.
+pub fn apply_hir_presentation_with_globals(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> Vec<(String, String)> {
+    apply_hir_presentation_with_globals_reported(func, globals).renames
 }
 
 /// Baseline telemetry and rename output returned by
@@ -100,28 +97,18 @@ pub struct PresentationReport {
     pub termination: FixpointTermination,
     pub rolled_back: bool,
     pub violation_codes: Vec<&'static str>,
-    pub before: PresentationMetrics,
-    pub after: PresentationMetrics,
-}
-
-/// Returns the semantic renames the polished tree carries, as `(old, new)`:
-/// none when the firewall restored the tree.
-pub fn apply_hir_presentation_with_globals(
-    func: &mut HirFunction,
-    globals: &HashSet<String>,
-) -> Vec<(String, String)> {
-    apply_hir_presentation_with_globals_reported(func, globals).renames
+    pub metrics: PresentationStageMetrics,
 }
 
 /// As [`apply_hir_presentation_with_globals`], also reporting fixed-point
 /// convergence, structural firewall rollback status, violation codes, and
-/// before/after tree counts for baseline telemetry (BA-00).
+/// shared structural + firewall effect metrics (BA-00).
 pub fn apply_hir_presentation_with_globals_reported(
     func: &mut HirFunction,
     globals: &HashSet<String>,
 ) -> PresentationReport {
     let before = func.clone();
-    let before_metrics = measure_presentation_metrics(&before, globals);
+    let before_structural = IrStructuralMetrics::of_hir(&before);
     let mut memory = exposed_locals(func, globals);
     memory.extend(globals.iter().cloned());
     let (renames, rounds, termination) = apply_hir_presentation_passes(func, &memory, globals);
@@ -129,7 +116,10 @@ pub fn apply_hir_presentation_with_globals_reported(
     // runs: `return local_10` copied over a `goto` still reads once. With the
     // exposed locals it would undo such polish for the whole function, so it
     // gets the globals only.
-    if let Err(violations) = check_hir_presentation_invariants(&before, func, globals) {
+    let (effect_before, effect_after, verdict) =
+        check_hir_presentation_invariants_with_effects(&before, func, globals);
+    let candidate_structural = IrStructuralMetrics::of_hir(func);
+    if let Err(violations) = verdict {
         let mut violation_codes: Vec<&'static str> = violations.iter().map(|v| v.code).collect();
         violation_codes.sort_unstable();
         violation_codes.dedup();
@@ -148,135 +138,30 @@ pub fn apply_hir_presentation_with_globals_reported(
             termination,
             rolled_back: true,
             violation_codes,
-            before: before_metrics,
-            after: before_metrics,
+            metrics: PresentationStageMetrics {
+                before: before_structural,
+                after: before_structural,
+                candidate: Some(candidate_structural),
+                effect_before,
+                effect_after: effect_before,
+                effect_candidate: Some(effect_after),
+            },
         };
     }
-    let after_metrics = measure_presentation_metrics(func, globals);
     PresentationReport {
         renames,
         rounds,
         termination,
         rolled_back: false,
         violation_codes: Vec::new(),
-        before: before_metrics,
-        after: after_metrics,
-    }
-}
-
-fn measure_presentation_metrics(
-    func: &HirFunction,
-    globals: &HashSet<String>,
-) -> PresentationMetrics {
-    let mut metrics = PresentationMetrics {
-        locals: func.locals.len(),
-        calls: invariants::count_real_calls_in_stmts(&func.body),
-        loads: invariants::count_loads_in_stmts(&func.body, globals),
-        ..PresentationMetrics::default()
-    };
-    accumulate_stmt_metrics(&func.body, &mut metrics);
-    metrics
-}
-
-fn accumulate_stmt_metrics(stmts: &[HirStmt], metrics: &mut PresentationMetrics) {
-    for stmt in stmts {
-        metrics.stmts += 1;
-        match stmt {
-            HirStmt::Assign { rhs, .. } => accumulate_expr_metrics(rhs, metrics),
-            HirStmt::Expr(e, _)
-            | HirStmt::Return(Some(e), _)
-            | HirStmt::VaStart { va_list: e, .. } => accumulate_expr_metrics(e, metrics),
-            HirStmt::Return(None, _) | HirStmt::Break | HirStmt::Continue => {}
-            HirStmt::Label(_) => metrics.labels += 1,
-            HirStmt::Goto(_) => metrics.gotos += 1,
-            HirStmt::Block(body) => accumulate_stmt_metrics(body, metrics),
-            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
-                accumulate_expr_metrics(cond, metrics);
-                accumulate_stmt_metrics(body, metrics);
-            }
-            HirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                accumulate_expr_metrics(cond, metrics);
-                accumulate_stmt_metrics(then_body, metrics);
-                accumulate_stmt_metrics(else_body, metrics);
-            }
-            HirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(i) = init {
-                    accumulate_stmt_metrics(std::slice::from_ref(i.as_ref()), metrics);
-                }
-                if let Some(c) = cond {
-                    accumulate_expr_metrics(c, metrics);
-                }
-                if let Some(u) = update {
-                    accumulate_stmt_metrics(std::slice::from_ref(u.as_ref()), metrics);
-                }
-                accumulate_stmt_metrics(body, metrics);
-            }
-            HirStmt::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                accumulate_expr_metrics(expr, metrics);
-                for case in cases {
-                    accumulate_stmt_metrics(&case.body, metrics);
-                }
-                accumulate_stmt_metrics(default, metrics);
-            }
-        }
-    }
-}
-
-fn accumulate_expr_metrics(expr: &HirExpr, metrics: &mut PresentationMetrics) {
-    match expr {
-        HirExpr::Cast { expr, .. } => {
-            metrics.casts += 1;
-            accumulate_expr_metrics(expr, metrics);
-        }
-        HirExpr::Unary { expr, .. }
-        | HirExpr::Load { ptr: expr, .. }
-        | HirExpr::PtrOffset { base: expr, .. }
-        | HirExpr::FieldAccess { base: expr, .. }
-        | HirExpr::AggregateCopy { src: expr, .. } => accumulate_expr_metrics(expr, metrics),
-        HirExpr::Binary { lhs, rhs, .. }
-        | HirExpr::Index {
-            base: lhs,
-            index: rhs,
-            ..
-        } => {
-            accumulate_expr_metrics(lhs, metrics);
-            accumulate_expr_metrics(rhs, metrics);
-        }
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            accumulate_expr_metrics(cond, metrics);
-            accumulate_expr_metrics(then_expr, metrics);
-            accumulate_expr_metrics(else_expr, metrics);
-        }
-        HirExpr::Call { args, .. } => {
-            for arg in args {
-                accumulate_expr_metrics(arg, metrics);
-            }
-        }
-        HirExpr::Var(_)
-        | HirExpr::AddressOfLocal(_)
-        | HirExpr::AddressOfGlobal(_)
-        | HirExpr::Const(_, _) => {}
+        metrics: PresentationStageMetrics {
+            before: before_structural,
+            after: candidate_structural,
+            candidate: None,
+            effect_before,
+            effect_after,
+            effect_candidate: None,
+        },
     }
 }
 

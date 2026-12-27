@@ -28,6 +28,19 @@ impl NirBuildStats {
         merge_admission_stats(self, other);
         merge_structuring_reason_stats(self, other);
         self.presentation_rollback_count += other.presentation_rollback_count;
+        merge_additive_fields!(
+            self,
+            other,
+            [
+                presentation_stmts_delta,
+                presentation_gotos_delta,
+                presentation_labels_delta,
+                presentation_locals_delta,
+                presentation_casts_delta,
+                presentation_calls_delta,
+                presentation_loads_delta,
+            ]
+        );
         merge_count_map(
             &mut self.presentation_violation_counts,
             &other.presentation_violation_counts,
@@ -693,6 +706,13 @@ mod tests {
     fn merge_assign_merges_presentation_rollback_and_violation_counts() {
         let mut source = NirBuildStats {
             presentation_rollback_count: 2,
+            presentation_stmts_delta: -3,
+            presentation_gotos_delta: -2,
+            presentation_labels_delta: -1,
+            presentation_locals_delta: 1,
+            presentation_casts_delta: -4,
+            presentation_calls_delta: 0,
+            presentation_loads_delta: 0,
             ..NirBuildStats::default()
         };
         source
@@ -704,6 +724,9 @@ mod tests {
 
         let mut target = NirBuildStats {
             presentation_rollback_count: 1,
+            presentation_stmts_delta: 1,
+            presentation_gotos_delta: -1,
+            presentation_casts_delta: -2,
             ..NirBuildStats::default()
         };
         target
@@ -713,6 +736,11 @@ mod tests {
         target.merge_assign(&source);
 
         assert_eq!(target.presentation_rollback_count, 3);
+        assert_eq!(target.presentation_stmts_delta, -2);
+        assert_eq!(target.presentation_gotos_delta, -3);
+        assert_eq!(target.presentation_labels_delta, -1);
+        assert_eq!(target.presentation_locals_delta, 1);
+        assert_eq!(target.presentation_casts_delta, -6);
         assert_eq!(
             target.presentation_violation_counts.get("dangling_goto"),
             Some(&3)

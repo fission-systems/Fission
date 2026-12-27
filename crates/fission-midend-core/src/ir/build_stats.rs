@@ -801,6 +801,21 @@ pub struct NirBuildStats {
     /// keyed by invariant code (e.g. `call_count_increased`, `dangling_goto`).
     #[serde(default)]
     pub presentation_violation_counts: std::collections::BTreeMap<String, usize>,
+    /// Net structural AST deltas (`after - before`) across HIR presentation.
+    #[serde(default)]
+    pub presentation_stmts_delta: isize,
+    #[serde(default)]
+    pub presentation_gotos_delta: isize,
+    #[serde(default)]
+    pub presentation_labels_delta: isize,
+    #[serde(default)]
+    pub presentation_locals_delta: isize,
+    #[serde(default)]
+    pub presentation_casts_delta: isize,
+    #[serde(default)]
+    pub presentation_calls_delta: isize,
+    #[serde(default)]
+    pub presentation_loads_delta: isize,
     #[serde(default)]
     pub pass_metrics: std::collections::BTreeMap<String, PassAggregate>,
     /// Per iterative loop: runs, gate skips, rounds and why each run stopped.
