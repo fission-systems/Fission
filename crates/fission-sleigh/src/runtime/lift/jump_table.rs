@@ -532,6 +532,107 @@ pub(super) fn infer_branchind_jump_table_targets(
     vec![target]
 }
 
+#[derive(Default)]
+struct TransferFacts {
+    constants: HashMap<Varnode, u64>,
+    offsets: HashMap<Varnode, (Varnode, i64)>,
+    last_store: Option<((Varnode, i64), u32, u64)>,
+    written: std::collections::HashSet<Varnode>,
+}
+
+impl TransferFacts {
+    fn constant(&self, vn: &Varnode) -> Option<u64> {
+        if vn.is_constant {
+            Some(vn.constant_val as u64)
+        } else {
+            self.constants.get(vn).copied()
+        }
+    }
+
+    fn address(&self, vn: &Varnode) -> Option<(Varnode, i64)> {
+        self.offsets.get(vn).cloned().or_else(|| {
+            (!vn.is_constant && vn.space_id == 4 && !self.written.contains(vn))
+                .then(|| (vn.clone(), 0))
+        })
+    }
+
+    fn offset_result(&self, op: &PcodeOp) -> Option<(Varnode, i64)> {
+        let lhs = op.inputs.first()?;
+        if op.opcode == PcodeOpcode::Copy {
+            return self.address(lhs);
+        }
+        let rhs = op.inputs.get(1)?;
+        let (base, off) = self.address(lhs)?;
+        let delta = self.constant(rhs)? as i64;
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some((base, off.wrapping_add(delta))),
+            PcodeOpcode::IntSub => Some((base, off.wrapping_sub(delta))),
+            _ => None,
+        }
+    }
+
+    fn value_result(&self, op: &PcodeOp, size: u32) -> Option<u64> {
+        let lhs = op.inputs.first()?;
+        if op.opcode == PcodeOpcode::Load {
+            let (address, width, value) = self.last_store.as_ref()?;
+            return (size == *width && self.address(op.inputs.get(1)?)? == *address)
+                .then_some(*value);
+        }
+        let l = self.constant(lhs)?;
+        if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::IntZExt) {
+            return Some(truncate_transfer(l, lhs.size));
+        }
+        let r = self.constant(op.inputs.get(1)?)?;
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some(l.wrapping_add(r)),
+            PcodeOpcode::IntSub => Some(l.wrapping_sub(r)),
+            PcodeOpcode::IntAnd => Some(l & r),
+            PcodeOpcode::IntOr => Some(l | r),
+            PcodeOpcode::IntXor => Some(l ^ r),
+            _ => None,
+        }
+    }
+
+    fn stored(&self, op: &PcodeOp) -> Option<((Varnode, i64), u32, u64)> {
+        let [_, addr, val] = op.inputs.as_slice() else {
+            return None;
+        };
+        Some((
+            self.address(addr)?,
+            val.size,
+            truncate_transfer(self.constant(val)?, val.size),
+        ))
+    }
+
+    fn apply(&mut self, op: &PcodeOp) {
+        if op.opcode == PcodeOpcode::Store {
+            self.last_store = self.stored(op);
+        }
+        let Some(out) = op.output.as_ref() else {
+            return;
+        };
+        let value = self.value_result(op, out.size);
+        let address = self.offset_result(op);
+        self.written.insert(out.clone());
+        self.constants.remove(out);
+        self.offsets.remove(out);
+        if let Some(v) = value {
+            self.constants
+                .insert(out.clone(), truncate_transfer(v, out.size));
+        } else if let Some(addr) = address {
+            self.offsets.insert(out.clone(), addr);
+        }
+    }
+}
+
+fn truncate_transfer(value: u64, size: u32) -> u64 {
+    if size >= 8 {
+        value
+    } else {
+        value & ((1u64 << (size * 8)) - 1)
+    }
+}
+
 /// Forward constant and stack-slot propagation across the straight-line run
 /// ending at `current_address` (stopping at any earlier control transfer).
 ///
@@ -565,163 +666,13 @@ pub(super) fn resolve_straight_line_const_target(
     }
     prefix_runs.reverse();
 
-    let mut const_vals: HashMap<Varnode, u64> = HashMap::new();
-    let mut base_offsets: HashMap<Varnode, (Varnode, i64)> = HashMap::new();
-    let mut stack_consts: HashMap<(Varnode, i64), u64> = HashMap::new();
-
-    let read_const = |vn: &Varnode, consts: &HashMap<Varnode, u64>| -> Option<u64> {
-        if vn.is_constant {
-            Some(vn.constant_val as u64)
-        } else {
-            consts.get(vn).copied()
-        }
-    };
-    let read_base_off =
-        |vn: &Varnode, offsets: &HashMap<Varnode, (Varnode, i64)>| -> Option<(Varnode, i64)> {
-            if vn.is_constant {
-                None
-            } else if let Some(entry) = offsets.get(vn) {
-                Some(entry.clone())
-            } else if vn.space_id == 4 {
-                Some((vn.clone(), 0))
-            } else {
-                None
-            }
-        };
-    let mask_for_size = |size: u32, val: u64| -> u64 {
-        if size >= 8 {
-            val
-        } else {
-            val & ((1u64 << (size * 8)) - 1)
-        }
-    };
-
-    for op in prefix_runs
-        .into_iter()
-        .flat_map(|ops| ops.iter())
-        .chain(current_ops.iter())
-    {
-        match op.opcode {
-            PcodeOpcode::Copy => {
-                let (Some(out), Some(src)) = (op.output.as_ref(), op.inputs.first()) else {
-                    continue;
-                };
-                if let Some(c) = read_const(src, &const_vals) {
-                    const_vals.insert(out.clone(), mask_for_size(out.size, c));
-                    base_offsets.remove(out);
-                } else if let Some(bo) = read_base_off(src, &base_offsets) {
-                    base_offsets.insert(out.clone(), bo);
-                    const_vals.remove(out);
-                } else {
-                    const_vals.remove(out);
-                    base_offsets.remove(out);
-                }
-            }
-            PcodeOpcode::IntZExt => {
-                let (Some(out), Some(src)) = (op.output.as_ref(), op.inputs.first()) else {
-                    continue;
-                };
-                if let Some(c) = read_const(src, &const_vals) {
-                    const_vals.insert(out.clone(), mask_for_size(src.size, c));
-                    base_offsets.remove(out);
-                } else {
-                    const_vals.remove(out);
-                    base_offsets.remove(out);
-                }
-            }
-            PcodeOpcode::IntAdd | PcodeOpcode::IntSub => {
-                let (Some(out), [lhs, rhs]) = (op.output.as_ref(), op.inputs.as_slice()) else {
-                    continue;
-                };
-                let lc = read_const(lhs, &const_vals);
-                let rc = read_const(rhs, &const_vals);
-                if let (Some(l), Some(r)) = (lc, rc) {
-                    let v = if op.opcode == PcodeOpcode::IntAdd {
-                        l.wrapping_add(r)
-                    } else {
-                        l.wrapping_sub(r)
-                    };
-                    const_vals.insert(out.clone(), mask_for_size(out.size, v));
-                    base_offsets.remove(out);
-                } else if let (Some((base, off)), Some(r)) = (read_base_off(lhs, &base_offsets), rc)
-                {
-                    let delta = if op.opcode == PcodeOpcode::IntAdd {
-                        off.wrapping_add(r as i64)
-                    } else {
-                        off.wrapping_sub(r as i64)
-                    };
-                    base_offsets.insert(out.clone(), (base, delta));
-                    const_vals.remove(out);
-                } else if op.opcode == PcodeOpcode::IntAdd {
-                    if let (Some(l), Some((base, off))) = (lc, read_base_off(rhs, &base_offsets)) {
-                        base_offsets.insert(out.clone(), (base, off.wrapping_add(l as i64)));
-                        const_vals.remove(out);
-                    } else {
-                        const_vals.remove(out);
-                        base_offsets.remove(out);
-                    }
-                } else {
-                    const_vals.remove(out);
-                    base_offsets.remove(out);
-                }
-            }
-            PcodeOpcode::IntAnd | PcodeOpcode::IntOr | PcodeOpcode::IntXor => {
-                let (Some(out), [lhs, rhs]) = (op.output.as_ref(), op.inputs.as_slice()) else {
-                    continue;
-                };
-                if let (Some(l), Some(r)) =
-                    (read_const(lhs, &const_vals), read_const(rhs, &const_vals))
-                {
-                    let v = match op.opcode {
-                        PcodeOpcode::IntAnd => l & r,
-                        PcodeOpcode::IntOr => l | r,
-                        _ => l ^ r,
-                    };
-                    const_vals.insert(out.clone(), mask_for_size(out.size, v));
-                } else {
-                    const_vals.remove(out);
-                }
-                base_offsets.remove(out);
-            }
-            PcodeOpcode::Store => {
-                let [_, addr, val] = op.inputs.as_slice() else {
-                    stack_consts.clear();
-                    continue;
-                };
-                if let Some(bo) = read_base_off(addr, &base_offsets) {
-                    if let Some(c) = read_const(val, &const_vals) {
-                        stack_consts.insert(bo, mask_for_size(val.size, c));
-                    } else {
-                        stack_consts.remove(&bo);
-                    }
-                } else {
-                    stack_consts.clear();
-                }
-            }
-            PcodeOpcode::Load => {
-                let (Some(out), [_, addr]) = (op.output.as_ref(), op.inputs.as_slice()) else {
-                    continue;
-                };
-                if let Some(c) =
-                    read_base_off(addr, &base_offsets).and_then(|bo| stack_consts.get(&bo).copied())
-                {
-                    const_vals.insert(out.clone(), mask_for_size(out.size, c));
-                    base_offsets.remove(out);
-                } else {
-                    const_vals.remove(out);
-                    base_offsets.remove(out);
-                }
-            }
-            _ => {
-                if let Some(out) = op.output.as_ref() {
-                    const_vals.remove(out);
-                    base_offsets.remove(out);
-                }
-            }
+    let mut facts = TransferFacts::default();
+    for ops in prefix_runs.into_iter().chain(std::iter::once(current_ops)) {
+        for op in ops {
+            facts.apply(op);
         }
     }
-
-    let target = read_const(target_vn, &const_vals)?;
+    let target = facts.constant(target_vn)?;
     if target == current_address
         || internal_byte_offset(entry_address, bytes.len(), target).is_none()
     {
