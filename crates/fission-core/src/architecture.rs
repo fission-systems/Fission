@@ -850,21 +850,24 @@ pub fn select_elf_load_spec_with_compiler(
     let source_desc = format!(
         "ELF class={class}, data_encoding={data_encoding}, e_machine=0x{machine:04x}, e_flags=0x{flags:08x}"
     );
-    if let Some(hint) = compiler_hint {
-        for key in &primary_keys {
-            if let Ok(sel) = select_from_opinion(
-                ELF_LOADER_NAME,
-                key,
-                Some(hint),
-                ExpectedLanguageFacts::new(bitness, endian),
-                "ELF",
-                image_base,
-                source_desc.clone(),
-            ) && sel.1.pair.compiler_spec_id.as_str() == hint
-            {
-                return Ok(sel);
-            }
-        }
+    let select = |key: &str, secondary: &str| {
+        select_from_opinion(
+            ELF_LOADER_NAME,
+            key,
+            Some(secondary),
+            ExpectedLanguageFacts::new(bitness, endian),
+            "ELF",
+            image_base,
+            source_desc.clone(),
+        )
+    };
+    if let Some(hint) = compiler_hint
+        && let Some(selection) = primary_keys
+            .iter()
+            .filter_map(|key| select(key, hint).ok())
+            .find(|selection| selection.1.pair.compiler_spec_id.as_str() == hint)
+    {
+        return Ok(selection);
     }
     let secondary = flags.to_string();
     let mut primary_result = Err(ArchitectureSelectionError::UnsupportedMachine {
@@ -872,15 +875,7 @@ pub fn select_elf_load_spec_with_compiler(
         machine: source_desc.clone(),
     });
     for key in &primary_keys {
-        primary_result = select_from_opinion(
-            ELF_LOADER_NAME,
-            key,
-            Some(&secondary),
-            ExpectedLanguageFacts::new(bitness, endian),
-            "ELF",
-            image_base,
-            source_desc.clone(),
-        );
+        primary_result = select(key, &secondary);
         if !matches!(
             primary_result,
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
