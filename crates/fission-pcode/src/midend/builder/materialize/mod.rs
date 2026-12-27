@@ -259,57 +259,78 @@ impl<'a> PreviewBuilder<'a> {
     fn has_epilogue_restore_for_register(&self, saved: &Varnode, offset: i64) -> bool {
         let is_return = self.register_namer().is_return_target_register(saved)
             || self.is_returned_link_register(saved);
-        self.pcode
-            .blocks
+        (0..self.pcode.blocks.len())
+            .any(|idx| self.block_restores_saved_slot(idx, saved, offset, is_return))
+    }
+
+    fn block_restores_saved_slot(
+        &self,
+        block_idx: usize,
+        saved: &Varnode,
+        offset: i64,
+        is_return: bool,
+    ) -> bool {
+        let block = &self.pcode.blocks[block_idx];
+        let Some(ret_idx) = block
+            .ops
             .iter()
-            .enumerate()
-            .any(|(block_idx, block)| {
-                let Some(ret_idx) = block
-                    .ops
-                    .iter()
-                    .position(|op| op.opcode == PcodeOpcode::Return)
-                else {
-                    return false;
-                };
-                let ret_addr = block.ops[ret_idx].address;
-                let Some(load_idx) = block.ops[..ret_idx].iter().rposition(|op| {
-                    op.opcode == PcodeOpcode::Load
-                        && op.output.as_ref().is_some_and(|out| {
-                            out.space_id == saved.space_id
-                                && out.offset == saved.offset
-                                && out.size == saved.size
-                        })
-                }) else {
-                    return false;
-                };
-                let site = LoweringSite {
-                    block_idx,
-                    op_idx: load_idx,
-                };
-                if block.ops[load_idx]
-                    .inputs
-                    .get(1)
-                    .and_then(|addr| self.resolve_stack_pointer_plus_const_at(addr, site, 8))
-                    != Some(offset)
-                {
-                    return false;
-                }
-                let load_addr = block.ops[load_idx].address;
-                // All ops from the restore load to the return belong to the
-                // epilogue (either the same multi-register restore instruction or
-                // the return itself), and non-return registers are not read before
-                // returning.
-                let between_clean = block.ops[load_idx + 1..ret_idx].iter().all(|mid| {
-                    (mid.address == load_addr || mid.address == ret_addr)
-                        && (is_return
-                            || !mid.inputs.iter().any(|inp| {
-                                inp.space_id == saved.space_id
-                                    && inp.offset < saved.offset + u64::from(saved.size)
-                                    && saved.offset < inp.offset + u64::from(inp.size)
-                            }))
-                });
-                between_clean
-            })
+            .position(|op| op.opcode == PcodeOpcode::Return)
+        else {
+            return false;
+        };
+        let ret_addr = block.ops[ret_idx].address;
+        let Some(load_idx) = block.ops[..ret_idx].iter().rposition(|op| {
+            op.opcode == PcodeOpcode::Load
+                && op.output.as_ref().is_some_and(|out| {
+                    out.space_id == saved.space_id
+                        && out.offset == saved.offset
+                        && out.size == saved.size
+                })
+        }) else {
+            return false;
+        };
+        let site = LoweringSite {
+            block_idx,
+            op_idx: load_idx,
+        };
+        if block.ops[load_idx]
+            .inputs
+            .get(1)
+            .and_then(|addr| self.resolve_stack_pointer_plus_const_at(addr, site, 8))
+            != Some(offset)
+        {
+            return false;
+        }
+        let load_addr = block.ops[load_idx].address;
+        // All ops from the restore load to the return belong to the
+        // epilogue (either the same multi-register restore instruction or
+        // the return itself), and non-return registers are not read before
+        // returning.
+        Self::clean_restore_tail(
+            &block.ops[load_idx + 1..ret_idx],
+            saved,
+            load_addr,
+            ret_addr,
+            is_return,
+        )
+    }
+
+    fn clean_restore_tail(
+        ops: &[PcodeOp],
+        saved: &Varnode,
+        load_addr: u64,
+        ret_addr: u64,
+        is_return: bool,
+    ) -> bool {
+        ops.iter().all(|mid| {
+            (mid.address == load_addr || mid.address == ret_addr)
+                && (is_return
+                    || !mid.inputs.iter().any(|inp| {
+                        inp.space_id == saved.space_id
+                            && inp.offset < saved.offset + u64::from(saved.size)
+                            && saved.offset < inp.offset + u64::from(inp.size)
+                    }))
+        })
     }
 
     /// Element/value type for a store/load varnode: float when the defining
