@@ -882,6 +882,28 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    fn carried_register_overwritten(
+        &self,
+        carrier: LoweringSite,
+        site: LoweringSite,
+        carried: &Varnode,
+    ) -> bool {
+        let start = if carrier.block_idx == site.block_idx {
+            carrier.op_idx + 1
+        } else {
+            0
+        };
+        self.pcode.blocks[site.block_idx].ops[start.min(site.op_idx)..site.op_idx]
+            .iter()
+            .any(|op| match &op.output {
+                Some(written) => Self::register_storages_overlap(written, carried),
+                None => {
+                    (op.opcode == PcodeOpcode::CallOther && self.clobbers_call_registers(op))
+                        || self.call_clobbers_register_varnode(carried, op)
+                }
+            })
+    }
+
     /// The name of the value a merged read's unnamed dominating write
     /// carries on, or the writes that will carry it (`Err`), nearest first.
     ///
@@ -935,21 +957,7 @@ impl<'a> PreviewBuilder<'a> {
             let Some((carrier_site, carrier_op)) = dominating else {
                 break;
             };
-            // A call or user op that leaves its result in the register ends
-            // the value: what reaches `site` is its result, not the write.
-            let segment_start = if carrier_site.block_idx == site.block_idx {
-                carrier_site.op_idx + 1
-            } else {
-                0
-            };
-            if block.ops[segment_start.min(site.op_idx)..site.op_idx]
-                .iter()
-                .any(|between| {
-                    between.output.is_none()
-                        && (between.opcode == PcodeOpcode::CallOther
-                            || self.call_clobbers_register_varnode(carried, between))
-                })
-            {
+            if self.carried_register_overwritten(carrier_site, site, carried) {
                 break;
             }
             if visited.contains(&carrier_site) {
@@ -1005,7 +1013,7 @@ impl<'a> PreviewBuilder<'a> {
             || self.suppress_entry_register_params
         {
             self.sla_hw_name(vn.offset, vn.size)
-                .unwrap_or_else(|| "reg".to_string())
+                .unwrap_or_else(|| format!("reg_{:x}", vn.offset))
         } else {
             namer
                 .register_name_with_param_owned(vn.offset, vn.size)
@@ -1018,7 +1026,7 @@ impl<'a> PreviewBuilder<'a> {
                 })
                 .unwrap_or_else(|| {
                     self.sla_hw_name(vn.offset, vn.size)
-                        .unwrap_or_else(|| "reg".to_string())
+                        .unwrap_or_else(|| format!("reg_{:x}", vn.offset))
                 })
         };
         self.ensure_live_register_binding(&name, vn.size)
@@ -1262,29 +1270,42 @@ impl<'a> PreviewBuilder<'a> {
             .or_insert(Some(address));
     }
 
+    fn lower_constant_operand(&mut self, vn: &Varnode) -> PreHirExpr {
+        let address = vn.constant_val as u64;
+        // In a zero-based (PIE / relocatable) image, a link-time address
+        // reaches a register at pointer width (e.g. RIP-relative lea or a
+        // GOT load), not as a narrow immediate such as `mov ecx, 0x1000`.
+        let narrow_pie_imm = self.options.image_base == 0
+            && self.options.pointer_size > 0
+            && vn.size < self.options.pointer_size;
+        if narrow_pie_imm {
+            return constant_value(vn);
+        }
+        if let Some(name) = self.options.global_names.get(&address) {
+            // The loader names a scanned string by its text. Printed, the
+            // literal no longer says where it is, so the address it was
+            // read from is kept beside it, as for one read below.
+            if is_string_literal_name(name) {
+                self.record_string_literal_address(name, address);
+            }
+            return PreHirExpr::AddressOfGlobal(name.clone());
+        }
+        // Short strings the load-time scan is right to skip -- see
+        // `read_string_literal_from_binary`.
+        if let Some(literal) = self.read_string_literal_from_binary(address) {
+            self.record_string_literal_address(&literal, address);
+            return PreHirExpr::AddressOfGlobal(literal);
+        }
+        constant_value(vn)
+    }
+
     fn lower_varnode_inner(
         &mut self,
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
         if vn.is_constant {
-            let address = vn.constant_val as u64;
-            if let Some(name) = self.options.global_names.get(&address) {
-                // The loader names a scanned string by its text. Printed, the
-                // literal no longer says where it is, so the address it was
-                // read from is kept beside it, as for one read below.
-                if is_string_literal_name(name) {
-                    self.record_string_literal_address(name, address);
-                }
-                return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
-            }
-            // Short strings the load-time scan is right to skip -- see
-            // `read_string_literal_from_binary`.
-            if let Some(literal) = self.read_string_literal_from_binary(address) {
-                self.record_string_literal_address(&literal, address);
-                return Ok(PreHirExpr::AddressOfGlobal(literal));
-            }
-            return Ok(constant_value(vn));
+            return Ok(self.lower_constant_operand(vn));
         }
 
         // A pointer can be materialized as arithmetic over a literal's base

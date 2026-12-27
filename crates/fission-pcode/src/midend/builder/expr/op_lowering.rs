@@ -88,7 +88,13 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             false
         };
-        let result = self.lower_def_op_inner(op, visiting);
+        let result = if op.opcode == PcodeOpcode::Copy
+            && let Some(address) = self.stack_local_address_expr(op)
+        {
+            Ok(address)
+        } else {
+            self.lower_def_op_inner(op, visiting)
+        };
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;

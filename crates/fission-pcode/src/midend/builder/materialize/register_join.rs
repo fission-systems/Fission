@@ -606,7 +606,8 @@ impl<'a> PreviewBuilder<'a> {
             // names and `pc` undeclared.
             if !current_definition_reads_prior_value
                 && prior_op.output.is_none()
-                && (prior_op.opcode == PcodeOpcode::CallOther
+                && ((prior_op.opcode == PcodeOpcode::CallOther
+                    && self.clobbers_call_registers(prior_op))
                     || self.call_clobbers_register_varnode(output, prior_op))
             {
                 return None;
