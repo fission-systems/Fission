@@ -231,19 +231,7 @@ fn unique_functions(
         .filter(|function| selected.is_none_or(|entry| function.address == entry))
         .collect();
     functions.sort_by_key(|function| function.address);
-    let mut deduped: Vec<&fission_core::common::types::FunctionInfo> =
-        Vec::with_capacity(functions.len());
-    for func in functions {
-        match deduped.last_mut() {
-            Some(current) if current.address == func.address => {
-                if fission_loader::loader::function_view::prefers_function_entry(func, current) {
-                    *current = func;
-                }
-            }
-            _ => deduped.push(func),
-        }
-    }
-    deduped
+    fission_loader::loader::function_view::dedupe_exact_functions(functions)
 }
 
 /// What to call the function on the other end of an edge.
