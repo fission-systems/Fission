@@ -410,12 +410,9 @@ impl<'a> PreviewBuilder<'a> {
         let has_named_load = self.has_a_named_load();
         for admitted in [every, temporary] {
             let mut trial = self.clone();
-            let result = with_isolated_register_origins(|| {
-                let planned = trial.try_prepare_ssa_emission(checked, admitted)
-                    && (!has_named_load || self.plans_without_named_loads(checked, admitted));
-                Ok::<_, MlilPreviewError>(planned.then_some(trial))
-            });
-            if let Ok(Some(trial)) = result {
+            let planned = trial.try_prepare_ssa_emission(checked, admitted)
+                && (!has_named_load || self.plans_without_named_loads(checked, admitted));
+            if planned {
                 *self = trial;
                 return;
             }
@@ -435,12 +432,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let mut trial = self.clone();
         trial.ssa_emission.without_named_loads = true;
-        matches!(
-            with_discarded_register_origins(|| Ok::<_, MlilPreviewError>(
-                trial.try_prepare_ssa_emission(checked, admitted)
-            )),
-            Ok(true)
-        )
+        trial.try_prepare_ssa_emission(checked, admitted)
     }
 
     /// How many storages the plan of this function emits.
@@ -769,7 +761,7 @@ impl<'a> PreviewBuilder<'a> {
                         },
                     );
                     if is_register {
-                        record_register_origin(&name, storage.offset, storage.size);
+                        self.record_register_origin(&name, storage.offset, storage.size);
                     }
                     group_bindings.insert(high, name.clone());
                     name
@@ -846,7 +838,7 @@ impl<'a> PreviewBuilder<'a> {
         // escape as a partially applied naming/copy plan.
         let mut probe = self.clone();
         let pcode = self.pcode;
-        let valid = with_discarded_register_origins(|| {
+        let valid: Result<Option<_>, MlilPreviewError> = (|| {
             let mut bodies = Vec::new();
             let mut terminators = Vec::new();
             for block in &pcode.blocks {
@@ -854,10 +846,8 @@ impl<'a> PreviewBuilder<'a> {
                 terminators.push(probe.lower_block_terminator(block.index as usize)?);
             }
             let initialized = probe.ssa_emitted_bindings_are_initialized(&bodies, &terminators);
-            Ok::<_, MlilPreviewError>(
-                initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)),
-            )
-        });
+            Ok(initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)))
+        })();
         let Ok(Some(dead_pieces)) = valid else {
             discard!();
         };
@@ -1303,7 +1293,7 @@ impl<'a> PreviewBuilder<'a> {
                 initializer: Some(ssa_piece_view(upper, storage.size)),
             },
         );
-        record_register_origin(&name, storage.offset, storage.size);
+        self.record_register_origin(&name, storage.offset, storage.size);
         Some(name)
     }
 
