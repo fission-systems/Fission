@@ -49,73 +49,6 @@ use fission_midend_core::ir::sanitize_c_identifier;
 pub(in crate::midend::builder) use memory::aggregate_recovery;
 use tracing::trace_span;
 
-// Register-origin side channel: materialization (`bind_materialized_output_to_fresh_temp`,
-// `ensure_live_register_binding`) records which SLEIGH register `(offset, size)` produced
-// each binding here. Register values almost never keep their hw register name once
-// materialized -- most get a generic `uVarN`/`iVarN` name for readability, same as
-// Ghidra -- so by the time `apply_preview_type_hints` runs, matching a DWARF register
-// hint by binding *name* only catches the narrow case where the raw hw name survived
-// (call-result registers). Carrying the real `(offset, size)` alongside lets the
-// DWARF-register-local rename in `type_hints.rs` match by identity instead, without
-// adding a field to `PreHirBinding` (constructed at ~300 call sites across the workspace).
-// Explicit `take` + pass-as-parameter
-// into `apply_preview_type_hints` (rather than reading the thread-local inside
-// `type_hints.rs`) keeps that function's tests deterministic and thread-independent.
-thread_local! {
-    static REGISTER_ORIGINS: std::cell::RefCell<HashMap<String, (u64, u32)>> =
-        std::cell::RefCell::new(HashMap::default());
-}
-
-pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
-    REGISTER_ORIGINS.with(|slot| {
-        slot.borrow_mut()
-            .entry(name.to_string())
-            .or_insert((offset, size));
-    });
-}
-
-pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
-    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
-}
-
-pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
-    REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
-}
-
-/// Run lowering with a private register-origin side channel. Origins produced
-/// by a committed candidate are merged into the parent channel; rejected or
-/// failed isolated lowering is discarded without restoring builder-global
-/// state from a snapshot.
-pub(in crate::midend) fn with_isolated_register_origins<T, E>(
-    lower: impl FnOnce() -> Result<Option<T>, E>,
-) -> Result<Option<T>, E> {
-    let mut parent = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    let result = lower();
-    let isolated = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    if matches!(&result, Ok(Some(_))) {
-        for (name, origin) in isolated {
-            parent.entry(name).or_insert(origin);
-        }
-    }
-    REGISTER_ORIGINS.with(|slot| *slot.borrow_mut() = parent);
-    result
-}
-
-/// Run read-only trial lowering with a private register-origin channel and
-/// discard every origin it produces. The caller must also use a cloned host;
-/// together those two boundaries make the trial observational only.
-pub(in crate::midend) fn with_discarded_register_origins<T, E>(
-    lower: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
-    let parent = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    let result = lower();
-    REGISTER_ORIGINS.with(|slot| {
-        let _ = std::mem::take(&mut *slot.borrow_mut());
-        *slot.borrow_mut() = parent;
-    });
-    result
-}
-
 /// Runs after structuring finishes (see `orchestrate.rs`'s call order) --
 /// operates on the real, final `HirFunction`, not `PreHirFunction`, despite
 /// living under `builder/` (historical location, not a PreHIR/HIR statement).
@@ -533,7 +466,7 @@ impl<'a> PreviewBuilder<'a> {
             NirBindingOrigin::Temp
         };
         if is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
         self.temps.insert(
             name.clone(),
@@ -978,10 +911,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.structuring_total_work_units.get(),
             ));
             builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
-            *checkpoint = Some(join_web::JoinWebCheckpoint {
-                builder,
-                origins: snapshot_register_origins(),
-            });
+            *checkpoint = Some(join_web::JoinWebCheckpoint { builder });
         }
         self.build_hir_after_prelude(name, address)
     }
@@ -1546,7 +1476,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let name = name.unwrap_or_else(|| self.next_unused_temp_binding_name(&ty));
         if is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
 
         let origin = if preserve_materialization {
@@ -1706,7 +1636,7 @@ impl<'a> PreviewBuilder<'a> {
             self.next_unused_temp_binding_name(&ty)
         };
         if !output.is_constant && is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
         let binding = PreHirBinding {
             name: name.clone(),

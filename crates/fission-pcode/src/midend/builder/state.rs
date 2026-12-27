@@ -153,6 +153,13 @@ pub(crate) struct PreviewBuilder<'a> {
     /// otherwise-free name, never reuse a taken one.
     pub(crate) used_param_local_names: HashSet<String>,
     pub(crate) temp_next_id: u32,
+    /// Register provenance `(offset, size)` keyed by binding name.
+    ///
+    /// Owned per `PreviewBuilder` (not thread-local) so forked/discarded
+    /// trial lowerings isolate and roll back provenance automatically, and
+    /// `commit_isolated_semantic_identities` merges accepted origins back.
+    /// Consumed by `apply_type_hints` via [`Self::take_register_origins`].
+    pub(crate) register_origins: HashMap<String, (u64, u32)>,
     pub(crate) materialized_vns: MaterializedVarnodeNames,
     /// Definitions named by a read that arrived before their statement did (a
     /// terminator is lowered ahead of its block); the statement keeps the name.
@@ -579,6 +586,22 @@ pub(crate) struct StackFrameBacking {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    pub(super) fn record_register_origin(&mut self, name: &str, offset: u64, size: u32) {
+        self.register_origins
+            .entry(name.to_string())
+            .or_insert((offset, size));
+    }
+
+    pub(crate) fn merge_register_origins(&mut self, other: HashMap<String, (u64, u32)>) {
+        for (name, origin) in other {
+            self.register_origins.entry(name).or_insert(origin);
+        }
+    }
+
+    pub(crate) fn take_register_origins(&mut self) -> HashMap<String, (u64, u32)> {
+        std::mem::take(&mut self.register_origins)
+    }
+
     /// Resolve a branch target varnode under this function's own space
     /// numbering, so legacy space 3 (temporary) and Rust-Sleigh space 3
     /// (RAM/code address) are never conflated.

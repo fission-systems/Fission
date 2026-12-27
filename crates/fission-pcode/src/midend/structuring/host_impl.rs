@@ -12,6 +12,7 @@ fn commit_isolated_semantic_identities<'a>(
 ) {
     target.absorb_join_web_fork(&isolated);
     target.absorb_assigned_names(&isolated);
+    target.merge_register_origins(isolated.register_origins);
     for (index, binding) in isolated.params {
         target.params.entry(index).or_insert(binding);
     }
@@ -216,8 +217,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         F: FnOnce(&mut Self) -> Result<Option<T>, MlilPreviewError>,
     {
         let mut isolated = self.clone();
-        let result =
-            crate::midend::builder::with_isolated_register_origins(|| lower(&mut isolated));
+        let result = lower(&mut isolated);
         match result {
             Ok(Some(value)) => {
                 // Commit only the semantic identities the accepted body
@@ -247,7 +247,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         // because `structuring_total_work_units` is an `Rc` the clone shares,
         // so the work the trial does is charged to the shared total.
         let mut observed = self.clone();
-        crate::midend::builder::with_discarded_register_origins(|| lower(&mut observed))
+        lower(&mut observed)
     }
     fn lower_virtual_exit_if_else_isolated(
         &mut self,

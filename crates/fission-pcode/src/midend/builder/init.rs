@@ -507,6 +507,7 @@ impl<'a> PreviewBuilder<'a> {
             sized_global_index: std::sync::OnceLock::new(),
             global_name_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
+            register_origins: HashMap::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
