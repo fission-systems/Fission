@@ -18,10 +18,10 @@ mod plt;
 mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
-    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
-    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
-    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
-    x86_64_relocation_patches_64,
+    apply_u64_relocation_patches, arm_relocation_patches_32, bpf_relocation_patches_64,
+    loongarch_relocation_patches_32, loongarch_relocation_patches_64,
+    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
+    riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -85,7 +85,11 @@ const EM_PPC64: u16 = 21;
 const EM_S390: u16 = 22;
 const EM_ARM: u16 = 40;
 const EM_RISCV: u16 = 243;
+const EM_BPF: u16 = 247;
 const EM_LOONGARCH: u16 = 258;
+const R_BPF_64_64: u32 = 1;
+const R_BPF_64_ABS64: u32 = 2;
+const R_BPF_64_ABS32: u32 = 3;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
