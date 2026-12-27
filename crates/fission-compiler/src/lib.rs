@@ -21,6 +21,7 @@ pub use backend::interpreter::{
     DEFAULT_CALL_DEPTH_LIMIT, DEFAULT_STEP_BUDGET, ExecOutcome, InterpreterBackend, execute_pcode,
 };
 pub use backend::llvm_ir::{LlvmIrBackend, compile_ir_text_to_object, emit_llvm_ir, find_clang};
+pub use backend::native::{NativeBackend, NativeTarget, emit_native_object};
 pub use backend::{
     ArtifactKind, BackendCapabilities, CodegenBackend, CodegenOptions, CompilationEvidence,
     CompiledArtifact, OptLevel, VerificationLevel,

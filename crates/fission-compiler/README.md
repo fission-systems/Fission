@@ -7,7 +7,7 @@ Fission-owned compiler IR, strict source frontend, P-code lowering, and backend 
 - `semantic_ir`: **L2** `SemanticModule`, explicit `SemanticContract`, scalar, pointer, struct and function pointer types, globals, and V0 structural validation (`validate_module`).
 - `frontend::c`: strict minimal-C frontend (`compile_c_to_ir`). Anything outside the subset below is rejected with a structured `Diagnostic`.
 - `lowering::pcode`: **L2 → L1** lowering (`lower_module_to_pcode`) into validated `fission_pcode_ir::PcodeFunction`s.
-- `backend`: `CodegenBackend` trait, `CompiledArtifact`, `VerificationLevel` (V0–V4), the P-code interpreter (`InterpreterBackend`, `execute_pcode`) and LLVM IR text (`LlvmIrBackend`, objects through an external `clang`).
+- `backend`: `CodegenBackend` trait, `CompiledArtifact`, `VerificationLevel` (V0–V4), the P-code interpreter (`InterpreterBackend`, `execute_pcode`), LLVM IR text (`LlvmIrBackend`, objects through an external `clang`) and native RV64I / AArch64 ELF objects (`NativeBackend`, `emit_native_object`; unoptimized, see `docs/proposals/2026-12-27-fission-compiler-comp06.md`).
 - `validation::solver`: **V3** bit-vector equivalence / counterexample checking (`prove_equivalent_functions`) backed by `fission-solver` for loop-free, call-free functions.
 - `driver`: `Compiler` pipeline driver.
 
@@ -24,7 +24,7 @@ Not supported, and diagnosed: preprocessor, floating point, by-value structs, po
 
 ## Who uses it
 
-`fission_cli compile` (`--backend interpreter|llvm`).
+`fission_cli compile` (`--backend interpreter|llvm|native`).
 
 ## Verification (ADR 0029)
 
@@ -34,4 +34,4 @@ Not supported, and diagnosed: preprocessor, floating point, by-value structs, po
 | L1 | integration tests (V0/V1/V3, loops, recursion, signed/unsigned, negative controls, determinism) + doctests + example | `cargo nextest run -p fission-compiler`, `cargo test --doc -p fission-compiler`, `cargo run -p fission-compiler --example compile_and_verify` |
 | L2 | throughput & allocation benchmark | `cargo bench --profile quick-release -p fission-compiler --bench throughput` |
 | L3 | `#![forbid(unsafe_code)]`; fuzzing the strict C parser belongs here once the frontend grows | N/A yet |
-| L4 | differential checks against external `gcc`/`clang` oracles (COMP-01/COMP-02) | planned with `fission_cli compile --verify` |
+| L4 | differential checks against `clang`; native code executed in `fission-emulator` and linked with `clang`-compiled callers | part of L1 |

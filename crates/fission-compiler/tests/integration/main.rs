@@ -6,5 +6,7 @@ mod common;
 
 mod boundary;
 mod differential;
+mod image;
+mod native;
 mod pipeline;
 mod property;
