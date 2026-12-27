@@ -232,19 +232,12 @@ impl<'a> PreviewBuilder<'a> {
                 self.resolve_stack_pointer_plus_const_at(def.inputs.first()?, def_site, depth)
             }
             PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd if def.inputs.len() >= 2 => {
-                if let Some(base) =
-                    self.resolve_stack_pointer_plus_const_at(&def.inputs[0], def_site, depth)
-                    && let Some(c) = self.constant_value_at(&def.inputs[1], def_site)
-                {
-                    return base.checked_add(c as i64);
-                }
-                if let Some(base) =
-                    self.resolve_stack_pointer_plus_const_at(&def.inputs[1], def_site, depth)
-                    && let Some(c) = self.constant_value_at(&def.inputs[0], def_site)
-                {
-                    return base.checked_add(c as i64);
-                }
-                None
+                let add = |base, offset| {
+                    let base = self.resolve_stack_pointer_plus_const_at(base, def_site, depth)?;
+                    let delta = self.constant_value_at(offset, def_site)?;
+                    base.checked_add(delta as i64)
+                };
+                add(&def.inputs[0], &def.inputs[1]).or_else(|| add(&def.inputs[1], &def.inputs[0]))
             }
             PcodeOpcode::IntSub | PcodeOpcode::PtrSub if def.inputs.len() >= 2 => {
                 let base =
