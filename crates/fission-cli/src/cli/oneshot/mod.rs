@@ -199,19 +199,19 @@ fn dispatch_resource_status(json: bool, verbose: bool, verify: bool) -> Result<(
         fission_core::logging::init_with_options(logging_options);
     }
 
-    if let Err(error) = crate::cli::resources::print_resources_status(json, verify) {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
-        {
-            return Ok(());
-        }
-        return Err(match fission_core::logging::span_trace_context() {
-            Some(context) => error.context(context),
-            None => error,
-        });
+    let Err(error) = crate::cli::resources::print_resources_status(json, verify) else {
+        return Ok(());
+    };
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+    {
+        return Ok(());
     }
-    Ok(())
+    Err(match fission_core::logging::span_trace_context() {
+        Some(context) => error.context(context),
+        None => error,
+    })
 }
 
 fn dispatch(parsed: ParsedInvocation) -> Result<()> {

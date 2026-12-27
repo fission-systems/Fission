@@ -175,29 +175,9 @@ fn print_status_text(snap: &ResourceStatusSnapshot) -> Result<()> {
     }
     println!();
 
-    println!("Required resources:");
-    for r in &snap.required_resources {
-        let state = if r.present { "present" } else { "MISSING" };
-        println!("  {}: {} ({state})", r.name, r.path);
-    }
-    println!();
-
-    println!("Resource bundle candidates:");
-    for r in &snap.resource_roots {
-        let state = if r.exists { "exists" } else { "missing" };
-        println!("  [{}] {} ({})", r.kind, r.path, state);
-    }
-
-    if !snap.signature_paths.is_empty() {
-        println!("\nUser signature paths:");
-        for p in &snap.signature_paths {
-            let state = if p.exists { "exists" } else { "MISSING" };
-            println!(
-                "  {} ({}, {} FLIRT signature files)",
-                p.path, state, p.flirt_signatures
-            );
-        }
-    }
+    print_required_resources(snap);
+    print_bundle_candidates(snap);
+    print_signature_paths(snap);
 
     println!("\nRuntime paths:");
     println!(
@@ -247,6 +227,37 @@ fn print_status_text(snap: &ResourceStatusSnapshot) -> Result<()> {
     );
 
     Ok(())
+}
+
+fn print_required_resources(snap: &ResourceStatusSnapshot) {
+    println!("Required resources:");
+    for r in &snap.required_resources {
+        let state = if r.present { "present" } else { "MISSING" };
+        println!("  {}: {} ({state})", r.name, r.path);
+    }
+    println!();
+}
+
+fn print_bundle_candidates(snap: &ResourceStatusSnapshot) {
+    println!("Resource bundle candidates:");
+    for r in &snap.resource_roots {
+        let state = if r.exists { "exists" } else { "missing" };
+        println!("  [{}] {} ({})", r.kind, r.path, state);
+    }
+}
+
+fn print_signature_paths(snap: &ResourceStatusSnapshot) {
+    if snap.signature_paths.is_empty() {
+        return;
+    }
+    println!("\nUser signature paths:");
+    for p in &snap.signature_paths {
+        let state = if p.exists { "exists" } else { "MISSING" };
+        println!(
+            "  {} ({}, {} FLIRT signature files)",
+            p.path, state, p.flirt_signatures
+        );
+    }
 }
 
 fn print_digest_status(checks: &[PackDigestCheck], failed_packs: &[&PackDigestCheck]) {
