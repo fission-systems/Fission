@@ -51,6 +51,9 @@ pub(super) struct FuncBuilder {
     pub(super) globals: BTreeMap<String, GlobalVar>,
     address_taken: BTreeSet<String>,
     zero_literals: BTreeSet<ValueId>,
+    /// Integer values known to hold only 0 or 1, so converting them back to
+    /// `bool` cannot be ambiguous.
+    boolean_valued: BTreeSet<ValueId>,
 }
 
 impl FuncBuilder {
@@ -75,6 +78,7 @@ impl FuncBuilder {
             globals,
             address_taken,
             zero_literals: BTreeSet::new(),
+            boolean_valued: BTreeSet::new(),
         }
     }
 
@@ -84,6 +88,14 @@ impl FuncBuilder {
 
     pub(super) fn is_zero_literal(&self, id: ValueId) -> bool {
         self.zero_literals.contains(&id)
+    }
+
+    pub(super) fn is_boolean_valued(&self, id: ValueId) -> bool {
+        self.boolean_valued.contains(&id)
+    }
+
+    pub(super) fn mark_boolean_valued(&mut self, id: ValueId) {
+        self.boolean_valued.insert(id);
     }
 
     pub(super) fn fresh_val(&mut self) -> ValueId {
@@ -443,6 +455,9 @@ impl FuncBuilder {
             return Ok(src);
         }
         if to == ScalarType::Bool && from.bits() > 1 {
+            if self.is_boolean_valued(src) {
+                return Ok(self.ensure_cond_bool(src, from, span));
+            }
             return Err(CompilerError::single(Diagnostic::error(
                 "C_AMBIGUOUS_BOOL_CAST",
                 "narrowing multi-bit integer to bool is ambiguous; compare explicitly with `!= 0`",
@@ -456,6 +471,9 @@ impl FuncBuilder {
             to,
             src,
         });
+        if from == ScalarType::Bool || self.is_boolean_valued(src) {
+            self.mark_boolean_valued(dest);
+        }
         Ok(dest)
     }
 
@@ -481,11 +499,23 @@ impl FuncBuilder {
     }
 }
 
+/// C integer promotion: `bool` and every integer narrower than `int` become
+/// `int`, which can represent all of their values.
+pub(super) fn promote_int_type(ty: ScalarType) -> ScalarType {
+    match ty {
+        ScalarType::Bool => ScalarType::I32,
+        ScalarType::Int { bits, .. } if bits < 32 => ScalarType::I32,
+        other => other,
+    }
+}
+
+/// C "usual arithmetic conversions" for LP64 integers (after promotion).
 pub(super) fn common_int_type(a: ScalarType, b: ScalarType) -> ScalarType {
+    let (a, b) = (promote_int_type(a), promote_int_type(b));
     if a == b {
         return a;
     }
-    let bits = a.bits().max(b.bits()).max(1);
+    let bits = a.bits().max(b.bits());
     let signed = if a.bits() == b.bits() {
         a.is_signed() && b.is_signed()
     } else if a.bits() > b.bits() {
@@ -493,11 +523,7 @@ pub(super) fn common_int_type(a: ScalarType, b: ScalarType) -> ScalarType {
     } else {
         b.is_signed()
     };
-    if bits == 1 {
-        ScalarType::Bool
-    } else {
-        ScalarType::Int { bits, signed }
-    }
+    ScalarType::Int { bits, signed }
 }
 
 pub(super) fn emit_int_binop(
@@ -520,5 +546,11 @@ pub(super) fn emit_int_binop(
         lhs: l,
         rhs: r,
     });
+    if matches!(kind, BinOp::And | BinOp::Or | BinOp::Xor)
+        && fb.is_boolean_valued(l)
+        && fb.is_boolean_valued(r)
+    {
+        fb.mark_boolean_valued(dest);
+    }
     Ok((dest, common))
 }

@@ -852,3 +852,55 @@ int test_struct_array_and_ptr_diff(void) {
         }
     );
 }
+
+/// Run `name(args)` in the P-code interpreter and return the signed result.
+fn run_signed(source: &str, name: &str, args: &[i64]) -> i64 {
+    let out = Compiler::new()
+        .compile_c("t.c", source, &InterpreterBackend)
+        .unwrap_or_else(|err| panic!("compile {name}: {err}"));
+    match execute_pcode(&out.pcode, name, args, DEFAULT_STEP_BUDGET) {
+        ExecOutcome::Value { signed_value, .. } => signed_value,
+        other => panic!("{name}({args:?}) did not return a value: {other:?}"),
+    }
+}
+
+/// C integer promotions: operands narrower than `int` are computed as `int`.
+/// Expected values are what `clang -O0` produces for the same source.
+#[test]
+fn narrow_operands_are_promoted_to_int_like_c() {
+    let source = r#"
+int add_u8(void) { uint8_t a = 200; uint8_t b = 100; return a + b; }
+int cmp_mixed(void) { int8_t a = -1; uint8_t b = 1; if (a < b) { return 1; } return 0; }
+int div_compound(void) { int8_t x = 100; x /= 1000; return x; }
+int shr_compound(void) { uint8_t x = 200; x >>= 9; return x; }
+int neg_u8(void) { uint8_t a = 1; return -a; }
+int not_u8(void) { uint8_t a = 0; return ~a; }
+int shl_u8(void) { uint8_t a = 200; return a << 4; }
+int ternary_mixed(int c) { int8_t a = -1; uint8_t b = 1; return c ? a : b; }
+"#;
+    assert_eq!(run_signed(source, "add_u8", &[]), 300);
+    assert_eq!(run_signed(source, "cmp_mixed", &[]), 1);
+    assert_eq!(run_signed(source, "div_compound", &[]), 0);
+    assert_eq!(run_signed(source, "shr_compound", &[]), 0);
+    assert_eq!(run_signed(source, "neg_u8", &[]), -1);
+    assert_eq!(run_signed(source, "not_u8", &[]), -1);
+    assert_eq!(run_signed(source, "shl_u8", &[]), 3200);
+    assert_eq!(run_signed(source, "ternary_mixed", &[1]), -1);
+}
+
+/// Promotion must not make previously accepted `bool` code ambiguous.
+#[test]
+fn bool_arithmetic_and_compound_assignment_stay_accepted() {
+    let source = r#"
+int both(int a, int b) { bool x = a > 0; bool y = b > 0; bool z = x & y; if (z) { return 1; } return 0; }
+int any(int a, int b) { bool x = a > 0; x |= b > 0; if (x) { return 1; } return 0; }
+int count(int a, int b) { bool x = a > 0; bool y = b > 0; return x + y; }
+int pick(int c) { bool t = true; bool f = false; bool r = c > 0 ? t : f; if (r) { return 7; } return 8; }
+"#;
+    assert_eq!(run_signed(source, "both", &[1, 1]), 1);
+    assert_eq!(run_signed(source, "both", &[1, 0]), 0);
+    assert_eq!(run_signed(source, "any", &[0, 1]), 1);
+    assert_eq!(run_signed(source, "count", &[1, 1]), 2);
+    assert_eq!(run_signed(source, "pick", &[1]), 7);
+    assert_eq!(run_signed(source, "pick", &[0]), 8);
+}

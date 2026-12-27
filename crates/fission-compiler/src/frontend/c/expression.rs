@@ -6,7 +6,7 @@ use crate::semantic_ir::{
 };
 
 use super::Parser;
-use super::builder::{FuncBuilder, VarStorage, common_int_type, emit_int_binop};
+use super::builder::{FuncBuilder, VarStorage, common_int_type, emit_int_binop, promote_int_type};
 use super::token::{TokKind, is_type_keyword};
 
 type ExprRes = Result<(ValueId, ScalarType), CompilerError>;
@@ -429,6 +429,9 @@ impl Parser {
         )?;
 
         fb.start_block(merge_bb);
+        if tty == ScalarType::Bool && fty == ScalarType::Bool {
+            fb.mark_boolean_valued(slot);
+        }
         Ok((slot, common))
     }
 
@@ -611,14 +614,7 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_add(fb)?;
-            let kind = if is_left {
-                BinOp::Shl
-            } else if lty.is_signed() {
-                BinOp::AShr
-            } else {
-                BinOp::LShr
-            };
-            let (v, ty) = emit_int_binop(fb, kind, lhs, lty, rhs, rty, &span)?;
+            let (v, ty) = emit_shift(fb, is_left, lhs, lty, rhs, rty, &span)?;
             lhs = v;
             lty = ty;
         }
@@ -711,7 +707,7 @@ impl Parser {
             return fb.emit_load(addr, ptr_ty, &span);
         }
         if self.eat_punct("-") {
-            let (v, ty) = self.parse_unary(fb)?;
+            let (v, ty) = self.parse_promoted_operand(fb)?;
             let dest = fb.fresh_val();
             fb.ops.push(SemanticOp::Unary {
                 dest,
@@ -722,10 +718,10 @@ impl Parser {
             return Ok((dest, ty));
         }
         if self.eat_punct("+") {
-            return self.parse_unary(fb);
+            return self.parse_promoted_operand(fb);
         }
         if self.eat_punct("~") {
-            let (v, ty) = self.parse_unary(fb)?;
+            let (v, ty) = self.parse_promoted_operand(fb)?;
             let dest = fb.fresh_val();
             fb.ops.push(SemanticOp::Unary {
                 dest,
@@ -749,6 +745,20 @@ impl Parser {
             return Ok((dest, ScalarType::Bool));
         }
         self.parse_postfix(fb)
+    }
+
+    fn parse_promoted_operand(&mut self, fb: &mut FuncBuilder) -> ExprRes {
+        let span = self.peek().span.clone();
+        let (v, ty) = self.parse_unary(fb)?;
+        if ty.is_pointer() {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_OP",
+                "unary arithmetic is not valid on pointers",
+                span,
+            )));
+        }
+        let promoted = promote_int_type(ty);
+        Ok((fb.emit_cast(v, ty, promoted, &span)?, promoted))
     }
 
     fn parse_postfix(&mut self, fb: &mut FuncBuilder) -> ExprRes {
@@ -1140,17 +1150,66 @@ fn compute_assign_rhs(
             ))),
         };
     }
-    let rhs_cast = fb.emit_cast_implicit(rhs, rty, lty, span)?;
-    let kind = compound_assign_op(op_str, lty.is_signed());
+    // C computes `a op= b` as `a = (T)(a op b)` in the promoted type.
+    let (value, value_ty) = match op_str {
+        "<<=" => emit_shift(fb, true, lhs, lty, rhs, rty, span)?,
+        ">>=" => emit_shift(fb, false, lhs, lty, rhs, rty, span)?,
+        _ => {
+            let signed = common_int_type(lty, rty).is_signed();
+            emit_int_binop(
+                fb,
+                compound_assign_op(op_str, signed),
+                lhs,
+                lty,
+                rhs,
+                rty,
+                span,
+            )?
+        }
+    };
+    if lty == ScalarType::Bool {
+        // Conversion to `_Bool` is `value != 0` in C.
+        return Ok(fb.ensure_cond_bool(value, value_ty, span));
+    }
+    fb.emit_cast(value, value_ty, lty, span)
+}
+
+fn emit_shift(
+    fb: &mut FuncBuilder,
+    is_left: bool,
+    lhs: ValueId,
+    lty: ScalarType,
+    rhs: ValueId,
+    rty: ScalarType,
+    span: &crate::diagnostic::Span,
+) -> ExprRes {
+    if lty.is_pointer() || rty.is_pointer() {
+        return Err(CompilerError::single(Diagnostic::error(
+            "C_BAD_PTR_OP",
+            "shift operators are not valid on pointer operands",
+            span.clone(),
+        )));
+    }
+    // The result has the type of the promoted left operand.
+    let ty = promote_int_type(lty);
+    let value = fb.emit_cast(lhs, lty, ty, span)?;
+    let count = fb.emit_cast(rhs, rty, ty, span)?;
+    let kind = if is_left {
+        BinOp::Shl
+    } else if ty.is_signed() {
+        BinOp::AShr
+    } else {
+        BinOp::LShr
+    };
     let dest = fb.fresh_val();
     fb.ops.push(SemanticOp::Binary {
         dest,
-        ty: lty,
+        ty,
         kind,
-        lhs,
-        rhs: rhs_cast,
+        lhs: value,
+        rhs: count,
     });
-    Ok(dest)
+    Ok((dest, ty))
 }
 
 fn binding_to_lvalue(
@@ -1208,6 +1267,7 @@ fn binding_to_lvalue(
 }
 
 fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {
+    // `<<=` and `>>=` are lowered by `emit_shift`.
     match op_str {
         "+=" => BinOp::Add,
         "-=" => BinOp::Sub,
@@ -1219,9 +1279,6 @@ fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {
         "&=" => BinOp::And,
         "|=" => BinOp::Or,
         "^=" => BinOp::Xor,
-        "<<=" => BinOp::Shl,
-        ">>=" if signed => BinOp::AShr,
-        ">>=" => BinOp::LShr,
         _ => unreachable!("unexpected compound assignment operator {op_str}"),
     }
 }
