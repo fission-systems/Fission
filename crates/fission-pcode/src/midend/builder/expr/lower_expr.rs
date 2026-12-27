@@ -1227,6 +1227,9 @@ impl<'a> PreviewBuilder<'a> {
                 ty: type_from_size(vn.size, false),
             };
         }
+        if let Some(name) = self.options.indirect_global_names.get(&vn.offset) {
+            return PreHirExpr::AddressOfGlobal(name.clone());
+        }
         if let Some(name) = self.options.global_names.get(&vn.offset) {
             return PreHirExpr::Var(name.clone());
         }
@@ -1234,6 +1237,19 @@ impl<'a> PreviewBuilder<'a> {
         let name = self.ensure_live_register_binding(&name, vn.size);
         self.global_entry_read_names.insert(name.clone());
         PreHirExpr::Var(name)
+    }
+
+    fn named_global_read(&self, vn: &Varnode) -> Option<PreHirExpr> {
+        if self.output_is_mapped_global_memory(vn)
+            && let Some(name) = self.options.indirect_global_names.get(&vn.offset)
+        {
+            return Some(PreHirExpr::AddressOfGlobal(name.clone()));
+        }
+        self.options
+            .global_names
+            .get(&vn.offset)
+            .cloned()
+            .map(PreHirExpr::Var)
     }
 
     /// Remember that the printed string literal `literal` stands for the
@@ -1819,9 +1835,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     classified
                 }),
-            None if let Some(name) = self.options.global_names.get(&vn.offset) => {
-                Ok(PreHirExpr::Var(name.clone()))
-            }
+            None if let Some(expr) = self.named_global_read(vn) => Ok(expr),
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);

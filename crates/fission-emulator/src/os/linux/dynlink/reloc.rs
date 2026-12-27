@@ -324,6 +324,27 @@ pub fn apply_rela_x86_64(
     Ok(stats)
 }
 
+// Bound the combined staged data, including repeated references to one object.
+fn read_copy_source(
+    state: &MachineState,
+    src: u64,
+    size: u64,
+    remaining: &mut usize,
+) -> Result<Vec<u8>> {
+    let len = usize::try_from(size).context("COPY size overflow")?;
+    *remaining = remaining
+        .checked_sub(len)
+        .context("COPY staging limit exceeded")?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    src.checked_add(size)
+        .context("COPY source range overflow")?;
+    state
+        .read_space_readonly(state.ram_space(), src, len)
+        .with_context(|| format!("read {len} bytes at {src:#x}"))
+}
+
 /// Strict relocation pass for the mini-dynlink pipeline: validates every
 /// dynamic relocation record against the complete symbol scope, rejects
 /// unsupported relocation types/IFUNC and propagates missing required symbols
@@ -363,6 +384,7 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
     let elf = Elf(elf_bytes);
     let mut stats = RelaApplyStats::default();
     let mut writes: Vec<(u64, u64)> = Vec::new();
+    let mut remaining_copy_bytes = 64 * 1024 * 1024usize;
     let mut copy_writes: Vec<(u64, Vec<u8>)> = Vec::new();
 
     let inspect_sym = |r_sym: usize| -> Result<(String, Option<u64>, u64, u8, u8)> {
@@ -450,14 +472,8 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
                     stats.relative += 1;
                 }
                 R_X86_64_COPY => {
-                    const MAX_COPY_RELOC_BYTES: u64 = 64 * 1024 * 1024;
-                    let (name, _defined_value, sym_size, bind, _ty) = inspect_sym(r_sym)?;
+                    let (name, _, sym_size, bind, _) = inspect_sym(r_sym)?;
                     let bare = name.split('@').next().unwrap_or(&name);
-                    if sym_size > MAX_COPY_RELOC_BYTES {
-                        anyhow::bail!(
-                            "R_X86_64_COPY symbol `{bare}` in `{module_name}` exceeds size limit ({sym_size} bytes)"
-                        );
-                    }
                     // For a COPY relocation the defining object lives in a
                     // dependency rather than at the destination slot itself.
                     let src = (!bare.is_empty())
@@ -465,20 +481,11 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
                         .flatten()
                         .filter(|&addr| addr != slot);
                     if let Some(src) = src {
-                        let copied = if sym_size == 0 {
-                            Vec::new()
-                        } else {
-                            let len = usize::try_from(sym_size).with_context(|| {
-                                format!("R_X86_64_COPY size overflow for `{bare}`")
-                            })?;
-                            state
-                                .read_space_readonly(state.ram_space(), src, len)
+                        let copied =
+                            read_copy_source(state, src, sym_size, &mut remaining_copy_bytes)
                                 .with_context(|| {
-                                    format!(
-                                        "read {len} bytes for R_X86_64_COPY `{bare}` from 0x{src:X} in `{module_name}`"
-                                    )
-                                })?
-                        };
+                                    format!("R_X86_64_COPY `{bare}` in `{module_name}`")
+                                })?;
                         copy_writes.push((slot, copied));
                         stats.absolute += 1;
                     } else if bind == STB_WEAK {

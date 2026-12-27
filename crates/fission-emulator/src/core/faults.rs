@@ -57,6 +57,7 @@ impl Emulator {
             DeliverResult::Terminate { signo } => {
                 tracing::warn!("Signal {} → process terminate", signo);
                 self.exit_signal = Some(signo);
+                self.metrics.exit_reason = Some("signal".into());
                 self.halt_requested = true;
                 Ok(false)
             }
