@@ -54,6 +54,20 @@ impl<'a> PreviewBuilder<'a> {
     }
 }
 
+fn overlaps(a: &Varnode, b: &Varnode) -> bool {
+    // `register` is named in the ABI's register space and lifted ops in
+    // Sleigh's, so two registers are compared by their offsets alone.
+    let same_space = |a: &Varnode, b: &Varnode| {
+        a.space_id == b.space_id || (is_register_varnode(a) && is_register_varnode(b))
+    };
+
+    !a.is_constant
+        && !b.is_constant
+        && same_space(a, b)
+        && a.offset < b.offset.saturating_add(u64::from(b.size))
+        && b.offset < a.offset.saturating_add(u64::from(a.size))
+}
+
 /// Whether the block's last write of `register` before the call puts a value
 /// there that no later instruction reads.
 fn loaded_for_the_call(
@@ -61,18 +75,6 @@ fn loaded_for_the_call(
     call_idx: usize,
     register: &Varnode,
 ) -> bool {
-    // `register` is named in the ABI's register space and lifted ops in
-    // Sleigh's, so two registers are compared by their offsets alone.
-    let same_space = |a: &Varnode, b: &Varnode| {
-        a.space_id == b.space_id || (is_register_varnode(a) && is_register_varnode(b))
-    };
-    let overlaps = |a: &Varnode, b: &Varnode| {
-        !a.is_constant
-            && !b.is_constant
-            && same_space(a, b)
-            && a.offset < b.offset + u64::from(b.size)
-            && b.offset < a.offset + u64::from(a.size)
-    };
     let ops = &block.ops[..call_idx.min(block.ops.len())];
     let Some(at) = ops.iter().rposition(|op| {
         op.output
@@ -88,6 +90,10 @@ fn loaded_for_the_call(
     if read_later {
         return false;
     }
+    is_argument_definition(ops, at)
+}
+
+fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
     let mut def = &ops[at];
     for before in (0..at).rev() {
         if !matches!(
