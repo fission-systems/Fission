@@ -24,17 +24,26 @@ fn collect_fpk_files(
         if !seen.insert(next.canonicalize()?) {
             continue;
         }
-        for entry in std::fs::read_dir(&next)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                pending.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("fpk"))
-            {
-                out.insert(path.canonicalize()?);
-            }
+        collect_pack_directory(&next, &mut pending, out)?;
+    }
+    Ok(())
+}
+
+fn collect_pack_directory(
+    dir: &Path,
+    pending: &mut Vec<PathBuf>,
+    out: &mut BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            pending.push(path);
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("fpk"))
+        {
+            out.insert(path.canonicalize()?);
         }
     }
     Ok(())
