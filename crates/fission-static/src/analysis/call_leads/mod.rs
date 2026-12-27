@@ -552,20 +552,23 @@ impl Engine<'_> {
         values
     }
 
-    fn classify(&self, value: u64) -> ConstClass {
+    fn classify(&self, value: u64, allow_code: bool) -> ConstClass {
         let Some(section) = section_at(self.binary, value) else {
             return ConstClass::Constant(value);
         };
+        if section.is_executable && !allow_code {
+            return ConstClass::Constant(value);
+        }
         if section.is_executable {
             return ConstClass::CodeAddress(value);
         }
-        if !section.is_writable {
-            if let Some(text) = self.string_at(value) {
-                return ConstClass::StringLiteral {
-                    address: value,
-                    text,
-                };
-            }
+        if !section.is_writable
+            && let Some(text) = self.string_at(value)
+        {
+            return ConstClass::StringLiteral {
+                address: value,
+                text,
+            };
         }
         ConstClass::DataAddress {
             address: value,
@@ -604,16 +607,18 @@ impl Engine<'_> {
             adjusted: false,
         };
         match sym {
-            Sym::Const(value) => plain(match self.classify(*value) {
-                ConstClass::StringLiteral { address, text } => {
-                    OriginKind::StringLiteral { address, text }
-                }
-                ConstClass::DataAddress { address, section } => {
-                    OriginKind::DataAddress { address, section }
-                }
-                ConstClass::CodeAddress(address) => OriginKind::CodeAddress { address },
-                ConstClass::Constant(value) => OriginKind::Constant { value },
-            }),
+            Sym::Const(value) | Sym::IntConst(value) => {
+                plain(match self.classify(*value, matches!(sym, Sym::Const(_))) {
+                    ConstClass::StringLiteral { address, text } => {
+                        OriginKind::StringLiteral { address, text }
+                    }
+                    ConstClass::DataAddress { address, section } => {
+                        OriginKind::DataAddress { address, section }
+                    }
+                    ConstClass::CodeAddress(address) => OriginKind::CodeAddress { address },
+                    ConstClass::Constant(value) => OriginKind::Constant { value },
+                })
+            }
             Sym::Frame(offset) => plain(OriginKind::FrameAddress { offset: *offset }),
             Sym::Param { index, add } => with_offset(OriginKind::Parameter { index: *index }, *add),
             Sym::CallRet { site, callee, add } => with_offset(
@@ -644,10 +649,10 @@ impl Engine<'_> {
         let values = self.argument(function, call, slot);
         let mut longest: Option<String> = None;
         for value in &values {
-            let Sym::Const(address) = value else {
+            let (Sym::Const(address) | Sym::IntConst(address)) = value else {
                 return None;
             };
-            let ConstClass::StringLiteral { text, .. } = self.classify(*address) else {
+            let ConstClass::StringLiteral { text, .. } = self.classify(*address, true) else {
                 return None;
             };
             if longest
@@ -780,16 +785,18 @@ impl Engine<'_> {
             return;
         }
         match value {
-            Sym::Const(value) => walk.end(match self.classify(value) {
-                ConstClass::StringLiteral { address, text } => {
-                    FlowEnd::StringLiteral { address, text }
-                }
-                ConstClass::DataAddress { address, section } => {
-                    FlowEnd::DataAddress { address, section }
-                }
-                ConstClass::CodeAddress(address) => FlowEnd::CodeAddress { address },
-                ConstClass::Constant(value) => FlowEnd::Constant { value },
-            }),
+            source @ (Sym::Const(value) | Sym::IntConst(value)) => walk.end(
+                match self.classify(value, matches!(source, Sym::Const(_))) {
+                    ConstClass::StringLiteral { address, text } => {
+                        FlowEnd::StringLiteral { address, text }
+                    }
+                    ConstClass::DataAddress { address, section } => {
+                        FlowEnd::DataAddress { address, section }
+                    }
+                    ConstClass::CodeAddress(address) => FlowEnd::CodeAddress { address },
+                    ConstClass::Constant(value) => FlowEnd::Constant { value },
+                },
+            ),
             Sym::Frame(offset) => self.expand_buffer(at, offset, depth, walk),
             Sym::Param { index, .. } => self.expand_parameter(at.function, index, depth, walk),
             Sym::CallRet { site, callee, .. } => {
