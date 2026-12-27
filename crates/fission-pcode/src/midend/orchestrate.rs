@@ -194,6 +194,181 @@ pub struct NirDecompileOutput {
     pub hint_stats: Option<PreviewHintStats>,
 }
 
+/// Deterministic structural counts for one pipeline IR snapshot (BA-00).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageSnapshotMetrics {
+    pub stmts: usize,
+    pub gotos: usize,
+    pub labels: usize,
+    pub params: usize,
+    pub locals: usize,
+    pub casts: usize,
+    pub calls: usize,
+    pub loads: usize,
+}
+
+/// Per-stage structural metrics across the snapshots captured on [`NirDecompileOutput`].
+///
+/// Note: at the current execution boundary, `raw_hir` is captured after
+/// `PreviewBuilder::build_hir` (which still embeds structuring), `prehir` is
+/// captured after `normalize_hir_function_with_context_and_facts`,
+/// `hir_function` is captured after post-layout cleanup and HIR conversion, and
+/// `printed_hir` is captured after type hints, global recovery, and presentation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PipelineStageMetrics {
+    pub raw_hir: Option<StageSnapshotMetrics>,
+    pub prehir: Option<StageSnapshotMetrics>,
+    pub hir_function: Option<StageSnapshotMetrics>,
+    pub printed_hir: Option<StageSnapshotMetrics>,
+}
+
+impl NirDecompileOutput {
+    /// Compute deterministic structural metrics for each snapshot present on this output.
+    pub fn stage_snapshot_metrics(&self) -> PipelineStageMetrics {
+        PipelineStageMetrics {
+            raw_hir: self.raw_hir.as_ref().map(measure_prehir_snapshot),
+            prehir: self.prehir.as_ref().map(measure_prehir_snapshot),
+            hir_function: self.hir_function.as_ref().map(measure_hir_snapshot),
+            printed_hir: self.printed_hir.as_ref().map(measure_hir_snapshot),
+        }
+    }
+}
+
+fn measure_prehir_snapshot(func: &super::PreHirFunction) -> StageSnapshotMetrics {
+    let body = fission_midend_prehir::ir::prehir_stmts_to_hir_stmts(func.body.clone());
+    let mut metrics = StageSnapshotMetrics {
+        params: func.params.len(),
+        locals: func.locals.len(),
+        ..StageSnapshotMetrics::default()
+    };
+    accumulate_hir_stmt_snapshot(&body, &mut metrics);
+    metrics
+}
+
+fn measure_hir_snapshot(func: &super::HirFunction) -> StageSnapshotMetrics {
+    let mut metrics = StageSnapshotMetrics {
+        params: func.params.len(),
+        locals: func.locals.len(),
+        ..StageSnapshotMetrics::default()
+    };
+    accumulate_hir_stmt_snapshot(&func.body, &mut metrics);
+    metrics
+}
+
+fn accumulate_hir_stmt_snapshot(
+    stmts: &[fission_midend_core::ir::HirStmt],
+    metrics: &mut StageSnapshotMetrics,
+) {
+    use fission_midend_core::ir::HirStmt;
+    for stmt in stmts {
+        metrics.stmts += 1;
+        match stmt {
+            HirStmt::Assign { rhs, .. } => accumulate_hir_expr_snapshot(rhs, metrics),
+            HirStmt::Expr(expr, _)
+            | HirStmt::Return(Some(expr), _)
+            | HirStmt::VaStart { va_list: expr, .. } => accumulate_hir_expr_snapshot(expr, metrics),
+            HirStmt::Return(None, _) | HirStmt::Break | HirStmt::Continue => {}
+            HirStmt::Label(_) => metrics.labels += 1,
+            HirStmt::Goto(_) => metrics.gotos += 1,
+            HirStmt::Block(body) => accumulate_hir_stmt_snapshot(body, metrics),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                accumulate_hir_expr_snapshot(cond, metrics);
+                accumulate_hir_stmt_snapshot(body, metrics);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                accumulate_hir_expr_snapshot(cond, metrics);
+                accumulate_hir_stmt_snapshot(then_body, metrics);
+                accumulate_hir_stmt_snapshot(else_body, metrics);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    accumulate_hir_stmt_snapshot(std::slice::from_ref(init.as_ref()), metrics);
+                }
+                if let Some(cond) = cond {
+                    accumulate_hir_expr_snapshot(cond, metrics);
+                }
+                if let Some(update) = update {
+                    accumulate_hir_stmt_snapshot(std::slice::from_ref(update.as_ref()), metrics);
+                }
+                accumulate_hir_stmt_snapshot(body, metrics);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                accumulate_hir_expr_snapshot(expr, metrics);
+                for case in cases {
+                    accumulate_hir_stmt_snapshot(&case.body, metrics);
+                }
+                accumulate_hir_stmt_snapshot(default, metrics);
+            }
+        }
+    }
+}
+
+fn accumulate_hir_expr_snapshot(
+    expr: &fission_midend_core::ir::HirExpr,
+    metrics: &mut StageSnapshotMetrics,
+) {
+    use fission_midend_core::ir::HirExpr;
+    match expr {
+        HirExpr::Cast { expr, .. } => {
+            metrics.casts += 1;
+            accumulate_hir_expr_snapshot(expr, metrics);
+        }
+        HirExpr::Load { ptr, .. } => {
+            metrics.loads += 1;
+            accumulate_hir_expr_snapshot(ptr, metrics);
+        }
+        HirExpr::Call { args, .. } => {
+            metrics.calls += 1;
+            for arg in args {
+                accumulate_hir_expr_snapshot(arg, metrics);
+            }
+        }
+        HirExpr::Unary { expr, .. }
+        | HirExpr::PtrOffset { base: expr, .. }
+        | HirExpr::FieldAccess { base: expr, .. }
+        | HirExpr::AggregateCopy { src: expr, .. } => accumulate_hir_expr_snapshot(expr, metrics),
+        HirExpr::Binary { lhs, rhs, .. }
+        | HirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            accumulate_hir_expr_snapshot(lhs, metrics);
+            accumulate_hir_expr_snapshot(rhs, metrics);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            accumulate_hir_expr_snapshot(cond, metrics);
+            accumulate_hir_expr_snapshot(then_expr, metrics);
+            accumulate_hir_expr_snapshot(else_expr, metrics);
+        }
+        HirExpr::Var(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::AddressOfGlobal(_)
+        | HirExpr::Const(_, _) => {}
+    }
+}
+
 /// Decode `pcode` into a raw `PreHirFunction` only -- no normalize,
 /// structuring, or render. A deliberately independent, lighter-weight path
 /// from `render_mlil_preview_with_binary_and_context`'s own inline
@@ -831,7 +1006,21 @@ fn render_mlil_preview_with_binary_and_context_output(
         .recovered_single_definition_addresses()
         .into_iter()
         .collect();
-    let (printed_hir, semantic_names) = crate::render::printed_hir_tree_with_renames(&hir, options);
+    let (printed_hir, presentation_report) =
+        crate::render::printed_hir_tree_with_report(&hir, options);
+    build_stats
+        .fixpoint_metrics
+        .entry("presentation".to_string())
+        .or_default()
+        .record_run(presentation_report.rounds, presentation_report.termination);
+    build_stats.presentation_rollback_count += usize::from(presentation_report.rolled_back);
+    for code in &presentation_report.violation_codes {
+        *build_stats
+            .presentation_violation_counts
+            .entry((*code).to_string())
+            .or_default() += 1;
+    }
+    let semantic_names = presentation_report.renames;
     // Prepared once for every reader of this print: the code, the types
     // reported beside it and the globals it declares.
     let mut prepared_print = crate::render::prepare_print(&printed_hir, options);
@@ -1320,4 +1509,88 @@ fn register_web_split_names_cached(
         });
     }
     sets
+}
+
+#[cfg(test)]
+mod stage_metrics_tests {
+    use super::*;
+    use fission_midend_core::ir::{HirExpr, HirFunction, HirLValue, HirStmt, NirType};
+    use fission_midend_prehir::{PreHirExpr, PreHirFunction, PreHirStmt};
+
+    #[test]
+    fn stage_snapshot_metrics_counts_present_snapshots() {
+        let output = NirDecompileOutput {
+            code: String::new(),
+            line_mappings: Vec::new(),
+            raw_hir: Some(PreHirFunction {
+                body: vec![
+                    PreHirStmt::Goto("L1".into()),
+                    PreHirStmt::Label("L1".into()),
+                    PreHirStmt::Return(
+                        Some(PreHirExpr::Const(
+                            1,
+                            NirType::Int {
+                                bits: 32,
+                                signed: true,
+                            },
+                        )),
+                        Default::default(),
+                    ),
+                ],
+                ..PreHirFunction::default()
+            }),
+            prehir: None,
+            hir_function: Some(HirFunction {
+                body: vec![HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: HirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                        expr: Box::new(HirExpr::Load {
+                            ptr: Box::new(HirExpr::Call {
+                                origin: None,
+                                target: "get_ptr".into(),
+                                args: vec![],
+                                ty: NirType::Ptr(Box::new(NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                })),
+                            }),
+                            ty: NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                        }),
+                    },
+                }],
+                ..HirFunction::default()
+            }),
+            printed_hir: None,
+            surface_names: std::collections::BTreeMap::new(),
+            printed_globals: Vec::new(),
+            stack_slot_cfa_offsets: std::collections::BTreeMap::new(),
+            declared_callees: std::collections::BTreeSet::new(),
+            recovered_variables: None,
+            recovered_return_type: None,
+            build_stats: None,
+            hint_stats: None,
+        };
+
+        let metrics = output.stage_snapshot_metrics();
+        let raw = metrics.raw_hir.expect("raw_hir snapshot");
+        assert_eq!(raw.stmts, 3);
+        assert_eq!(raw.gotos, 1);
+        assert_eq!(raw.labels, 1);
+        assert_eq!(metrics.prehir, None);
+        assert_eq!(metrics.printed_hir, None);
+
+        let hir = metrics.hir_function.expect("hir_function snapshot");
+        assert_eq!(hir.stmts, 1);
+        assert_eq!(hir.casts, 1);
+        assert_eq!(hir.loads, 1);
+        assert_eq!(hir.calls, 1);
+    }
 }

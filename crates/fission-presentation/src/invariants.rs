@@ -361,7 +361,7 @@ fn is_presentation_pure_intrinsic(target: &str) -> bool {
     )
 }
 
-fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
+pub(crate) fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
     stmts.iter().map(count_real_calls_in_stmt).sum()
 }
 
@@ -449,7 +449,7 @@ fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     }
 }
 
-fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
+pub(crate) fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
     stmts.iter().map(|s| count_loads_in_stmt(s, globals)).sum()
 }
 
