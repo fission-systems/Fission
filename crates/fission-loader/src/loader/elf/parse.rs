@@ -10,7 +10,7 @@ use super::relocations::{
     parse_relocation_symbols_32, parse_relocation_symbols_64, parse_relocations_32,
     parse_relocations_64, plt_instruction_endian, resolve_elf_plt_stub_imports,
 };
-use super::symbols::distinct_function_aliases;
+use super::symbols::{distinct_function_aliases, mapped_data_ranges};
 use super::versions::{
     map_symbol_versions_32, map_symbol_versions_64, parse_gnu_versions_32, parse_gnu_versions_64,
 };
@@ -37,6 +37,7 @@ impl ElfLoader {
         let mut existing_addresses = HashSet::new();
         let mut existing_imports = HashSet::new();
         let mut function_aliases = Vec::new();
+        let mut mapping_marks = Vec::new();
         let mut global_symbols = HashMap::new();
         let mut global_symbol_sizes = HashMap::new();
         let mut relocation_symbols = HashMap::new();
@@ -169,14 +170,20 @@ impl ElfLoader {
                         &mut function_aliases,
                         &ppc64_function_descriptors,
                         &external_slots,
+                        &mut mapping_marks,
                         endian,
                         header.machine,
                     );
                 }
             }
 
-            // eh_frame parsing for 64-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 64-bit. Skip relocatable objects (`ET_REL`):
+            // `.rela.eh_frame` is not applied before FDE decoding, so raw
+            // `pc_begin` resolves to phantom addresses inside `.eh_frame`
+            // itself while `.symtab` already names the object's functions.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
@@ -402,6 +409,7 @@ impl ElfLoader {
             .add_relocations(relocs)
             .add_symbol_versions(symbol_versions)
             .add_symbol_version_names(symbol_version_names)
+            .mapped_data_ranges(mapped_data_ranges(mapping_marks))
             .build()
     }
 
@@ -425,6 +433,7 @@ impl ElfLoader {
         let mut existing_addresses = HashSet::new();
         let mut existing_imports = HashSet::new();
         let mut function_aliases = Vec::new();
+        let mut mapping_marks = Vec::new();
         let mut global_symbols = HashMap::new();
         let mut global_symbol_sizes = HashMap::new();
         let mut low_bit_mode_starts: Vec<u64> = Vec::new();
@@ -527,14 +536,18 @@ impl ElfLoader {
                         &mut global_symbol_sizes,
                         &mut function_aliases,
                         &mut low_bit_mode_starts,
+                        &mut mapping_marks,
                         endian,
                         header.machine == EM_ARM,
                     );
                 }
             }
 
-            // eh_frame parsing for 32-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 32-bit. Skip relocatable objects (`ET_REL`)
+            // for the same reason as 64-bit above.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
@@ -729,6 +742,7 @@ impl ElfLoader {
             .add_symbol_versions(symbol_versions)
             .add_symbol_version_names(symbol_version_names)
             .low_bit_mode_starts(low_bit_mode_starts)
+            .mapped_data_ranges(mapped_data_ranges(mapping_marks))
             .build()
     }
 }

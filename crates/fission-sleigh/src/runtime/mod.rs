@@ -20,7 +20,7 @@ pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{
     attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches, detach_indirect_edges,
     resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
-    unresolved_indirect_branches, ResolvedDispatch,
+    unresolved_indirect_branches, FunctionLiftError, ResolvedDispatch,
 };
 pub use packed_decode::PackedDecodedPcodeFunction;
 #[cfg(test)]
@@ -36,6 +36,7 @@ mod tests;
 mod thumb_semantics_tests;
 #[cfg(test)]
 mod unlace_processor_smoke_tests;
+mod userop_classes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -105,6 +106,7 @@ pub use sla_maps::{
     SlaRuntimeMaps,
 };
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
+pub use userop_classes::{classed_userop_names, userop_class_of, userop_classes};
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSleighFrontend {

@@ -31,7 +31,9 @@ Re-exported from `src/lib.rs`:
 Binaries in `src/bin/`: `repack_signatures` (re-pack embedded
 tables; `zstd`, `go-merge`, `pack-text`, `ordinals-extract`, `pack-ordinals`, `pack-exports`, `pack-golang`, `wdk-extract`, `enum-groups`, `gdt-enums`, `gdt-structs`, `gdt-signatures`, `phnt-structs`, `merge-struct-widths`, `pack-structures`) and `export_win_api`. `pack-structures` errors on a missing
 `win32/structures.json` base (it exists only inside the shipped pack) unless
-`--allow-missing-base` is passed.
+`--allow-missing-base` is passed. Note: the shipped GDT signature packs do not
+currently reproduce from the restored `gdt-signatures` extractor (their exact
+producer is unrecorded; see #2631 and #2643).
 
 Used by `fission-cli`, `fission-decompiler`, `fission-loader`,
 `fission-midend-normalize`, `fission-pcode` and `fission-static`.

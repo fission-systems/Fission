@@ -683,6 +683,38 @@ macro fassignS(dest, src) {
 }
 
 
+# Fission: a single in a wider register that is not NaN-boxed reads as the canonical NaN
+macro unboxS(dest, src) {
+@if FPSIZE == "32"
+	dest = src;
+@else
+	local boxed:4 = -zext(src[32,32] == 0xffffffff:4);
+	dest = (src[0,32] & boxed) | (0x7fc00000:4 & ~boxed);
+@endif
+}
+
+# Fission: the FCLASS mask, one of ten bits: -inf, -normal, -subnormal, -0, +0, +subnormal,
+# +normal, +inf, signaling NaN, quiet NaN
+macro fclassMask(dest, negative, exponent_max, exponent_zero, fraction, quiet) {
+	local infinite:1 = exponent_max && !fraction;
+	local nan_value:1 = exponent_max && fraction;
+	local normal:1 = !exponent_max && !exponent_zero;
+	local subnormal:1 = exponent_zero && fraction;
+	local zero_value:1 = exponent_zero && !fraction;
+	local mask:$(XLEN) = zext(negative && infinite);
+	mask = mask | (zext(negative && normal) << 1);
+	mask = mask | (zext(negative && subnormal) << 2);
+	mask = mask | (zext(negative && zero_value) << 3);
+	mask = mask | (zext(!negative && zero_value) << 4);
+	mask = mask | (zext(!negative && subnormal) << 5);
+	mask = mask | (zext(!negative && normal) << 6);
+	mask = mask | (zext(!negative && infinite) << 7);
+	mask = mask | (zext(nan_value && !quiet) << 8);
+	mask = mask | (zext(nan_value && quiet) << 9);
+	dest = mask;
+}
+
+
 macro assignW(dest, src) {
 @if ADDRSIZE == "32"
 	dest = src;
@@ -1039,6 +1071,9 @@ simm5: sop1519 is sop1519 { local tmp:$(XLEN) = sop1519; export tmp; }
 nf: op2931 is op2931 { local tmp:$(XLEN) = op2931; export tmp; }
 
 vtypei: op2030 is op2030 { local tmp:$(XLEN) = op2030; export tmp; }
+# Fission: the operands of vsetivli
+vtypei10: op2029 is op2029 { local tmp:$(XLEN) = op2029; export tmp; }
+uimm5: op1519 is op1519 { local tmp:$(XLEN) = op1519; export tmp; }
 
 
 bs: op3031 is op3031 { local tmp:$(XLEN) = op3031; export tmp; }

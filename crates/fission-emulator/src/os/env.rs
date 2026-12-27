@@ -238,6 +238,12 @@ pub enum ProcessorUserop {
     Rdtsc,
     /// Zero one AArch64 data-cache block.
     DataCacheZero,
+    /// Clean/invalidate one AArch64 cache line by virtual address; drops any
+    /// cached translated blocks on that page so self-modifying code sees the
+    /// updated bytes.
+    CacheInvalidateLine,
+    /// Invalidate the whole instruction cache (`IC IALLU` / `IC IALLUIS`).
+    CacheInvalidateAll,
     /// ARM CP15 c13,c0 thread-pointer read (TPIDRURO/TPIDRURW).
     ReadThreadPointer,
     /// ARM CP15 c13,c0 thread-pointer write.
@@ -288,6 +294,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         // divides by zero.
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
+        "DC_CVAU" | "DC_CIVAC" | "DC_CVAC" | "DC_CVAP" | "IC_IVAU" => CacheInvalidateLine,
+        "IC_IALLU" | "IC_IALLUIS" => CacheInvalidateAll,
         "coproc_movefrom_User_RW_Thread_and_Process_ID"
         | "coproc_movefrom_User_R_Thread_and_Process_ID"
         | "coproc_movefrom_Privileged_only_Thread_and_Process_ID" => ReadThreadPointer,
@@ -448,6 +456,8 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         }
 
         DataCacheZero => crate::arch::aarch64::data_cache_zero(emu, arg(0)),
+        CacheInvalidateLine => emu.block_cache.invalidate_page(arg(0) & !0xfff),
+        CacheInvalidateAll => emu.block_cache.flush_all(),
 
         // ARM user-mode TLS pointer (`mrc/mcr p15, 0, Rd, c13, c0, {2,3}`).
         // The guest's thread pointer is `%fs_base` in the shared CPU state; the
@@ -588,5 +598,28 @@ fn cpuid_leaf(leaf: u64) -> (u32, u32, u32, u32) {
         // Anything else: all zeroes, which for a leaf above the reported
         // maximum is what a real processor returns.
         _ => (0, 0, 0, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_processor_userop;
+
+    #[test]
+    fn aarch64_cache_maintenance_userops_are_classified() {
+        for name in [
+            "DC_CVAU",
+            "DC_CIVAC",
+            "DC_CVAC",
+            "DC_CVAP",
+            "IC_IVAU",
+            "IC_IALLU",
+            "IC_IALLUIS",
+        ] {
+            assert!(
+                classify_processor_userop(name).is_some(),
+                "expected AArch64 cache maintenance userop `{name}` to be classified"
+            );
+        }
     }
 }

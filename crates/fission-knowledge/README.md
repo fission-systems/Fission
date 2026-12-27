@@ -22,14 +22,17 @@ enforcing `TrustDecision::is_analysis_usable()`.
 A knowledge base that does not open is reported once as a warning, and the run
 continues without it.
 
-Target contexts fail closed. Two kinds of x86-64 program receive FKB knowledge:
+Target contexts fail closed. These programs receive FKB knowledge:
 
-- **Linux ELF64 C programs** with explicit OS/ABI evidence: the ELF Linux OSABI,
-  a GNU Linux ABI-tag note, or, for an image without that note such as a shared
-  library, a glibc symbol version; and a known compiler-spec ABI.
-- **Windows PE32+ C and C++ programs.** `fission-data` publishes no knowledge
-  for this target. Build a names-only image from your own libraries, such as the
-  static MSVC runtime, and point `FISSION_FKB_GENERATION` at it:
+- **Linux x86-64 and AArch64 ELF64 programs** in C, C++, Rust, or Go, with
+  explicit OS/ABI evidence: the ELF Linux OSABI, a GNU Linux ABI-tag note, or,
+  for an image without that note such as a shared library, a glibc symbol
+  version; and a known compiler-spec ABI. AArch64 Linux uses the `abi:aapcs64`
+  target that `fission-data` names images use.
+- **Windows PE32+ programs** in C, C++, Rust, or Go. `fission-data` publishes
+  no knowledge for this target. Build a names-only image from your own
+  libraries, such as the static MSVC runtime, and point `FISSION_FKB_GENERATION`
+  at it:
 
   ```sh
   # In a checkout of fission-data, rust/fission-kb:
@@ -40,8 +43,16 @@ Target contexts fail closed. Two kinds of x86-64 program receive FKB knowledge:
   A function is named when Fission sees it with the same extent as in the
   library. Code that is the same under several names is not named.
 
-Unsupported or ambiguous targets defer application, and so do Rust and Go
-markers, and C++ markers in ELF programs.
+Detected language markers map to the canonical FKB applicability names:
+`c` (also when no marker is present), `cpp` (C++ / `cpp_rtti`), `rust`
+(`rust` / `rust_vtable` / Rust identity), and `go` (`go` / Go identity or
+inferred Go types). Language controls applicability only: a record applies
+when its applicability covers the consumer language, so a C-only image is not
+served to a C++ context unless the image also advertises `cpp`. Published
+Linux knowledge is C; names images built from Linux or Windows libraries offer
+C, C++, and Rust, and Go markers match only records that advertise `go`.
+Unsupported or ambiguous targets and unknown language markers such as Swift or
+Objective-C defer application.
 
 Resolver matches and type/layout resolutions carry `KnowledgeProvenance` with
 generation identity/manifest digest, entity/record ids, original shard claim

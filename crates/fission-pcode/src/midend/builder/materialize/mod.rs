@@ -198,7 +198,8 @@ impl<'a> PreviewBuilder<'a> {
         let terminator_index = self.materialize_block_terminator_index(block);
         let diag = preview_builder_diag_enabled();
         let stage_started = diag.then(std::time::Instant::now);
-        let mut body = self.synthesize_explicit_merge_bindings_for_block(block)?;
+        let mut body = self.composed_entry_stmts(block_idx);
+        body.extend(self.synthesize_explicit_merge_bindings_for_block(block)?);
         if let Some(started) = stage_started {
             eprintln!(
                 "[DIAG] lower_block_stmts merge: block={} ops={} elapsed_ms={:.3}",
@@ -226,6 +227,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         body.extend(lowered);
+        body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
         if let Some(started) = stage_started {
@@ -264,6 +266,7 @@ impl<'a> PreviewBuilder<'a> {
             stamped = body.len();
             stamp = StmtOrigin::at(op.address);
             let site = LoweringSite { block_idx, op_idx };
+            body.extend(self.composed_snapshot_stmts(site, &mut visiting));
 
             // A loop inside one instruction: `while (1) { .. }` over the
             // region its back edge closes (see `instruction_loops`).
@@ -587,6 +590,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 },
             )?;
+            let userop_copy = self.composed_userop_copy(site, maybe_stmt.as_ref(), &mut visiting);
             match maybe_stmt {
                 // An op whose output the emission plan names in pieces lowers
                 // to several assignments. They join the block as statements
@@ -605,6 +609,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 _ => {}
             }
+            body.extend(userop_copy);
             op_idx += 1;
         }
         fill_stmt_origins(&mut body[stamped..], stamp);
@@ -637,6 +642,20 @@ impl<'a> PreviewBuilder<'a> {
             return Some(indexed);
         }
         self.address_to_index.get(&block.start_address).copied()
+    }
+
+    fn may_write_global(&self, candidate: &PcodeOp, read_address: u64, addresses: &[u64]) -> bool {
+        (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+            && candidate.address != read_address)
+            || self.is_ordered_userop(candidate)
+            || candidate.output.as_ref().is_some_and(|written| {
+                !written.is_constant
+                    && self.output_is_mapped_global_memory(written)
+                    && addresses.iter().any(|address| {
+                        written.offset <= *address
+                            && *address < written.offset + u64::from(written.size)
+                    })
+            })
     }
 
     /// Whether this op's output names a location in memory rather than a
@@ -691,18 +710,7 @@ impl<'a> PreviewBuilder<'a> {
         if addresses.is_empty() {
             return false;
         }
-        let writes = |candidate: &PcodeOp| {
-            (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && candidate.address != op.address)
-                || candidate.output.as_ref().is_some_and(|written| {
-                    !written.is_constant
-                        && self.output_is_mapped_global_memory(written)
-                        && addresses.iter().any(|address| {
-                            written.offset <= *address
-                                && *address < written.offset + u64::from(written.size)
-                        })
-                })
-        };
+        let writes = |candidate: &PcodeOp| self.may_write_global(candidate, op.address, &addresses);
         // Reads of any part of `output`, until a write covers all of it: the
         // read that matters is often a narrower view (`mov edx, eax` after
         // `rax = zext(eax)`), which an exact-key use scan does not see.

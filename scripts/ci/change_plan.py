@@ -148,7 +148,8 @@ TEST_LANE = (
 )
 CLI_SMOKE = (
     ".github/workflows/ci.yml", ".github/workflows/reusable-cli-smoke.yml",
-    ".github/actions/setup-utils/", ".github/actions/install-mingw/", ".github/scripts/",
+    ".github/actions/setup-utils/", ".github/actions/setup-sccache/",
+    ".github/actions/install-mingw/", ".github/scripts/",
     ".github/actions/download-shared-debug-cli/", "scripts/ci/shared_debug_cli.py",
 )
 WASM = (".github/workflows/ci.yml", ".github/actions/setup-sccache/")

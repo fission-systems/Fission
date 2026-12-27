@@ -96,7 +96,17 @@ struct SeenGlobalDeclaration<'a> {
 
 /// Assemble `renders` (in emission order) into a single translation unit.
 pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
-    let renders = disambiguate_conflicting_typedefs(renders);
+    // A line saying a body is partial stays above that body; everything else
+    // ahead of a definition is lifted into the unit's prelude, where it would
+    // describe no function at all.
+    let (notes, renders): (Vec<&str>, Vec<String>) = renders
+        .iter()
+        .map(|render| {
+            let (notes, rest) = split_incomplete_notes(render);
+            (notes, rest.to_owned())
+        })
+        .unzip();
+    let renders = disambiguate_conflicting_typedefs(&renders);
     let split: Vec<SplitRender<'_>> = renders.iter().map(|text| split_render(text)).collect();
 
     let defined: HashSet<&str> = split
@@ -105,6 +115,7 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         .filter_map(declared_function_name)
         .collect();
 
+    let mut includes: Vec<&str> = Vec::new();
     let mut typedefs: Vec<&str> = Vec::new();
     let mut aggregates: Vec<&str> = Vec::new();
     let mut globals: Vec<&str> = Vec::new();
@@ -126,6 +137,12 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
             .map(str::to_owned);
         for decl in render.declarations.iter().map(String::as_str) {
             if is_prelude_line(decl) {
+                continue;
+            }
+            if declaration_code(decl).trim_start().starts_with("#include ") {
+                if seen.insert(decl) {
+                    includes.push(decl);
+                }
                 continue;
             }
             if let Some(name) = extern_function_name(decl) {
@@ -234,8 +251,27 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         }
     }
 
+    let has_stdio = includes
+        .iter()
+        .any(|decl| declaration_code(decl).trim() == "#include <stdio.h>");
+    if has_stdio {
+        // `<stdio.h>` owns `stdin`/`stdout`/`stderr`, `ssize_t`/`off_t` (on
+        // POSIX platforms via `alltypes.h`), and the standard stream function
+        // prototypes. Re-emitting inferred integer globals, conflicting
+        // typedefs, or inferred externs breaks compilation of the project unit.
+        globals.retain(|decl| !matches!(global_name(decl), Some("stdin" | "stdout" | "stderr")));
+        typedefs.retain(|decl| !matches!(declared_type_name(decl), Some("ssize_t" | "off_t")));
+    }
+
     let externs: Vec<String> = extern_variants
         .iter()
+        .filter(|(name, variants)| {
+            !(has_stdio
+                && is_stdio_function_name(name)
+                && variants
+                    .iter()
+                    .all(|v| v.contains("/* inferred from calls */")))
+        })
         .map(|(name, variants)| merge_extern_declarations(name, variants))
         .collect();
 
@@ -248,6 +284,10 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
 
     let mut out = String::new();
     out.push_str(PRELUDE);
+    for inc in &includes {
+        out.push_str(inc.trim_end());
+        out.push('\n');
+    }
     push_section(&mut out, "aggregates", &aggregates);
     push_section(&mut out, "types", &typedefs);
     push_section(&mut out, "globals", &globals);
@@ -262,7 +302,8 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         &prototypes.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     out.push('\n');
-    for render in &split {
+    for (render, notes) in split.iter().zip(notes) {
+        out.push_str(notes);
         out.push_str(render.body.trim_end());
         out.push_str("\n\n");
     }
@@ -270,6 +311,17 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
         code: out,
         diagnostics,
     }
+}
+
+/// The lines at the head of a render that say it leaves part of its function
+/// out, and the render without them.
+fn split_incomplete_notes(render: &str) -> (&str, &str) {
+    let notes = render
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("// WARNING: incomplete function"))
+        .map(str::len)
+        .sum();
+    render.split_at(notes)
 }
 
 /// Keep same-sized aggregate layouts from different functions distinct.
@@ -945,6 +997,49 @@ fn struct_definition_tag(decl: &str) -> Option<&str> {
 }
 
 /// The name a `<type> <name>;` data declaration declares.
+fn is_stdio_function_name(name: &str) -> bool {
+    matches!(
+        name,
+        "clearerr"
+            | "fclose"
+            | "feof"
+            | "ferror"
+            | "fflush"
+            | "fgetc"
+            | "fgets"
+            | "fopen"
+            | "fprintf"
+            | "fputc"
+            | "fputs"
+            | "fread"
+            | "fscanf"
+            | "fseek"
+            | "ftell"
+            | "fwrite"
+            | "getc"
+            | "getchar"
+            | "perror"
+            | "printf"
+            | "putc"
+            | "putchar"
+            | "puts"
+            | "remove"
+            | "rename"
+            | "rewind"
+            | "scanf"
+            | "setbuf"
+            | "setvbuf"
+            | "snprintf"
+            | "sprintf"
+            | "sscanf"
+            | "ungetc"
+            | "vfprintf"
+            | "vprintf"
+            | "vsnprintf"
+            | "vsprintf"
+    )
+}
+
 fn global_name(decl: &str) -> Option<&str> {
     identifier_before(declaration_code(decl).strip_suffix(';')?)
 }
@@ -1046,6 +1141,26 @@ mod tests {
     }
 
     #[test]
+    fn unit_keeps_an_incomplete_function_warning_above_its_body() {
+        let whole = "extern int callee(int);\nint first(int a1)\n{\n    return callee(a1);\n}\n";
+        let partial = concat!(
+            "// WARNING: incomplete function: decode failed at 0x1005\n",
+            "typedef struct s8 {\n    int field_0;\n} s8;\n",
+            "int second(s8 * a1)\n{\n    return a1->field_0;\n}\n",
+        );
+        let unit = assemble(&[whole.to_string(), partial.to_string()]);
+        let code = unit.code;
+        assert!(
+            code.contains(
+                "// WARNING: incomplete function: decode failed at 0x1005\nint second(s8 * a1)\n{"
+            ),
+            "{code}"
+        );
+        assert_eq!(code.matches("WARNING: incomplete").count(), 1, "{code}");
+        assert!(code.contains("} s8;"), "{code}");
+    }
+
+    #[test]
     fn unit_drops_an_extern_for_a_function_it_defines() {
         let unit = assemble(&[
             "extern unsigned long long helper();\n\nvoid caller(void)\n{\n    helper();\n}\n"
@@ -1097,6 +1212,51 @@ mod tests {
             "{}",
             unit.code
         );
+    }
+
+    #[test]
+    fn stdio_include_suppresses_conflicting_streams_typedefs_and_inferred_externs() {
+        let unit = assemble(&[
+            concat!(
+                "#include <stdio.h>\n",
+                "typedef unsigned long long off_t;\n",
+                "typedef long long ssize_t;\n",
+                "unsigned long long stderr;\n",
+                "unsigned long long stdout;\n",
+                "extern unsigned long long fputc(unsigned long long, void *); /* inferred from calls */\n",
+                "\n",
+                "void w(FILE *f)\n{\n    fputc(97, f);\n}\n",
+            )
+            .to_string(),
+        ]);
+        let stdio_pos = unit.code.find("#include <stdio.h>").expect("stdio include");
+        assert!(
+            !unit.code.contains("unsigned long long stderr;"),
+            "{}",
+            unit.code
+        );
+        assert!(
+            !unit.code.contains("unsigned long long stdout;"),
+            "{}",
+            unit.code
+        );
+        assert!(
+            !unit.code.contains("typedef unsigned long long off_t;"),
+            "{}",
+            unit.code
+        );
+        assert!(
+            !unit.code.contains("typedef long long ssize_t;"),
+            "{}",
+            unit.code
+        );
+        assert!(
+            !unit.code.contains("extern unsigned long long fputc("),
+            "{}",
+            unit.code
+        );
+        let body_pos = unit.code.find("void w(FILE *f)").expect("function body");
+        assert!(stdio_pos < body_pos, "{}", unit.code);
     }
 
     #[test]

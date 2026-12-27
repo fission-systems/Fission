@@ -130,6 +130,8 @@ pub(crate) enum CliRustOutcome {
         declared_callees: Vec<String>,
         /// The language `code` is written in.
         code_language: fission_decompiler::OutputLanguage,
+        /// What `code` leaves out of the function, when anything.
+        incomplete_lift: Option<fission_decompiler::IncompleteLift>,
     },
     AssemblyFallback {
         fallback_code: String,

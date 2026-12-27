@@ -64,10 +64,10 @@ runs:
         grep -F '8.2.2' <<< "$version"
         echo "QEMU oracle: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
         echo "bin=$DIR/root/usr/bin" >> "$GITHUB_OUTPUT"
-    # Saved only once the hash passed, and not from a merge-queue ref
-    # (deleted after the merge; nothing could restore it).
+    # Saved only once the hash passed, and only from main or workflow_dispatch
+    # so PRs cannot push the repository cache over its 10 GB cap.
     - name: Save the package
-      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      if: steps.cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/deb

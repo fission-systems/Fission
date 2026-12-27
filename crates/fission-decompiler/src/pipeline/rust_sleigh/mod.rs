@@ -5,10 +5,12 @@ pub mod bounds;
 mod config;
 mod decode;
 mod evidence;
+mod incomplete;
 mod language_support;
 
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
+pub use incomplete::{IncompleteLift, IncompleteLiftCause};
 
 use crate::{NirBuildStats, NirHintStats};
 use fission_static::analysis::decomp::facts::FactStore;
@@ -37,19 +39,23 @@ pub struct RustSleighDecompileResult {
     /// (e.g. a server session reusing facts across separate requests) need
     /// to persist this themselves; it isn't merged back automatically.
     pub learned_facts: Option<FactStore>,
+    /// What the output leaves out of the function. `code` starts with a
+    /// warning saying the same.
+    pub incomplete_lift: Option<IncompleteLift>,
 }
 
 mod pipeline;
 mod probe;
 mod render_finish;
 
-pub(crate) use decode::language_userops;
+pub(crate) use decode::{language_userops, set_userops};
 pub(crate) use pipeline::format_cancellation_error;
 pub use pipeline::{
     LiftedFunction, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,
     lift_function_pcode,
 };
 pub(crate) use render_finish::apply_spec_overrides;
+pub use render_finish::return_thunk_targets;
 pub use render_finish::{
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
@@ -111,15 +117,16 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     )
     .map_err(|failure| failure.message)?;
 
-    let completed_without_recovery = matches!(
-        diag.stop_reason.as_str(),
-        "success_first_lift"
-            | "success_thumb_preferred_entry_hint"
-            | "success_after_forced_low_bit_code_mode_retry"
-            | "success_cached_decode"
-    ) || diag
-        .stop_reason
-        .starts_with("success_after_sibling_language_retry:");
+    let completed_without_recovery = diag.incomplete.is_none()
+        && (matches!(
+            diag.stop_reason.as_str(),
+            "success_first_lift"
+                | "success_thumb_preferred_entry_hint"
+                | "success_after_forced_low_bit_code_mode_retry"
+                | "success_cached_decode"
+        ) || diag
+            .stop_reason
+            .starts_with("success_after_sibling_language_retry:"));
 
     // The body was read whole when nothing cut the lift: not the instruction
     // limit, not the byte window. A window that reaches the function's end cuts

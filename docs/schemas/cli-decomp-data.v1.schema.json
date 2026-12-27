@@ -48,6 +48,23 @@
           "fallback": {
             "type": "string"
           },
+          "incomplete_lift": {
+            "type": "object",
+            "description": "Present when `code` holds only part of the function.",
+            "required": ["cause", "message"],
+            "properties": {
+              "cause": {
+                "enum": [
+                  "decode_error",
+                  "unimplemented_instruction",
+                  "decode_limit",
+                  "indirect_branches_not_followed"
+                ]
+              },
+              "address": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+              "message": { "type": "string" }
+            }
+          },
           "code_prehir": {
             "type": "string"
           },
@@ -157,6 +174,23 @@
               },
               "fallback": {
                 "type": "string"
+              },
+              "incomplete_lift": {
+                "type": "object",
+                "description": "Present when `code` holds only part of the function.",
+                "required": ["cause", "message"],
+                "properties": {
+                  "cause": {
+                    "enum": [
+                      "decode_error",
+                      "unimplemented_instruction",
+                      "decode_limit",
+                      "indirect_branches_not_followed"
+                    ]
+                  },
+                  "address": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+                  "message": { "type": "string" }
+                }
               },
               "code_prehir": {
                 "type": "string"

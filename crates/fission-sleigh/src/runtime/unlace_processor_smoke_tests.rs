@@ -18,10 +18,10 @@
 //! (`fission-cli`'s `unlace_processor_smoke_cli` checks the refusal), and
 //! nothing here changes `executable-imported-entries.txt`.
 //!
-//! An `unimpl` constructor lifts to zero p-code ops in Fission
-//! (`sla_unimpl_constructors_decode_as_empty_runtime_ready_templates`), where
-//! Ghidra raises an error, so a successful lift alone would hide one. The
-//! check reads each selected constructor's SLEIGH source line instead.
+//! An `unimpl` constructor makes the lift fail
+//! (`RuntimeSleighError::UnimplementedPcode`). The check also reads each
+//! selected constructor's SLEIGH source line, independently of the compiled
+//! flag the lift relies on.
 //!
 //! A row with `"xfail": {"decode": "<why>"}` is a known failure: it must still
 //! fail (a row that starts passing fails the test until the marker is
@@ -452,10 +452,10 @@ fn every_row_is_mapped_or_skipped_with_a_reason() {
     );
 }
 
-/// The `unimpl` check against a constructor known to be one: AArch64's
+/// Check (a) against a constructor known to be `unimpl`: AArch64's
 /// `NotYetImplemented_UNK1` (`b_0031=0xe7ffdeff`, then `unimpl`), followed by
-/// `ret`. The lift succeeds (the constructor lifts to no p-code), so only the
-/// source-line check can catch it; `ret` alone must pass.
+/// `ret`. The lift fails on it, and the source-line reader recognises it on
+/// its own; `ret` alone must pass.
 #[test]
 fn an_unimpl_constructor_fails_check_a_and_ret_alone_passes() {
     let spec = entry_spec("AARCH64/AARCH64").expect("AARCH64 entry");
@@ -478,9 +478,16 @@ fn an_unimpl_constructor_fails_check_a_and_ret_alone_passes() {
     .err()
     .expect("an unimpl constructor must fail (a)");
     assert!(
-        format!("{err:#}").contains("unimpl constructor (AARCH64instructions.sinc:"),
+        format!("{err:#}").contains("UnimplementedPcode: AARCH64"),
         "{err:#}"
     );
+    let source = frontend
+        .entry
+        .path
+        .parent()
+        .expect("entry directory")
+        .join("AARCH64instructions.sinc");
+    assert!(constructor_is_unimpl(&mut sources, &source, 3996).expect("read source"));
 }
 
 #[test]

@@ -74,6 +74,33 @@ fn test_options() -> MlilPreviewOptions {
     }
 }
 
+#[test]
+fn narrow_immediate_in_pie_image_does_not_resolve_as_symbol_name() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let mut options = test_options();
+    options.image_base = 0;
+    options.pointer_size = 8;
+    options.global_names.insert(0x1000, "_init".to_string());
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let narrow = Varnode::constant(0x1000, 4);
+    assert_eq!(
+        builder
+            .lower_varnode(&narrow, &mut HashSet::default())
+            .expect("lower narrow immediate"),
+        PreHirExpr::Const(0x1000, type_from_size(4, false))
+    );
+
+    // Positive control: a pointer-sized constant still resolves.
+    let wide = Varnode::constant(0x1000, 8);
+    assert_eq!(
+        builder
+            .lower_varnode(&wide, &mut HashSet::default())
+            .expect("lower wide constant"),
+        PreHirExpr::AddressOfGlobal("_init".to_string())
+    );
+}
+
 /// A wider varnode zero-extends a p-code constant, while the IR reads a
 /// negative constant of a wide type as sign-extended: `vinsgr2vr.d` cleared the
 /// whole register with a mask meant for one lane.
@@ -992,6 +1019,91 @@ fn diamond_join_lowers_branch_local_register_defs_as_select() {
     );
 }
 
+/// A diamond select evaluates `branch_idx`'s condition at the join block,
+/// after one of the two arms has already run. When an arm overwrites a
+/// variable read by that condition (for example `test`/`xor` clobbering
+/// `of`/`sf` after a `jge` branch), emitting the select at the join reads
+/// the arm's clobbered flags instead of the branch's.
+#[test]
+fn diamond_select_declines_when_arm_overwrites_branch_condition_var() {
+    let of = register(0x20b, 1);
+    let sf = register(0x207, 1);
+    let cond = Varnode {
+        size: 1,
+        ..varnode(0x80)
+    };
+    let rax = register(0x00, 8);
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![of.clone(), sf.clone()],
+                ),
+                op(1, PcodeOpcode::CBranch, None, vec![constant(0x1020), cond]),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(100)]),
+                op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                // Clobber the flags read by block 0's branch condition.
+                op(
+                    4,
+                    PcodeOpcode::Copy,
+                    Some(of.clone()),
+                    vec![constant_sized(0, 1)],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::Copy,
+                    Some(sf.clone()),
+                    vec![constant_sized(1, 1)],
+                ),
+                op(6, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(300)]),
+                op(7, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+            ],
+        ),
+        block_at(0x1030, 3, vec![op(8, PcodeOpcode::Return, None, vec![rax])]),
+    ]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("branch block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("then block");
+    let _ = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("else block");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+    let result = builder
+        .try_lower_diamond_select_for_varnode(&register(0x00, 8), &mut HashSet::default())
+        .expect("diamond select check");
+    assert_eq!(
+        result, None,
+        "must not emit a join-block select whose condition reads flags overwritten by an arm"
+    );
+}
+
 #[test]
 fn diamond_join_returns_copy_through_join_value_for_each_condition_arm() {
     let cond = varnode(0x80);
@@ -1776,10 +1888,12 @@ fn movzx_after_byte_add_zero_extends_unsigned() {
 
     // AL starts at zero and the load is unsigned. Thus 0 + uchar promotes to
     // int in [0, 255] and already equals the zero-extended byte; a mask/cast is
-    // not required. Keep explicit truncation forms valid as well.
+    // not required. On x64, `narrow_zero_extended_primary_return_source` may
+    // narrow `movzx eax, al` to `uchar`. Keep explicit truncation forms valid.
     assert!(
-        code.contains("\nuint byte_add_movzx(") && (promoted_unsigned_byte || explicit_low_byte),
-        "expected a 32-bit unsigned result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
+        (code.contains("\nuint byte_add_movzx(") || code.contains("\nuchar byte_add_movzx("))
+            && (promoted_unsigned_byte || explicit_low_byte),
+        "expected an unsigned zero-extended result with unsigned-byte promotion or explicit low-byte conversion:\n{code}"
     );
     assert!(
         !return_line.contains("& -1"),
@@ -4968,7 +5082,7 @@ fn high_byte_update_pcode() -> (crate::pcode::PcodeFunction, MlilPreviewOptions)
 /// load, AH from the `and`. Materialization binds the load and the `and` to
 /// one variable, so that variable no longer holds the load's bytes by the
 /// time EAX is read; rebuilding EAX from it put the `and` result in every
-/// lane. Lane reassembly must decline when its pieces share a variable.
+/// lane. Each lane must come from its own write.
 #[test]
 fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
     let (pcode, options) = high_byte_update_pcode();
@@ -4976,18 +5090,41 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
         .expect("render high-byte update")
         .code;
 
-    assert!(
-        !code.contains("<< 8 |"),
-        "the stored word must not be rebuilt from the and's result in every lane:\n{code}"
-    );
+    let store = code
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('*') && line.contains(" = "))
+        .unwrap_or_else(|| panic!("no store:\n{code}"));
+    let and_result = code.lines().find_map(|line| {
+        let trimmed = line.trim();
+        let (name, value) = trimmed.split_once(" = ")?;
+        (!name.starts_with('*') && value.contains("& 223")).then_some(name)
+    });
+    if let Some(and_result) = and_result {
+        let lanes_from_and = store
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| *word == and_result)
+            .count();
+        assert_eq!(
+            lanes_from_and, 1,
+            "the and's result is one byte of the stored word, not every lane:\n{code}"
+        );
+    } else {
+        // When the byte `and` is inlined directly instead of sharing the
+        // load's variable, verify it still appears in exactly one lane.
+        assert_eq!(
+            store.matches("& 223").count(),
+            1,
+            "the and's result is one byte of the stored word, not every lane:\n{code}"
+        );
+    }
 }
 
 /// What the same function should produce: the loaded word with bit 13
-/// cleared. Fission still stores only the high byte's new value
-/// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
-/// fixing it needs the load's value at the use, not the reused variable.
+/// cleared. The store used to keep only the high byte's new value
+/// (`*rdi = (uchar)(*rdi / 256) & 223`); the other bytes are read from the
+/// load's value, not from the variable the `and` reuses (#2124).
 #[test]
-#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)
@@ -7905,6 +8042,43 @@ fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
     );
 }
 
+#[test]
+fn copy_from_rsp_resolves_to_stack_local_address() {
+    let rsp = register(0x20, 8);
+    let rdx = register(0x10, 8);
+    let rdi = register(0x38, 8);
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x28)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), rdi.clone()],
+        ),
+        op(2, PcodeOpcode::Copy, Some(rdx.clone()), vec![rsp.clone()]),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rdi.clone(), rdx.clone()],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = test_options();
+    let code = crate::midend::render_mlil_preview(&pcode, "copy_rsp", 0x1000, &options)
+        .expect("preview render");
+    assert!(
+        code.contains('&') && !code.contains("- 40") && !code.contains("- 0x28"),
+        "mov rdx, rsp must resolve to the stack local's address instead of entry_rsp - 40:\n{code}"
+    );
+}
+
 /// `push rbp; mov rbp, rsp; sub rsp, 0x90; lea rsi, [rbp-0x90]`: a free `rsp`
 /// in the output is the stack pointer on entry -- the value a reader, and the
 /// verifier, bind it to -- so a stack-pointer read past the push is that
@@ -8752,6 +8926,84 @@ fn s390x_cmov_pick_false_arm_preserves_join_addition() {
 }
 
 #[test]
+fn guarded_write_does_not_skip_intervening_subregister_write() {
+    let rax = register(0x00, 8);
+    let al = register(0x00, 1);
+    let cf = register(0x200, 1);
+    let init_zero = op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(0)]);
+    let setb_al = op(1, PcodeOpcode::Copy, Some(al.clone()), vec![cf]);
+    let guard_skip = PcodeOp {
+        address: 0x1004,
+        ..op(
+            2,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(2, 8), register(0x206, 1)],
+        )
+    };
+    let cmov_write = PcodeOp {
+        address: 0x1004,
+        ..op(
+            3,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0xff)],
+        )
+    };
+    let ret = PcodeOp {
+        address: 0x1008,
+        ..op(4, PcodeOpcode::Return, None, vec![rax.clone()])
+    };
+
+    // With an intervening sub-register write (`setb al`), `guarded_write_carried_name`
+    // must NOT walk past it to reuse `mov eax, 0`'s binding.
+    let pcode_with_setb = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            init_zero.clone(),
+            setb_al,
+            guard_skip.clone(),
+            cmov_write.clone(),
+            ret.clone(),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode_with_setb, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert!(
+        builder.op_is_inside_same_block_forward_cmov_body(&pcode_with_setb.blocks[0], 3),
+        "test setup must place cmov_write inside a same-block forward cmov body"
+    );
+    assert_eq!(
+        builder.guarded_write_carried_name(0, 3),
+        Err(Vec::new()),
+        "must not bypass intervening sub-register write `al`"
+    );
+
+    // Negative control: without the intervening sub-register write, the guarded
+    // write reuses `zero_init`.
+    let pcode_direct = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![init_zero.clone(), guard_skip, cmov_write, ret],
+    )]);
+    let mut clean_builder = PreviewBuilder::new(&pcode_direct, &options, None);
+    clean_builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert_eq!(
+        clean_builder.guarded_write_carried_name(0, 2),
+        Ok(("zero_init".to_string(), None))
+    );
+}
+
+#[test]
 fn spliced_partial_register_preserves_big_and_little_endian_writes() {
     // 1) Big-Endian (s390x): Copy r1l (0xc, 4) <- r3l (0x1c, 4), then read r1 (0x8, 8) in IntRight
     let r1 = register(0x8, 8);
@@ -9210,6 +9462,45 @@ fn ppc64_entry_registers_resolve_toc_setup_operands() {
 }
 
 #[test]
+fn distinct_unnamed_registers_do_not_collide_on_reg() {
+    let pcode = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![],
+            successors: vec![],
+        }],
+    };
+    let options = MlilPreviewOptions {
+        is_64bit: false,
+        pointer_size: 2,
+        calling_convention: CallingConvention::Generic,
+        ..Default::default()
+    };
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let r24 = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x18,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let z = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x1e,
+        size: 2,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let n1 = builder.register_fallback_binding_name(&r24);
+    let n2 = builder.register_fallback_binding_name(&z);
+    assert_ne!(
+        n1, n2,
+        "unnamed registers at different offsets must not alias"
+    );
+}
+
+#[test]
 fn pspec_tracked_register_resolves_as_constant() {
     let mut options = test_options();
     crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
@@ -9282,5 +9573,55 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
                 ty: type_from_size(8, false),
             }),
         }
+    );
+}
+
+/// `u.w = 0x44332211; return u.b[1];` reads a byte of the stored dword, not a
+/// variable of its own that nothing assigns.
+#[test]
+fn a_byte_load_inside_a_stack_store_reads_the_stored_value() {
+    let rsp = register(0x20, 8);
+    let slot = unique_sized(0x100, 8);
+    let second = unique_sized(0x108, 8);
+    let byte = register(0x0, 1);
+    let space = constant_sized(3, 4);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(slot.clone()),
+                vec![rsp.clone(), constant_sized(-8, 8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![space.clone(), slot, constant_sized(0x4433_2211, 4)],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(second.clone()),
+                vec![rsp, constant_sized(-7, 8)],
+            ),
+            op(
+                3,
+                PcodeOpcode::Load,
+                Some(byte.clone()),
+                vec![space, second],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![byte]),
+        ],
+    )]);
+
+    let code = render_mlil_preview(&pcode, "narrow_stack_load", 0x1000, &test_options())
+        .expect("render narrow stack load");
+
+    assert!(
+        code.contains("return 34;"),
+        "expected the second byte of the stored dword:\n{code}"
     );
 }

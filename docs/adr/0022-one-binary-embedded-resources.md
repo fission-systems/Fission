@@ -78,7 +78,9 @@ Four problems follow from shipping these as a directory:
    - Packing, unpacking, verification and extraction move from `scripts/*.py`
      into Rust (`fission-signatures` binaries, or the data repository's own
      tool).
-   - Python is not needed to build, read or verify any pack.
+   - Python is not needed to build, read or verify any pack (open gap:
+     `structures.fpk`'s `win32/structures.json` base is not committed; see step
+     4 below).
 6. **Resolution order, per resource kind:**
    1. `--resource-root` / `FISSION_RESOURCE_ROOT`
    2. the per-user installed bundle
@@ -107,7 +109,7 @@ deferred); the name of the data repository and how its releases are hosted.
   2. After #1675: move spec source into `fission-sleigh`, embed it, delete
      `.sla`.
   3. `fid build` from local libraries.
-  4. Port the Python packers to Rust. **Done**: #2623 (`FPK1` writer and the
+  4. Port the Python packers to Rust. **Ported; two reproducibility gaps open**: #2623 (`FPK1` writer and the
      round-trip gate over every shipped pack), #2624 (ordinals), #2625
      (exports), #2626 (golang), #2627 (wdk), #2628 (enum groups), #2629 (GDT
      reader and enums), #2630 (GDT structs and width merge), #2631 (GDT

@@ -1187,3 +1187,22 @@ fn capabilities_list_new_ops() {
         assert!(names.contains(&name), "{name} missing: {names:?}");
     }
 }
+
+/// A thread's start address is where it started, not where it is now.
+#[test]
+fn the_thread_start_address_does_not_follow_the_program_counter() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let start = |backend: &EmulatorBackend| {
+        let state = backend.get_state();
+        let thread = state.threads.values().next().expect("one thread");
+        thread.start_address
+    };
+    let at_launch = start(&backend);
+    assert_eq!(at_launch, backend.fetch_registers(1).expect("registers").pc);
+    for _ in 0..3 {
+        backend.single_step().expect("step");
+    }
+    assert_ne!(at_launch, backend.fetch_registers(1).expect("registers").pc);
+    assert_eq!(start(&backend), at_launch);
+}
