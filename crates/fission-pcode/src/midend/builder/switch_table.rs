@@ -1229,6 +1229,36 @@ mod tests {
         let ambiguous = std::collections::HashMap::from([("\"D \"".to_string(), None)]);
         let kept = restore_literal_table_bases(entry(table()), &ambiguous, false);
         assert!(recover_switch_discriminant(&kept, &opts).is_none());
+
+        // Named global symbol tables (e.g. computed-goto `static const void *t[]`)
+        // resolve unambiguously inside a load's address, not outside it.
+        let sym = || PreHirExpr::AddressOfGlobal("fission_symbol_run_x2E_t".to_string());
+        let mut sym_opts = options_with_section(0x1000000, 0x1001000);
+        sym_opts
+            .global_names
+            .insert(0x1000160, "fission_symbol_run_x2E_t".to_string());
+        let restore = |expr, opts: &NirRenderOptions| {
+            let index = fission_midend_core::ir::GlobalNameIndex::of(&opts.global_names);
+            restore_table_base_symbols(
+                expr,
+                &|name| match index.addresses(name) {
+                    [single] => Some(*single),
+                    _ => None,
+                },
+                false,
+            )
+        };
+        let sym_restored = restore(entry(sym()), &sym_opts);
+        let sym_sel = recover_switch_discriminant(&sym_restored, &sym_opts).expect("sym table");
+        assert_eq!(sym_sel.table_base, 0x1000160);
+        let bare_sym = restore(sym(), &sym_opts);
+        assert!(matches!(bare_sym, PreHirExpr::AddressOfGlobal(_)));
+        // Negative control: ambiguous symbol name shared by two addresses stays unresolved.
+        sym_opts
+            .global_names
+            .insert(0x1000260, "fission_symbol_run_x2E_t".to_string());
+        let dup_sym = restore(entry(sym()), &sym_opts);
+        assert!(recover_switch_discriminant(&dup_sym, &sym_opts).is_none());
     }
 
     #[test]
