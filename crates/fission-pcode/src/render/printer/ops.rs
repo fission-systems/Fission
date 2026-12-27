@@ -141,21 +141,20 @@ pub(super) fn operand_casts(
     result_ty: &NirType,
     operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
-    if op == HirBinaryOp::Shl {
-        return left_shift_casts(result_ty, operands);
-    }
-    if op == HirBinaryOp::Shr {
-        if let NirType::Int { bits, signed: true } = operands[0].1 {
-            return [unsigned_int_type_name(*bits), None];
+    match op {
+        HirBinaryOp::Shl => left_shift_casts(result_ty, operands),
+        HirBinaryOp::Shr => match operands[0].1 {
+            NirType::Int { bits, signed: true } => [unsigned_int_type_name(*bits), None],
+            _ => [None, None],
+        },
+        HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe => {
+            signed_compare_casts(operands)
         }
-        return [None, None];
+        _ => [None, None],
     }
-    if !matches!(
-        op,
-        HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
-    ) {
-        return [None, None];
-    }
+}
+
+fn signed_compare_casts(operands: [(&HirExpr, &NirType); 2]) -> [Option<&'static str>; 2] {
     // `Some(Some(bits))` known width, `Some(None)` an untyped constant,
     // `None` unknown.
     let width = |(operand, ty): (&HirExpr, &NirType)| match ty {
