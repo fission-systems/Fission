@@ -61,13 +61,11 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(super) fn next_trace_id(&mut self) -> u64 {
-        let trace_id = self.next_trace_id;
-        self.next_trace_id += 1;
-        trace_id
+        self.lowering.next_trace_id()
     }
 
     fn inventory_trace_id(&self) -> Option<u64> {
-        self.active_trace_id.or(self.last_trace_id)
+        self.lowering.inventory_trace_id()
     }
 
     fn format_varnode(&self, vn: &Varnode) -> String {
@@ -206,7 +204,7 @@ impl<'a> PreviewBuilder<'a> {
                 .or_else(|| self.current_lowering_site.map(|site| self.pcode.blocks[site.block_idx].start_address)),
             "varnode": vn.map(|vn| self.format_varnode(vn)),
             "def_op": def_op,
-            "def_chain_depth": self.lowering_site_depth,
+            "def_chain_depth": self.lowering.site_depth,
             "snippet": snippet,
             "fatal": fatal,
             "context": context,

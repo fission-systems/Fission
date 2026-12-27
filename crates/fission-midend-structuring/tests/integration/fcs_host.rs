@@ -452,9 +452,16 @@ fn the_census_reports_every_reason_not_only_the_first() {
 /// Admission declines all of these as an unsupported terminator.
 #[test]
 fn the_census_names_each_kind_of_unsupported_terminator() {
+    // A `Fallthrough(None)` is a reason only on a block that keeps a successor.
+    // On a successor-less leaf block it is admitted as a bare `return;`.
     let mut host = host_of(&[T::Cond(1, 2), T::Ret, T::Ret]);
     assert!(decline_reasons(&mut host).is_empty());
     host.replace_terminator(1, LoweredTerminator::Fallthrough(None));
+    assert!(decline_reasons(&mut host).is_empty());
+    assert!(structure_by_fcs(&mut host, &config()).unwrap().is_some());
+
+    let mut host = host_of(&[T::Br(1), T::Ret]);
+    host.replace_terminator(0, LoweredTerminator::Fallthrough(None));
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     assert_eq!(outcome.reason(), "unsupported-terminator");
     let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();

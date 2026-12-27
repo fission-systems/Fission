@@ -1537,3 +1537,113 @@ mod lseek_tests {
         assert_eq!(lseek_target(0, 100, 0, 9), None);
     }
 }
+
+#[cfg(test)]
+mod common_syscall_tests {
+    use super::*;
+    use crate::os::linux::process_io::{SysNanosleep, SysPoll, SysSchedGetaffinity, SysSysinfo};
+    const POLLIN: i16 = 1;
+    const POLLOUT: i16 = 4;
+    const POLLNVAL: i16 = 32;
+
+    fn tiny_emu() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/linux_x64_hello_sys.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("fixture");
+        let mut state = crate::MachineState::new();
+        crate::os::linux::loader::load_elf(&mut state, &binary).unwrap();
+        let spec = binary.load_spec().expect("load_spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &spec,
+            )
+            .unwrap()
+            .remove(0);
+        let arch =
+            crate::arch::ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary))
+                .unwrap();
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .unwrap();
+        emu.set_host_stdout_echo(false);
+        emu
+    }
+
+    #[test]
+    fn poll_reports_ready_std_fds_and_pollnval_for_closed_fd() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        let mut fds = [0u8; 24];
+        // fd 1, POLLOUT
+        fds[0..4].copy_from_slice(&1i32.to_le_bytes());
+        fds[4..6].copy_from_slice(&POLLOUT.to_le_bytes());
+        // fd 99, POLLIN (not open -> POLLNVAL)
+        fds[8..12].copy_from_slice(&99i32.to_le_bytes());
+        fds[12..14].copy_from_slice(&POLLIN.to_le_bytes());
+        // fd -1 (ignored -> revents 0)
+        fds[16..20].copy_from_slice(&(-1i32).to_le_bytes());
+        fds[20..22].copy_from_slice(&POLLIN.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &fds).unwrap();
+
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", 3).unwrap();
+        SysPoll.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 2);
+
+        let ram = emu.state.ram_space();
+        let out = emu.state.read_space(ram, base, 24).unwrap();
+        assert_eq!(i16::from_le_bytes([out[6], out[7]]), POLLOUT);
+        assert_eq!(i16::from_le_bytes([out[14], out[15]]), POLLNVAL);
+        assert_eq!(i16::from_le_bytes([out[22], out[23]]), 0);
+    }
+
+    #[test]
+    fn nanosleep_validates_timespec_and_sysinfo_writes_memory_unit() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+
+        // Valid {2, 0}
+        let mut ts = [0u8; 16];
+        ts[0..8].copy_from_slice(&2i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        emu.write_register_u64("RSI", base + 0x20).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+
+        // Invalid nsec >= 1e9 -> EINVAL (-22)
+        ts[8..16].copy_from_slice(&1_000_000_000i64.to_le_bytes());
+        emu.state.write_ram_unwatched(base, &ts).unwrap();
+        SysNanosleep.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i64, -22);
+
+        // sched_getaffinity writes bit 0
+        emu.write_register_u64("RDI", 0).unwrap();
+        emu.write_register_u64("RSI", 8).unwrap();
+        emu.write_register_u64("RDX", base + 0x40).unwrap();
+        SysSchedGetaffinity.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 8);
+        let ram = emu.state.ram_space();
+        assert_eq!(emu.state.read_space(ram, base + 0x40, 1).unwrap(), [0x01]);
+
+        // sysinfo populates mem_unit = 1 and procs = 1
+        emu.write_register_u64("RDI", base + 0x80).unwrap();
+        SysSysinfo.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0);
+        let si = emu.state.read_space(ram, base + 0x80, 112).unwrap();
+        assert_eq!(u32::from_le_bytes(si[104..108].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(si[80..82].try_into().unwrap()), 1);
+    }
+}

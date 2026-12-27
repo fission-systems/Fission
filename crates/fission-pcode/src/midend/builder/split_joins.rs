@@ -220,23 +220,21 @@ impl<'a> PreviewBuilder<'a> {
     /// block structuring never asked for is lowered on a copy of the builder.
     pub(super) fn lowered_bodies(&self) -> Option<LoweredBodies> {
         let mut probe = None;
-        with_discarded_register_origins(|| {
-            self.pcode
-                .blocks
-                .iter()
-                .enumerate()
-                .map(
-                    |(index, block)| match self.lowered_block_stmts_cache.get(&index) {
-                        Some(body) => Ok(Rc::clone(body)),
-                        None => probe
-                            .get_or_insert_with(|| self.clone())
-                            .lower_block_stmts(block)
-                            .map(Rc::new),
-                    },
-                )
-                .collect::<Result<LoweredBodies, _>>()
-        })
-        .ok()
+        self.pcode
+            .blocks
+            .iter()
+            .enumerate()
+            .map(
+                |(index, block)| match self.lowered_block_stmts_cache.get(&index) {
+                    Some(body) => Ok(Rc::clone(body)),
+                    None => probe
+                        .get_or_insert_with(|| self.clone())
+                        .lower_block_stmts(block)
+                        .map(Rc::new),
+                },
+            )
+            .collect::<Result<LoweredBodies, _>>()
+            .ok()
     }
 
     /// Whether some path from the entry to the end of `block` assigns `name`.
@@ -397,9 +395,6 @@ impl<'a> PreviewBuilder<'a> {
         }
         if join_web_diag_enabled() {
             eprintln!("[JOINWEB] split-join fn=0x{address:x} copies={copies:?}");
-        }
-        for (name, origin) in &checkpoint.origins {
-            record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
         fresh.join_web.edge_copies = Rc::new(copies);

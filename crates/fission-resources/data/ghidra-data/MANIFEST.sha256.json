@@ -101,8 +101,8 @@
     },
     {
       "path": "Ghidra/Processors/AARCH64/data/languages/AARCH64.opinion",
-      "sha256": "6e25d96730cf351d3750173ce3785d4ad4ad9dcdea26dc0832e11eabf86899fb",
-      "size": 1896,
+      "sha256": "078920195d2d2c650eae22d7525a0b8b6e662f20baf2f4efe5e1499e7ede93f1",
+      "size": 2116,
       "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/AARCH64/data/languages/AARCH64.opinion"
     },
     {
@@ -251,8 +251,8 @@
     },
     {
       "path": "Ghidra/Processors/x86/data/languages/x86.opinion",
-      "sha256": "c209534f7a9c05906cf9eef0bcc498f07e499b0e3a30802604ef7070ec806696",
-      "size": 6116,
+      "sha256": "6d30c4bdcabad9263d4909782afe0d87f36b87c958723015055eddb12c260ef8",
+      "size": 6294,
       "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/x86/data/languages/x86.opinion"
     },
     {

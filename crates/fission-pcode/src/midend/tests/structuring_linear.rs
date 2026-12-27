@@ -179,10 +179,10 @@ fn lower_linear_body_caches_repeated_requests() {
     let mut builder = PreviewBuilder::new(&func, &options, None);
     let first = lower_linear_body(&mut builder, 1, LinearExit::Join(2)).expect("first lowering");
     assert!(has_linear_body_cache(&builder, 1, LinearExit::Join(2)));
-    let cache_len = builder.linear_body_cache.len();
+    let cache_len = builder.structuring.linear_body_cache.len();
     let second = lower_linear_body(&mut builder, 1, LinearExit::Join(2)).expect("second lowering");
     assert_eq!(first, second);
-    assert_eq!(builder.linear_body_cache.len(), cache_len);
+    assert_eq!(builder.structuring.linear_body_cache.len(), cache_len);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn lower_linear_body_region_cache_preserves_reject_reason_across_retries() {
     let first =
         lower_linear_body_for_region_recovery_detailed(&mut builder, 0, LinearExit::Join(1), None)
             .expect("first detailed lowering should not error");
-    let cache_len = builder.linear_body_cache.len();
+    let cache_len = builder.structuring.linear_body_cache.len();
     let second =
         lower_linear_body_for_region_recovery_detailed(&mut builder, 0, LinearExit::Join(1), None)
             .expect("second detailed lowering should not error");
@@ -238,7 +238,7 @@ fn lower_linear_body_region_cache_preserves_reject_reason_across_retries() {
         second,
         LinearBodyLoweringOutcome::Rejected(LinearBodyRejectReason::SuccessorInlineRejected)
     ));
-    assert_eq!(builder.linear_body_cache.len(), cache_len);
+    assert_eq!(builder.structuring.linear_body_cache.len(), cache_len);
 }
 
 #[test]
