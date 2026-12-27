@@ -360,9 +360,11 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<i64> {
         self.frame.fixed_frame_byte_offset(
             self.stack_frame_backing.as_ref(),
-            base,
-            offset,
-            self.options.pointer_size,
+            super::state::FixedFrameOffset {
+                base,
+                offset,
+                pointer_size: self.options.pointer_size,
+            },
         )
     }
 
@@ -374,10 +376,12 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<i64> {
         self.frame.fixed_frame_access_offset(
             self.stack_frame_backing.as_ref(),
-            base,
-            offset,
+            super::state::FixedFrameOffset {
+                base,
+                offset,
+                pointer_size: self.options.pointer_size,
+            },
             width,
-            self.options.pointer_size,
         )
     }
 

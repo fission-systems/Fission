@@ -7,6 +7,8 @@
 pub(super) use super::support::*;
 use super::*;
 use indexmap::IndexMap;
+mod frame_state;
+mod lowering_context;
 mod state;
 pub(super) use state::PreviewBuilder;
 use state::RegisterParamWidthUndo;
@@ -1378,32 +1380,6 @@ impl<'a> PreviewBuilder<'a> {
                 PcodeOpcode::BranchInd => true,
                 _ => false,
             })
-    }
-
-    pub(in crate::midend) fn with_lowering_trace<T>(
-        &mut self,
-        reset_work: bool,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let token = self.lowering.begin_trace(reset_work);
-        let result = f(self);
-        self.lowering.end_trace(token);
-        result
-    }
-
-    pub(in crate::midend) fn with_lowering_site<T>(
-        &mut self,
-        site: LoweringSite,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
-        let prev = self.current_lowering_site;
-        let prev_placement = self.lowering.enter_site(site, self.join_web.pin.is_some());
-        self.current_lowering_site = Some(site);
-        let result = f(self);
-        self.current_lowering_site = prev;
-        self.lowering.exit_site(prev_placement);
-        result
     }
 
     /// Branch-target key of CFG node `idx`'s fall-through edge: the p-code
