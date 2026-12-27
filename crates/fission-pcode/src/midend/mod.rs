@@ -133,8 +133,8 @@ pub use self::tail_wrapper::{
 pub use crate::render::{PrintProfile, render_contracted_wrapper_summary};
 pub use fission_cspec::{
     ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots, RegisterModel,
-    infer_entry_register_param_arity, infer_entry_register_param_use, register_model_for_language,
-    summarize_callee_stack_frame,
+    infer_entry_register_param_arity, infer_entry_register_param_use,
+    infer_x86_32_register_param_offsets, register_model_for_language, summarize_callee_stack_frame,
 };
 pub use fission_midend_normalize::{
     is_known_api_signature, normalize_hir_function, take_normalize_wave_stats,

@@ -1153,6 +1153,26 @@ fn c_string_literal_escapes_cover_subscripts_and_constant_names() {
         ..ctx
     };
     assert_eq!(print_expr_with_ctx(&cast, &ctx), r#"(uchar *)"\0337""#);
+
+    // An integer constant matching a symbol address inside division stays a
+    // plain number instead of printing as the symbol name.
+    let mut div_names = HashMap::new();
+    div_names.insert(0x1000, "_init".to_string());
+    let div_ctx = PrintCtx {
+        global_names: Some(&div_names),
+        ..ctx
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let div = HirExpr::Binary {
+        op: HirBinaryOp::Div,
+        lhs: Box::new(HirExpr::Var("x".to_string())),
+        rhs: Box::new(HirExpr::Const(0x1000, u32_ty.clone())),
+        ty: u32_ty,
+    };
+    assert_eq!(print_expr_with_ctx(&div, &div_ctx), "x / 4096");
 }
 
 #[test]
@@ -1798,6 +1818,86 @@ fn a_shifted_wide_constant_keeps_its_width() {
     assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
 }
 
+#[test]
+fn narrow_left_shift_is_cast_back_to_its_width() {
+    let u16_ty = NirType::Int {
+        bits: 16,
+        signed: false,
+    };
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift16 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Cast {
+            ty: u16_ty.clone(),
+            expr: Box::new(HirExpr::Var("a1".to_string())),
+        }),
+        rhs: Box::new(HirExpr::Const(8, u8_ty.clone())),
+        ty: u16_ty,
+    };
+    assert_eq!(print_expr(&shift16), "(ushort)((ushort)a1 << 8)");
+
+    let shift8 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Var("b".to_string())),
+        rhs: Box::new(HirExpr::Const(4, u8_ty.clone())),
+        ty: u8_ty.clone(),
+    };
+    assert_eq!(print_expr(&shift8), "(uchar)(b << 4)");
+
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    assert_eq!(
+        print_expr_prec_ctx(&shift16, 0, 0, &ctx),
+        "(ushort)((ushort)a1 << 8)"
+    );
+    assert_eq!(print_expr_prec_ctx(&shift8, 0, 0, &ctx), "(uchar)(b << 4)");
+}
+
+#[test]
+fn wide_left_shift_casts_literal_and_guards_width_minus_count() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let shift64 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Const(1, u64_ty.clone())),
+        rhs: Box::new(HirExpr::Const(32, u8_ty)),
+        ty: u64_ty,
+    };
+    assert_eq!(print_expr(&shift64), "(unsigned long long)1 << 32");
+
+    let shrd_left = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Var("a2".to_string())),
+        rhs: Box::new(HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs: Box::new(HirExpr::Const(32, u32_ty.clone())),
+            rhs: Box::new(HirExpr::Var("v1".to_string())),
+            ty: u32_ty.clone(),
+        }),
+        ty: u32_ty,
+    };
+    assert_eq!(print_expr(&shrd_left), "v1 == 0 ? 0 : a2 << 32 - v1");
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    assert_eq!(
+        print_expr_prec_ctx(&shrd_left, 0, 0, &ctx),
+        "v1 == 0 ? 0 : a2 << 32 - v1"
+    );
+}
+
 /// A load, a store and a return move bits. Where the pointee and the object
 /// are of different scalar classes, C would convert, so the access names a
 /// pointer type that matches the value.
@@ -1940,4 +2040,37 @@ fn indexing_a_global_steps_by_bytes_whatever_the_global_is_declared_as() {
         assert_eq!(print_expr_with_ctx(&expr, &ctx), expected, "{expr:?}");
     }
     assert_eq!(print_expr(&table()), "&tbl");
+}
+
+#[test]
+fn indexing_a_local_steps_by_bytes_whatever_the_local_is_declared_as() {
+    let function = HirFunction::default();
+    let ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    let add = |lhs: HirExpr, rhs: HirExpr, op| HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: u64_ty(),
+    };
+    let local = || HirExpr::AddressOfLocal("v1".to_string());
+    let offset = || HirExpr::Var("off".to_string());
+
+    for (expr, expected) in [
+        (
+            add(local(), offset(), HirBinaryOp::Add),
+            "(uint8_t *)&v1 + off",
+        ),
+        (
+            add(offset(), local(), HirBinaryOp::Add),
+            "off + (uint8_t *)&v1",
+        ),
+        (
+            add(local(), offset(), HirBinaryOp::Sub),
+            "(uint8_t *)&v1 - off",
+        ),
+    ] {
+        assert_eq!(print_expr(&expr), expected, "{expr:?}");
+        assert_eq!(print_expr_with_ctx(&expr, &ctx), expected, "{expr:?}");
+    }
+    assert_eq!(print_expr(&local()), "&v1");
 }

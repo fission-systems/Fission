@@ -418,7 +418,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     .constructor
                     .constructor_template
                     .template_source
-                    == CompiledTemplateSource::SpecDerived
+                    .is_spec_derived()
                     && operand_spec_offsets(&template.spec).is_some();
                 let sub_relative_length = sub_state
                     .length

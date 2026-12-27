@@ -2500,6 +2500,7 @@ mod tests {
                         frame: Vec::new(),
                         declared_callees: Vec::new(),
                         code_language: Default::default(),
+                        incomplete_lift: None,
                     },
                 },
                 None,

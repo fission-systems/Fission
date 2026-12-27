@@ -52,11 +52,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # All three matrix jobs compile the identical fission-cli binary.
-          shared-key: llvm-ir-versions-${{ runner.os }}
-          save-if: ${{ matrix.llvm == '18' }}
+          # Reuse main's Linux debug CLI cache (same `cargo build -p fission-cli`).
+          # Never save here so PR runs do not duplicate ~0.31 GB entries per PR.
+          shared-key: fission-debug-cli-${{ runner.os }}
+          save-if: false
       - name: Install pinned LLVM ${{ matrix.llvm }} toolchain
         id: oracles
         uses: ./.github/actions/setup-llvm-ir-oracles

@@ -237,6 +237,9 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
     details.delay_slot_bytes = emitter.delay_slot_bytes;
+    if details.unimplemented_pcode.is_none() {
+        details.unimplemented_pcode = emitter.unimplemented.take();
+    }
     Ok((emitter.finish()?, details))
 }
 
@@ -409,6 +412,9 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// p-code (`DelaySlotIndirect`), reported as
     /// [`RuntimeExecutionDetails::delay_slot_bytes`].
     delay_slot_bytes: u32,
+    /// Mnemonic of the first `unimpl` constructor reached below the root,
+    /// reported as [`RuntimeExecutionDetails::unimplemented_pcode`].
+    unimplemented: Option<String>,
     flow: FlowEmitOptions,
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
@@ -465,6 +471,7 @@ impl<'c> CompiledTableEmitter<'c> {
             inst_start_address: address,
             inst_next_address: None,
             delay_slot_bytes: 0,
+            unimplemented: None,
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
@@ -473,6 +480,19 @@ impl<'c> CompiledTableEmitter<'c> {
             crossbuild_contexts: None,
             window_read: None,
         }
+    }
+
+    /// Record `state` if the spec declares it `unimpl`, and say so: there is
+    /// nothing to emit for it. Display-only decoding ignores the record; the
+    /// lift APIs turn it into an error.
+    fn note_unimplemented(&mut self, state: &RuntimeConstructState) -> bool {
+        let unimplemented =
+            state.constructor_template.template_source == CompiledTemplateSource::Unimplemented;
+        if unimplemented {
+            self.unimplemented
+                .get_or_insert_with(|| state.mnemonic.to_string());
+        }
+        unimplemented
     }
 
     fn note_window_read(&self) {
@@ -1212,16 +1232,20 @@ impl<'c> CompiledTableEmitter<'c> {
                                 .checked_add(u64::from(slot_len))
                                 .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
                         );
-                        let inner = self.with_label_scope(
-                            slot_state.constructor_template.num_labels,
-                            &slot_state.constructor_template.ops,
-                            |this| {
-                                for cop in &slot_state.constructor_template.ops {
-                                    this.emit_op_template(&slot_state, cop)?;
-                                }
-                                Ok(())
-                            },
-                        );
+                        let inner = if self.note_unimplemented(&slot_state) {
+                            Ok(())
+                        } else {
+                            self.with_label_scope(
+                                slot_state.constructor_template.num_labels,
+                                &slot_state.constructor_template.ops,
+                                |this| {
+                                    for cop in &slot_state.constructor_template.ops {
+                                        this.emit_op_template(&slot_state, cop)?;
+                                    }
+                                    Ok(())
+                                },
+                            )
+                        };
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
                         self.emitter
@@ -1270,6 +1294,9 @@ impl<'c> CompiledTableEmitter<'c> {
             let Some(child) = handle.subtable_state.as_deref() else {
                 return Ok(());
             };
+            if self.note_unimplemented(child) {
+                return Ok(());
+            }
             if child.constructor_template.template_source != CompiledTemplateSource::SpecDerived {
                 bail!(
                     "BUILD operand {operand_index} is not backed by a SpecDerived subconstructor"
@@ -1350,6 +1377,9 @@ impl<'c> CompiledTableEmitter<'c> {
     ) -> Result<()> {
         if depth > 64 {
             bail!("named p-code section {section} recursion limit exceeded");
+        }
+        if self.note_unimplemented(state) {
+            return Ok(());
         }
         if let Some(named) = state.named_templates.get(section).and_then(Option::as_ref) {
             let saved_sec = self.pcode_build_secnum;

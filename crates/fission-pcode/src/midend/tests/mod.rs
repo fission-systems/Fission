@@ -36,7 +36,9 @@ mod declared_width;
 mod entry_param_promotion;
 mod guarded_loop_update;
 mod instruction_storage_loops;
+mod lane_exec;
 mod lane_web;
+mod lane_writes;
 mod line_provenance;
 mod loaded_value_across_writes;
 mod movw_movt_pair;
@@ -67,6 +69,8 @@ mod type_overlay;
 mod typed_output;
 mod unique_x86_regs;
 mod unrolled_remainder_loop;
+mod userop_classes;
+mod value_userop_loop;
 mod work_budget;
 
 fn reg(offset: u64, size: u32) -> Varnode {

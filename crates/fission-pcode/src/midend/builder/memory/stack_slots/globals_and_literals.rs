@@ -107,7 +107,8 @@ impl<'a> PreviewBuilder<'a> {
             return (!name.is_empty()).then(|| sanitize_c_identifier(name));
         }
         let max_inline_reloc_delta = u64::from(self.options.pointer_size.min(4));
-        self.options
+        let (reloc_addr, name) = self
+            .options
             .relocation_names
             .iter()
             .filter_map(|(&reloc_addr, name)| {
@@ -118,7 +119,21 @@ impl<'a> PreviewBuilder<'a> {
                 (delta > 0 && delta <= max_inline_reloc_delta).then_some((delta, reloc_addr, name))
             })
             .min_by_key(|(delta, reloc_addr, _)| (*delta, *reloc_addr))
-            .map(|(_, _, name)| sanitize_c_identifier(name))
+            .map(|(_, reloc_addr, name)| (reloc_addr, name))?;
+        // Only treat a relocation as inline to `address` when no other
+        // instruction starts between `address` and `reloc_addr` (inclusive).
+        // Without this bound, a short instruction (e.g. a 3-byte `mov [rdi], rsi`)
+        // steals the relocation inside the immediately following `call` or `jmp`.
+        if self
+            .pcode
+            .blocks
+            .iter()
+            .flat_map(|block| block.ops.iter())
+            .any(|op| op.address > address && op.address <= reloc_addr)
+        {
+            return None;
+        }
+        Some(sanitize_c_identifier(name))
     }
 
     pub(super) fn resolve_relocated_pointer(

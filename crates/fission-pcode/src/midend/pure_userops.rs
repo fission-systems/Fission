@@ -1,5 +1,6 @@
 //! The user operations that only compute a value (Fission's extended p-code
-//! set, fused arithmetic, rounding), in a form no analysis takes for a call.
+//! set, fused arithmetic, rounding, vector configuration), in a form no
+//! analysis takes for a call.
 
 use std::collections::HashMap;
 
@@ -14,11 +15,15 @@ pub(super) fn rounds_to_integral(name: &str) -> bool {
     matches!(name, "roundeven" | "round_to_integral")
 }
 
-/// Whether the user operation `name` only computes a value from its operands.
+/// Whether the user operation `name` only computes a value from its operands
+/// (and, for a vector configuration, from the hart's fixed vector length).
 /// It touches no memory, status or register but its output, and transfers no
 /// control. Any other user operation may do what a call does.
 fn computes_only_a_value(name: &str) -> bool {
     rounds_to_integral(name)
+        // The RISC-V spec's `vset{i}vl{i}`: the granted length and the `vtype`
+        // read back. The spec writes `vl`, `vtype` and `rd` itself.
+        || matches!(name, "vsetvl" | "vsetvl_vtype")
         || matches!(name, "fused_multiply_add" | "fused_multiply_sub")
         || ExtendedOp::from_name(name).is_some()
 }
@@ -331,6 +336,13 @@ mod tests {
     #[test]
     fn a_pure_value_is_no_longer_a_call() {
         for name in ["roundeven", "round_to_integral", "lane_add"] {
+            is_a_value(name);
+        }
+    }
+
+    #[test]
+    fn a_vector_configuration_is_no_longer_a_call() {
+        for name in ["vsetvl", "vsetvl_vtype"] {
             is_a_value(name);
         }
     }

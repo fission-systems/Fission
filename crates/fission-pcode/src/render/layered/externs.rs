@@ -41,22 +41,27 @@ impl CalledExtern<'_> {
 /// Declarations follow what the printer prints for an internal sentinel
 /// call target. An opaque indirect call prints as a call through its pointer
 /// in every profile, so nothing is declared for it. In the output profile an
-/// unresolved indirect jump prints the same way, and the unrecovered-argument
-/// marker prints under its surface name, which is the one declared.
+/// unresolved indirect jump prints the same way, and each value marker prints
+/// under its surface name, which is the one declared.
 pub(super) fn declare_internal_sentinels_as_printed(
     calls: &mut BTreeMap<String, CalledExtern<'_>>,
     profile: PrintProfile,
 ) {
     use fission_midend_core::labels::{
-        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_ARGUMENT_SURFACE, is_indirect_jump,
+        CONCATENATION, OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_VALUE,
+        is_indirect_jump, value_marker_surface,
     };
     calls.remove(OPAQUE_INDIRECT_CALL);
     if !matches!(profile, PrintProfile::Hir) {
         return;
     }
     calls.retain(|name, _| !is_indirect_jump(name));
-    if let Some(call) = calls.remove(UNRECOVERED_ARGUMENT) {
-        calls.insert(UNRECOVERED_ARGUMENT_SURFACE.to_string(), call);
+    for marker in [UNRECOVERED_ARGUMENT, UNRECOVERED_VALUE, CONCATENATION] {
+        if let Some(call) = calls.remove(marker)
+            && let Some(surface) = value_marker_surface(marker)
+        {
+            calls.insert(surface.to_string(), call);
+        }
     }
 }
 
@@ -297,8 +302,53 @@ pub(super) fn render_called_extern(
         NirType::Unknown => "unsigned long long".to_string(),
         _ => print_type(return_ty),
     };
+    if let Some(params) = inferred_params.as_deref()
+        && let Some(def) = flag_intrinsic_c_definition(target, params)
+    {
+        return def;
+    }
     let Some(params) = inferred_params.filter(|_| !is_known_variadic_runtime_symbol(target)) else {
         return print_unknown_arity_extern(&return_type, target);
     };
     print_inferred_extern(&return_type, target, &params)
+}
+
+fn c_flag_unsigned_width(param_ty: &str) -> Option<(&'static str, u32)> {
+    match param_ty.trim() {
+        "char" | "signed char" | "unsigned char" => Some(("unsigned char", 8)),
+        "short" | "unsigned short" => Some(("unsigned short", 16)),
+        "int" | "unsigned int" => Some(("unsigned int", 32)),
+        "long long" | "unsigned long long" => Some(("unsigned long long", 64)),
+        "__int128" | "unsigned __int128" => Some(("unsigned __int128", 128)),
+        _ => None,
+    }
+}
+
+/// Emit a UB-free `static inline` C definition for pure p-code flag intrinsics
+/// (`__carry`, `__scarry`, `__sborrow`) at the first operand's width so the
+/// printed translation unit links without external stubs.
+fn flag_intrinsic_c_definition(target: &str, params: &[String]) -> Option<String> {
+    if params.len() != 2 {
+        return None;
+    }
+    let (u_ty, bits) = c_flag_unsigned_width(&params[0])?;
+    let shift = bits - 1;
+    let body = match target {
+        "__carry" => {
+            format!("{u_ty} ua = ({u_ty})a, ub = ({u_ty})b; return ({u_ty})(ua + ub) < ua;")
+        }
+        "__scarry" => format!(
+            "{u_ty} ua = ({u_ty})a, ub = ({u_ty})b; {u_ty} us = ({u_ty})(ua + ub); \
+             return (({u_ty})(~(ua ^ ub) & (ua ^ us)) >> {shift}) != 0;"
+        ),
+        "__sborrow" => format!(
+            "{u_ty} ua = ({u_ty})a, ub = ({u_ty})b; {u_ty} ud = ({u_ty})(ua - ub); \
+             return (({u_ty})((ua ^ ub) & (ua ^ ud)) >> {shift}) != 0;"
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "static inline _Bool {target}({} a, {} b) {{ {body} }}\n",
+        params[0], params[1]
+    ))
 }

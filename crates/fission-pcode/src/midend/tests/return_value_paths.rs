@@ -261,6 +261,18 @@ fn early_exit_over_tail_call(entry_writes_return_register: bool) -> PcodeFunctio
 }
 
 fn render_with_import(func: &PcodeFunction) -> String {
+    render_with_import_for(func, CallingConvention::SystemVAmd64)
+}
+
+fn render_with_import_for(func: &PcodeFunction, abi: CallingConvention) -> String {
+    render_with_import_returning(func, abi, false)
+}
+
+fn render_with_import_returning(
+    func: &PcodeFunction,
+    abi: CallingConvention,
+    returns_void: bool,
+) -> String {
     let mut context = PreviewTypeContext::default();
     context
         .call_targets
@@ -281,17 +293,12 @@ fn render_with_import(func: &PcodeFunction) -> String {
             min_arity: 0,
             max_arity: 0,
             locked_exact_arity: Some(0),
+            returns_void,
             ..Default::default()
         },
     );
-    render_mlil_preview_with_context(
-        func,
-        "f",
-        BASE,
-        &preview_options_for(CallingConvention::SystemVAmd64),
-        Some(&context),
-    )
-    .expect("preview render")
+    render_mlil_preview_with_context(func, "f", BASE, &preview_options_for(abi), Some(&context))
+        .expect("preview render")
 }
 
 #[test]
@@ -309,6 +316,79 @@ fn a_tail_call_in_a_function_that_returns_nothing_is_a_call_statement() {
 fn a_tail_call_in_a_function_that_returns_a_value_keeps_the_value() {
     let code = render_with_import(&early_exit_over_tail_call(true));
     assert!(code.contains("return ext_call("), "{code}");
+}
+
+/// `if (flag) goto ext; ext(); return;` -- no instruction here writes the
+/// return register, and the callee the calling arm uses is `call_target`.
+fn call_beside_tail_call(call_target: u64, abi: CallingConvention) -> PcodeFunction {
+    let calling_arm = BASE + 0x8;
+    let tail_arm = BASE + 0x10;
+    let mut calling_ops = vec![op(
+        1,
+        calling_arm,
+        PcodeOpcode::Call,
+        None,
+        vec![cst(call_target as i64, 8)],
+    )];
+    calling_ops.extend(ret(2, calling_arm + 0x4, abi));
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: BASE,
+                successors: vec![],
+                ops: vec![op(
+                    0,
+                    BASE,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(tail_arm as i64, 8), reg(0x206, 1)],
+                )],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: calling_arm,
+                successors: vec![],
+                ops: calling_ops,
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: tail_arm,
+                successors: vec![],
+                ops: vec![op(
+                    3,
+                    tail_arm,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![cst(TAIL_TARGET as i64, 8)],
+                )],
+            },
+        ],
+    }
+}
+
+/// One arm hands `ext`'s result out by jumping to it, so the arm that calls it
+/// and returns hands that result out too.
+#[test]
+fn a_call_beside_a_tail_call_to_the_same_callee_is_returned() {
+    for abi in [CallingConvention::SystemVAmd64, CallingConvention::AArch64] {
+        let code = render_with_import_for(&call_beside_tail_call(TAIL_TARGET, abi), abi);
+        assert!(code.contains("return ext_call("), "{code}");
+        assert!(
+            !code.lines().any(|line| line.trim() == "return;"),
+            "the calling arm returns what the callee left:\n{code}"
+        );
+    }
+}
+
+/// A callee declared to return nothing leaves no value to hand on.
+#[test]
+fn a_void_callee_beside_its_tail_call_has_no_result_to_return() {
+    for abi in [CallingConvention::SystemVAmd64, CallingConvention::AArch64] {
+        let code =
+            render_with_import_returning(&call_beside_tail_call(TAIL_TARGET, abi), abi, true);
+        assert!(!code.contains("= ext_call("), "{code}");
+    }
 }
 
 /// `if (flag) { rax = 1 }` falling into one shared `ret`: the arm that skips

@@ -102,6 +102,11 @@ pub fn cross_check_oracles(
     plan: &RunPlan,
 ) -> Result<OracleCrossReport, String> {
     let lifted = fission_decompiler::lift_function_pcode(binary, address)?;
+    if let Some(incomplete) = &lifted.incomplete {
+        // The model would stop where the lift did and agree with an emulator
+        // that cannot get further either.
+        return Err(format!("incomplete lift: {}", incomplete.message));
+    }
     cross_check_oracles_with_pcode(harness, binary, address, &lifted.pcode, plan)
 }
 

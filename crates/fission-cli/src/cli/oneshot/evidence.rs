@@ -127,6 +127,9 @@ fn render(view: &IndirectTargetsView) -> String {
         out,
         "target sets are open: a target not listed here remains possible"
     );
+    if let Some(why) = &view.incomplete_lift {
+        let _ = writeln!(out, "WARNING: incomplete function: {why}");
+    }
     if view.sites.is_empty() {
         let _ = writeln!(out, "no indirect call or jump");
     }

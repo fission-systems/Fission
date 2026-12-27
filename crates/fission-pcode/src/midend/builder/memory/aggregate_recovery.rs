@@ -11,6 +11,10 @@ impl<'a> PreviewBuilder<'a> {
         if rhs.size < 16 {
             return Ok(None);
         }
+        // A value several writes make up has no single source to follow back.
+        if self.is_planned_composed_read(self.lowering_block_index(block), op_idx, rhs) {
+            return Ok(None);
+        }
         if debug {
             let line = format!(
                 "[T1] STORE value block=0x{:x} op_idx={} space={} size={} offset=0x{:x}",
@@ -346,14 +350,19 @@ pub(in crate::midend::builder) fn find_prior_def_in_block<'a>(
         .take(scan_end)
         .rev()
         .find(|(_, op)| {
-            let Some(output) = op.output.as_ref() else {
-                return false;
-            };
-            output.space_id == key.space_id
-                && output.offset == key.offset
-                && output.size == key.size
-                && output.is_constant == key.is_constant
-                && output.constant_val == key.constant_val
+            op.output.as_ref().is_some_and(|output| {
+                !output.is_constant
+                    && output.space_id == key.space_id
+                    && output.offset < key.offset + u64::from(key.size)
+                    && key.offset < output.offset + u64::from(output.size)
+            })
+        })
+        // A later write of part of the value, or of a wider one, means no
+        // earlier definition of the exact range is still the value.
+        .filter(|(_, op)| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| VarnodeKey::from(output) == key)
         })
 }
 

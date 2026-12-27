@@ -39,6 +39,22 @@
 # nfields imm is nf [ imm = nf + 1; ] { export *[const]:1 imm; }
 
 
+# Fission: the vector configuration instructions. vl is implementation-defined within
+# "Constraints on Setting vl", so it is a user operation of the AVL and vtype; so is the vtype
+# that reads back, whose vill bit marks a type the implementation does not support.
+define pcodeop vsetvl;
+define pcodeop vsetvl_vtype;
+
+# Fission: the AVL and the type are read before rd, which may be either source, is written
+macro vsetConfig(dest, avl, setting) {
+	local granted:$(XLEN) = vsetvl(avl, setting);
+	local settled:$(XLEN) = vsetvl_vtype(setting);
+	vtype = settled;
+	vl = granted;
+	vstart = 0;
+	dest = granted;
+}
+
 # vaadd.vv       31..26=0x09 vm vs2 vs1 14..12=0x2 vd 6..0=0x57
 # vaadd.vv vd, vs2, vs1, vm   # roundoff_signed(vs2[i] + vs1[i], 1)
 :vaadd.vv  vd, vs2, vs1^ vm    is op2631=0x9 & vm & vs2 & vs1 & op1214=0x2 & vd & op0006=0x57  unimpl
@@ -1567,12 +1583,47 @@
 
 # vsetvl       31=1 30..25=0x0 rs2 rs1 14..12=0x7 rd 6..0=0x57
 # vsetvl  rd, rs1, rs2    # rd = new vl, rs1 = AVL, rs2 = new vtype value
-:vsetvl   rd, rs1, rs2     is op3131=0x1 & op2530=0x0 & rs2 & rs1 & op1214=0x7 & rd & op0006=0x57  unimpl
+:vsetvl   rd, rs1, rs2     is op3131=0x1 & op2530=0x0 & rs2 & rs1 & op1214=0x7 & rd & op0006=0x57
+{
+	vsetConfig(rd, rs1, rs2);
+}
+# rs1 = x0 asks for VLMAX
+:vsetvl   rd, rs1, rs2     is op3131=0x1 & op2530=0x0 & rs2 & rs1 & op1214=0x7 & rd & op0006=0x57 & op1519=0x0
+{
+	local avl:$(XLEN) = -1;
+	vsetConfig(rd, avl, rs2);
+}
+# rd = rs1 = x0 changes the type and keeps vl
+:vsetvl   rd, rs1, rs2     is op3131=0x1 & op2530=0x0 & rs2 & rs1 & op1214=0x7 & rd & op0006=0x57 & op1519=0x0 & op0711=0x0
+{
+	vsetConfig(rd, vl, rs2);
+}
 
 #TODO  huh
 # vsetvli      31=0 vtypei         rs1 14..12=0x7 rd 6..0=0x57
 # vsetvli rd, rs1, vtypei # rd = new vl, rs1 = AVL, vtypei = new vtype setting
-:vsetvli  rd, rs1, vtypei  is op3131=0x0 & vtypei & rs1 & op1214=0x7 & rd & op0006=0x57  unimpl
+:vsetvli  rd, rs1, vtypei  is op3131=0x0 & vtypei & rs1 & op1214=0x7 & rd & op0006=0x57
+{
+	vsetConfig(rd, rs1, vtypei);
+}
+# rs1 = x0 asks for VLMAX
+:vsetvli  rd, rs1, vtypei  is op3131=0x0 & vtypei & rs1 & op1214=0x7 & rd & op0006=0x57 & op1519=0x0
+{
+	local avl:$(XLEN) = -1;
+	vsetConfig(rd, avl, vtypei);
+}
+# rd = rs1 = x0 changes the type and keeps vl
+:vsetvli  rd, rs1, vtypei  is op3131=0x0 & vtypei & rs1 & op1214=0x7 & rd & op0006=0x57 & op1519=0x0 & op0711=0x0
+{
+	vsetConfig(rd, vl, vtypei);
+}
+
+# vsetivli     31..30=0x3 vtypei uimm 14..12=0x7 rd 6..0=0x57
+# vsetivli rd, uimm, vtypei # rd = new vl, uimm = AVL, vtypei = new vtype setting
+:vsetivli rd, uimm5, vtypei10 is op3031=0x3 & vtypei10 & uimm5 & op1214=0x7 & rd & op0006=0x57
+{
+	vsetConfig(rd, uimm5, vtypei10);
+}
 
 # vsext.vf2      31..26=0x12 vm vs2 19..15=7 14..12=0x2 vd 6..0=0x57
 # vsext.vf2 vd, vs2, vm  # Sign-extend SEW/2 source to SEW destination

@@ -263,6 +263,7 @@ pub(super) fn decode_construct_templates(
                 child.id == sla_format::ELEM_CONSTRUCT_TPL
                     && child.attr_unsigned(sla_format::ATTR_SECTION).is_none()
             });
+            let unimplemented = main_tpl.is_none();
             let template = match main_tpl {
                 Some(main_tpl) => match decode_construct_tpl(main_tpl, &spaces) {
                     Ok(template) => template,
@@ -278,7 +279,7 @@ pub(super) fn decode_construct_templates(
                 None => {
                     if trace_sla_parse {
                         eprintln!(
-                            "[sla-parse] empty construct_tpl subtable={subtable_name} slot={local_index} source_key={source_key} attrs={:?}",
+                            "[sla-parse] unimpl constructor subtable={subtable_name} slot={local_index} source_key={source_key} attrs={:?}",
                             constructor.attrs
                         );
                     }
@@ -537,6 +538,7 @@ pub(super) fn decode_construct_templates(
                 context_changes,
                 context_commits,
                 flowthru_operand_index,
+                unimplemented,
                 constructor_template: template,
                 named_templates,
             })
@@ -762,6 +764,7 @@ fn unsupported_sla_constructor_template(
         context_changes: Vec::new(),
         context_commits: Vec::new(),
         flowthru_operand_index: None,
+        unimplemented: false,
         constructor_template: CompiledConstructTpl {
             constructor_hash: 0,
             num_labels: 0,

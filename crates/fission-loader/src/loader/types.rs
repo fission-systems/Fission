@@ -643,6 +643,9 @@ pub struct LoadedBinaryInner {
     /// discovery from pattern context; read through
     /// [`LoadedBinary::runs_in_low_bit_mode`].
     pub low_bit_mode_starts: Vec<u64>,
+    /// `[start, end)` ranges the object file marks as data inside its code (ELF
+    /// `$d` mapping symbols), ascending. Empty when the image carries none.
+    pub mapped_data_ranges: Vec<(u64, u64)>,
 }
 
 /// Parsed binary information with O(1), allocation-free cloning.
@@ -666,6 +669,10 @@ pub struct LoadedBinary {
     /// Named DWARF pointer typedefs, keyed by source alias. Not serialized:
     /// rebuilt from debug sections on each load and consumed by type recovery.
     pub dwarf_pointer_types: Arc<std::collections::HashMap<String, DwarfPointerTypeInfo>>,
+    /// Named DWARF non-pointer, non-function typedef aliases (`name -> target`).
+    /// Not serialized: rebuilt from debug sections on each load so rendered C
+    /// preserves each typedef's declared underlying type.
+    pub dwarf_typedef_aliases: Arc<std::collections::HashMap<String, String>>,
     /// Focused PDB function-level facts (name, return type, params/locals).
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from the PDB sidecar when
@@ -720,6 +727,7 @@ impl LoadedBinary {
             dwarf_functions: Arc::new(std::collections::HashMap::new()),
             dwarf_function_types: Arc::new(std::collections::HashMap::new()),
             dwarf_pointer_types: Arc::new(std::collections::HashMap::new()),
+            dwarf_typedef_aliases: Arc::new(std::collections::HashMap::new()),
             pdb_functions: Arc::new(std::collections::HashMap::new()),
             identity_report: None,
             packing: None,
@@ -844,6 +852,15 @@ impl LoadedBinary {
             .is_ok()
     }
 
+    /// The parts of `[start, end)` the object file marks as data.
+    pub fn mapped_data_in_range(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        self.mapped_data_ranges
+            .iter()
+            .copied()
+            .filter(|&(from, to)| from < end && to > start)
+            .collect()
+    }
+
     /// Record `address` (mode bit ignored) as a low-bit-mode function entry.
     pub fn mark_low_bit_mode_start(&mut self, address: u64) {
         let address = address & !1;
@@ -911,4 +928,5 @@ pub struct LoadedBinaryBuilder {
     inferred_types: Vec<InferredTypeInfo>,
     cfg_label_leaders: Vec<u64>,
     low_bit_mode_starts: Vec<u64>,
+    mapped_data_ranges: Vec<(u64, u64)>,
 }
