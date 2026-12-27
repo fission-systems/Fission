@@ -1,0 +1,2735 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-27-midend-builder-architecture-review/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Midend & Builder Architecture Review: Execution Boundaries, Flat IR, and Presentation Contracts - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#midend-builder-architecture-review-execution-boundaries-flat-ir-and-presentation-contracts" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Midend &amp; Builder Architecture Review: Execution Boundaries, Flat IR, and Presentation Contracts
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#summary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Summary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#1-logical-architecture-vs-actual-execution-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Logical Architecture vs. Actual Execution Order
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-builder-primary-refactoring-target" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Builder: Primary Refactoring Target
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. Builder: Primary Refactoring Target">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#problem-a-previewbuilder-as-a-god-object" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Problem A: PreviewBuilder as a God Object
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#problem-b-materialize-complexity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Problem B: materialize/ Complexity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#problem-c-name-keyed-identity-and-per-thread-side-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Problem C: Name-Keyed Identity and Per-Thread Side Channels
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-separating-the-three-kinds-of-flattening" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Separating the Three Kinds of Flattening
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-presentation-acting-as-a-second-midend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Presentation Acting as a Second Midend
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4. Presentation Acting as a Second Midend">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#structural-firewall-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Structural Firewall Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-proposed-target-architecture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Proposed Target Architecture
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Proposed Target Architecture">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#alignment-with-adr-0038-fcs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Alignment with ADR 0038 (FCS)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-phased-refactoring-roadmap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Phased Refactoring Roadmap
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="6. Phased Refactoring Roadmap">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#per-stage-verification-metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-Stage Verification Metrics
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-subsystem-assessment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Subsystem Assessment
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-non-goals-evidence-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Non-Goals &amp; Evidence Limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="midend-builder-architecture-review-execution-boundaries-flat-ir-and-presentation-contracts">Midend &amp; Builder Architecture Review: Execution Boundaries, Flat IR, and Presentation Contracts<a class="headerlink" href="#midend-builder-architecture-review-execution-boundaries-flat-ir-and-presentation-contracts" title="Permanent link">&para;</a></h1>
+<p>Status: <strong>design proposal (static review only); no production code changes.</strong><br />
+Baseline commit: <code>76d72ef9d</code> (<code>main</code>, after PR #3154).<br />
+Related: <a href="../../adr/0006-decompiler-quality-change-gate/">ADR 0006</a>,
+<a href="../../adr/0008-nir-substrate-and-owner-boundaries/">ADR 0008</a>,
+<a href="../../adr/0011-hir-presentation-contract/">ADR 0011</a>,
+<a href="../../adr/0012-midend-rename-and-crate-extraction/">ADR 0012</a>,
+<a href="../../adr/0015-single-output-surface/">ADR 0015</a>,
+<a href="../../adr/0021-dir-is-a-verification-tool/">ADR 0021</a>,
+<a href="../../adr/0028-presentation-crate-extraction/">ADR 0028</a>,
+<a href="../../adr/0035-ssa-analyses-crate-extraction/">ADR 0035</a>,
+<a href="../../adr/0038-one-structurer-architecture/">ADR 0038</a>.</p>
+<h2 id="summary">Summary<a class="headerlink" href="#summary" title="Permanent link">&para;</a></h2>
+<p>Fission has already separated Normalize, SSA, Structuring, and Presentation into
+independent crates, but the runtime execution pipeline still centers on a single
+mutable <code>PreviewBuilder</code> that couples analysis, recovery, materialization,
+structuring, naming, and telemetry.</p>
+<p>Before adding new structuring algorithms or readability rewrites, the higher-
+leverage architectural work is to:</p>
+<ol>
+<li>Decouple <code>PreviewBuilder</code>'s state, lifetimes, and per-thread side channels.</li>
+<li>Replace name-keyed provenance tracking with stable binding/storage/origin IDs.</li>
+<li>Unify <code>materialize/</code> around a shared Materialization Plan backed by SSA
+   def-use, dominance, liveness, storage identity, and effect facts.</li>
+<li>Establish a canonical flat IR boundary (reusing <code>fission-midend-prehir</code>) so
+   structuring executes cleanly after Builder rather than inside it.</li>
+<li>Rebalance semantic rewrites out of <code>fission-presentation</code> and upgrade its
+   structural firewall from count-based checks to effect-aware, per-pass
+   isolation.</li>
+<li>Separate the three distinct meanings of "flattening" and introduce
+   region-local state-machine lowering for target languages without arbitrary
+   <code>goto</code>.</li>
+</ol>
+<p>This proposal is based purely on static inspection of <code>76d72ef9d</code> and the
+repository's architecture documentation. No benchmarks or <code>verify</code> sweeps were
+executed for this review. <strong>FreshBench: not measured, no M2 corpus frozen yet.</strong></p>
+<hr />
+<h2 id="1-logical-architecture-vs-actual-execution-order">1. Logical Architecture vs. Actual Execution Order<a class="headerlink" href="#1-logical-architecture-vs-actual-execution-order" title="Permanent link">&para;</a></h2>
+<p>Crate extraction describes a clean staged pipeline:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>Lifted P-code
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  -&gt; PreviewBuilder (SSA/def-use, expr lowering, ABI/call, materialize, stack/mem, types)
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  -&gt; Flat PreHIR (fission-midend-prehir)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  -&gt; Normalize (fission-midend-normalize)
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  -&gt; Structuring (Collapse / DREAM / SESE / SAILR / FCS; PreviewBuilder as StructuringHost)
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  -&gt; Post-structuring cleanup -&gt; HirFunction
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  -&gt; Presentation (fission-presentation: clone, rewrite, structural firewall)
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>  -&gt; Language lowering / Printer (C, Rust, Go, ...)
+</span></code></pre></div>
+<p>Tracing the actual call path at <code>76d72ef9d</code> shows that structuring already runs
+<em>inside</em> <code>PreviewBuilder::build_hir()</code>, and the standalone structuring pipeline
+invoked later by <code>orchestrate.rs</code> is a no-op placeholder:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>orchestrate.rs
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a> ├─ builder.build_hir()                       (builder/join_web.rs:2063)
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a> │   └─ build_hir_pass_with_checkpoint()      (builder/mod.rs:935)
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a> │       ├─ run_incremental_heritage()
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a> │       ├─ prepare_checked_ssa_emission()
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a> │       ├─ plan_composed_reads()
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a> │       └─ build_hir_after_prelude()         (builder/mod.rs:992)
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a> │           ├─ prepare_join_web_emission()
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a> │           ├─ plan_exact_call_argument_merges()
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a> │           └─ lower_body_keeping_call_argument_promises()
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a> │               └─ lower_function_body()     (builder/mod.rs:772)
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a> │                   └─ build_multiblock_body() (structuring/driver/mod.rs:99)
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a> │                       └─ CollapseDriver::run(self) (structuring/driver/mod.rs:100)
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a> ├─ normalize_hir_function_with_context_and_facts()   (orchestrate.rs:532)
+</span><span id="__span-1-15"><a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a> ├─ let prehir = hir.clone()                  (orchestrate.rs:568)
+</span><span id="__span-1-16"><a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a> ├─ run_structuring_pipeline_with_facts()     (orchestrate.rs:571 -&gt; PostStructuringCleanupPass, no-op)
+</span><span id="__span-1-17"><a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a> ├─ post-layout cleanup &amp; finalize_post_layout_body_with()
+</span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a> ├─ prehir_stmts_to_hir_stmts()               (orchestrate.rs:719)
+</span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a> ├─ let hir_function = hir.clone()            (orchestrate.rs:755)
+</span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a> └─ render/layered/mod.rs:121 -&gt; apply_hir_presentation_with_globals()
+</span></code></pre></div>
+<p>Two notable consequences:</p>
+<ul>
+<li><code>crates/fission-pcode/src/midend/structuring/passes/pipeline.rs:25-35</code>
+  explicitly documents <code>PostStructuringCleanupPass</code> as a no-op placeholder
+  because structuring is still embedded in <code>PreviewBuilder::build_hir()</code>.</li>
+<li><code>let prehir = hir.clone()</code> at <code>orchestrate.rs:568</code> is captured <em>after</em>
+  structuring (inside <code>build_hir()</code>) and <em>after</em> <code>normalize_hir_function_with_context_and_facts()</code>
+  (<code>orchestrate.rs:532</code>), right before the no-op structuring shim.</li>
+</ul>
+<p>Crate-level separation has landed; execution-stage separation has not.</p>
+<hr />
+<h2 id="2-builder-primary-refactoring-target">2. Builder: Primary Refactoring Target<a class="headerlink" href="#2-builder-primary-refactoring-target" title="Permanent link">&para;</a></h2>
+<p>At <code>76d72ef9d</code>, <code>crates/fission-pcode/src/midend/builder/</code> contains <strong>113
+non-test <code>.rs</code> files</strong> (excluding paths containing <code>test</code>, keeping inline
+<code>#[cfg(test)]</code> modules), totaling <strong>3,329,499 bytes</strong> (3.33 MB decimal / 3.18 MiB).</p>
+<p>Top 10 files by size at <code>76d72ef9d</code>:</p>
+<table>
+<thead>
+<tr>
+<th>File (under <code>crates/fission-pcode/src/midend/builder/</code>)</th>
+<th style="text-align: right;">Bytes</th>
+<th style="text-align: right;">KB (decimal)</th>
+<th style="text-align: right;">KiB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ssa_emission.rs</code></td>
+<td style="text-align: right;">179,012</td>
+<td style="text-align: right;">179.0</td>
+<td style="text-align: right;">174.8</td>
+</tr>
+<tr>
+<td><code>entry_analysis.rs</code></td>
+<td style="text-align: right;">157,594</td>
+<td style="text-align: right;">157.6</td>
+<td style="text-align: right;">153.9</td>
+</tr>
+<tr>
+<td><code>type_hints.rs</code></td>
+<td style="text-align: right;">141,620</td>
+<td style="text-align: right;">141.6</td>
+<td style="text-align: right;">138.3</td>
+</tr>
+<tr>
+<td><code>join_web.rs</code></td>
+<td style="text-align: right;">100,058</td>
+<td style="text-align: right;">100.1</td>
+<td style="text-align: right;">97.7</td>
+</tr>
+<tr>
+<td><code>materialize/mod.rs</code></td>
+<td style="text-align: right;">96,017</td>
+<td style="text-align: right;">96.0</td>
+<td style="text-align: right;">93.8</td>
+</tr>
+<tr>
+<td><code>mod.rs</code> (2,199 lines)</td>
+<td style="text-align: right;">91,111</td>
+<td style="text-align: right;">91.1</td>
+<td style="text-align: right;">89.0</td>
+</tr>
+<tr>
+<td><code>control/terminator/switch_recovery.rs</code></td>
+<td style="text-align: right;">88,926</td>
+<td style="text-align: right;">88.9</td>
+<td style="text-align: right;">86.8</td>
+</tr>
+<tr>
+<td><code>expr/lower_expr.rs</code></td>
+<td style="text-align: right;">86,743</td>
+<td style="text-align: right;">86.7</td>
+<td style="text-align: right;">84.7</td>
+</tr>
+<tr>
+<td><code>expr/value_recovery.rs</code></td>
+<td style="text-align: right;">83,841</td>
+<td style="text-align: right;">83.8</td>
+<td style="text-align: right;">81.9</td>
+</tr>
+<tr>
+<td><code>ssa_composed_reads.rs</code></td>
+<td style="text-align: right;">82,451</td>
+<td style="text-align: right;">82.5</td>
+<td style="text-align: right;">80.5</td>
+</tr>
+</tbody>
+</table>
+<p><code>builder/</code> is no longer a simple IR converter; it operates as a standalone
+compiler subsystem.</p>
+<h3 id="problem-a-previewbuilder-as-a-god-object">Problem A: <code>PreviewBuilder</code> as a God Object<a class="headerlink" href="#problem-a-previewbuilder-as-a-god-object" title="Permanent link">&para;</a></h3>
+<p><code>crates/fission-pcode/src/midend/builder/state.rs</code> (604 lines) holds state with
+different lifetimes, mutability, and invariants inside a single mutable struct:</p>
+<table>
+<thead>
+<tr>
+<th>State group</th>
+<th>Ideal owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P-code and SSA</td>
+<td>Analysis Context</td>
+</tr>
+<tr>
+<td>Dominator, CFG, SCC</td>
+<td>CFG Analysis</td>
+</tr>
+<tr>
+<td>Register aliases</td>
+<td>Value Recovery</td>
+</tr>
+<tr>
+<td>Stack slots and frame layout</td>
+<td>Storage Recovery</td>
+</tr>
+<tr>
+<td>Call arguments and returns</td>
+<td>ABI Recovery</td>
+</tr>
+<tr>
+<td>Materialized varnodes</td>
+<td>Materialization</td>
+</tr>
+<tr>
+<td>Linear body cache / structuring fork state</td>
+<td>Structuring Context</td>
+</tr>
+<tr>
+<td>Variable names</td>
+<td>Presentation / Symbol Context</td>
+</tr>
+<tr>
+<td>Telemetry and work budgets</td>
+<td>Pipeline Context</td>
+</tr>
+</tbody>
+</table>
+<p>Structuring and join-web rebuilding clone <code>PreviewBuilder</code> to run exploratory
+candidate lowerings and then merge or discard state. As fields accumulate,
+maintaining exact isolation and rollback across clones becomes increasingly
+fragile.</p>
+<h3 id="problem-b-materialize-complexity">Problem B: <code>materialize/</code> Complexity<a class="headerlink" href="#problem-b-materialize-complexity" title="Permanent link">&para;</a></h3>
+<p><code>crates/fission-pcode/src/midend/builder/materialize/</code> has grown to <strong>52
+non-test <code>.rs</code> files</strong> covering:</p>
+<ul>
+<li>Cross-block value recovery (<code>cross_block/</code>)</li>
+<li>Loop-carried bindings (<code>loop_carried/</code>)</li>
+<li>Register joins (<code>register_join.rs</code>)</li>
+<li>Missing merge/predecessor proofs (<code>missing_merge_proofs.rs</code>, <code>missing_pred_proofs.rs</code>)</li>
+<li>Partial GPR handling (<code>partial_gpr.rs</code>)</li>
+<li>Replacement planning (<code>replacement_plan.rs</code>)</li>
+<li>Consumer and stability classification (<code>same_block/consumer_classifiers.rs</code>, <code>stability_classifiers.rs</code>)</li>
+<li>Stack home recovery (<code>stack_home.rs</code>)</li>
+</ul>
+<p>Each capability is well-motivated, but splitting them across independent
+recovery paths risks repeatedly recomputing value definitions, uses, storage
+locations, and liveness with subtly diverging rules. Rather than adding further
+local patterns, <code>materialize/</code> should derive one shared <strong>Materialization Plan</strong>
+from common SSA def-use, dominance, liveness, storage identity, and effect facts,
+and then apply that plan in a single emission phase.</p>
+<h3 id="problem-c-name-keyed-identity-and-per-thread-side-channels">Problem C: Name-Keyed Identity and Per-Thread Side Channels<a class="headerlink" href="#problem-c-name-keyed-identity-and-per-thread-side-channels" title="Permanent link">&para;</a></h3>
+<p><code>REGISTER_ORIGINS</code> (<code>builder/mod.rs:65</code>) is a thread-local side channel keyed
+by variable <em>name</em>:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="fm">thread_local!</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">    </span><span class="k">static</span><span class="w"> </span><span class="n">REGISTER_ORIGINS</span><span class="p">:</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">cell</span><span class="p">::</span><span class="n">RefCell</span><span class="o">&lt;</span><span class="n">HashMap</span><span class="o">&lt;</span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="kt">u32</span><span class="p">)</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="o">=</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">        </span><span class="n">std</span><span class="p">::</span><span class="n">cell</span><span class="p">::</span><span class="n">RefCell</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">HashMap</span><span class="p">::</span><span class="n">default</span><span class="p">());</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>As documented at <code>builder/mod.rs:52-63</code>, this avoids adding a field to
+<code>PreHirBinding</code> (constructed across many call sites), but couples provenance to
+string names and requires explicit <code>snapshot_register_origins</code>,
+<code>take_register_origins</code>, <code>with_isolated_register_origins</code>, and
+<code>with_discarded_register_origins</code> guards around every exploratory fork.</p>
+<p><code>build_hir()</code> (<code>builder/join_web.rs:2088-2095, 2133-2135, 2295-2297</code>) must also
+snapshot and restore <strong>two additional per-thread channels</strong> on rollback:</p>
+<ul>
+<li><code>fission_midend_core::operand_metatypes</code> (<code>snapshot_operand_metatype_names</code>)</li>
+<li><code>fission_midend_core::wave_stats</code> (<code>snapshot_normalize_wave_stats</code> / <code>set_normalize_wave_stats</code>)</li>
+</ul>
+<p>Long-term target model: give bindings stable semantic IDs and keep names as
+late metadata:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">struct</span><span class="w"> </span><span class="nc">Binding</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="n">id</span><span class="p">:</span><span class="w"> </span><span class="nc">BindingId</span><span class="p">,</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="n">ty</span><span class="p">:</span><span class="w"> </span><span class="nc">TypeId</span><span class="p">,</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="n">storage</span><span class="p">:</span><span class="w"> </span><span class="nc">StorageId</span><span class="p">,</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="n">origin</span><span class="p">:</span><span class="w"> </span><span class="nc">OriginId</span><span class="p">,</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>With identity carried by IDs, renaming cannot break provenance or type recovery,
+and rollback becomes a value-level property of immutable analysis contexts
+rather than manual thread-local save/restore logic.</p>
+<hr />
+<h2 id="3-separating-the-three-kinds-of-flattening">3. Separating the Three Kinds of Flattening<a class="headerlink" href="#3-separating-the-three-kinds-of-flattening" title="Permanent link">&para;</a></h2>
+<p>The codebase currently mixes three unrelated concepts under "flatten":</p>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Location</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Flat PreHIR</td>
+<td><code>crates/fission-midend-prehir/</code></td>
+<td>Pre-/post-structuring analysis IR</td>
+</tr>
+<tr>
+<td>Linear fallback</td>
+<td><code>crates/fission-midend-structuring/src/linear_multiblock.rs</code></td>
+<td>Block-linear emission when structuring declines or exhausts budget</td>
+</tr>
+<tr>
+<td>State-machine flatten</td>
+<td><code>crates/fission-pcode/src/render/lang/flatten.rs</code></td>
+<td>Target-language CFG legalization (e.g., Rust lacks <code>goto</code>, Go forbids jumps into blocks)</td>
+</tr>
+</tbody>
+</table>
+<p>For <code>render/lang/flatten.rs</code>, the current total fallback converts the entire
+function body into a state-variable dispatcher when any single <code>goto</code> cannot be
+expressed directly in the target language. That guarantees soundness, but lets a
+local control-flow edge destroy the readability of an otherwise structured
+function.</p>
+<p>Recommended lowering ladder:</p>
+<ol>
+<li>Keep direct structured representation.</li>
+<li>Eliminate local <code>goto</code>s and perform scoped lowering.</li>
+<li>Convert only the offending region into a <strong>region-local</strong> state machine.</li>
+<li>Fall back to a whole-function state machine only when regional lowering is
+   not feasible.</li>
+</ol>
+<p>For C decompilation quality, however, PreHIR and linear lowering take priority
+over language-specific flattening.</p>
+<hr />
+<h2 id="4-presentation-acting-as-a-second-midend">4. Presentation Acting as a Second Midend<a class="headerlink" href="#4-presentation-acting-as-a-second-midend" title="Permanent link">&para;</a></h2>
+<p><code>crates/fission-presentation/src/lib.rs:112-123</code> runs a fixed-point loop for up
+to <strong>16 rounds</strong> (<code>for _ in 0..16</code>) over the <code>HirFunction</code> tree. Several of
+these rewrites alter control flow or value flow rather than purely polishing
+readability:</p>
+<table>
+<thead>
+<tr>
+<th>Rewrite</th>
+<th>Current owner</th>
+<th>Recommended owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>goto</code> -&gt; <code>if</code>/<code>else</code></td>
+<td>Presentation</td>
+<td>Structuring</td>
+</tr>
+<tr>
+<td><code>goto</code> -&gt; <code>while</code></td>
+<td>Presentation</td>
+<td>Structuring</td>
+</tr>
+<tr>
+<td><code>if</code>-chain / decision-tree -&gt; <code>switch</code></td>
+<td>Presentation</td>
+<td>Structuring / Semantic recovery</td>
+</tr>
+<tr>
+<td>Alias propagation</td>
+<td>Presentation</td>
+<td>Normalize</td>
+</tr>
+<tr>
+<td>Dead assignment elimination</td>
+<td>Presentation</td>
+<td>Normalize</td>
+</tr>
+<tr>
+<td>Expression inlining</td>
+<td>Presentation</td>
+<td>Conditional (effect-preserving only)</td>
+</tr>
+<tr>
+<td>Cast simplification</td>
+<td>Presentation</td>
+<td>Normalize / expression selection</td>
+</tr>
+<tr>
+<td>Semantic naming</td>
+<td>Presentation</td>
+<td>Presentation</td>
+</tr>
+<tr>
+<td>Positional naming</td>
+<td>Presentation</td>
+<td>Presentation</td>
+</tr>
+</tbody>
+</table>
+<h3 id="structural-firewall-limits">Structural Firewall Limits<a class="headerlink" href="#structural-firewall-limits" title="Permanent link">&para;</a></h3>
+<p><code>crates/fission-presentation/src/invariants.rs</code> currently checks 5 structural
+properties:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Call count increased (<code>call_count_increased</code>)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>Load count increased (<code>load_count_increased</code>)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>New undefined local (<code>use_without_def</code>)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>New empty <code>if</code> shell (<code>empty_if_shell</code>)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>Dangling <code>goto</code> (<code>dangling_goto</code>)</td>
+<td>Checked</td>
+</tr>
+<tr>
+<td>Call evaluation order equivalence</td>
+<td>Not checked</td>
+</tr>
+<tr>
+<td>Per-path memory effect equivalence</td>
+<td>Not checked</td>
+</tr>
+<tr>
+<td>Definite assignment verification</td>
+<td>Not checked</td>
+</tr>
+<tr>
+<td>Store effect equivalence</td>
+<td>Not checked</td>
+</tr>
+</tbody>
+</table>
+<p>Non-increasing call/load counts do not imply semantic equivalence: reordering
+side effects or dropping a call on a single path can still pass count-based
+checks. In addition, <code>apply_hir_presentation_with_globals</code>
+(<code>crates/fission-presentation/src/lib.rs:84-108</code>) validates only at the end and
+restores the entire pre-polish tree on any violation. Per-pass validation,
+failure attribution, and rollback would avoid discarding unrelated valid
+transforms and make regression rates measurable.</p>
+<hr />
+<h2 id="5-proposed-target-architecture">5. Proposed Target Architecture<a class="headerlink" href="#5-proposed-target-architecture" title="Permanent link">&para;</a></h2>
+<p>This design preserves Fission's existing structuring engines — including the
+ADR 0038 FCS architecture (<code>View -&gt; Partition -&gt; Plan -&gt; Emit -&gt; Check</code>) — and
+reuses <code>fission-midend-prehir</code> instead of introducing another IR:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>P-code IR
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>  |
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>  v
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>Analysis Substrate (shared, immutable facts + explicit invalidation)
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>  [SSA | CFG | Def-use | Liveness | Effects | Type facts]
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>  |
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>  v
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>Builder (clean lowering only)
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>  [Value Recovery | Storage Recovery | ABI Recovery | Materialization Plan]
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>  |
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>  v
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>Canonical Flat IR (PreHIR: BasicBlock, Terminator, BindingId, OriginId, explicit def-use &amp; effects)
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>  |
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>  v
+</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a>Semantic Normalize (value/type recovery, redundancy elimination)
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a>  |
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a>  v
+</span><span id="__span-4-18"><a id="__codelineno-4-18" name="__codelineno-4-18" href="#__codelineno-4-18"></a>Existing Structuring Engines (algorithm preserved; host boundary decoupled from PreviewBuilder)
+</span><span id="__span-4-19"><a id="__codelineno-4-19" name="__codelineno-4-19" href="#__codelineno-4-19"></a>  |
+</span><span id="__span-4-20"><a id="__codelineno-4-20" name="__codelineno-4-20" href="#__codelineno-4-20"></a>  v
+</span><span id="__span-4-21"><a id="__codelineno-4-21" name="__codelineno-4-21" href="#__codelineno-4-21"></a>Semantic HIR (independently verifiable structured IR)
+</span><span id="__span-4-22"><a id="__codelineno-4-22" name="__codelineno-4-22" href="#__codelineno-4-22"></a>  |
+</span><span id="__span-4-23"><a id="__codelineno-4-23" name="__codelineno-4-23" href="#__codelineno-4-23"></a>  v
+</span><span id="__span-4-24"><a id="__codelineno-4-24" name="__codelineno-4-24" href="#__codelineno-4-24"></a>Presentation IR / View (naming, expression selection, idioms, layout; per-pass check &amp; rollback)
+</span><span id="__span-4-25"><a id="__codelineno-4-25" name="__codelineno-4-25" href="#__codelineno-4-25"></a>  |
+</span><span id="__span-4-26"><a id="__codelineno-4-26" name="__codelineno-4-26" href="#__codelineno-4-26"></a>  v
+</span><span id="__span-4-27"><a id="__codelineno-4-27" name="__codelineno-4-27" href="#__codelineno-4-27"></a>Target Language Lowering (language legalization, region-local flattening)
+</span><span id="__span-4-28"><a id="__codelineno-4-28" name="__codelineno-4-28" href="#__codelineno-4-28"></a>  [C | Rust | Go | ...]
+</span></code></pre></div>
+<h3 id="alignment-with-adr-0038-fcs">Alignment with ADR 0038 (FCS)<a class="headerlink" href="#alignment-with-adr-0038-fcs" title="Permanent link">&para;</a></h3>
+<p>ADR 0038 defines a single structurer over a <code>View</code> boundary with an independent
+<code>Check</code> stage. Today, FCS still borrows <code>PreviewBuilder</code> through
+<code>StructuringHost</code> and relies on cloned builders plus isolated thread-local
+channels for trial lowering. Separating Builder from Structuring (BA-04/BA-05)
+lets FCS and the remaining drivers consume a complete, immutable block-level
+PreHIR graph directly, removing the need to clone <code>PreviewBuilder</code>.</p>
+<hr />
+<h2 id="6-phased-refactoring-roadmap">6. Phased Refactoring Roadmap<a class="headerlink" href="#6-phased-refactoring-roadmap" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Work item</th>
+<th>Priority</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>BA-00</strong></td>
+<td>Per-stage IR snapshot &amp; baseline capture</td>
+<td>P0</td>
+<td>Snapshot Builder output, Normalize, Structuring, Presentation separately; establish <code>verify</code> + stage metrics baseline</td>
+</tr>
+<tr>
+<td><strong>BA-01</strong></td>
+<td>Decompose <code>PreviewBuilder</code> state &amp; ownership</td>
+<td>P0</td>
+<td>Split <code>builder/state.rs</code> into Analysis, CFG, Storage, ABI, Materialization, Structuring, Symbol, and Pipeline contexts</td>
+</tr>
+<tr>
+<td><strong>BA-02</strong></td>
+<td>Stable <code>BindingId</code> / <code>StorageId</code> / <code>OriginId</code></td>
+<td>P0</td>
+<td>Eliminate <code>REGISTER_ORIGINS</code> and name-keyed provenance; remove manual thread-local rollback snapshots</td>
+</tr>
+<tr>
+<td><strong>BA-03</strong></td>
+<td>Unified Materialization Plan</td>
+<td>P0</td>
+<td>Derive one plan over SSA def-use, dominance, liveness, storage identity, and effects across <code>materialize/</code></td>
+</tr>
+<tr>
+<td><strong>BA-04</strong></td>
+<td>Canonical Flat IR contract</td>
+<td>P0</td>
+<td>Reuse <code>fission-midend-prehir</code> so Builder emits a complete block-level IR with explicit terminators, bindings, and effects</td>
+</tr>
+<tr>
+<td><strong>BA-05</strong></td>
+<td>Standalone Structuring execution stage</td>
+<td>P1</td>
+<td>Move <code>CollapseDriver</code> / FCS invocation out of <code>PreviewBuilder::build_hir()</code> into <code>orchestrate.rs</code> behind the real structuring pass</td>
+</tr>
+<tr>
+<td><strong>BA-06</strong></td>
+<td>Rebalance Normalize vs. Presentation</td>
+<td>P1</td>
+<td>Move CFG/value rewrites (<code>goto</code> recovery, <code>switch</code> recovery, alias prop, dead assign) to Structuring/Normalize</td>
+</tr>
+<tr>
+<td><strong>BA-07</strong></td>
+<td>Effect-aware Presentation firewall</td>
+<td>P1</td>
+<td>Check call order, per-path memory/store effects, and definite assignment; add per-pass isolation and rollback telemetry</td>
+</tr>
+<tr>
+<td><strong>BA-08</strong></td>
+<td>Region-local state-machine flattening</td>
+<td>P2</td>
+<td>Legalize only offending regions in <code>render/lang/flatten.rs</code> before falling back to whole-function dispatch</td>
+</tr>
+<tr>
+<td><strong>BA-09</strong></td>
+<td>Per-language expression selection &amp; cost model</td>
+<td>P2</td>
+<td>Target-specific idiom/layout selection strictly downstream of semantic HIR</td>
+</tr>
+</tbody>
+</table>
+<h3 id="per-stage-verification-metrics">Per-Stage Verification Metrics<a class="headerlink" href="#per-stage-verification-metrics" title="Permanent link">&para;</a></h3>
+<p>Rather than judging changes solely by final C GED, track each stage separately
+using <code>verify</code> and FreshBench (once an M2 corpus is frozen):</p>
+<table>
+<thead>
+<tr>
+<th>Stage</th>
+<th>Key metrics</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Builder</td>
+<td>Undefined values, wrong bindings, ABI recovery accuracy</td>
+</tr>
+<tr>
+<td>Flat IR</td>
+<td>Def-use integrity, effect preservation, semantic equivalence</td>
+</tr>
+<tr>
+<td>Structuring</td>
+<td>Semantic equivalence, CFG preservation, <code>goto</code> count</td>
+</tr>
+<tr>
+<td>Presentation</td>
+<td>Mean GED, redundant variables, cast count, rollback rate</td>
+</tr>
+<tr>
+<td>Printer</td>
+<td>Recompile success rate, runtime equivalence</td>
+</tr>
+<tr>
+<td>Overall</td>
+<td>CPU time, peak memory, allocation count</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="7-subsystem-assessment">7. Subsystem Assessment<a class="headerlink" href="#7-subsystem-assessment" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>Assessment</th>
+<th>Recommended direction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SSA (<code>fission-midend-ssa</code>)</td>
+<td>Sound</td>
+<td>Keep and strengthen shared analyses</td>
+</tr>
+<tr>
+<td>Builder (<code>fission-pcode/.../builder</code>)</td>
+<td>Needs major re-scoping</td>
+<td>Separate state, analysis, recovery, plan, and emit</td>
+</tr>
+<tr>
+<td>PreHIR (<code>fission-midend-prehir</code>)</td>
+<td>Stage contract incomplete</td>
+<td>Establish canonical flat IR boundary</td>
+</tr>
+<tr>
+<td>Structuring (<code>fission-midend-structuring</code> / FCS)</td>
+<td>Strong algorithm set</td>
+<td>Preserve algorithms; decouple execution boundary</td>
+</tr>
+<tr>
+<td>Normalize (<code>fission-midend-normalize</code>)</td>
+<td>Overlapping ownership</td>
+<td>Focus on semantic normalization</td>
+</tr>
+<tr>
+<td>Presentation (<code>fission-presentation</code>)</td>
+<td>Over-scoped</td>
+<td>Shrink toward readability/view; strengthen firewall</td>
+</tr>
+<tr>
+<td>Language flatten (<code>render/lang/flatten.rs</code>)</td>
+<td>Whole-function fallback</td>
+<td>Add region-local lowering ladder</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="8-non-goals-evidence-limits">8. Non-Goals &amp; Evidence Limits<a class="headerlink" href="#8-non-goals-evidence-limits" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>No new structuring algorithm</strong> is proposed here; ADR 0038 remains the owner
+  for structuring convergence.</li>
+<li><strong>No production code</strong> is changed by this proposal; each BA-* item requires
+  its own scoped PR, tests, and (where quality-facing) a
+  <code>docs/templates/DECOMPILER_CHANGE_PROPOSAL.md</code> record per ADR 0006.</li>
+<li><strong>Static review only</strong>: root-cause attribution of current decompilation quality
+  gaps, rollback frequencies, and runtime/memory deltas have not been measured
+  yet. BA-00 exists to collect that baseline before structural refactors begin.</li>
+<li><strong>FreshBench</strong>: not measured, no M2 corpus frozen yet.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
