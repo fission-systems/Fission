@@ -117,31 +117,27 @@ impl<'a> PreviewBuilder<'a> {
                     .iter()
                     .any(|(start, end)| start <= coordinate && coordinate < end)
             });
+        // A wide store at offset A followed by a load/store at a different
+        // overlapping offset B (e.g. `vmovups [rsp], ymm1; cmp [rsp+8], 5`)
+        // cannot be split into independent scalar locals without dropping the
+        // bytes written to B; back the frame with byte-addressable storage.
+        let has_overlapping_partial_frame_access = fixed_frame_access_ranges
+            .iter()
+            .enumerate()
+            .any(|(i, &(a_start, a_end))| {
+                fixed_frame_access_ranges[i + 1..]
+                    .iter()
+                    .any(|&(b_start, b_end)| {
+                        a_start != b_start && a_start < b_end && b_start < a_end
+                    })
+            });
 
-        let (has_loop_frame_pointer, mut min_neg_rsp) = self.find_loop_stack_buffer_pointers();
-        if has_loop_frame_pointer {
-            for &(offset, _) in &rsp_accesses {
-                if offset < 0 {
-                    min_neg_rsp = min_neg_rsp.min(offset);
-                }
-            }
-        }
-        if has_unresolved_fixed_frame_memory_access
-            || has_uncovered_escaped_frame_address
-            || has_loop_frame_pointer
-        {
-            if let Ok(size) = u32::try_from(self.stack_frame_size)
-                && size > 0
-            {
-                self.register_stack_frame_backing(0, size);
-            } else if has_loop_frame_pointer
-                && self.stack_frame_size == 0
-                && min_neg_rsp < 0
-                && min_neg_rsp >= -256
-            {
-                self.register_stack_frame_backing(min_neg_rsp, (-min_neg_rsp) as u32);
-            }
-        }
+        self.back_frame_accesses(
+            has_unresolved_fixed_frame_memory_access
+                || has_uncovered_escaped_frame_address
+                || has_overlapping_partial_frame_access,
+            &rsp_accesses,
+        );
 
         for (offset, size) in refined_rsp {
             self.register_refined_slot(StackBase::Rsp, offset, size);
@@ -153,6 +149,25 @@ impl<'a> PreviewBuilder<'a> {
 
         self.invalidate_materialization_dependent_caches();
         Ok(checked)
+    }
+
+    fn back_frame_accesses(&mut self, needs_backing: bool, accesses: &[(i64, u32)]) {
+        let (has_loop_pointer, min_pointer) = self.find_loop_stack_buffer_pointers();
+        if !needs_backing && !has_loop_pointer {
+            return;
+        }
+        if let Ok(size) = u32::try_from(self.stack_frame_size)
+            && size > 0
+        {
+            self.register_stack_frame_backing(0, size);
+        } else if has_loop_pointer && self.stack_frame_size == 0 {
+            let start = accesses
+                .iter()
+                .fold(min_pointer, |min, &(offset, _)| min.min(offset));
+            if (-256..0).contains(&start) {
+                self.register_stack_frame_backing(start, (-start) as u32);
+            }
+        }
     }
 
     fn register_refined_slot(&mut self, base: StackBase, offset: i64, size: u32) {
