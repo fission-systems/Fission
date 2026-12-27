@@ -491,9 +491,15 @@ impl LinuxTaskScheduler {
 
     /// Yield the current guest task to the next runnable task.
     pub fn sched_yield(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        emu.set_syscall_return(0)?;
+        self.yield_to_next(emu)
+    }
+
+    /// Let the next runnable thread run, keeping the caller's syscall result.
+    /// A sleeping thread gives up the processor this way: nothing preempts it.
+    pub fn yield_to_next(&mut self, emu: &mut Emulator) -> Result<HleResult> {
         self.ensure_current(emu);
         let current = self.current_tid.expect("ensure_current set the root task");
-        emu.set_syscall_return(0)?;
         let context = ThreadContext::capture(emu, emu.current_instruction_fallthrough());
         self.tasks.insert(
             current,

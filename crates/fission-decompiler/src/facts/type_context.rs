@@ -181,6 +181,7 @@ fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
     h = mix_u64(h ^ (binary.pdb_functions.len() as u64));
     h = mix_u64(h ^ (binary.dwarf_function_types.len() as u64));
     h = mix_u64(h ^ (binary.dwarf_pointer_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_typedef_aliases.len() as u64));
     let mut sig_mix = 0u64;
     for (&addr, sig) in &binary.user_signatures {
         let mut s = mix_u64(addr ^ (sig.param_types.len() as u64));
@@ -261,11 +262,16 @@ pub(crate) fn build_nir_type_context(
             function_hints = Some(go_hints);
         }
     }
-    if function_hints
+    let return_status = if function_hints
         .as_ref()
         .and_then(|hints| hints.return_type_name.as_deref())
         .is_none_or(|name| name.trim().is_empty())
-        && caller_returns::internal_function_result_unobserved(binary, address)
+    {
+        caller_returns::internal_function_caller_return_status(binary, address)
+    } else {
+        caller_returns::CallerReturnStatus::Unknown
+    };
+    if return_status == caller_returns::CallerReturnStatus::Unobserved
         && !call_name_is_shared(binary, &base, address)
     {
         let mut hints = function_hints.unwrap_or_default();
@@ -274,6 +280,7 @@ pub(crate) fn build_nir_type_context(
     }
     let mut ctx = (*base).clone();
     ctx.function_hints = function_hints;
+    ctx.caller_observes_return = return_status == caller_returns::CallerReturnStatus::Observed;
     let mut typedef_seeds = Vec::new();
     if let Some(hints) = ctx.function_hints.as_ref() {
         for type_name in hints.param_type_names.values() {
@@ -501,7 +508,12 @@ pub(super) fn build_base_nir_type_context_uncached(
                 )
             })
             .collect(),
-        typedef_aliases: HashMap::new(),
+        typedef_aliases: binary
+            .dwarf_typedef_aliases
+            .iter()
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect(),
         database_typedefs: Default::default(),
+        caller_observes_return: false,
     }
 }

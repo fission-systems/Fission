@@ -351,6 +351,18 @@ pub(super) fn restore_literal_table_bases<S: std::hash::BuildHasher>(
     restore_table_base_symbols(expr, &|name| known.get(name).copied().flatten(), in_address)
 }
 
+fn fold_table_offset(base: PreHirExpr, offset: i64) -> PreHirExpr {
+    if let PreHirExpr::Const(addr, ref ty) = base
+        && let Some(sum) = (addr as u64).checked_add_signed(offset)
+    {
+        return PreHirExpr::Const(sum as i64, ty.clone());
+    }
+    PreHirExpr::PtrOffset {
+        base: Box::new(base),
+        offset,
+    }
+}
+
 /// Resolve unambiguous `AddressOfGlobal` symbols back to their numeric
 /// addresses inside jump-table load address arithmetic so
 /// [`recover_switch_discriminant`] can recognize computed-goto and named
@@ -381,16 +393,7 @@ pub(super) fn restore_table_base_symbols(
         },
         PreHirExpr::PtrOffset { base, offset } if in_address => {
             let base = restore_table_base_symbols(*base, resolve, true);
-            if let PreHirExpr::Const(addr, ref ty) = base
-                && let Some(sum) = (addr as u64).checked_add_signed(offset)
-            {
-                PreHirExpr::Const(sum as i64, ty.clone())
-            } else {
-                PreHirExpr::PtrOffset {
-                    base: Box::new(base),
-                    offset,
-                }
-            }
+            fold_table_offset(base, offset)
         }
         PreHirExpr::Binary { op, lhs, rhs, ty }
             if in_address && matches!(op, PreHirBinaryOp::Add | PreHirBinaryOp::Mul) =>
@@ -656,6 +659,18 @@ fn extract_const_address(expr: &PreHirExpr) -> Option<u64> {
             rhs,
             ..
         } => extract_const_address(lhs)?.checked_mul(extract_const_address(rhs)?),
+        // Split immediate materializations (e.g. RISC-V `lui + addi`,
+        // `(4096 << 12) + 344`) arrive un-folded inside jump-table loads.
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let base = extract_const_address(lhs)?;
+            let shift = u32::try_from(extract_const_address(rhs)?).ok()?;
+            base.checked_shl(shift)
+        }
         _ => None,
     }
 }
@@ -1107,6 +1122,46 @@ mod tests {
 
     // Not a Load expression → should return None
     #[test]
+    fn named_table_base_symbol_and_ptr_offset_recover_discriminant() {
+        let u64_ty = uint64();
+        let entry = PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::AddressOfGlobal(
+                        "fission_symbol_run_x2E_t".to_string(),
+                    )),
+                    offset: 0x10,
+                }),
+                rhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Mul,
+                    lhs: Box::new(PreHirExpr::Var("opcode".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(8, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                }),
+                ty: u64_ty.clone(),
+            }),
+            ty: u64_ty,
+        };
+        let opts = options_with_section(0x1000100, 0x1000200);
+        assert!(recover_switch_discriminant(&entry, &opts).is_none());
+
+        let restored = restore_table_base_symbols(
+            entry,
+            &|name| (name == "fission_symbol_run_x2E_t").then_some(0x1000150),
+            false,
+        );
+        let recovered = recover_switch_discriminant(&restored, &opts)
+            .expect("named jump-table base should recover discriminant");
+        assert_eq!(recovered.table_base, 0x1000160);
+        assert_eq!(recovered.entry_size, 8);
+        assert_eq!(
+            recovered.discriminant,
+            PreHirExpr::Var("opcode".to_string())
+        );
+    }
+
+    #[test]
     fn rejects_non_load_expr() {
         let opts = options_with_section(0x40b000, 0x40c000);
         let expr = var("x");
@@ -1171,42 +1226,31 @@ mod tests {
     }
 
     #[test]
-    fn named_table_base_symbol_and_ptr_offset_recover_discriminant() {
-        let u64_ty = uint64();
-        let entry = PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::PtrOffset {
-                    base: Box::new(PreHirExpr::AddressOfGlobal(
-                        "fission_symbol_run_x2E_t".to_string(),
-                    )),
-                    offset: 0x10,
-                }),
-                rhs: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Mul,
-                    lhs: Box::new(PreHirExpr::Var("opcode".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(8, u64_ty.clone())),
-                    ty: u64_ty.clone(),
-                }),
-                ty: u64_ty.clone(),
-            }),
-            ty: u64_ty,
+    fn split_immediate_shl_add_table_base_recovers_discriminant() {
+        let opts = options_with_section(0x1000000, 0x1001000);
+        let shl_base = add(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Const(0x1000, uint64())),
+                rhs: Box::new(PreHirExpr::Const(12, uint64())),
+                ty: uint64(),
+            },
+            PreHirExpr::Const(0x158, uint64()),
+        );
+        let scaled_idx = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(PreHirExpr::Var("idx".to_string())),
+            rhs: Box::new(PreHirExpr::Const(2, uint64())),
+            ty: uint64(),
         };
-        let opts = options_with_section(0x1000100, 0x1000200);
-        assert!(recover_switch_discriminant(&entry, &opts).is_none());
-
-        let restored = restore_table_base_symbols(
-            entry,
-            &|name| (name == "fission_symbol_run_x2E_t").then_some(0x1000150),
-            false,
-        );
-        let recovered = recover_switch_discriminant(&restored, &opts)
-            .expect("named jump-table base should recover discriminant");
-        assert_eq!(recovered.table_base, 0x1000160);
-        assert_eq!(recovered.entry_size, 8);
-        assert_eq!(
-            recovered.discriminant,
-            PreHirExpr::Var("opcode".to_string())
-        );
+        let load_expr = load32(add(
+            PreHirExpr::Const(0, uint64()),
+            add(scaled_idx, shl_base),
+        ));
+        let recovered = recover_switch_discriminant(&load_expr, &opts)
+            .expect("split lui+addi table base should recover selector");
+        assert_eq!(recovered.table_base, 0x1000158);
+        assert_eq!(recovered.entry_size, 4);
+        assert_eq!(recovered.discriminant, PreHirExpr::Var("idx".to_string()));
     }
 }
