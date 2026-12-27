@@ -226,9 +226,8 @@ pub struct NirRenderOptions {
     /// Used to replace `DAT_<addr>` with the actual symbol name in decompiled output.
     #[serde(default)]
     pub global_names: SharedMap<u64, String>,
-    /// Address → referenced symbol name for indirect pointer slots (ELF GOT
-    /// `GLOB_DAT`/`JUMP_SLOT` and PE IAT entries). Reading the slot yields
-    /// `&symbol`, not `symbol`.
+    /// Indirect pointer slots referring to a data object defined in this image.
+    /// An unresolved weak import can remain null at runtime.
     #[serde(default)]
     pub indirect_global_names: SharedMap<u64, String>,
     /// Address → global data object byte size when loader metadata provides it.
@@ -940,12 +939,30 @@ impl NirRenderOptions {
         // gcc reads `&ZLIB_1.2.2` as a malformed number. Only the symbol
         // entries are rewritten; the string-literal entries added below are
         // spelled with quotes on purpose.
-        let indirect_global_names: HashMap<u64, String> = inner
+        let mut global_names: HashMap<u64, String> = inner
             .iat_symbols
             .iter()
             .map(|(addr, name)| (*addr, sanitize_c_identifier(name)))
             .collect();
-        let mut global_names: HashMap<u64, String> = indirect_global_names.clone();
+        // Match raw names before identifier sanitization. An import slot on
+        // its own is no evidence of a defined object (e.g. weak callbacks).
+        let data_names: std::collections::HashSet<_> = inner
+            .global_symbols
+            .values()
+            .chain(
+                inner
+                    .loader_symbols
+                    .iter()
+                    .filter(|symbol| symbol.kind == LoaderSymbolKind::Data)
+                    .map(|symbol| &symbol.name),
+            )
+            .collect();
+        let indirect_global_names: HashMap<u64, String> = inner
+            .iat_symbols
+            .iter()
+            .filter(|(_, name)| data_names.contains(*name))
+            .map(|(addr, name)| (*addr, sanitize_c_identifier(name)))
+            .collect();
         for (addr, name) in &inner.global_symbols {
             global_names
                 .entry(*addr)
@@ -1572,6 +1589,27 @@ mod selection_axis_tests {
 mod loader_symbol_option_tests {
     use super::{LoaderSymbolKind, NirRenderOptions};
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, types::LoaderSymbolInfo};
+
+    #[test]
+    fn only_slots_for_defined_objects_are_global_addresses() {
+        let binary = LoadedBinaryBuilder::new("slots.so".into(), DataBuffer::Heap(vec![]))
+            .format("ELF64")
+            .is_64bit(true)
+            .add_iat_symbols([(0x1000, "object".into()), (0x1008, "optional".into())].into())
+            .add_global_symbols([(0x2000, "object".into())].into())
+            .build()
+            .expect("fixture");
+        let options = NirRenderOptions::from_loaded_binary(&binary);
+        assert_eq!(
+            options
+                .indirect_global_names
+                .get(&0x1000)
+                .map(String::as_str),
+            Some("object")
+        );
+        assert!(!options.indirect_global_names.contains_key(&0x1008));
+        assert!(options.global_names.contains_key(&0x1008));
+    }
 
     #[test]
     fn data_loader_symbols_become_global_name_facts() {
