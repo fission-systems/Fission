@@ -1,10 +1,7 @@
 //! Dominator trees and dominance frontiers.
 
-use std::cmp::Reverse;
-
 use super::util::{
-    compute_dominator_sets, compute_rpo, cooper_intersect, dfs_postorder, nearest_common_from_sets,
-    reachable_from,
+    compute_dominator_sets, compute_rpo, cooper_intersect, nearest_common_from_sets, reachable_from,
 };
 use crate::HashSet;
 use fission_midend_core::fast_hash::FastMap as HashMap;
@@ -76,35 +73,18 @@ impl ImmDomTree {
     /// The tree of what `entry` reaches, whatever else leads into it. `entry`
     /// may have predecessors. A block it does not reach has no dominator here,
     /// and its edges are ignored.
+    ///
+    /// The cost is near-linear for any graph, which [`ImmDomTree::compute`]'s is
+    /// not: where many blocks at every depth of the tree lead to one, or loops
+    /// nest deeply, its climbs make it quadratic.
     pub fn from_entry(
         entry: usize,
         successors: &[Vec<usize>],
         predecessors: &[Vec<usize>],
     ) -> Self {
-        let node_count = successors.len();
-        let mut rpo_order = Vec::with_capacity(node_count);
-        dfs_postorder(
-            entry,
-            successors,
-            &mut vec![false; node_count],
-            &mut rpo_order,
-        );
-        rpo_order.reverse();
-        let mut rpo_number = vec![usize::MAX; node_count];
-        for (pos, &n) in rpo_order.iter().enumerate() {
-            rpo_number[n] = pos;
+        Self {
+            idom: lengauer_tarjan(entry, successors, predecessors),
         }
-        // From the last in reverse postorder to the first: along a row of tests
-        // that is from the deepest up, and each climb goes on where the one
-        // before it ended. The other way round, a block that the whole row
-        // leaves for costs the way up to the first test once per test. The tree
-        // is the same in any order.
-        let mut last_first = predecessors.to_vec();
-        for preds in &mut last_first {
-            preds.sort_unstable_by_key(|&p| Reverse(rpo_number[p]));
-        }
-        let idom = immediate_dominators(entry, &rpo_order, &rpo_number, &last_first);
-        Self { idom }
     }
 
     pub fn immediate_dominator(&self, n: usize) -> Option<usize> {
@@ -159,6 +139,119 @@ fn immediate_dominators(
         }
     }
     idom
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The steps [`Ancestors::compress`] has gone up on this thread.
+    pub static CLIMBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The blocks by their preorder numbers in a depth-first walk, as far as they
+/// are linked to their parents in it (Lengauer and Tarjan, 1979).
+struct Ancestors {
+    /// The link upwards. Compression replaces it by one that skips more.
+    up: Vec<Option<usize>>,
+    /// Of the blocks skipped by the link and the block itself, the one with the
+    /// least semidominator.
+    best: Vec<usize>,
+    semi: Vec<usize>,
+}
+
+impl Ancestors {
+    /// The block with the least semidominator from `v` up to, but without, the
+    /// root over it.
+    fn best_over(&mut self, v: usize) -> usize {
+        self.compress(v);
+        self.best[v]
+    }
+
+    fn compress(&mut self, v: usize) {
+        let mut path = Vec::new();
+        let mut x = v;
+        while let Some(over) = self.up[x].filter(|&over| self.up[over].is_some()) {
+            path.push(x);
+            x = over;
+        }
+        #[cfg(test)]
+        CLIMBED.with(|steps| steps.set(steps.get() + path.len()));
+        // From the top, so that the link above has been compressed already.
+        for x in path.into_iter().rev() {
+            let Some(over) = self.up[x] else { continue };
+            if self.semi[self.best[over]] < self.semi[self.best[x]] {
+                self.best[x] = self.best[over];
+            }
+            self.up[x] = self.up[over];
+        }
+    }
+}
+
+/// The immediate dominators of what `start` reaches. A block without one is its
+/// own.
+fn lengauer_tarjan(
+    start: usize,
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+) -> Vec<usize> {
+    let mut number: Vec<Option<usize>> = vec![None; successors.len()];
+    let mut blocks = vec![start];
+    let mut parent = vec![0];
+    number[start] = Some(0);
+    // The way down: each block's number with the next successor to follow.
+    let mut path = vec![(0, 0)];
+    while let Some((from, slot)) = path.last_mut() {
+        let from = *from;
+        let next = successors[blocks[from]].get(*slot);
+        *slot += 1;
+        match next {
+            Some(&to) if number[to].is_none() => {
+                number[to] = Some(blocks.len());
+                path.push((blocks.len(), 0));
+                blocks.push(to);
+                parent.push(from);
+            }
+            Some(_) => {}
+            None => {
+                path.pop();
+            }
+        }
+    }
+
+    let count = blocks.len();
+    let mut above = Ancestors {
+        up: vec![None; count],
+        best: (0..count).collect(),
+        semi: (0..count).collect(),
+    };
+    let mut idom = vec![0; count];
+    // By semidominator: the blocks whose dominator is not looked up yet.
+    let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for v in (1..count).rev() {
+        for from in predecessors[blocks[v]].iter().filter_map(|&p| number[p]) {
+            let best = above.best_over(from);
+            above.semi[v] = above.semi[v].min(above.semi[best]);
+        }
+        waiting[above.semi[v]].push(v);
+        above.up[v] = Some(parent[v]);
+        for x in std::mem::take(&mut waiting[parent[v]]) {
+            let best = above.best_over(x);
+            idom[x] = match above.semi[best] < above.semi[x] {
+                true => best,
+                false => parent[v],
+            };
+        }
+    }
+    for v in 1..count {
+        if idom[v] != above.semi[v] {
+            idom[v] = idom[idom[v]];
+        }
+    }
+
+    let mut by_block: Vec<usize> = (0..successors.len()).collect();
+    for v in 1..count {
+        by_block[blocks[v]] = blocks[idom[v]];
+    }
+    by_block
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
