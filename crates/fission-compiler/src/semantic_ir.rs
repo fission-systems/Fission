@@ -424,11 +424,13 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
             for op in &block.ops {
                 if let Some((dest, ty)) = op.dest() {
                     if let ScalarType::Int { bits, .. } = ty
-                        && !(1..=64).contains(&bits)
+                        && !matches!(bits, 8 | 16 | 32 | 64)
                     {
                         errors.push(Diagnostic::error(
                             "V0_BAD_WIDTH",
-                            format!("unsupported integer width {bits} (expected 1..=64)"),
+                            format!(
+                                "unsupported integer width {bits} (expected byte-aligned 8, 16, 32, or 64)"
+                            ),
                             func.span.clone(),
                         ));
                     }

@@ -70,14 +70,17 @@ impl Parser {
                 name_tok.span,
             )));
         };
-        let init_val = if self.eat_punct("=") {
+        if self.eat_punct("=") {
             let (v, vty) = self.parse_expr(fb)?;
-            fb.emit_cast(v, vty, ty, &name_tok.span)?
+            let init_val = fb.emit_cast(v, vty, ty, &name_tok.span)?;
+            let slot = fb.emit_copy(ty, init_val);
+            fb.define_var(name, slot, ty);
         } else {
-            fb.emit_const(ty, 0)
-        };
-        let slot = fb.emit_copy(ty, init_val);
-        fb.define_var(name, slot, ty);
+            // Leave the slot uninitialized so V0 definite-assignment catches
+            // any read on a path that did not assign it first.
+            let slot = fb.fresh_val();
+            fb.define_var(name, slot, ty);
+        }
         self.expect_punct(";")?;
         Ok(false)
     }
@@ -203,14 +206,15 @@ impl Parser {
                         name_tok.span,
                     )));
                 };
-                let init_val = if self.eat_punct("=") {
+                if self.eat_punct("=") {
                     let (v, vty) = self.parse_expr(fb)?;
-                    fb.emit_cast(v, vty, ty, &span)?
+                    let init_val = fb.emit_cast(v, vty, ty, &span)?;
+                    let slot = fb.emit_copy(ty, init_val);
+                    fb.define_var(name, slot, ty);
                 } else {
-                    fb.emit_const(ty, 0)
-                };
-                let slot = fb.emit_copy(ty, init_val);
-                fb.define_var(name, slot, ty);
+                    let slot = fb.fresh_val();
+                    fb.define_var(name, slot, ty);
+                }
             } else {
                 let _ = self.parse_expr(fb)?;
             }

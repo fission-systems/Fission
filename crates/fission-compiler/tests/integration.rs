@@ -472,3 +472,97 @@ fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
         "both-arms definite assignment must pass V0"
     );
 }
+
+#[test]
+fn c_frontend_rejects_uninitialized_reads_and_accepts_both_branch_init() {
+    let contract = SemanticContract::default();
+
+    // Direct uninitialized read fails V0 definite-assignment.
+    let direct_err = compile_c_to_ir("u1.c", "int f(void) { int x; return x; }", contract)
+        .expect_err("direct uninit read must fail");
+    assert!(
+        direct_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
+        "{direct_err}"
+    );
+
+    // One-branch initialization fails V0 definite-assignment.
+    let partial_err = compile_c_to_ir(
+        "u2.c",
+        "int f(int c) { int x; if (c) { x = 1; } return x; }",
+        contract,
+    )
+    .expect_err("partial branch init must fail");
+    assert!(
+        partial_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
+        "{partial_err}"
+    );
+
+    // Both-branch initialization compiles and executes cleanly.
+    let out = Compiler::new()
+        .compile_c(
+            "u3.c",
+            "int f(int c) { int x; if (c) { x = 11; } else { x = 22; } return x; }",
+            &InterpreterBackend,
+        )
+        .expect("both-branch init must succeed");
+    assert_eq!(
+        execute_pcode(&out.pcode, "f", &[1], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 11,
+            signed_value: 11
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "f", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 22,
+            signed_value: 22
+        }
+    );
+}
+
+#[test]
+fn v0_validator_rejects_non_byte_aligned_integer_width() {
+    use fission_compiler::{
+        BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticModule, SemanticOp,
+        SemanticTerminator, Span, ValueId, validate_module,
+    };
+
+    let func = SemanticFunction {
+        name: "odd_width".to_string(),
+        params: vec![],
+        return_type: ScalarType::Int {
+            bits: 12,
+            signed: false,
+        },
+        entry: BlockId(0),
+        blocks: vec![SemanticBlock {
+            id: BlockId(0),
+            ops: vec![SemanticOp::Const {
+                dest: ValueId(0),
+                ty: ScalarType::Int {
+                    bits: 12,
+                    signed: false,
+                },
+                bits: 5,
+            }],
+            terminator: SemanticTerminator::Return {
+                value: Some(ValueId(0)),
+            },
+        }],
+        span: Span::synthetic("w.c"),
+    };
+    let module = SemanticModule {
+        name: "w.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![func],
+    };
+    let errs = validate_module(&module).expect_err("12-bit integer must fail V0");
+    assert!(errs.iter().any(|e| e.code == "V0_BAD_WIDTH"), "{errs:?}");
+}
