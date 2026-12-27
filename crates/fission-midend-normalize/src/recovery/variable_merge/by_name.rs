@@ -74,8 +74,12 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
 
             let is_slot1 = b1_name.starts_with("slot_");
             let is_slot2 = b2_name.starts_with("slot_");
-            let distinct_read_stack_states =
-                offset1 != offset2 && read_vars.contains(&b1_name) && read_vars.contains(&b2_name);
+            // Different starting offsets cannot share one variable name by
+            // renaming when either view is read: renaming drops the byte
+            // offset and access width (e.g. a dword read at +8 becomes the
+            // enclosing 32-byte struct at +0).
+            let distinct_read_stack_states = offset1 != offset2
+                && (read_vars.contains(&b1_name) || read_vars.contains(&b2_name));
             let can_merge = (!is_slot1 && !is_slot2)
                 && !distinct_read_stack_states
                 && ((is_derived1 == is_derived2

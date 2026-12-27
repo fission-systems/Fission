@@ -471,6 +471,13 @@ pub struct NirCallPrototypeSummary {
     /// arity inferred from the callee's own slot reads counts slots already).
     #[serde(default)]
     pub param_exceeds_stack_slot: Vec<bool>,
+    /// Per-callee integer argument register offsets (REGISTER space) when the
+    /// callee uses a different register convention from the binary's default
+    /// prototype (e.g. x86-32 `regparm` `[EAX, EDX, ECX]` or `fastcall`
+    /// `[ECX, EDX]` in an otherwise `__cdecl` binary). Empty means use the
+    /// active calling convention's default register slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_register_offsets: Vec<u64>,
 }
 
 /// Stack facts read off a direct callee's own body
