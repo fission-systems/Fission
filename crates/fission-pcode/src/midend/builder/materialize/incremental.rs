@@ -221,31 +221,35 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// Returns `(found, min_negative_rsp_offset)`.
     fn find_loop_stack_buffer_pointers(&mut self) -> (bool, i64) {
-        let mut found = false;
-        let mut min_neg_rsp = 0i64;
-        for loop_idx in 0..self.loop_bodies.len() {
-            let loop_body_blocks = self.loop_bodies[loop_idx].body.clone();
-            let cursors = self.loop_cursor_registers(&loop_body_blocks);
-            if cursors.is_empty() {
-                continue;
-            }
-            let head = self.loop_bodies[loop_idx].head;
-            let entries = self.predecessors.get(head).cloned().unwrap_or_default();
-            for block_idx in entries {
-                if loop_body_blocks.contains(&block_idx) {
-                    continue;
-                }
-                for &reg in &cursors {
-                    if let Some((base, offset)) = self.cursor_seed(block_idx, reg) {
-                        found = true;
-                        if base == StackBase::Rsp {
-                            min_neg_rsp = min_neg_rsp.min(offset);
-                        }
-                    }
-                }
-            }
-        }
-        (found, min_neg_rsp)
+        let minimum = (0..self.loop_bodies.len())
+            .filter_map(|idx| self.loop_frame_start(idx))
+            .min();
+        (minimum.is_some(), minimum.unwrap_or(0))
+    }
+
+    fn loop_frame_start(&mut self, idx: usize) -> Option<i64> {
+        let body = &self.loop_bodies[idx];
+        let cursors = self.loop_cursor_registers(&body.body);
+        let entries: Vec<_> = self
+            .predecessors
+            .get(body.head)?
+            .iter()
+            .copied()
+            .filter(|block| !body.body.contains(block))
+            .collect();
+        entries
+            .into_iter()
+            .filter_map(|block| {
+                cursors
+                    .iter()
+                    .filter_map(|&reg| self.cursor_seed(block, reg))
+                    .map(|(base, offset)| match base {
+                        StackBase::Rsp => offset.min(0),
+                        _ => 0,
+                    })
+                    .min()
+            })
+            .min()
     }
 
     fn loop_cursor_registers(&self, loop_body_blocks: &[usize]) -> Vec<u64> {
