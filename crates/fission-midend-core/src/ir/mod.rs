@@ -21,6 +21,7 @@ mod hir;
 pub mod inference;
 mod options;
 mod procedure;
+mod provenance;
 mod resource_usage;
 mod shared_map;
 mod ssa;
@@ -37,6 +38,7 @@ pub use global_names::{
 pub use hir::*;
 pub use options::*;
 pub use procedure::*;
+pub use provenance::*;
 pub use resource_usage::*;
 pub use shared_map::SharedMap;
 pub use ssa::*;
