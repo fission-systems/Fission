@@ -190,8 +190,58 @@ pub struct NirDecompileOutput {
     /// `printed_hir`. `None` when the output was produced without the tree
     /// (the out-of-process worker returns text only).
     pub recovered_return_type: Option<String>,
+    /// Isolated metrics for the HIR presentation stage (excluding type overlay
+    /// and global symbol recovery). Present whenever the tree was printed.
+    pub presentation_metrics: Option<fission_midend_core::ir::PresentationStageMetrics>,
     pub build_stats: Option<PreviewBuildStats>,
     pub hint_stats: Option<PreviewHintStats>,
+}
+
+/// Per-stage structural metrics across the snapshots captured on [`NirDecompileOutput`].
+///
+/// All four stages share [`fission_midend_core::ir::IrStructuralMetrics`] so
+/// counts are directly comparable across stages.
+///
+/// **Important baseline caveat:** at the current execution boundary,
+/// `raw_hir` is captured after `PreviewBuilder::build_hir`, which still embeds
+/// control-flow structuring (`CollapseDriver::run`). It is **not** a pure
+/// Builder baseline until BA-04/BA-05 separate Builder from Structuring.
+/// Likewise, `prehir` is captured after `normalize_hir_function_with_context_and_facts`,
+/// `hir_function` after post-layout cleanup and HIR conversion, and
+/// `printed_hir` after type overlay, global recovery, and presentation. Use
+/// [`NirDecompileOutput::presentation_metrics`] for isolated presentation impact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PipelineStageMetrics {
+    pub raw_hir: Option<fission_midend_core::ir::IrStructuralMetrics>,
+    pub prehir: Option<fission_midend_core::ir::IrStructuralMetrics>,
+    pub hir_function: Option<fission_midend_core::ir::IrStructuralMetrics>,
+    pub printed_hir: Option<fission_midend_core::ir::IrStructuralMetrics>,
+}
+
+impl NirDecompileOutput {
+    /// Compute deterministic structural metrics for each snapshot present on this output.
+    pub fn stage_snapshot_metrics(&self) -> PipelineStageMetrics {
+        PipelineStageMetrics {
+            raw_hir: self.raw_hir.as_ref().map(measure_prehir_snapshot),
+            prehir: self.prehir.as_ref().map(measure_prehir_snapshot),
+            hir_function: self
+                .hir_function
+                .as_ref()
+                .map(fission_midend_core::ir::IrStructuralMetrics::of_hir),
+            printed_hir: self
+                .printed_hir
+                .as_ref()
+                .map(fission_midend_core::ir::IrStructuralMetrics::of_hir),
+        }
+    }
+}
+
+fn measure_prehir_snapshot(
+    func: &super::PreHirFunction,
+) -> fission_midend_core::ir::IrStructuralMetrics {
+    let body = fission_midend_prehir::ir::prehir_stmts_to_hir_stmts(func.body.clone());
+    let hir = func.clone().into_hir_function(body);
+    fission_midend_core::ir::IrStructuralMetrics::of_hir(&hir)
 }
 
 /// Decode `pcode` into a raw `PreHirFunction` only -- no normalize,
@@ -831,7 +881,32 @@ fn render_mlil_preview_with_binary_and_context_output(
         .recovered_single_definition_addresses()
         .into_iter()
         .collect();
-    let (printed_hir, semantic_names) = crate::render::printed_hir_tree_with_renames(&hir, options);
+    let (printed_hir, presentation_report) =
+        crate::render::printed_hir_tree_with_report(&hir, options);
+    build_stats
+        .fixpoint_metrics
+        .entry("presentation".to_string())
+        .or_default()
+        .record_run(presentation_report.rounds, presentation_report.termination);
+    build_stats.presentation_rollback_count += usize::from(presentation_report.rolled_back);
+    for code in &presentation_report.violation_codes {
+        *build_stats
+            .presentation_violation_counts
+            .entry((*code).to_string())
+            .or_default() += 1;
+    }
+    let presentation_metrics = presentation_report.metrics;
+    let delta = presentation_metrics
+        .after
+        .delta_from(&presentation_metrics.before);
+    build_stats.presentation_stmts_delta += delta.stmts;
+    build_stats.presentation_gotos_delta += delta.gotos;
+    build_stats.presentation_labels_delta += delta.labels;
+    build_stats.presentation_locals_delta += delta.locals;
+    build_stats.presentation_casts_delta += delta.casts;
+    build_stats.presentation_calls_delta += delta.calls;
+    build_stats.presentation_loads_delta += delta.loads;
+    let semantic_names = presentation_report.renames;
     // Prepared once for every reader of this print: the code, the types
     // reported beside it and the globals it declares.
     let mut prepared_print = crate::render::prepare_print(&printed_hir, options);
@@ -963,6 +1038,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         surface_names: surface.names,
         recovered_variables: Some(recovered_variables),
         recovered_return_type: Some(recovered_return_type),
+        presentation_metrics: Some(presentation_metrics),
         build_stats: Some(build_stats),
         hint_stats,
     })
@@ -1320,4 +1396,89 @@ fn register_web_split_names_cached(
         });
     }
     sets
+}
+
+#[cfg(test)]
+mod stage_metrics_tests {
+    use super::*;
+    use fission_midend_core::ir::{HirExpr, HirFunction, HirLValue, HirStmt, NirType};
+    use fission_midend_prehir::{PreHirExpr, PreHirFunction, PreHirStmt};
+
+    #[test]
+    fn stage_snapshot_metrics_counts_present_snapshots() {
+        let output = NirDecompileOutput {
+            code: String::new(),
+            line_mappings: Vec::new(),
+            raw_hir: Some(PreHirFunction {
+                body: vec![
+                    PreHirStmt::Goto("L1".into()),
+                    PreHirStmt::Label("L1".into()),
+                    PreHirStmt::Return(
+                        Some(PreHirExpr::Const(
+                            1,
+                            NirType::Int {
+                                bits: 32,
+                                signed: true,
+                            },
+                        )),
+                        Default::default(),
+                    ),
+                ],
+                ..PreHirFunction::default()
+            }),
+            prehir: None,
+            hir_function: Some(HirFunction {
+                body: vec![HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: HirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                        expr: Box::new(HirExpr::Load {
+                            ptr: Box::new(HirExpr::Call {
+                                origin: None,
+                                target: "get_ptr".into(),
+                                args: vec![],
+                                ty: NirType::Ptr(Box::new(NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                })),
+                            }),
+                            ty: NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                        }),
+                    },
+                }],
+                ..HirFunction::default()
+            }),
+            printed_hir: None,
+            surface_names: std::collections::BTreeMap::new(),
+            printed_globals: Vec::new(),
+            stack_slot_cfa_offsets: std::collections::BTreeMap::new(),
+            declared_callees: std::collections::BTreeSet::new(),
+            recovered_variables: None,
+            recovered_return_type: None,
+            presentation_metrics: None,
+            build_stats: None,
+            hint_stats: None,
+        };
+
+        let metrics = output.stage_snapshot_metrics();
+        let raw = metrics.raw_hir.expect("raw_hir snapshot");
+        assert_eq!(raw.stmts, 3);
+        assert_eq!(raw.gotos, 1);
+        assert_eq!(raw.labels, 1);
+        assert_eq!(metrics.prehir, None);
+        assert_eq!(metrics.printed_hir, None);
+
+        let hir = metrics.hir_function.expect("hir_function snapshot");
+        assert_eq!(hir.stmts, 1);
+        assert_eq!(hir.casts, 1);
+        assert_eq!(hir.loads, 1);
+        assert_eq!(hir.calls, 1);
+    }
 }
