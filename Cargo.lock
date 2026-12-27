@@ -619,6 +619,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-compiler"
+version = "1.2.0"
+dependencies = [
+ "fission-pcode-ir",
+ "fission-solver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fission-core"
 version = "1.2.0"
 dependencies = [
