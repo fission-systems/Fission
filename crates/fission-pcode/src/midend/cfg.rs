@@ -11,6 +11,7 @@ pub use fission_pcode_ir::block_cfg::{
     same_block_backward_branch_target_op_idx, same_block_forward_branch_target_op_idx,
     structuring_cfg_edges,
 };
+use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
 
 /// Extra `(from_block_idx, to_block_idx)` edges for C++ exception-handling
 /// landing pads (see `fission_loader::loader::gcc_lsda`) that
@@ -903,6 +904,91 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     Some(PcodeFunction { blocks: new_blocks })
 }
 
+/// Read a jump to one of the compiler's return thunks as the `ret` it stands
+/// for, with the body the cspec `x86_return_thunk` callfixup gives it: load
+/// the program counter from the stack and return through it. Left as a jump it
+/// is a tail call, which drops the value the function computed.
+pub(super) fn with_return_thunk_jumps(
+    pcode: &PcodeFunction,
+    entry: u64,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    if options.cspec_return_thunk_targets.is_empty() {
+        return None;
+    }
+    let jumps_to_thunk = |op: &PcodeOp| {
+        if op.opcode != PcodeOpcode::Branch || op.inputs.len() != 1 {
+            return false;
+        }
+        let address = op.inputs[0].offset;
+        if address == entry
+            || type_context.is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&address))
+        {
+            return false;
+        }
+        // The cspec lists its fixup targets without leading underscores, and
+        // the thunk is often a local symbol the call-target tables lack.
+        let is_thunk = |name: &str| {
+            let name = name.trim_start_matches('_');
+            options.cspec_return_thunk_targets.iter().any(|t| t == name)
+        };
+        super::support::resolve_call_target_address(address, type_context)
+            .is_some_and(|name| is_thunk(&name))
+            || binary
+                .and_then(|binary| binary.function_at_exact(address))
+                .is_some_and(|function| is_thunk(&function.name))
+    };
+    let mut ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+    if !ops.any(jumps_to_thunk) {
+        return None;
+    }
+    let register = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (pc_offset, pc_size) = {
+        let pc = options.pspec_programcounter.as_deref()?;
+        options
+            .sla_register_map
+            .as_deref()?
+            .iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(pc))
+            .map(|(&storage, _)| storage)
+            .max_by_key(|&(_, size)| size)?
+    };
+    let program_counter = register(pc_offset, pc_size);
+    let stack_pointer = register(options.cspec_stack_pointer_offset?, pc_size);
+
+    let mut rewritten = pcode.clone();
+    for block in &mut rewritten.blocks {
+        let Some(index) = block.ops.iter().position(|op| jumps_to_thunk(op)) else {
+            continue;
+        };
+        let jump = &mut block.ops[index];
+        jump.opcode = PcodeOpcode::Return;
+        jump.inputs = vec![program_counter.clone()];
+        let load = PcodeOp {
+            seq_num: jump.seq_num,
+            opcode: PcodeOpcode::Load,
+            address: jump.address,
+            output: Some(program_counter.clone()),
+            inputs: vec![
+                // The space id of `ram` in lifted p-code.
+                Varnode::constant(3, 8),
+                stack_pointer.clone(),
+            ],
+            asm_mnemonic: jump.asm_mnemonic.clone(),
+        };
+        block.ops.insert(index, load);
+    }
+    Some(rewritten)
+}
+
 /// Give a conditional jump to a function outside this one a block of its own.
 ///
 /// `jcc callee` (the compiler's tail call guarded by a test, with the other
@@ -911,7 +997,7 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
 /// lowered it as an unconditional transfer to the callee: the test was gone,
 /// and the code after the jump read as if it ran after the call. The taken
 /// edge is a transfer that leaves the function, which is a block that ends in
-/// one. The block is appended after the last one, with the jump's own address
+/// one. The block follows a non-falling block, with the jump's own address
 /// on its op, and the `CBranch` is pointed at it; the builder then lowers the
 /// `Branch` inside it exactly as it lowers an unconditional `jmp callee`.
 ///
@@ -919,10 +1005,12 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
 /// either lies outside the span of addresses this function's ops occupy (a
 /// PLT stub, another function, the cold fragment a compiler split off) or is
 /// an entry the loader or the call tables know. A target inside the span that
-/// is no block start is left to the builder as before. The pass applies only
-/// when the function ends in a block that does not fall through (the appended
-/// block must not become some block's fallthrough). Anything else returns
-/// `None` with no allocation.
+/// is no block start is left to the builder as before. Each stub block must
+/// follow a block that does not fall through (preferring the last block, or
+/// an earlier `Return`/`Branch`/`BranchInd` block when the tail ends in a
+/// noreturn call or trap without a trailing `ret`) so no existing block gains a
+/// synthetic fallthrough edge. Anything else returns `None` with no
+/// allocation.
 pub(super) fn split_external_conditional_branches(
     pcode: &PcodeFunction,
     binary: Option<&LoadedBinary>,
@@ -979,21 +1067,23 @@ pub(super) fn split_external_conditional_branches(
     if sites.is_empty() {
         return None;
     }
-    // The appended blocks follow the last block in layout order, so that block
-    // must end by transferring control elsewhere.
-    let last = pcode.blocks.last()?;
-    let ends_without_fallthrough = block_terminator_op(last).is_some_and(|op| {
-        matches!(op.opcode, PcodeOpcode::Return | PcodeOpcode::BranchInd)
-            || (op.opcode == PcodeOpcode::Branch && op.inputs.len() == 1)
-    }) && last.ops.last().is_some_and(|op| {
-        matches!(
-            op.opcode,
-            PcodeOpcode::Return | PcodeOpcode::BranchInd | PcodeOpcode::Branch
-        )
-    });
-    if !ends_without_fallthrough {
-        return None;
-    }
+    // Each stub block must follow a block that transfers control elsewhere so
+    // it never becomes that block's layout fallthrough. Prefer the last block
+    // when it ends cleanly; otherwise reuse the last earlier block that does
+    // (for example, a fast-path `ret` when the cold tail ends in a noreturn
+    // call with no trailing `ret`).
+    let ends_without_fallthrough = |block: &crate::pcode::PcodeBasicBlock| {
+        block_terminator_op(block).is_some_and(|op| {
+            matches!(op.opcode, PcodeOpcode::Return | PcodeOpcode::BranchInd)
+                || (op.opcode == PcodeOpcode::Branch && op.inputs.len() == 1)
+        }) && block.ops.last().is_some_and(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Return | PcodeOpcode::BranchInd | PcodeOpcode::Branch
+            )
+        })
+    };
+    let insert_after = pcode.blocks.iter().rposition(ends_without_fallthrough)?;
 
     let mut used: std::collections::HashSet<u64, rustc_hash::FxBuildHasher> = pcode
         .blocks
@@ -1035,7 +1125,8 @@ pub(super) fn split_external_conditional_branches(
             constant_val: 0,
         };
     }
-    blocks.extend(appended);
+    let insert_at = insert_after + 1;
+    blocks.splice(insert_at..insert_at, appended);
     Some(PcodeFunction { blocks })
 }
 
@@ -1194,6 +1285,66 @@ mod external_conditional_branch_tests {
         pcode.blocks[1].ops.clear();
         let context = context_knowing_callee();
         assert!(split_external_conditional_branches(&pcode, None, Some(&context)).is_none());
+    }
+
+    #[test]
+    fn an_earlier_non_falling_block_hosts_the_exit_stub_when_the_last_block_ends_in_a_call() {
+        // Entry branches to the cold tail (2) or falls through to fast-path ret (1).
+        // The cold tail checks the stack limit against external CALLEE and falls
+        // through to a tail call (3) with no trailing ret.
+        let pcode = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![control(
+                        0,
+                        PcodeOpcode::CBranch,
+                        0x1000,
+                        vec![ram(0x1010), flag()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1004,
+                    successors: Vec::new(),
+                    ops: vec![control(1, PcodeOpcode::Return, 0x1004, vec![ram(0)])],
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x1010,
+                    successors: Vec::new(),
+                    ops: vec![control(
+                        2,
+                        PcodeOpcode::CBranch,
+                        0x1010,
+                        vec![ram(CALLEE), flag()],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 3,
+                    start_address: 0x1016,
+                    successors: Vec::new(),
+                    ops: vec![control(3, PcodeOpcode::Call, 0x1016, vec![ram(0x3000)])],
+                },
+            ],
+        };
+        let context = context_knowing_callee();
+        let split = split_external_conditional_branches(&pcode, None, Some(&context))
+            .expect("fast-path ret at block 1 hosts the external exit stub");
+        assert_eq!(split.blocks.len(), 5);
+
+        let address_to_index = build_address_to_index_map(&split);
+        let layout = build_layout_fallthrough_map(&split);
+        let successors = build_successor_index_map(&split, &address_to_index, &layout);
+        // Stub sits at index 2 (after ret at index 1); original blocks 2 and 3
+        // move to 3 and 4 with all edges preserved.
+        assert_eq!(successors[0], vec![1, 3], "entry branches to ret or cold");
+        assert!(successors[1].is_empty(), "ret must not fall into stub");
+        assert!(successors[2].is_empty(), "stub must not fall into cold");
+        assert_eq!(successors[3], vec![2, 4], "cold branches to stub or tail");
+        assert!(successors[4].is_empty(), "tail call stays last");
     }
 
     #[test]
@@ -1954,6 +2105,89 @@ mod abi_register_state_fold_tests {
         assert_eq!(
             block.ops[target].seq_num, 4,
             "the op after the removed userop"
+        );
+    }
+}
+
+#[cfg(test)]
+mod return_thunk_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const ENTRY: u64 = 0x1000;
+    const THUNK: u64 = 0x2000;
+
+    fn jump_to(target: u64) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: ENTRY,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Branch,
+                    address: ENTRY,
+                    output: None,
+                    inputs: vec![Varnode {
+                        space_id: 3,
+                        offset: target,
+                        size: 8,
+                        is_constant: false,
+                        constant_val: 0,
+                    }],
+                    asm_mnemonic: None,
+                }],
+            }],
+        }
+    }
+
+    fn context_naming(name: &str) -> PreviewTypeContext {
+        let mut context = PreviewTypeContext::default();
+        context.call_targets.insert(THUNK, name.to_string());
+        context
+    }
+
+    fn x86_64_options() -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions::default();
+        options.cspec_return_thunk_targets = vec!["x86_return_thunk".to_string()];
+        options.cspec_stack_pointer_offset = Some(0x20);
+        options.pspec_programcounter = Some("RIP".to_string());
+        options.sla_register_map =
+            Some(std::collections::HashMap::from([((0x288, 8), "RIP".to_string())]).into());
+        options
+    }
+
+    #[test]
+    fn a_jump_to_a_return_thunk_returns_through_the_stack() {
+        let context = context_naming("__x86_return_thunk");
+        let rewritten = with_return_thunk_jumps(
+            &jump_to(THUNK),
+            ENTRY,
+            None,
+            Some(&context),
+            &x86_64_options(),
+        )
+        .expect("the jump is rewritten");
+        let ops = &rewritten.blocks[0].ops;
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].opcode, PcodeOpcode::Load);
+        assert_eq!(ops[1].opcode, PcodeOpcode::Return);
+        assert_eq!(ops[0].output.as_ref(), ops[1].inputs.first());
+        assert_eq!(ops[0].inputs[1].offset, 0x20);
+    }
+
+    #[test]
+    fn a_jump_to_another_function_stays_a_jump() {
+        let context = context_naming("helper");
+        assert!(
+            with_return_thunk_jumps(
+                &jump_to(THUNK),
+                ENTRY,
+                None,
+                Some(&context),
+                &x86_64_options(),
+            )
+            .is_none()
         );
     }
 }

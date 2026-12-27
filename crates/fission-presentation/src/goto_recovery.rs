@@ -886,10 +886,13 @@ fn merge_branch_exit(a: SeqExit, b: SeqExit) -> SeqExit {
     }
 }
 
-pub(super) fn remove_unreferenced_labels(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn remove_unreferenced_labels_protecting(
+    stmts: &mut Vec<HirStmt>,
+    protected: &[String],
+) -> bool {
     let mut labels = HashSet::new();
     collect_labels(stmts, &mut labels);
-    let mut referenced = HashSet::new();
+    let mut referenced: HashSet<String> = protected.iter().cloned().collect();
     for lab in &labels {
         if count_goto_refs(stmts, lab) > 0 {
             referenced.insert(lab.clone());

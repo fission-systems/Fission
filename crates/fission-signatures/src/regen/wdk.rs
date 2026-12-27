@@ -334,7 +334,7 @@ impl Parser<'_> {
         let quote = self.bump().filter(|c| matches!(c, '\'' | '"'))?;
         let triple = self
             .rest()
-            .starts_with(quote.to_string().repeat(3).as_str());
+            .starts_with(quote.to_string().repeat(2).as_str());
         if triple {
             self.pos += 2;
         }
@@ -972,5 +972,17 @@ mod tests {
     fn load_skip_names_ignores_missing_files() {
         let missing = std::env::temp_dir().join("wdk-no-such-skip-file.txt");
         assert!(load_skip_names(&[missing]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn triple_quoted_strings_parse_embedded_quotes_and_newlines() {
+        assert_eq!(parse_literal("'''a'b'''"), Some(Py::Str("a'b".into())));
+        assert_eq!(
+            parse_literal("{'a': '''x\ny'''}"),
+            Some(Py::Dict(vec![(
+                Py::Str("a".into()),
+                Py::Str("x\ny".into()),
+            )]))
+        );
     }
 }

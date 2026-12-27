@@ -1153,6 +1153,26 @@ fn c_string_literal_escapes_cover_subscripts_and_constant_names() {
         ..ctx
     };
     assert_eq!(print_expr_with_ctx(&cast, &ctx), r#"(uchar *)"\0337""#);
+
+    // An integer constant matching a symbol address inside division stays a
+    // plain number instead of printing as the symbol name.
+    let mut div_names = HashMap::new();
+    div_names.insert(0x1000, "_init".to_string());
+    let div_ctx = PrintCtx {
+        global_names: Some(&div_names),
+        ..ctx
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let div = HirExpr::Binary {
+        op: HirBinaryOp::Div,
+        lhs: Box::new(HirExpr::Var("x".to_string())),
+        rhs: Box::new(HirExpr::Const(0x1000, u32_ty.clone())),
+        ty: u32_ty,
+    };
+    assert_eq!(print_expr_with_ctx(&div, &div_ctx), "x / 4096");
 }
 
 #[test]
@@ -1796,6 +1816,44 @@ fn a_shifted_wide_constant_keeps_its_width() {
         ty: u128,
     };
     assert_eq!(print_expr(&shift), "(unsigned __int128)4294967295 << 64");
+}
+
+#[test]
+fn narrow_left_shift_is_cast_back_to_its_width() {
+    let u16_ty = NirType::Int {
+        bits: 16,
+        signed: false,
+    };
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let shift16 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Cast {
+            ty: u16_ty.clone(),
+            expr: Box::new(HirExpr::Var("a1".to_string())),
+        }),
+        rhs: Box::new(HirExpr::Const(8, u8_ty.clone())),
+        ty: u16_ty,
+    };
+    assert_eq!(print_expr(&shift16), "(ushort)((ushort)a1 << 8)");
+
+    let shift8 = HirExpr::Binary {
+        op: HirBinaryOp::Shl,
+        lhs: Box::new(HirExpr::Var("b".to_string())),
+        rhs: Box::new(HirExpr::Const(4, u8_ty.clone())),
+        ty: u8_ty.clone(),
+    };
+    assert_eq!(print_expr(&shift8), "(uchar)(b << 4)");
+
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    assert_eq!(
+        print_expr_prec_ctx(&shift16, 0, 0, &ctx),
+        "(ushort)((ushort)a1 << 8)"
+    );
+    assert_eq!(print_expr_prec_ctx(&shift8, 0, 0, &ctx), "(uchar)(b << 4)");
 }
 
 #[test]

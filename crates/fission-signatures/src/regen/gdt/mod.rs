@@ -38,6 +38,9 @@ pub enum GdtError {
     /// The buffer file's block size cannot hold a buffer.
     #[error("bad buffer file block size: {0}")]
     BadBlockSize(i32),
+    /// The decompressed stream exceeded the maximum allowed size.
+    #[error("inflated buffer file exceeds {limit}-byte limit")]
+    InflatedTooLarge { limit: usize },
 }
 
 /// Data Type ID kinds: the top byte of an ID names its DB table
