@@ -743,10 +743,12 @@ fn build_pie_with_table(
 }
 
 /// Load a PIE the way the Linux image loader does (resident at its
-/// `image_base`) and return the state, the binary and that base.
+/// effective load base) and return the state, the binary and that base.
 fn map_pie(bytes: Vec<u8>) -> (MachineState, LoadedBinary, u64) {
     let bin = LoadedBinary::from_bytes(bytes.clone(), "pie.elf".into()).unwrap();
-    let base = bin.inner().image_base;
+    let base = bin.inner().image_base.wrapping_add(
+        fission_emulator::os::linux::image_info::elf_load_bias(bin.inner()),
+    );
     let (state, _) = map_main_and_binary(bytes, base);
     (state, bin, base)
 }

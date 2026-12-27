@@ -1650,6 +1650,13 @@ pub(super) fn run_ground_truth_suite(
         if let Some(msg) = repeated_tail_call_unknown
             .or(stack_args_unresolved)
             .or(return_width_unresolved)
+            .or_else(|| {
+                machine.read_unseeded_zero_init.then(|| {
+                    "read zero-initialized image memory past the 256 KiB seeding cap; \
+                     those bytes stayed zero in every run"
+                        .to_string()
+                })
+            })
         {
             denominators.unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
