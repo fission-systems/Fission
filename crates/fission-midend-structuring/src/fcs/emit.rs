@@ -113,6 +113,10 @@ pub enum EmitError {
     BadForm(usize),
     /// A sequence of no regions, which starts at no block.
     EmptySequence,
+    /// A sequence of one region, which is a second way to write that region.
+    SequenceOfOne,
+    /// A loop goes on at a block the CFG does not have.
+    MissingBlock(usize),
 }
 
 fn note_target(cfg: &Cfg, e: Edge, out: &mut BTreeSet<usize>) -> Result<(), EmitError> {
@@ -148,12 +152,16 @@ fn goto_targets(cfg: &Cfg, r: &Region, out: &mut BTreeSet<usize>) -> Result<(), 
         Region::Switch { arms, .. } => arm_targets(cfg, arms, out),
         // Materialization relies on this: it asks a loop for its first block.
         Region::Sequence(items) if items.is_empty() => Err(EmitError::EmptySequence),
+        Region::Sequence(items) if items.len() == 1 => Err(EmitError::SequenceOfOne),
         Region::Sequence(items) => {
             let mut items = items.iter();
             items.try_for_each(|item| goto_targets(cfg, item, out))
         }
         Region::Loop { body, after, .. } => {
             if let After::Goto(to) = after {
+                if *to >= cfg.n() {
+                    return Err(EmitError::MissingBlock(*to));
+                }
                 out.insert(*to);
             }
             goto_targets(cfg, body, out)

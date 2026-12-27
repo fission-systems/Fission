@@ -382,29 +382,12 @@ impl SimProcedure for SysOpenat {
 }
 
 /// Read only symlinks explicitly present in the guest VFS; never follow a host path.
-pub struct SysReadlinkat;
-impl SimProcedure for SysReadlinkat {
-    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let _dirfd = emu.syscall_arg(0) as i64;
-        let path_ptr = emu.syscall_arg(1);
-        let buf = emu.syscall_arg(2);
-        let bufsiz = emu.syscall_arg(3) as usize;
-        run_readlink(emu, path_ptr, buf, bufsiz)
-    }
-}
-
-/// `readlink(path, buf, bufsiz)` — shares VFS symlink handling with `readlinkat`.
-pub struct SysReadlink;
-impl SimProcedure for SysReadlink {
-    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let path_ptr = emu.syscall_arg(0);
-        let buf = emu.syscall_arg(1);
-        let bufsiz = emu.syscall_arg(2) as usize;
-        run_readlink(emu, path_ptr, buf, bufsiz)
-    }
-}
-
-fn run_readlink(emu: &mut Emulator, path_ptr: u64, buf: u64, bufsiz: usize) -> Result<HleResult> {
+fn read_guest_link(
+    emu: &mut Emulator,
+    path_ptr: u64,
+    buf: u64,
+    bufsiz: usize,
+) -> Result<HleResult> {
     let path = match read_string(emu, path_ptr) {
         Ok(path) => path,
         Err(_) => {
@@ -423,6 +406,25 @@ fn run_readlink(emu: &mut Emulator, path_ptr: u64, buf: u64, bufsiz: usize) -> R
     }
     emu.set_syscall_return(count as u64)?;
     Ok(HleResult::Continue)
+}
+
+pub struct SysReadlinkat;
+impl SimProcedure for SysReadlinkat {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let _dirfd = emu.syscall_arg(0) as i64;
+        let (path, buf) = (emu.syscall_arg(1), emu.syscall_arg(2));
+        let bufsiz = emu.syscall_arg(3) as usize;
+        read_guest_link(emu, path, buf, bufsiz)
+    }
+}
+
+pub struct SysReadlink;
+impl SimProcedure for SysReadlink {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let (path, buf) = (emu.syscall_arg(0), emu.syscall_arg(1));
+        let bufsiz = emu.syscall_arg(2) as usize;
+        read_guest_link(emu, path, buf, bufsiz)
+    }
 }
 
 pub struct SysClose;
@@ -1135,11 +1137,11 @@ impl SimProcedure for SysClockGettime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tp = emu.syscall_arg(1);
         // timespec { time_t tv_sec; long tv_nsec; }: two guest words.
-        let sec: i64 = 1_700_000_000;
-        let nsec: i64 = 0;
+        let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+        let nsec = emu.slept_ns % 1_000_000_000;
         let mut buf = Vec::with_capacity(16);
-        buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-        buf.extend_from_slice(&super::guest_word(emu, nsec as u64));
+        buf.extend_from_slice(&super::guest_word(emu, sec));
+        buf.extend_from_slice(&super::guest_word(emu, nsec));
         ram_write(emu, tp, &buf)?;
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -1151,11 +1153,11 @@ impl SimProcedure for SysGettimeofday {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tv = emu.syscall_arg(0);
         if tv != 0 {
-            let sec: i64 = 1_700_000_000;
-            let usec: i64 = 0;
+            let sec = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
+            let usec = emu.slept_ns % 1_000_000_000 / 1_000;
             let mut buf = Vec::with_capacity(16);
-            buf.extend_from_slice(&super::guest_word(emu, sec as u64));
-            buf.extend_from_slice(&super::guest_word(emu, usec as u64));
+            buf.extend_from_slice(&super::guest_word(emu, sec));
+            buf.extend_from_slice(&super::guest_word(emu, usec));
             ram_write(emu, tv, &buf)?;
         }
         emu.set_syscall_return(0)?;
@@ -1167,12 +1169,12 @@ pub struct SysTime;
 impl SimProcedure for SysTime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tloc = emu.syscall_arg(0);
-        let t: i64 = 1_700_000_000;
+        let t = super::GUEST_EPOCH_SECONDS + emu.slept_ns / 1_000_000_000;
         if tloc != 0 {
-            let bytes = super::guest_word(emu, t as u64);
+            let bytes = super::guest_word(emu, t);
             ram_write(emu, tloc, &bytes)?;
         }
-        emu.set_syscall_return(t as u64)?;
+        emu.set_syscall_return(t)?;
         Ok(HleResult::Continue)
     }
 }
@@ -1581,6 +1583,23 @@ impl SimProcedure for SysPoll {
     }
 }
 
+fn filter_ready_set(emu: &Emulator, bits: &mut [u8], nfds: usize, event: i16) -> u64 {
+    let mut ready = 0;
+    for fd in 0..nfds {
+        let byte = &mut bits[fd / 8];
+        let mask = 1u8 << (fd % 8);
+        if *byte & mask == 0 {
+            continue;
+        }
+        if fd_ready_events(emu, fd as u64, event) & event != 0 {
+            ready += 1;
+        } else {
+            *byte &= !mask;
+        }
+    }
+    ready
+}
+
 /// `select(nfds, readfds, writefds, exceptfds, timeout)`.
 pub struct SysSelect;
 impl SimProcedure for SysSelect {
@@ -1600,41 +1619,16 @@ impl SimProcedure for SysSelect {
         }
         let ram = emu.state.ram_space();
         let mut ready = 0u64;
-        if readfds != 0 {
-            let Ok(mut bits) = emu.state.read_space(ram, readfds, nbytes) else {
+        for (set, event) in [(readfds, POLLIN), (writefds, POLLOUT)] {
+            if set == 0 {
+                continue;
+            }
+            let Ok(mut bits) = emu.state.read_space(ram, set, nbytes) else {
                 emu.set_syscall_return((-14i64) as u64)?;
                 return Ok(HleResult::Continue);
             };
-            for fd in 0..(nfds as usize) {
-                let byte = fd / 8;
-                let mask = 1u8 << (fd % 8);
-                if bits[byte] & mask != 0 {
-                    if fd_ready_events(emu, fd as u64, POLLIN) & POLLIN != 0 {
-                        ready += 1;
-                    } else {
-                        bits[byte] &= !mask;
-                    }
-                }
-            }
-            ram_write(emu, readfds, &bits)?;
-        }
-        if writefds != 0 {
-            let Ok(mut bits) = emu.state.read_space(ram, writefds, nbytes) else {
-                emu.set_syscall_return((-14i64) as u64)?;
-                return Ok(HleResult::Continue);
-            };
-            for fd in 0..(nfds as usize) {
-                let byte = fd / 8;
-                let mask = 1u8 << (fd % 8);
-                if bits[byte] & mask != 0 {
-                    if fd_ready_events(emu, fd as u64, POLLOUT) & POLLOUT != 0 {
-                        ready += 1;
-                    } else {
-                        bits[byte] &= !mask;
-                    }
-                }
-            }
-            ram_write(emu, writefds, &bits)?;
+            ready += filter_ready_set(emu, &mut bits, nfds as usize, event);
+            ram_write(emu, set, &bits)?;
         }
         if exceptfds != 0 {
             let zeros = vec![0u8; nbytes];

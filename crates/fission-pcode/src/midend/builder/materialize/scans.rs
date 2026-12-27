@@ -489,10 +489,8 @@ impl<'a> PreviewBuilder<'a> {
                         break;
                     }
                 }
-                if (matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) && !self.call_is_return_target_artifact(block, rel_idx))
+                if (self.clobbers_call_registers(op)
+                    && !self.call_is_return_target_artifact(block, rel_idx))
                     || Self::op_kills_varnode_definition(op, &key)
                 {
                     killed = true;
