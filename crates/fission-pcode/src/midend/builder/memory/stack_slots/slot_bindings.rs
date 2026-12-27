@@ -21,15 +21,27 @@ impl<'a> PreviewBuilder<'a> {
         // An address the function only ever dereferences is not a value: the
         // access resolves to the slot on its own, and lowering the arithmetic
         // as `&local` would leave a materialised assignment nothing reads.
-        if !self.output_is_used_as_a_value(op)
+        let is_sp_fp_copy = op.opcode == PcodeOpcode::Copy
+            && op.inputs.first().is_some_and(|input| {
+                self.is_stack_pointer_operand(input) || self.is_frame_pointer_operand(input)
+            })
+            && op.output.as_ref().is_some_and(|out| {
+                is_register_space_id(out.space_id)
+                    && !self.is_stack_pointer_operand(out)
+                    && !self.is_frame_pointer_operand(out)
+            });
+        // A copy of SP may only be dereferenced, just like a zero-offset LEA.
+        let copies_sp = is_sp_fp_copy && self.is_stack_pointer_operand(&op.inputs[0]);
+        if (!copies_sp && !self.output_is_used_as_a_value(op))
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
-            || !matches!(
-                op.opcode,
-                PcodeOpcode::IntAdd
-                    | PcodeOpcode::IntSub
-                    | PcodeOpcode::PtrAdd
-                    | PcodeOpcode::PtrSub
-            )
+            || (!is_sp_fp_copy
+                && !matches!(
+                    op.opcode,
+                    PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntSub
+                        | PcodeOpcode::PtrAdd
+                        | PcodeOpcode::PtrSub
+                ))
         {
             return None;
         }
@@ -81,6 +93,82 @@ impl<'a> PreviewBuilder<'a> {
         self.value_used_varnodes
             .as_ref()
             .is_some_and(|used| used.contains(&VarnodeKey::from(output)))
+    }
+
+    /// Lower a scalar load that falls strictly inside a wider integer stack
+    /// slot (e.g. `mov DWORD [rbp-8], 0x44332211; movzx eax, BYTE [rbp-7]`)
+    /// as a shift-and-cast extract from that slot instead of inventing an
+    /// unrelated, unassigned local at the interior offset.
+    pub(in crate::midend::builder) fn try_covering_stack_slot_load(
+        &self,
+        op: &PcodeOp,
+        load_ty: &NirType,
+    ) -> Option<PreHirExpr> {
+        let (base, offset) = self.resolve_stack_address_from_memory_op(op).or_else(|| {
+            op.inputs
+                .get(1)
+                .and_then(|ptr| self.resolve_stack_address(ptr))
+        })?;
+        if self.locals.contains_key(&offset) {
+            return None;
+        }
+        let load_bytes = stack_slot_byte_size(load_ty)?;
+        if self.stack_frame_backing.is_some()
+            && self
+                .fixed_frame_access_offset(base, offset, load_bytes)
+                .is_some()
+        {
+            return None;
+        }
+        let (slot_start, slot) = self.stack_slot_covering(offset)?;
+        if slot.base != base || slot_start >= offset {
+            return None;
+        }
+        if !matches!(slot.ty, NirType::Int { .. }) || !matches!(load_ty, NirType::Int { .. }) {
+            return None;
+        }
+        let slot_bytes = stack_slot_byte_size(&slot.ty)?;
+        if slot_bytes > 16 || load_bytes >= slot_bytes {
+            return None;
+        }
+        let delta = offset.checked_sub(slot_start)?;
+        if delta < 0 || delta.checked_add(i64::from(load_bytes))? > i64::from(slot_bytes) {
+            return None;
+        }
+        let shift_bytes = if self.options.is_big_endian {
+            i64::from(slot_bytes) - delta - i64::from(load_bytes)
+        } else {
+            delta
+        };
+        let shift_bits = shift_bytes.checked_mul(8)?;
+        let unsigned_slot_ty = NirType::Int {
+            bits: slot_bytes * 8,
+            signed: false,
+        };
+        let base_expr = PreHirExpr::Cast {
+            ty: unsigned_slot_ty.clone(),
+            expr: Box::new(PreHirExpr::Var(slot.name.clone())),
+        };
+        let shifted = if shift_bits == 0 {
+            base_expr
+        } else {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(base_expr),
+                rhs: Box::new(PreHirExpr::Const(
+                    shift_bits,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                ty: unsigned_slot_ty,
+            }
+        };
+        Some(PreHirExpr::Cast {
+            ty: load_ty.clone(),
+            expr: Box::new(shifted),
+        })
     }
 
     /// The known stack slot whose bytes contain `offset`, with its start.

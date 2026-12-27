@@ -241,6 +241,9 @@ pub fn build_raw_hir(
     let external_exits =
         super::cfg::split_external_conditional_branches(pcode, binary, type_context);
     let pcode = external_exits.as_ref().unwrap_or(pcode);
+    let thunk_returns =
+        super::cfg::with_return_thunk_jumps(pcode, address, binary, type_context, options);
+    let pcode = thunk_returns.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         // Only call arities and parameter types are read from this build.
@@ -395,6 +398,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     let external_exits =
         super::cfg::split_external_conditional_branches(pcode, binary, type_context);
     let pcode = external_exits.as_ref().unwrap_or(pcode);
+    let thunk_returns =
+        super::cfg::with_return_thunk_jumps(pcode, address, binary, type_context, options);
+    let pcode = thunk_returns.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {
@@ -728,6 +734,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     // structural conversion (`prehir_stmts_to_hir_stmts`).
     let hir_body = fission_midend_prehir::ir::prehir_stmts_to_hir_stmts(hir.body.clone());
     let mut hir = hir.into_hir_function(hir_body);
+    let mut protected_labels: Vec<String> = protected.into_iter().collect();
+    protected_labels.sort();
+    hir.protected_labels = protected_labels;
     hir.has_unknown_arity_prototype = binary
         .and_then(|binary| binary.function_at_exact(address))
         .is_some_and(is_unknown_arity_thunk);

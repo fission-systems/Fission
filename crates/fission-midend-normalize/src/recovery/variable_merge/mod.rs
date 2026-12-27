@@ -191,9 +191,7 @@ fn merge_variables(func: &mut PreHirFunction) -> bool {
         },
     );
 
-    if !disjoint.extension_plan.is_empty()
-        && apply_widening_plan(&mut func.body, &disjoint.extension_plan)
-    {
+    if !disjoint.extension_plan.is_empty() && apply_widening_plan(func, &disjoint.extension_plan) {
         changed = true;
     }
 

@@ -229,20 +229,39 @@ pub(super) fn print_expr_prec_ctx(
                 (format!("{symbol}{inner}"), 110)
             }
         }
-        HirExpr::Binary { op, lhs, rhs, .. } => {
+        HirExpr::Binary { op, lhs, rhs, ty } => {
             let prec = binary_precedence(*op);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-            let operand_ty = |operand: &HirExpr| {
-                compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
+            let binding_ty = |name: &str| ctx.var_types.get(name).copied();
+            let shift_binding_ty = |name: &str| {
+                ctx.decl_int_types
+                    .get(name)
+                    .or_else(|| ctx.var_types.get(name).copied())
+            };
+            let operand_ty = |operand: &HirExpr| compare_operand_type(operand, binding_ty);
+            let lhs_ty = if matches!(*op, HirBinaryOp::Shl | HirBinaryOp::Shr) {
+                shift_operand_type(lhs, shift_binding_ty)
+            } else {
+                operand_ty(lhs)
             };
             let [lhs_cast, rhs_cast] =
-                operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
-            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
-                Some(cast) => format!(
-                    "({cast}){}",
-                    print_expr_prec_ctx(operand, 110, depth + 1, ctx)
-                ),
-                None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+                operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
+            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| {
+                if rejects_pointer_operands(*op)
+                    && let Some(numeric) = numeric_constant_text(operand, ctx)
+                {
+                    return match cast {
+                        Some(cast) => format!("({cast}){numeric}"),
+                        None => numeric,
+                    };
+                }
+                match cast {
+                    Some(cast) => format!(
+                        "({cast}){}",
+                        print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                    ),
+                    None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+                }
             };
             let mut lhs_str = print_operand(lhs, lhs_cast, prec);
             let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
@@ -294,8 +313,8 @@ pub(super) fn print_expr_prec_ctx(
                 }
             }
 
-            if *op == HirBinaryOp::Shr {
-                if let Some(count) = width_minus_shift_count(rhs) {
+            if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
+                let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                     let count_str = print_expr_prec_ctx(count, 60, depth + 1, ctx);
                     (
                         format!(
@@ -309,6 +328,11 @@ pub(super) fn print_expr_prec_ctx(
                         format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                         prec,
                     )
+                };
+                if *op == HirBinaryOp::Shl {
+                    wrap_narrow_shift_left(rendered, ty, precedence)
+                } else {
+                    (rendered, precedence)
                 }
             } else {
                 (
@@ -595,6 +619,40 @@ pub(super) fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
 /// for. Only pointer *and* pointer is the illegal shape, handled separately.
 pub(super) fn rejects_pointer_operands(op: HirBinaryOp) -> bool {
     is_integer_bitop(op) || matches!(op, HirBinaryOp::Mul | HirBinaryOp::Div | HirBinaryOp::Mod)
+}
+
+/// Format an integer constant (optionally wrapped in non-pointer casts) as a
+/// plain number, suppressing `global_names` substitution inside arithmetic
+/// and bitwise operators where a symbol name would be nonsensical (e.g.
+/// `a / &_init` instead of `a / 4096`). Returns `None` when the constant has
+/// no colliding symbol name so callers keep `widened_constant_literal` and
+/// cast-elision behavior unchanged.
+fn numeric_constant_text(expr: &HirExpr, ctx: &PrintCtx<'_>) -> Option<String> {
+    if !has_symbol_named_const(expr, ctx) {
+        return None;
+    }
+    match expr {
+        HirExpr::Const(value, ty) if !matches!(ty, NirType::Ptr(_) | NirType::Float { .. }) => {
+            Some(print_const(*value, ty))
+        }
+        HirExpr::Cast { ty, expr: inner } if !matches!(ty, NirType::Ptr(_)) => {
+            let num = numeric_constant_text(inner, ctx)?;
+            Some(format!("({}){num}", print_type(ty)))
+        }
+        _ => None,
+    }
+}
+
+fn has_symbol_named_const(expr: &HirExpr, ctx: &PrintCtx<'_>) -> bool {
+    match expr {
+        HirExpr::Const(value, ty) if !matches!(ty, NirType::Ptr(_) | NirType::Float { .. }) => {
+            ctx.constant_name(*value).is_some()
+        }
+        HirExpr::Cast { ty, expr: inner } if !matches!(ty, NirType::Ptr(_)) => {
+            has_symbol_named_const(inner, ctx)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn printed_operand_is_pointer_var(operand: &str, ctx: &PrintCtx<'_>) -> bool {

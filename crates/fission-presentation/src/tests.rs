@@ -2407,3 +2407,60 @@ fn expand_goto_shared_returns_skips_return_with_load() {
     ];
     assert!(!goto_recovery::expand_goto_shared_returns(&mut stmts));
 }
+
+#[test]
+fn presentation_preserves_protected_landing_pad_after_return() {
+    let mut func = HirFunction {
+        name: "catcher".into(),
+        return_type: int_ty(32, true),
+        body: vec![
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "thrower".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Const(1, int_ty(32, true))),
+                Default::default(),
+            ),
+            HirStmt::Label("block_landing_pad".into()),
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__cxa_begin_catch".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Const(100, int_ty(32, true))),
+                Default::default(),
+            ),
+        ],
+        protected_labels: vec!["block_landing_pad".into()],
+        ..Default::default()
+    };
+
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+
+    assert!(
+        func.body
+            .iter()
+            .any(|s| matches!(s, HirStmt::Label(l) if l == "block_landing_pad")),
+        "protected landing-pad label must survive presentation: {:?}",
+        func.body
+    );
+    assert!(
+        func.body.iter().any(|s| matches!(
+            s,
+            HirStmt::Expr(HirExpr::Call { target, .. }, _) if target == "__cxa_begin_catch"
+        )),
+        "landing-pad handler body must survive presentation: {:?}",
+        func.body
+    );
+}

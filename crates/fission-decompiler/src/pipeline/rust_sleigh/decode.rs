@@ -267,6 +267,20 @@ pub(crate) fn language_userops(
     table
 }
 
+/// Give render options the userop table of their language, classed.
+pub(crate) fn set_userops(
+    options: &mut fission_pcode::NirRenderOptions,
+    userops: std::collections::HashMap<u32, String>,
+) {
+    options.userop_classes = options
+        .language_id
+        .as_deref()
+        .map(|language| fission_sleigh::runtime::userop_classes(language, &userops))
+        .unwrap_or_default()
+        .into();
+    options.userops = userops.into();
+}
+
 pub(crate) fn pcode_op_count(pcode: &PcodeFunction) -> usize {
     pcode.blocks.iter().map(|b| b.ops.len()).sum()
 }

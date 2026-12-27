@@ -20,7 +20,7 @@ impl<'a> PreviewBuilder<'a> {
         let clobbered_in = |block_idx: usize, range: std::ops::Range<usize>| {
             self.pcode.blocks[block_idx].ops[range]
                 .iter()
-                .any(|op| self.call_clobbers_register_varnode(vn, op))
+                .any(|op| self.ends_argument_reach(vn, op))
         };
         if def_site.block_idx == call_block_idx {
             return def_site.op_idx < call_op_idx
@@ -59,7 +59,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             let inter_block = &self.pcode.blocks[intermediate_idx];
             for op in &inter_block.ops {
-                if self.call_clobbers_register_varnode(vn, op) {
+                if self.ends_argument_reach(vn, op) {
                     return false;
                 }
             }
@@ -103,7 +103,7 @@ impl<'a> PreviewBuilder<'a> {
                     false,
                 ));
             }
-            if self.call_clobbers_register_varnode(vn, op) {
+            if self.ends_argument_reach(vn, op) {
                 return None;
             }
         }
@@ -131,7 +131,7 @@ impl<'a> PreviewBuilder<'a> {
                 if Self::is_identity_copy_def(op) {
                     continue;
                 }
-                if self.call_clobbers_register_varnode(vn, op) {
+                if self.ends_argument_reach(vn, op) {
                     return None;
                 }
                 if op
