@@ -1,4 +1,4 @@
-use super::jump_table::{clears_only_low_pointer_bit, const_value};
+use super::jump_table::const_value;
 use super::*;
 use std::collections::HashMap;
 
@@ -60,7 +60,63 @@ pub(super) struct Dispatch {
     pub(super) opaque: bool,
 }
 
+fn word_mask(size: u32) -> u64 {
+    1u64.checked_shl(size.saturating_mul(8))
+        .unwrap_or(0)
+        .wrapping_sub(1)
+}
+
+fn masked_dispatch(lhs: Dispatch, rhs: Dispatch, size: u32) -> Dispatch {
+    let (value, mask) = if rhs.is_plain_constant() {
+        (lhs, rhs)
+    } else if lhs.is_plain_constant() {
+        (rhs, lhs)
+    } else {
+        return Dispatch::opaque();
+    };
+    let Some(bits) = mask.added_const else {
+        return Dispatch::opaque();
+    };
+    if value.is_plain_constant() {
+        return Dispatch {
+            added_const: value.added_const.map(|v| v & bits),
+            ..Dispatch::default()
+        };
+    }
+    if value.opaque {
+        return Dispatch::opaque();
+    }
+    if value.table.is_none() && value.index_source.is_some() {
+        return Dispatch {
+            index_exact: false,
+            ..value
+        };
+    }
+    let width = word_mask(size);
+    if value.table.is_some()
+        && value.added_const.is_none()
+        && value.entry_scale.is_none()
+        && (bits & width) == (width & !1)
+    {
+        return Dispatch {
+            target_clears_low_bit: true,
+            ..value
+        };
+    }
+    Dispatch::opaque()
+}
+
 impl Dispatch {
+    fn negated(self, size: u32) -> Self {
+        if !self.is_plain_constant() {
+            return Self::opaque();
+        }
+        Self {
+            added_const: self.added_const.map(|v| v.wrapping_neg() & word_mask(size)),
+            ..Self::default()
+        }
+    }
+
     /// A value nothing is known about.
     fn opaque() -> Self {
         Dispatch {
@@ -279,88 +335,12 @@ pub(super) fn dispatch_at_branch_with(
             }
             PcodeOpcode::Int2Comp if op.inputs.len() == 1 => {
                 let input = read(&env, &written, &op.inputs[0]);
-                match (input.is_plain_constant(), input.added_const) {
-                    (true, Some(value)) => {
-                        let width_bits = output.size.saturating_mul(8).min(64);
-                        let width_mask = if width_bits == 64 {
-                            u64::MAX
-                        } else {
-                            (1u64 << width_bits) - 1
-                        };
-                        Dispatch {
-                            added_const: Some(value.wrapping_neg() & width_mask),
-                            ..Dispatch::default()
-                        }
-                    }
-                    _ => Dispatch::opaque(),
-                }
+                input.negated(output.size)
             }
             PcodeOpcode::IntAnd if op.inputs.len() == 2 => {
                 let lhs = read(&env, &written, &op.inputs[0]);
                 let rhs = read(&env, &written, &op.inputs[1]);
-                let clears_low_bit = |mask: &Varnode, mask_val: Dispatch| {
-                    let width_bits = mask.size.saturating_mul(8).min(64);
-                    let width_mask = if width_bits == 64 {
-                        u64::MAX
-                    } else {
-                        (1u64 << width_bits) - 1
-                    };
-                    clears_only_low_pointer_bit(mask)
-                        || (mask_val.is_plain_constant()
-                            && mask_val
-                                .added_const
-                                .is_some_and(|v| (v & width_mask) | 1 == width_mask))
-                };
-                let is_absolute_table_target =
-                    |value: Dispatch, mask: &Varnode, mask_val: Dispatch| {
-                        value.table.is_some()
-                            && value.added_const.is_none()
-                            && value.entry_scale.is_none()
-                            && !value.opaque
-                            && clears_low_bit(mask, mask_val)
-                    };
-                if lhs.is_plain_constant() && rhs.is_plain_constant() {
-                    if let (Some(a), Some(b)) = (lhs.added_const, rhs.added_const) {
-                        Dispatch {
-                            added_const: Some(a & b),
-                            ..Dispatch::default()
-                        }
-                    } else {
-                        Dispatch::opaque()
-                    }
-                } else if is_absolute_table_target(lhs, &op.inputs[1], rhs) {
-                    Dispatch {
-                        target_clears_low_bit: true,
-                        ..lhs
-                    }
-                } else if is_absolute_table_target(rhs, &op.inputs[0], lhs) {
-                    Dispatch {
-                        target_clears_low_bit: true,
-                        ..rhs
-                    }
-                } else if !lhs.opaque
-                    && lhs.table.is_none()
-                    && lhs.index_source.is_some()
-                    && rhs.is_plain_constant()
-                {
-                    // Index mask (e.g. `a & 7` for `a % 8`): stays an index,
-                    // never a plain constant or opaque addend.
-                    Dispatch {
-                        index_exact: false,
-                        ..lhs
-                    }
-                } else if !rhs.opaque
-                    && rhs.table.is_none()
-                    && rhs.index_source.is_some()
-                    && lhs.is_plain_constant()
-                {
-                    Dispatch {
-                        index_exact: false,
-                        ..rhs
-                    }
-                } else {
-                    Dispatch::opaque()
-                }
+                masked_dispatch(lhs, rhs, output.size)
             }
             // Scaling appears even when it scales by one: an `[base + index*1]`
             // address lifts to an `IntMult` by the constant 1, and treating
