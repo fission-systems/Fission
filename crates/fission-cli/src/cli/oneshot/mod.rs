@@ -1792,6 +1792,10 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // run; the machine at the sought step is `ttd_state`.
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
+    let run_fault = emu
+        .exit_signal
+        .zip(emu.last_fault)
+        .filter(|_| emu.metrics.exit_reason.as_deref() == Some("memory_fault"));
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1951,20 +1955,22 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         tracing::info!("Wrote SRD snapshot to {}", path.display());
     }
 
-    // An unhandled guest fault on a signal-delivering OS (e.g. Linux SIGSEGV)
-    // terminates the guest cleanly inside `emu.run()` with `exit_signal` and
-    // `last_fault` set. In text mode, surface it as an error and exit non-zero,
-    // matching PE. In `--json` mode, keep exit 0 so `--contract v1` consumers
-    // still receive the report carrying `metrics.exit_reason = "memory_fault"`.
-    if let (Some(sig), Some(fault)) = (emu.exit_signal, emu.last_fault) {
-        let msg = format_unhandled_guest_fault(sig, fault);
-        if args.json {
-            eprintln!("{msg}");
-        } else {
-            return Err(anyhow::anyhow!("{msg}"));
-        }
-    }
+    report_guest_fault(run_fault, args.json)
+}
 
+fn report_guest_fault(
+    fault: Option<(i32, fission_emulator::core::GuestFault)>,
+    json: bool,
+) -> Result<()> {
+    let Some((signal, fault)) = fault else {
+        return Ok(());
+    };
+    let message = format_unhandled_guest_fault(signal, fault);
+    // Contract consumers must still receive the machine-readable report.
+    if !json {
+        anyhow::bail!("{message}");
+    }
+    eprintln!("{message}");
     Ok(())
 }
 
