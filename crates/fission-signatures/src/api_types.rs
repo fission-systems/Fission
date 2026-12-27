@@ -264,7 +264,7 @@ pub struct ApiSignature {
     /// Whether this record came from a C-header-derived table (such as
     /// `generic_clib*.fpk`) where bare `int`/`long` are real declarations
     /// rather than GDT unresolved-type placeholders.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip)]
     pub scalar_int_is_informative: bool,
 }
 

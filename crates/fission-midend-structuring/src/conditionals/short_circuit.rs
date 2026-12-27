@@ -102,19 +102,24 @@ pub fn try_lower_short_circuit_if(
     host: &mut impl StructuringHost,
     idx: usize,
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
-    let Some(first) = prepare_first_short_circuit_block(host, idx, 3)? else {
-        return Ok(None);
-    };
-    if let Some(lowered) = try_lower_short_circuit_or_with_first(host, idx, first)? {
-        return Ok(Some(lowered));
-    }
-    if let Some(lowered) = try_lower_short_circuit_and_else(host, idx)? {
-        return Ok(Some(lowered));
-    }
-    if let Some(lowered) = try_lower_short_circuit_and(host, idx)? {
-        return Ok(Some(lowered));
-    }
-    Ok(None)
+    // Speculative short-circuit probes call `lower_block_stmts` /
+    // `lower_block_terminator` on successor blocks; isolate them so a declined
+    // chain cannot perturb the host's materialization or merge state.
+    host.lower_isolated(|isolated| {
+        let Some(first) = prepare_first_short_circuit_block(isolated, idx, 3)? else {
+            return Ok(None);
+        };
+        if let Some(lowered) = try_lower_short_circuit_or_with_first(isolated, idx, first)? {
+            return Ok(Some(lowered));
+        }
+        if let Some(lowered) = try_lower_short_circuit_and_else(isolated, idx)? {
+            return Ok(Some(lowered));
+        }
+        if let Some(lowered) = try_lower_short_circuit_and(isolated, idx)? {
+            return Ok(Some(lowered));
+        }
+        Ok(None)
+    })
 }
 
 /// Chain of `if (!c0) goto join; if (!c1) goto join; ... body` → `if (c0 && c1 && ...) body`.

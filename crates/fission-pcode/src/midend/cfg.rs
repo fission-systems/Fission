@@ -474,9 +474,14 @@ pub(super) fn prune_dead_return_tail_instructions(
                         | PcodeOpcode::Call
                         | PcodeOpcode::CallInd
                         | PcodeOpcode::CallOther
+                        | PcodeOpcode::ValueUserOp
                         | PcodeOpcode::Return
                         | PcodeOpcode::BranchInd
-                )
+                ) || op.output.as_ref().is_some_and(|out| {
+                    !out.is_constant
+                        && !numbering.is_register_space(out.space_id)
+                        && !numbering.is_temporary_space(out.space_id)
+                })
             });
             if has_hard_effect {
                 break;
@@ -2935,6 +2940,97 @@ mod abi_register_state_fold_tests {
         let ops = &pruned.blocks[0].ops;
         assert!(ops.iter().any(|op| op.output.as_ref() == Some(&rdx)));
         assert!(ops.iter().all(|op| op.output.as_ref() != Some(&st0)));
+    }
+
+    #[test]
+    fn return_tail_keeps_direct_ram_write_and_value_userop() {
+        let reg = |offset, size| Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ram = |offset, size| Varnode {
+            // Space 3 is RAM in Rust-Sleigh numbering (collides with legacy UNIQUE_SPACE_ID).
+            space_id: 3,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let cst = |value: u64, size| Varnode {
+            space_id: 0,
+            offset: value,
+            size,
+            is_constant: true,
+            constant_val: value as i64,
+        };
+        let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
+            seq_num,
+            address,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let ram_func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    mk_op(
+                        0,
+                        0x1000,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x00, 8)),
+                        vec![cst(1, 8)],
+                    ),
+                    // Direct RAM-space write (x86 RIP-relative `mov [rip+disp], 5`).
+                    mk_op(
+                        1,
+                        0x1004,
+                        PcodeOpcode::Copy,
+                        Some(ram(0x202458, 4)),
+                        vec![cst(5, 4)],
+                    ),
+                    mk_op(2, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                ],
+            }],
+        };
+        let userop_func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    mk_op(
+                        0,
+                        0x1000,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x00, 8)),
+                        vec![cst(1, 8)],
+                    ),
+                    // Pure userop (`vsetvl`) that sets stateful side registers.
+                    mk_op(
+                        1,
+                        0x1004,
+                        PcodeOpcode::ValueUserOp,
+                        Some(reg(0x400, 8)),
+                        vec![cst(1, 4), reg(0x08, 8)],
+                    ),
+                    mk_op(2, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                ],
+            }],
+        };
+
+        let mut options = MlilPreviewOptions::default();
+        options.sla_register_map = Some([((0x00, 8), "RAX".to_string())].into_iter().collect());
+        options.cspec_return_offset = Some(0x00);
+
+        assert!(prune_dead_return_tail_instructions(&ram_func, None, &options).is_none());
+        assert!(prune_dead_return_tail_instructions(&userop_func, None, &options).is_none());
     }
 }
 
