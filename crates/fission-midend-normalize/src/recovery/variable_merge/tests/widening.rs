@@ -313,3 +313,54 @@ fn a_name_of_unknown_width_is_not_merged_into_a_wider_one_when_its_value_is_test
     assert!(!apply_variable_merge_pass(&mut func));
     assert_eq!(func.locals.len(), 2);
 }
+
+/// `function_with_reader` with the narrow temporary declared `declared`,
+/// loaded from a `loaded` element and compared by `op` after the extension
+/// casts were canonicalized, as normalize does last.
+fn widened_load(declared: NirType, loaded: NirType, op: PreHirBinaryOp) -> PreHirExpr {
+    let mut func =
+        function_with_reader(declared.clone(), |narrow, param| compare(op, param, narrow));
+    func.locals[1].ty = declared;
+    func.body[2] = assign("temp_narrow", load(loaded));
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1);
+    crate::cleanup::canonicalize_extension_binding_casts(&mut func);
+    narrow_assign(&func).clone()
+}
+
+#[test]
+fn a_zero_extended_byte_is_not_sign_extended_when_a_signed_temp_is_widened() {
+    // `int t = table_u8[1]; if (param <=s t)`: widening `t` must not spell the
+    // load's zero extension as a signed widening cast, which is read as
+    // `movsx` and prints `(int)(char)`.
+    let rhs = widened_load(int(32, true), int(8, false), PreHirBinaryOp::SLe);
+    assert!(
+        matches!(
+            &rhs,
+            PreHirExpr::Cast { ty, expr }
+                if *ty == int(32, false) && matches!(**expr, PreHirExpr::Index { .. })
+        ),
+        "{rhs:?}"
+    );
+}
+
+#[test]
+fn a_sign_extended_byte_stays_sign_extended_when_an_unsigned_temp_is_widened() {
+    // `uint t = table_s8[1]; if (param <= t)`: the byte is sign-extended to 32
+    // bits and only then zero-extended into the wide storage.
+    let rhs = widened_load(int(32, false), int(8, true), PreHirBinaryOp::Le);
+    assert!(
+        matches!(
+            &rhs,
+            PreHirExpr::Cast { ty, expr }
+                if *ty == int(32, false)
+                    && matches!(
+                        &**expr,
+                        PreHirExpr::Cast { ty, expr }
+                            if *ty == int(32, true)
+                                && matches!(**expr, PreHirExpr::Index { .. })
+                    )
+        ),
+        "{rhs:?}"
+    );
+}

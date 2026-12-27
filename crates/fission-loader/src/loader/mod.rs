@@ -160,6 +160,7 @@ impl LoadedBinary {
                         dwarf_types_res,
                         dwarf_function_types_res,
                         dwarf_pointer_types_res,
+                        dwarf_typedef_aliases_res,
                         dwarf_funcs_res,
                         dwarf_lines_res,
                     ),
@@ -207,12 +208,27 @@ impl LoadedBinary {
                                         types,
                                         function_types,
                                         pointer_types,
+                                        typedef_aliases,
                                         functions,
                                     } = dwarf_analyzer.analyze_all();
                                     let lines = dwarf_analyzer.analyze_lines();
-                                    (types, function_types, pointer_types, functions, lines)
+                                    (
+                                        types,
+                                        function_types,
+                                        pointer_types,
+                                        typedef_aliases,
+                                        functions,
+                                        lines,
+                                    )
                                 } else {
-                                    (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                                    (
+                                        Vec::new(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                    )
                                 }
                             },
                             || {
@@ -394,6 +410,17 @@ impl LoadedBinary {
             let pointer_types = Arc::make_mut(&mut binary.dwarf_pointer_types);
             for pointer_type in dwarf_pointer_types_res {
                 pointer_types.insert(pointer_type.name.clone(), pointer_type);
+            }
+        }
+
+        if !dwarf_typedef_aliases_res.is_empty() {
+            tracing::info!(
+                "[Loader] DWARF: {} typedef aliases extracted",
+                dwarf_typedef_aliases_res.len()
+            );
+            let typedef_aliases = Arc::make_mut(&mut binary.dwarf_typedef_aliases);
+            for (name, target) in dwarf_typedef_aliases_res {
+                typedef_aliases.insert(name, target);
             }
         }
 

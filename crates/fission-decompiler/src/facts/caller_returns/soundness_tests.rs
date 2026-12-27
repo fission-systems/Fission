@@ -6,7 +6,9 @@ use super::super::{
     build_nir_type_context, decode_direct_callee_cached,
     refine_nir_type_context_with_callee_effect_summaries, sanitize_nir_symbol_name,
 };
-use super::internal_function_result_unobserved;
+use super::{
+    CallerReturnStatus, internal_function_caller_return_status, internal_function_result_unobserved,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::FactStore;
 
@@ -452,5 +454,29 @@ fn a_void_result_is_not_recorded_under_a_shared_name() {
     assert_eq!(
         outcome("_ZL5otherl"),
         ("other".to_string(), Some("void".to_string()), true)
+    );
+}
+
+#[test]
+fn caller_return_status_reports_observed_when_caller_reads_return_register() {
+    let bodies = vec![
+        return_seven(0),
+        Asm::new(1)
+            .call(0)
+            .relative(&[0x89, 0x05], DATA + 0x10)
+            .halt(),
+        Asm::new(2).call(0).halt(),
+    ];
+    let binary = image(EM_X86_64, &bodies, &[0; 32]);
+    assert_eq!(
+        internal_function_caller_return_status(&binary, at(0)),
+        CallerReturnStatus::Observed
+    );
+
+    let unobserved_bodies = vec![return_seven(0), Asm::new(1).call(0).halt()];
+    let unobserved_binary = image(EM_X86_64, &unobserved_bodies, &[0; 32]);
+    assert_eq!(
+        internal_function_caller_return_status(&unobserved_binary, at(0)),
+        CallerReturnStatus::Unobserved
     );
 }

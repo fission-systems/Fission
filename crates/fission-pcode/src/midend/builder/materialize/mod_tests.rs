@@ -290,6 +290,50 @@ fn frame_pointer_setup_is_not_an_escaped_local_address() {
 }
 
 #[test]
+fn overlapping_partial_fixed_frame_access_registers_stack_frame_backing() {
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let ymm = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1240, 32);
+    let ptr8 = crate::midend::builder::materialize::test_support::varnode(0x9d00);
+    let dword = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+
+    let pcode = PcodeFunction {
+        blocks: vec![block(vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(0x50)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), ymm],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(ptr8.clone()),
+                vec![rsp, constant(8)],
+            ),
+            op(3, PcodeOpcode::Load, Some(dword), vec![constant(3), ptr8]),
+        ])],
+    };
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder
+        .run_incremental_heritage()
+        .expect("overlapping fixed-frame accesses should classify");
+
+    assert!(
+        builder.stack_frame_backing.is_some(),
+        "a 32-byte store at [rsp+0] overlapped by a 4-byte load at [rsp+8] requires byte-addressable stack_frame backing"
+    );
+}
+
+#[test]
 fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
     let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
@@ -7926,6 +7970,70 @@ fn ssa_admission_rejects_return_register_across_a_callother_in_an_arm() {
             .storages
             .contains(&return_register_storage()),
         "a CallOther in an arm keeps the admission restriction: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// An ordered user operation keeps every register, but emission admission
+/// takes it for a barrier as it does any `CALLOTHER`, so that the loops around
+/// one keep the form they had. Here the return register is refused.
+#[test]
+fn ssa_admission_takes_an_ordered_userop_in_an_arm_for_a_barrier() {
+    let mut pcode = implicit_return_diamond(Vec::new());
+    pcode.blocks[1]
+        .ops
+        .insert(1, op(5, PcodeOpcode::CallOther, None, vec![constant(7)]));
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "{:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// The same for a value live across one: in a function that also makes a
+/// call, a register live across an ordered user operation, and across no
+/// call, is refused.
+#[test]
+fn ssa_admission_refuses_a_register_live_across_an_ordered_userop() {
+    let rcx = register(REGISTER_SPACE_ID, 8, 8);
+    let mut pcode = implicit_return_diamond_at(
+        8,
+        8,
+        vec![
+            op(4, PcodeOpcode::CallOther, None, vec![constant(7)]),
+            op(
+                5,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), constant(0x9100), rcx],
+            ),
+        ],
+    );
+    pcode.blocks[0]
+        .ops
+        .insert(0, op(6, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[0].ops[0].address = 0xff8;
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    let storage = SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 8,
+        size: 8,
+    };
+    assert!(
+        !builder.ssa_emission.storages.contains(&storage),
+        "{:?}",
         builder.ssa_emission.storages
     );
 }
