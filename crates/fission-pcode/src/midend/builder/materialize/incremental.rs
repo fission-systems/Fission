@@ -225,82 +225,20 @@ impl<'a> PreviewBuilder<'a> {
         let mut min_neg_rsp = 0i64;
         for loop_idx in 0..self.loop_bodies.len() {
             let loop_body_blocks = self.loop_bodies[loop_idx].body.clone();
-            let mut deref_regs: HashSet<u64> = HashSet::default();
-            let mut updated_regs: HashSet<u64> = HashSet::default();
-            for &block_idx in &loop_body_blocks {
-                let Some(block) = self.pcode.blocks.get(block_idx) else {
-                    continue;
-                };
-                let mut local_copy_src: HashMap<VarnodeKey, u64> = HashMap::default();
-                for op in &block.ops {
-                    if op.opcode == PcodeOpcode::Copy
-                        && let Some(out) = op.output.as_ref()
-                        && let Some(src) = op.inputs.first()
-                    {
-                        if is_register_space_id(src.space_id) {
-                            local_copy_src.insert(VarnodeKey::from(out), src.offset);
-                        } else if let Some(&reg_off) = local_copy_src.get(&VarnodeKey::from(src)) {
-                            local_copy_src.insert(VarnodeKey::from(out), reg_off);
-                        }
-                    }
-                    if matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
-                        && let Some(ptr) = op.inputs.get(1)
-                    {
-                        if is_register_space_id(ptr.space_id) {
-                            deref_regs.insert(ptr.offset);
-                        } else if let Some(&reg_off) = local_copy_src.get(&VarnodeKey::from(ptr)) {
-                            deref_regs.insert(reg_off);
-                        }
-                    }
-                    if matches!(
-                        op.opcode,
-                        PcodeOpcode::IntAdd
-                            | PcodeOpcode::IntSub
-                            | PcodeOpcode::PtrAdd
-                            | PcodeOpcode::PtrSub
-                    ) && let Some(out) = op.output.as_ref()
-                        && is_register_space_id(out.space_id)
-                        && out.size == self.options.pointer_size
-                        && !self.output_is_stack_pointer_register(out)
-                    {
-                        updated_regs.insert(out.offset);
-                    }
-                }
-            }
-            let cursor_regs: Vec<u64> = deref_regs.intersection(&updated_regs).copied().collect();
-            if cursor_regs.is_empty() {
+            let cursors = self.loop_cursor_registers(&loop_body_blocks);
+            if cursors.is_empty() {
                 continue;
             }
-            // Check pre-loop blocks for writes initializing any cursor register
-            // to a stack-frame address.
-            for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
+            let head = self.loop_bodies[loop_idx].head;
+            let entries = self.predecessors.get(head).cloned().unwrap_or_default();
+            for block_idx in entries {
                 if loop_body_blocks.contains(&block_idx) {
                     continue;
                 }
-                for (op_idx, op) in block.ops.iter().enumerate().rev() {
-                    let Some(out) = op.output.as_ref() else {
-                        continue;
-                    };
-                    if !is_register_space_id(out.space_id)
-                        || out.size != self.options.pointer_size
-                        || self.output_is_stack_pointer_register(out)
-                        || !cursor_regs.contains(&out.offset)
-                    {
-                        continue;
-                    }
-                    let site = LoweringSite { block_idx, op_idx };
-                    let resolved = self.with_lowering_site(site, |this| {
-                        this.resolve_stack_address_of_operation(op).or_else(|| {
-                            op.inputs.first().and_then(|src| {
-                                matches!(op.opcode, PcodeOpcode::Copy)
-                                    .then(|| this.resolve_stack_address(src))
-                                    .flatten()
-                            })
-                        })
-                    });
-                    if let Some((base, offset)) = resolved {
+                for &reg in &cursors {
+                    if let Some((base, offset)) = self.cursor_seed(block_idx, reg) {
                         found = true;
-                        if base == StackBase::Rsp && offset < 0 {
+                        if base == StackBase::Rsp {
                             min_neg_rsp = min_neg_rsp.min(offset);
                         }
                     }
@@ -308,6 +246,76 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         (found, min_neg_rsp)
+    }
+
+    fn loop_cursor_registers(&self, loop_body_blocks: &[usize]) -> Vec<u64> {
+        let mut deref_regs: HashSet<u64> = HashSet::default();
+        let mut updated_regs: HashSet<u64> = HashSet::default();
+        for &block_idx in loop_body_blocks {
+            let Some(block) = self.pcode.blocks.get(block_idx) else {
+                continue;
+            };
+            let mut local_copy_src: HashMap<VarnodeKey, u64> = HashMap::default();
+            for op in &block.ops {
+                let source = |vn: &Varnode| {
+                    if is_register_space_id(vn.space_id) {
+                        Some(vn.offset)
+                    } else {
+                        local_copy_src.get(&VarnodeKey::from(vn)).copied()
+                    }
+                };
+                if matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+                    && let Some(reg) = op.inputs.get(1).and_then(source)
+                {
+                    deref_regs.insert(reg);
+                }
+                let Some(out) = op.output.as_ref() else {
+                    continue;
+                };
+                let copied = op.inputs.first().and_then(source);
+                local_copy_src.remove(&VarnodeKey::from(out));
+                if op.opcode == PcodeOpcode::Copy
+                    && let Some(reg) = copied
+                {
+                    local_copy_src.insert(VarnodeKey::from(out), reg);
+                }
+                if matches!(
+                    op.opcode,
+                    PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntSub
+                        | PcodeOpcode::PtrAdd
+                        | PcodeOpcode::PtrSub
+                ) && is_register_space_id(out.space_id)
+                    && out.size == self.options.pointer_size
+                    && !self.output_is_stack_pointer_register(out)
+                {
+                    updated_regs.insert(out.offset);
+                }
+            }
+        }
+        deref_regs.intersection(&updated_regs).copied().collect()
+    }
+
+    fn cursor_seed(&mut self, block_idx: usize, reg: u64) -> Option<(StackBase, i64)> {
+        let block = self.pcode.blocks.get(block_idx)?;
+        let (op_idx, op) = block.ops.iter().enumerate().rev().find(|(_, op)| {
+            op.output
+                .as_ref()
+                .is_some_and(|out| is_register_space_id(out.space_id) && out.offset == reg)
+        })?;
+        if op.output.as_ref()?.size != self.options.pointer_size {
+            return None;
+        }
+        let site = LoweringSite { block_idx, op_idx };
+        self.with_lowering_site(site, |this| {
+            this.resolve_stack_address_of_operation(op).or_else(|| {
+                op.inputs.first().and_then(|src| {
+                    matches!(op.opcode, PcodeOpcode::Copy)
+                        .then(|| this.resolve_stack_address(src))
+                        .flatten()
+                })
+            })
+        })
     }
 
     fn register_stack_frame_backing(&mut self, base_offset: i64, size: u32) {
