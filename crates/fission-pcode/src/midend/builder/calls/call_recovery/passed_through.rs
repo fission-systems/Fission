@@ -14,8 +14,7 @@ impl<'a> PreviewBuilder<'a> {
     /// floating-point ones.
     pub(super) fn fill_passed_through_slots(
         &mut self,
-        block: &crate::pcode::PcodeBasicBlock,
-        call_idx: usize,
+        (block, call_idx): (&crate::pcode::PcodeBasicBlock, usize),
         param_slots: &[(u64, u32)],
         recovered: &mut [Option<PreHirExpr>],
     ) {

@@ -681,7 +681,7 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         if exact_slots.is_none() {
-            self.fill_passed_through_slots(block, call_idx, &param_slots, &mut recovered);
+            self.fill_passed_through_slots((block, call_idx), &param_slots, &mut recovered);
         }
 
         // A declared parameter is read by the call whether or not the
