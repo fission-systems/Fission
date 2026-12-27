@@ -355,12 +355,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
+        let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
         let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
+            compiler_hint,
             language,
         )?;
 
@@ -688,12 +690,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
+        let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
         let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
+            compiler_hint,
             language,
         )?;
 
