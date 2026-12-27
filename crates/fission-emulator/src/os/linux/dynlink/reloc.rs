@@ -548,6 +548,16 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
     // Every record validated above; the caller passes a staging copy of the
     // machine state (it is discarded on error), so write in place rather than
     // cloning the whole address space once per module.
+    commit_relocations(state, module_name, writes, copy_writes)?;
+    Ok(stats)
+}
+
+fn commit_relocations(
+    state: &mut MachineState,
+    module_name: &str,
+    writes: Vec<(u64, u64)>,
+    copy_writes: Vec<(u64, Vec<u8>)>,
+) -> Result<()> {
     for (slot, val) in writes {
         state
             .write_ram_unwatched(slot, &val.to_le_bytes())
@@ -560,5 +570,5 @@ pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
             })?;
         }
     }
-    Ok(stats)
+    Ok(())
 }

@@ -1,9 +1,8 @@
 use super::*;
 
-#[test]
-fn x86_64_copy_relocation_copies_bytes_from_dependency_and_defers_for_hle() {
-    use super::super::reloc::{R_X86_64_COPY, apply_rela_x86_64_strict_with_copy_scope};
+use super::super::reloc::{R_X86_64_COPY, apply_rela_x86_64_strict_with_copy_scope};
 
+fn copy_fixture() -> Vec<u8> {
     let mut elf = vec![0u8; 0x600];
     // Minimal ELF64 ET_EXEC x86-64 with PT_DYNAMIC at 0x100.
     elf[0..4].copy_from_slice(b"\x7fELF");
@@ -65,6 +64,12 @@ fn x86_64_copy_relocation_copies_bytes_from_dependency_and_defers_for_hle() {
     elf[r0 + 8..r0 + 16].copy_from_slice(&((1u64 << 32) | R_X86_64_COPY as u64).to_le_bytes());
     elf[r0 + 16..r0 + 24].copy_from_slice(&0i64.to_le_bytes());
 
+    elf
+}
+
+#[test]
+fn x86_64_copy_relocation_copies_bytes_from_dependency_and_defers_for_hle() {
+    let elf = copy_fixture();
     // Case 1: dependency defines `stdout` at 0x7f00_0100 with value 0x1122334455667788.
     let mut state = MachineState::new();
     state.page_map.map_region(0x404000, 0x1000, prot::RW, true);
