@@ -799,15 +799,8 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         vn: &Varnode,
         site: LoweringSite,
-        emitted: &PreHirExpr,
+        _emitted: &PreHirExpr,
     ) -> bool {
-        // An applied web binds multiple reaching writes to one name.
-        // Its rebuild validator must see the read, including synthetic uses.
-        if let PreHirExpr::Var(name) = emitted
-            && self.join_web.applied.iter().any(|web| &web.name == name)
-        {
-            return true;
-        }
         let Some(use_site) = self.current_lowering_site else {
             return true;
         };

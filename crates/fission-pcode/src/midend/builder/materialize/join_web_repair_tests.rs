@@ -1095,9 +1095,24 @@ fn a_merge_select_lowered_past_a_later_write_declines_the_rebuild() {
     // placed at the merge, past block 4's write of the web.
     let pcode = merge_select_across_a_later_write();
     let (fresh, seed) = rebuilt_builder(&pcode);
-    assert!(
-        !fresh.join_web.placements.is_empty(),
-        "the synthesizer's read of the web register was recorded"
+    let rejected = fresh
+        .join_web
+        .rejected_placement
+        .get()
+        .expect("the rejected placement survives its speculative fork");
+    assert_eq!(
+        rejected.read,
+        Some(LoweringSite {
+            block_idx: 3,
+            op_idx: 0
+        })
+    );
+    assert_eq!(
+        rejected.placed,
+        Some(LoweringSite {
+            block_idx: 6,
+            op_idx: 0
+        })
     );
     assert_eq!(
         fresh.join_web.aborted.get(),
