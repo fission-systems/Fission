@@ -49,11 +49,7 @@ pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
 }
 
 impl<'a> PreviewBuilder<'a> {
-    pub(in crate::midend::builder) fn is_callee_saved_push_store(&self, op: &PcodeOp) -> bool {
-        if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
-            return false;
-        }
-        let saved = &op.inputs[2];
+    fn saved_register_origin(&self, saved: &Varnode) -> (Varnode, bool) {
         let register_namer = self.register_namer();
         let mut saved_origin = saved.clone();
         let mut saved_name = None;
@@ -103,40 +99,51 @@ impl<'a> PreviewBuilder<'a> {
                 })
             });
 
+        (saved_origin, preserved)
+    }
+
+    fn instruction_pushes_register(&self, op: &PcodeOp, saved: &Varnode) -> bool {
         // `asm_mnemonic` contains p-code opcode labels in the Rust-SLEIGH
         // pipeline, not disassembly.  Prove a push from its semantic shape:
         // the same machine instruction subtracts exactly one saved value
         // from SP and stores that preserved register through the new SP.
-        let pcode_proves_push = preserved
-            && self.pcode.blocks.first().is_some_and(|entry| {
-                entry.ops.iter().any(|candidate| {
-                    if candidate.address != op.address
-                        || !matches!(candidate.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub)
-                        || candidate.inputs.len() < 2
-                    {
-                        return false;
-                    }
-                    let writes_stack_pointer = candidate
-                        .output
-                        .as_ref()
-                        .is_some_and(|output| self.output_is_stack_pointer_register(output));
-                    if !writes_stack_pointer {
-                        return false;
-                    }
-                    // Direct `push`: the stack pointer is decremented by the
-                    // saved value's width. Multi-register prologue saves
-                    // (Hexagon `memd` beside `allocframe`, ARM `stmfd`) adjust
-                    // SP through a temporary in the same instruction, so the
-                    // exact-width check cannot be the only proof.
-                    let direct_push = self.output_is_stack_pointer_register(&candidate.inputs[0])
-                        && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size));
-                    direct_push
-                        || self
-                            .resolve_stack_address(&op.inputs[1])
-                            .is_some_and(|(base, _)| base == StackBase::Rsp)
-                })
-            });
-        if pcode_proves_push {
+        self.pcode.blocks.first().is_some_and(|entry| {
+            entry.ops.iter().any(|candidate| {
+                if candidate.address != op.address
+                    || !matches!(candidate.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub)
+                    || candidate.inputs.len() < 2
+                {
+                    return false;
+                }
+                let writes_stack_pointer = candidate
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| self.output_is_stack_pointer_register(output));
+                if !writes_stack_pointer {
+                    return false;
+                }
+                // Direct `push`: the stack pointer is decremented by the
+                // saved value's width. Multi-register prologue saves
+                // (Hexagon `memd` beside `allocframe`, ARM `stmfd`) adjust
+                // SP through a temporary in the same instruction, so the
+                // exact-width check cannot be the only proof.
+                let direct_push = self.output_is_stack_pointer_register(&candidate.inputs[0])
+                    && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size));
+                direct_push
+                    || self
+                        .resolve_stack_address(&op.inputs[1])
+                        .is_some_and(|(base, _)| base == StackBase::Rsp)
+            })
+        })
+    }
+
+    pub(in crate::midend::builder) fn is_callee_saved_push_store(&self, op: &PcodeOp) -> bool {
+        if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+            return false;
+        }
+        let saved = &op.inputs[2];
+        let (saved_origin, preserved) = self.saved_register_origin(saved);
+        if preserved && self.instruction_pushes_register(op, saved) {
             return true;
         }
 
