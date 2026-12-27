@@ -1,23 +1,31 @@
 //! V3 SMT-style bit-vector translation validation via `fission-solver`.
 //!
-//! Lowers two loop-free, call-free [`SemanticFunction`]s (for example before
-//! and after an optimization or rewrite rule such as `x * 5` vs
-//! `(x << 2) + x`) into `fission_solver::ast::SymExpr` and asks the pure-Rust
-//! bit-vector solver whether any input can distinguish their return values:
+//! Lowers two loop-free, call-free [`SemanticFunction`]s into a
+//! [`SymbolicOutcome`] carrying:
+//! - `value`: the bit-vector return expression (matching wrapping arithmetic
+//!   and **masked** shift counts `rhs & (width - 1)` used by both the P-code
+//!   interpreter and LLVM IR backends)
+//! - `defined`: a 1-bit predicate that is `true` iff no executed path hit a
+//!   division-by-zero or signed-division overflow (`INT_MIN / -1`, `INT_MIN % -1`)
+//! - `fault`: `!defined`
 //!
-//! - `Unsat` → [`EquivalenceVerdict::Equivalent`] (within the BV model)
+//! The solver checks:
+//! `(D_f(x) != D_g(x)) || (D_f(x) && D_g(x) && V_f(x) != V_g(x))`
+//!
+//! - `Unsat` → [`EquivalenceVerdict::Equivalent`] (within the BV+fault model)
 //! - `Sat` → [`EquivalenceVerdict::Diverged`] (with concrete counterexample)
 //! - `Unknown` or unsupported (loops/calls/width mismatch) →
 //!   [`EquivalenceVerdict::Unknown`] (never falsely reported as proved)
 
 use std::collections::BTreeMap;
 
-use fission_solver::ast::{SymExpr, SymNodeId};
-use fission_solver::{SatResult, Solver};
+use fission_solver::ast::{Sort, SymExpr, SymNodeId};
+use fission_solver::{ModelLookup, SatResult, Solver};
 use serde::Serialize;
 
 use crate::semantic_ir::{
-    BinOp, BlockId, ScalarType, SemanticFunction, SemanticOp, SemanticTerminator, UnOp, ValueId,
+    BinOp, BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticOp, SemanticTerminator,
+    UnOp, ValueId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -26,6 +34,26 @@ pub enum EquivalenceVerdict {
     Equivalent,
     Diverged,
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolicOutcome {
+    pub value: SymExpr,
+    /// 1-bit boolean expression: `1` iff execution completes without faulting.
+    pub defined: SymExpr,
+    /// 1-bit boolean expression: `!defined`.
+    pub fault: SymExpr,
+}
+
+impl SymbolicOutcome {
+    pub fn new(value: SymExpr, defined: SymExpr) -> Self {
+        let fault = SymExpr::new_eq(defined.clone(), SymExpr::new_const(0, 1));
+        Self {
+            value,
+            defined,
+            fault,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,13 +66,13 @@ pub struct SolverCheckReport {
     pub counterexample: BTreeMap<String, u64>,
 }
 
-/// Check bit-vector equivalence of two loop-free, call-free functions over
-/// identical parameter lists and return type.
+/// Check bit-vector + fault/definedness equivalence of two loop-free,
+/// call-free functions over identical parameter lists and return type.
 pub fn prove_equivalent_functions(
     lhs: &SemanticFunction,
     rhs: &SemanticFunction,
 ) -> SolverCheckReport {
-    const METHOD: &str = "fission-solver-bv";
+    const METHOD: &str = "fission-solver-bv-fault";
     let unknown = |reason: String| SolverCheckReport {
         verdict: EquivalenceVerdict::Unknown,
         method: METHOD,
@@ -79,22 +107,29 @@ pub fn prove_equivalent_functions(
         let var = SymExpr::Var {
             id,
             name: sym_name,
-            sort: fission_solver::ast::Sort::BitVector(width),
+            sort: Sort::BitVector(width),
         };
         param_exprs.push(var);
         param_ids.push((param.name.clone(), id));
     }
 
-    let lhs_expr = match lower_fn_to_sym(lhs, &param_exprs) {
-        Ok(expr) => expr,
+    let lhs_out = match lower_fn_to_sym(lhs, &param_exprs) {
+        Ok(out) => out,
         Err(reason) => return unknown(format!("lhs:{reason}")),
     };
-    let rhs_expr = match lower_fn_to_sym(rhs, &param_exprs) {
-        Ok(expr) => expr,
+    let rhs_out = match lower_fn_to_sym(rhs, &param_exprs) {
+        Ok(out) => out,
         Err(reason) => return unknown(format!("rhs:{reason}")),
     };
 
-    solver.assert(SymExpr::new_neq(lhs_expr, rhs_expr));
+    // `(D_f != D_g) || (D_f && D_g && V_f != V_g)`
+    let def_mismatch = SymExpr::new_neq(lhs_out.defined.clone(), rhs_out.defined.clone());
+    let both_defined = SymExpr::new_and(lhs_out.defined, rhs_out.defined);
+    let val_mismatch = SymExpr::new_neq(lhs_out.value, rhs_out.value);
+    let defined_val_mismatch = SymExpr::new_and(both_defined, val_mismatch);
+    let query = SymExpr::Or(Box::new(def_mismatch), Box::new(defined_val_mismatch));
+
+    solver.assert(query);
     match solver.check_sat() {
         Ok(SatResult::Unsat) => SolverCheckReport {
             verdict: EquivalenceVerdict::Equivalent,
@@ -105,14 +140,14 @@ pub fn prove_equivalent_functions(
         Ok(SatResult::Sat) => {
             let mut counterexample = BTreeMap::new();
             for (name, id) in param_ids {
-                if let fission_solver::ModelLookup::Value(val) = solver.get_model_value(id) {
+                if let ModelLookup::Value(val) = solver.get_model_value(id) {
                     counterexample.insert(name, val.raw_value());
                 }
             }
             SolverCheckReport {
                 verdict: EquivalenceVerdict::Diverged,
                 method: METHOD,
-                reason: Some("return_value_mismatch".to_string()),
+                reason: Some("value_or_definedness_mismatch".to_string()),
                 counterexample,
             }
         }
@@ -121,22 +156,26 @@ pub fn prove_equivalent_functions(
     }
 }
 
-fn lower_fn_to_sym(func: &SemanticFunction, param_exprs: &[SymExpr]) -> Result<SymExpr, String> {
+fn lower_fn_to_sym(
+    func: &SemanticFunction,
+    param_exprs: &[SymExpr],
+) -> Result<SymbolicOutcome, String> {
     let mut env: BTreeMap<ValueId, (SymExpr, ScalarType)> = BTreeMap::new();
     for (param, expr) in func.params.iter().zip(param_exprs.iter()) {
         env.insert(param.value, (expr.clone(), param.ty));
     }
-    let blocks: BTreeMap<BlockId, &crate::semantic_ir::SemanticBlock> =
-        func.blocks.iter().map(|b| (b.id, b)).collect();
-    eval_block(func.entry, &blocks, &mut env, 0)
+    let blocks: BTreeMap<BlockId, &SemanticBlock> = func.blocks.iter().map(|b| (b.id, b)).collect();
+    let initially_defined = SymExpr::new_const(1, 1);
+    eval_block(func.entry, &blocks, &mut env, initially_defined, 0)
 }
 
 fn eval_block(
     block_id: BlockId,
-    blocks: &BTreeMap<BlockId, &crate::semantic_ir::SemanticBlock>,
+    blocks: &BTreeMap<BlockId, &SemanticBlock>,
     env: &mut BTreeMap<ValueId, (SymExpr, ScalarType)>,
+    mut defined: SymExpr,
     depth: usize,
-) -> Result<SymExpr, String> {
+) -> Result<SymbolicOutcome, String> {
     if depth > 64 {
         return Err("cfg_depth_limit".to_string());
     }
@@ -185,7 +224,7 @@ fn eval_block(
                 lhs,
                 rhs,
             } => {
-                let (l, _) = env
+                let (l, lty) = env
                     .get(lhs)
                     .cloned()
                     .ok_or_else(|| format!("undef_value:{lhs:?}"))?;
@@ -193,20 +232,57 @@ fn eval_block(
                     .get(rhs)
                     .cloned()
                     .ok_or_else(|| format!("undef_value:{rhs:?}"))?;
+                let width = u32::from(lty.bits().max(1));
                 let res = match kind {
                     BinOp::Add => SymExpr::new_add(l, r),
                     BinOp::Sub => SymExpr::new_sub(l, r),
                     BinOp::Mul => SymExpr::Mul(Box::new(l), Box::new(r)),
-                    BinOp::SDiv => SymExpr::Sdiv(Box::new(l), Box::new(r)),
-                    BinOp::UDiv => SymExpr::Udiv(Box::new(l), Box::new(r)),
-                    BinOp::SRem => SymExpr::Srem(Box::new(l), Box::new(r)),
-                    BinOp::URem => SymExpr::Urem(Box::new(l), Box::new(r)),
+                    BinOp::SDiv | BinOp::SRem => {
+                        let non_zero = SymExpr::new_neq(r.clone(), SymExpr::new_const(0, width));
+                        let min_val = 1u64 << (width - 1);
+                        let neg_one = mask_u32(width);
+                        let is_min = SymExpr::new_eq(l.clone(), SymExpr::new_const(min_val, width));
+                        let is_neg_one =
+                            SymExpr::new_eq(r.clone(), SymExpr::new_const(neg_one, width));
+                        let is_overflow = SymExpr::new_and(is_min, is_neg_one);
+                        let not_overflow = SymExpr::new_eq(is_overflow, SymExpr::new_const(0, 1));
+                        let ok = SymExpr::new_and(non_zero, not_overflow);
+                        defined = SymExpr::new_and(defined, ok);
+                        if *kind == BinOp::SDiv {
+                            SymExpr::Sdiv(Box::new(l), Box::new(r))
+                        } else {
+                            SymExpr::Srem(Box::new(l), Box::new(r))
+                        }
+                    }
+                    BinOp::UDiv | BinOp::URem => {
+                        let non_zero = SymExpr::new_neq(r.clone(), SymExpr::new_const(0, width));
+                        defined = SymExpr::new_and(defined, non_zero);
+                        if *kind == BinOp::UDiv {
+                            SymExpr::Udiv(Box::new(l), Box::new(r))
+                        } else {
+                            SymExpr::Urem(Box::new(l), Box::new(r))
+                        }
+                    }
                     BinOp::And => SymExpr::new_and(l, r),
                     BinOp::Or => SymExpr::Or(Box::new(l), Box::new(r)),
                     BinOp::Xor => SymExpr::new_xor(l, r),
-                    BinOp::Shl => SymExpr::Shl(Box::new(l), Box::new(r)),
-                    BinOp::LShr => SymExpr::Lshr(Box::new(l), Box::new(r)),
-                    BinOp::AShr => SymExpr::Ashr(Box::new(l), Box::new(r)),
+                    // Match P-code interpreter and LLVM IR shift masking contract:
+                    // shift amount is masked by `width - 1`.
+                    BinOp::Shl => {
+                        let masked =
+                            SymExpr::new_and(r, SymExpr::new_const(u64::from(width - 1), width));
+                        SymExpr::Shl(Box::new(l), Box::new(masked))
+                    }
+                    BinOp::LShr => {
+                        let masked =
+                            SymExpr::new_and(r, SymExpr::new_const(u64::from(width - 1), width));
+                        SymExpr::Lshr(Box::new(l), Box::new(masked))
+                    }
+                    BinOp::AShr => {
+                        let masked =
+                            SymExpr::new_and(r, SymExpr::new_const(u64::from(width - 1), width));
+                        SymExpr::Ashr(Box::new(l), Box::new(masked))
+                    }
                     BinOp::Eq => SymExpr::new_eq(l, r),
                     BinOp::Ne => SymExpr::new_neq(l, r),
                     BinOp::SLt => SymExpr::new_slt(l, r),
@@ -296,7 +372,7 @@ fn eval_block(
     }
 
     match &block.terminator {
-        SemanticTerminator::Jump { target } => eval_block(*target, blocks, env, depth + 1),
+        SemanticTerminator::Jump { target } => eval_block(*target, blocks, env, defined, depth + 1),
         SemanticTerminator::Branch {
             cond,
             then_block,
@@ -308,13 +384,25 @@ fn eval_block(
                 .ok_or_else(|| format!("undef_value:{cond:?}"))?;
             let mut then_env = env.clone();
             let mut else_env = env.clone();
-            let t = eval_block(*then_block, blocks, &mut then_env, depth + 1)?;
-            let f = eval_block(*else_block, blocks, &mut else_env, depth + 1)?;
-            Ok(SymExpr::Ite {
+            let t = eval_block(
+                *then_block,
+                blocks,
+                &mut then_env,
+                defined.clone(),
+                depth + 1,
+            )?;
+            let f = eval_block(*else_block, blocks, &mut else_env, defined, depth + 1)?;
+            let value = SymExpr::Ite {
+                cond: Box::new(c.clone()),
+                t: Box::new(t.value),
+                f: Box::new(f.value),
+            };
+            let res_def = SymExpr::Ite {
                 cond: Box::new(c),
-                t: Box::new(t),
-                f: Box::new(f),
-            })
+                t: Box::new(t.defined),
+                f: Box::new(f.defined),
+            };
+            Ok(SymbolicOutcome::new(value, res_def))
         }
         SemanticTerminator::Return { value } => {
             let v = value.as_ref().ok_or_else(|| "void_return".to_string())?;
@@ -322,7 +410,7 @@ fn eval_block(
                 .get(v)
                 .cloned()
                 .ok_or_else(|| format!("undef_value:{v:?}"))?;
-            Ok(expr)
+            Ok(SymbolicOutcome::new(expr, defined))
         }
     }
 }

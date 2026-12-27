@@ -258,4 +258,135 @@ fn divide_by_zero_faults_explicitly() {
             reason: "divide_by_zero".to_string()
         }
     );
+    assert_eq!(
+        execute_pcode(&lowered, "d", &[i32::MIN as i64, -1], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Fault {
+            reason: "signed_div_overflow".to_string()
+        }
+    );
+}
+
+#[test]
+fn short_circuit_logical_and_ternary_skip_faulting_branches() {
+    let source = r#"
+int sc_and(int x) {
+    return (x != 0 && 10 / x > 1) ? 1 : 0;
+}
+int sc_or(int x) {
+    return (x == 0 || 10 / x > 1) ? 1 : 0;
+}
+int sc_ternary(int x) {
+    return x == 0 ? 0 : 10 / x;
+}
+int sc_nested(int x, int y) {
+    return (x != 0 && y != 0) ? (x / y) : -1;
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("sc.c", source, &InterpreterBackend)
+        .expect("compile short-circuit");
+
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[2], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[10], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_or", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_or", &[10], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_ternary", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_ternary", &[2], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 5,
+            signed_value: 5
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_nested", &[10, 0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: (-1i32 as u32) as u64,
+            signed_value: -1
+        }
+    );
+}
+
+#[test]
+fn v3_solver_checks_fault_definedness_and_masked_shifts() {
+    let contract = SemanticContract::default();
+
+    // Unguarded x / x diverges from constant 1 at x == 0 (fault vs defined).
+    let div_self = compile_c_to_ir("d1.c", "uint32_t f(uint32_t x) { return x / x; }", contract)
+        .expect("div_self");
+    let const_one = compile_c_to_ir("d2.c", "uint32_t g(uint32_t x) { return 1u; }", contract)
+        .expect("const_one");
+    let bad = prove_equivalent_functions(&div_self.functions[0], &const_one.functions[0]);
+    assert_eq!(bad.verdict, EquivalenceVerdict::Diverged, "{bad:?}");
+    assert_eq!(bad.counterexample.get("x"), Some(&0), "{bad:?}");
+
+    // Guarded `x == 0 ? 1 : x / x` IS equivalent to constant 1 (no fault path).
+    let guarded = compile_c_to_ir(
+        "d3.c",
+        "uint32_t f(uint32_t x) { return x == 0u ? 1u : x / x; }",
+        contract,
+    )
+    .expect("guarded");
+    let ok = prove_equivalent_functions(&guarded.functions[0], &const_one.functions[0]);
+    assert_eq!(ok.verdict, EquivalenceVerdict::Equivalent, "{ok:?}");
+
+    // Shift masking agreement: `1u << 32u == 1u` in SMT AND P-code interpreter.
+    let shift32 = compile_c_to_ir(
+        "s1.c",
+        "uint32_t f(uint32_t x) { return 1u << 32u; }",
+        contract,
+    )
+    .expect("shift32");
+    let shift_eq = prove_equivalent_functions(&shift32.functions[0], &const_one.functions[0]);
+    assert_eq!(
+        shift_eq.verdict,
+        EquivalenceVerdict::Equivalent,
+        "{shift_eq:?}"
+    );
+
+    let pcode_shift = lower_module_to_pcode(&shift32).expect("lower shift32");
+    assert_eq!(
+        execute_pcode(&pcode_shift, "f", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
 }

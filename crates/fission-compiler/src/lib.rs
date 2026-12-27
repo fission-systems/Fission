@@ -34,4 +34,6 @@ pub use semantic_ir::{
     SemanticContract, SemanticFunction, SemanticModule, SemanticOp, SemanticParam,
     SemanticTerminator, UbPolicy, UnOp, ValueId, validate_module,
 };
-pub use validation::{EquivalenceVerdict, SolverCheckReport, prove_equivalent_functions};
+pub use validation::{
+    EquivalenceVerdict, SolverCheckReport, SymbolicOutcome, prove_equivalent_functions,
+};

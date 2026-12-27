@@ -2,4 +2,6 @@
 
 pub mod solver;
 
-pub use solver::{EquivalenceVerdict, SolverCheckReport, prove_equivalent_functions};
+pub use solver::{
+    EquivalenceVerdict, SolverCheckReport, SymbolicOutcome, prove_equivalent_functions,
+};

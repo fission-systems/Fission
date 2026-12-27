@@ -1125,21 +1125,80 @@ impl Parser {
         if self.eat_punct("?") {
             let span = self.peek().span.clone();
             let cond = fb.ensure_cond_bool(c, cty, &span);
+            // Lower `c ? t : f` via CFG branches so only the selected arm is
+            // evaluated (preserving C short-circuit and fault semantics).
+            let then_bb = fb.fresh_block();
+            let else_bb = fb.fresh_block();
+            let merge_bb = fb.fresh_block();
+            let slot = fb.fresh_val();
+
+            // Pre-declare the merge slot type after parsing `then`? We know
+            // `common` only after both arms are parsed, so reserve ops safely
+            // by evaluating each arm into its own block and patching the
+            // initial slot type with an explicit placeholder removed if needed.
+            // Actually, allocate a typed slot per arm and cast in merge? Even
+            // simpler: parse `then` and `else` into fresh temporary block
+            // contexts so we know `common` before emitting the branch's slot!
+            let caller_ops = std::mem::take(&mut fb.ops);
+            let caller_block = fb.current;
+            let caller_blocks_len = fb.blocks.len();
+
+            fb.start_block(then_bb);
             let (tv, tty) = self.parse_expr(fb)?;
             self.expect_punct(":")?;
+            let then_end_block = fb.current;
+            let then_ops = std::mem::take(&mut fb.ops);
+            let then_blocks: Vec<SemanticBlock> = fb.blocks.drain(caller_blocks_len..).collect();
+
+            fb.start_block(else_bb);
             let (fv, fty) = self.parse_ternary(fb)?;
+            let else_end_block = fb.current;
+            let else_ops = std::mem::take(&mut fb.ops);
+            let else_blocks: Vec<SemanticBlock> = fb.blocks.drain(caller_blocks_len..).collect();
+
             let common = common_int_type(tty, fty);
-            let tv = fb.emit_cast(tv, tty, common, &span)?;
-            let fv = fb.emit_cast(fv, fty, common, &span)?;
-            let dest = fb.fresh_val();
-            fb.ops.push(SemanticOp::Select {
-                dest,
+
+            // Restore caller block, initialize the result slot, and branch.
+            fb.ops = caller_ops;
+            fb.start_block(caller_block);
+            let zero = fb.emit_const(common, 0);
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
                 ty: common,
-                cond,
-                when_true: tv,
-                when_false: fv,
+                src: zero,
             });
-            Ok((dest, common))
+            fb.seal(SemanticTerminator::Branch {
+                cond,
+                then_block: then_bb,
+                else_block: else_bb,
+            });
+
+            // Emit `then` arm and jump to merge.
+            fb.blocks.extend(then_blocks);
+            fb.start_block(then_end_block);
+            fb.ops = then_ops;
+            let tv_cast = fb.emit_cast(tv, tty, common, &span)?;
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
+                ty: common,
+                src: tv_cast,
+            });
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            // Emit `else` arm and jump to merge.
+            fb.blocks.extend(else_blocks);
+            fb.start_block(else_end_block);
+            fb.ops = else_ops;
+            let fv_cast = fb.emit_cast(fv, fty, common, &span)?;
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
+                ty: common,
+                src: fv_cast,
+            });
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            fb.start_block(merge_bb);
+            Ok((slot, common))
         } else {
             Ok((c, cty))
         }
@@ -1153,17 +1212,39 @@ impl Parser {
         while self.eat_punct("||") {
             let span = self.peek().span.clone();
             let lb = fb.ensure_cond_bool(lhs, lty, &span);
+            // Short-circuit `lhs || rhs`: skip evaluating `rhs` when `lhs` is true.
+            let short_bb = fb.fresh_block();
+            let rhs_bb = fb.fresh_block();
+            let merge_bb = fb.fresh_block();
+            let init_true = fb.emit_const(ScalarType::Bool, 1);
+            let slot = fb.emit_copy(ScalarType::Bool, init_true);
+            fb.seal(SemanticTerminator::Branch {
+                cond: lb,
+                then_block: short_bb,
+                else_block: rhs_bb,
+            });
+
+            fb.start_block(short_bb);
+            let t_const = fb.emit_const(ScalarType::Bool, 1);
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
+                ty: ScalarType::Bool,
+                src: t_const,
+            });
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            fb.start_block(rhs_bb);
             let (rhs, rty) = self.parse_logical_and(fb)?;
             let rb = fb.ensure_cond_bool(rhs, rty, &span);
-            let dest = fb.fresh_val();
-            fb.ops.push(SemanticOp::Binary {
-                dest,
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
                 ty: ScalarType::Bool,
-                kind: BinOp::Or,
-                lhs: lb,
-                rhs: rb,
+                src: rb,
             });
-            lhs = dest;
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            fb.start_block(merge_bb);
+            lhs = slot;
             lty = ScalarType::Bool;
         }
         Ok((lhs, lty))
@@ -1177,17 +1258,39 @@ impl Parser {
         while self.eat_punct("&&") {
             let span = self.peek().span.clone();
             let lb = fb.ensure_cond_bool(lhs, lty, &span);
+            // Short-circuit `lhs && rhs`: skip evaluating `rhs` when `lhs` is false.
+            let rhs_bb = fb.fresh_block();
+            let short_bb = fb.fresh_block();
+            let merge_bb = fb.fresh_block();
+            let init_false = fb.emit_const(ScalarType::Bool, 0);
+            let slot = fb.emit_copy(ScalarType::Bool, init_false);
+            fb.seal(SemanticTerminator::Branch {
+                cond: lb,
+                then_block: rhs_bb,
+                else_block: short_bb,
+            });
+
+            fb.start_block(rhs_bb);
             let (rhs, rty) = self.parse_bitor(fb)?;
             let rb = fb.ensure_cond_bool(rhs, rty, &span);
-            let dest = fb.fresh_val();
-            fb.ops.push(SemanticOp::Binary {
-                dest,
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
                 ty: ScalarType::Bool,
-                kind: BinOp::And,
-                lhs: lb,
-                rhs: rb,
+                src: rb,
             });
-            lhs = dest;
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            fb.start_block(short_bb);
+            let f_const = fb.emit_const(ScalarType::Bool, 0);
+            fb.ops.push(SemanticOp::Copy {
+                dest: slot,
+                ty: ScalarType::Bool,
+                src: f_const,
+            });
+            fb.seal(SemanticTerminator::Jump { target: merge_bb });
+
+            fb.start_block(merge_bb);
+            lhs = slot;
             lty = ScalarType::Bool;
         }
         Ok((lhs, lty))

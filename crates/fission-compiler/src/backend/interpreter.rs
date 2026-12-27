@@ -240,6 +240,11 @@ fn eval_data_op(
                     reason: "divide_by_zero".to_string(),
                 });
             }
+            if sa == min_signed_bytes(a_size) && sb == -1 {
+                return Err(ExecOutcome::Fault {
+                    reason: "signed_div_overflow".to_string(),
+                });
+            }
             sa.wrapping_div(sb) as u64
         }
         PcodeOpcode::IntDiv => {
@@ -257,6 +262,11 @@ fn eval_data_op(
             if sb == 0 {
                 return Err(ExecOutcome::Fault {
                     reason: "divide_by_zero".to_string(),
+                });
+            }
+            if sa == min_signed_bytes(a_size) && sb == -1 {
+                return Err(ExecOutcome::Fault {
+                    reason: "signed_div_overflow".to_string(),
                 });
             }
             sa.wrapping_rem(sb) as u64
@@ -323,6 +333,14 @@ fn read_vn(state: &BTreeMap<(u64, u64), u64>, vn: &Varnode) -> u64 {
 
 fn write_vn(state: &mut BTreeMap<(u64, u64), u64>, vn: &Varnode, value: u64) {
     state.insert((vn.space_id, vn.offset), mask_bytes(value, vn.size));
+}
+
+fn min_signed_bytes(size: u32) -> i64 {
+    match size {
+        0 => 0,
+        1..=7 => -(1i64 << (size * 8 - 1)),
+        _ => i64::MIN,
+    }
 }
 
 fn shift_mask(size_bytes: u32) -> u64 {
