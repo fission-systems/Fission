@@ -1,5 +1,8 @@
 //! Public-API integration tests for `fission-compiler` (COMP-01).
 
+mod common;
+
+use common::{CONTROL_CASES, CONTROL_CORPUS};
 use fission_compiler::{
     Compiler, DEFAULT_STEP_BUDGET, EquivalenceVerdict, ExecOutcome, InterpreterBackend,
     SemanticContract, compile_c_to_ir, execute_pcode, lower_module_to_pcode,
@@ -487,6 +490,7 @@ fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
         contract: SemanticContract::default(),
         structs: vec![],
         globals: vec![],
+        signatures: vec![],
         functions: vec![one_arm.clone()],
     };
     let errs = validate_module(&bad_mod).expect_err("one-arm init must fail V0");
@@ -509,6 +513,7 @@ fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
         contract: SemanticContract::default(),
         structs: vec![],
         globals: vec![],
+        signatures: vec![],
         functions: vec![both_arms],
     };
     assert!(
@@ -607,6 +612,7 @@ fn v0_validator_rejects_non_byte_aligned_integer_width() {
         contract: SemanticContract::default(),
         structs: vec![],
         globals: vec![],
+        signatures: vec![],
         functions: vec![func],
     };
     let errs = validate_module(&module).expect_err("12-bit integer must fail V0");
@@ -903,4 +909,19 @@ int pick(int c) { bool t = true; bool f = false; bool r = c > 0 ? t : f; if (r) 
     assert_eq!(run_signed(source, "count", &[1, 1]), 2);
     assert_eq!(run_signed(source, "pick", &[1]), 7);
     assert_eq!(run_signed(source, "pick", &[0]), 8);
+}
+
+#[test]
+fn switch_do_while_sizeof_and_function_pointers_match_clang_values() {
+    let out = Compiler::new()
+        .compile_c("control.c", CONTROL_CORPUS, &InterpreterBackend)
+        .expect("compile control corpus");
+    let mut wrong = Vec::new();
+    for &(name, args, expected) in CONTROL_CASES {
+        match execute_pcode(&out.pcode, name, args, 2_000_000) {
+            ExecOutcome::Value { signed_value, .. } if signed_value == expected => {}
+            other => wrong.push(format!("{name}({args:?}) = {other:?}, expected {expected}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

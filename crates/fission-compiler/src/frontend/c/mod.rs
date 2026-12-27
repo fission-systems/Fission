@@ -6,6 +6,8 @@
 //! structured [`Diagnostic`] and fails compilation immediately.
 
 mod builder;
+mod control;
+mod declarator;
 mod expression;
 mod global;
 mod lexer;
@@ -17,11 +19,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BlockId, DataLayout, GlobalVar, ScalarType, SemanticContract, SemanticFunction, SemanticModule,
-    SemanticParam, SemanticTerminator, StructLayout, validate_module,
+    BlockId, DataLayout, FnSignature, GlobalReloc, GlobalVar, ScalarType, SemanticContract,
+    SemanticFunction, SemanticModule, SemanticParam, SemanticTerminator, StructLayout,
+    validate_module,
 };
 
 use self::builder::{FnSig, FuncBuilder, VarBinding, VarStorage};
+use self::declarator::pointer_depth_error;
 use self::lexer::tokenize;
 use self::token::{TokKind, Token};
 use self::types::ParsedType;
@@ -40,6 +44,8 @@ pub fn compile_c_to_ir(
         structs: Vec::new(),
         struct_ids: BTreeMap::new(),
         globals: BTreeMap::new(),
+        signatures: Vec::new(),
+        init_relocs: Vec::new(),
         layout: contract.target_layout,
     };
     let functions = parser.parse_program()?;
@@ -48,6 +54,7 @@ pub fn compile_c_to_ir(
         contract,
         structs: parser.structs,
         globals: parser.globals.into_values().collect(),
+        signatures: parser.signatures,
         functions,
     };
     if let Err(diagnostics) = validate_module(&module) {
@@ -63,6 +70,9 @@ struct Parser {
     structs: Vec<StructLayout>,
     struct_ids: BTreeMap<String, u32>,
     globals: BTreeMap<String, GlobalVar>,
+    signatures: Vec<FnSignature>,
+    /// Function addresses found in the global initializer being parsed.
+    init_relocs: Vec<GlobalReloc>,
     layout: DataLayout,
 }
 
@@ -125,6 +135,18 @@ impl Parser {
         if matches!(parsed_ty, ParsedType::Struct(_)) && self.eat_punct(";") {
             return Ok(None);
         }
+        if matches!(self.peek().kind, TokKind::Punct("(")) {
+            let declarator = self.parse_declarator(parsed_ty, &item_span)?;
+            let (name, _) = self.require_name(&declarator, "global")?;
+            self.parse_global_var(
+                declarator.ty,
+                name,
+                declarator.array_len,
+                item_span,
+                is_extern,
+            )?;
+            return Ok(None);
+        }
         let name_tok = self.bump();
         let TokKind::Ident(name) = name_tok.kind else {
             return Err(CompilerError::single(Diagnostic::error(
@@ -153,7 +175,8 @@ impl Parser {
             };
             return self.parse_function_after_name(name, ret_ty, item_span);
         }
-        self.parse_global_var(parsed_ty, name, item_span, is_extern)?;
+        let array_len = self.parse_optional_array_len()?;
+        self.parse_global_var(parsed_ty, name, array_len, item_span, is_extern)?;
         Ok(None)
     }
 
@@ -164,6 +187,7 @@ impl Parser {
         fn_span: Span,
     ) -> Result<Option<SemanticFunction>, CompilerError> {
         let params = self.parse_param_list()?;
+        let unnamed = params.iter().any(|(name, _)| name.is_empty());
         let sig = FnSig {
             params: params.iter().map(|(_, ty)| *ty).collect(),
             ret: ret_ty,
@@ -172,6 +196,13 @@ impl Parser {
 
         if self.eat_punct(";") {
             return Ok(None);
+        }
+        if unnamed {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_EXPECTED_IDENT",
+                format!("every parameter of `{name}` needs a name"),
+                fn_span,
+            )));
         }
         let func = self.parse_function_body(name, ret_ty, params, fn_span)?;
         Ok(Some(func))
@@ -242,8 +273,23 @@ impl Parser {
         }
     }
 
+    /// One parameter; the name is empty in an abstract declarator.
     fn parse_single_param(&mut self) -> Result<(String, ScalarType), CompilerError> {
-        let (pty, pspan) = self.parse_type()?;
+        let (base, pspan) = self.parse_full_type()?;
+        if matches!(self.peek().kind, TokKind::Punct("(")) {
+            let declarator = self.parse_declarator(base, &pspan)?;
+            let name = declarator.name.map_or_else(String::new, |(name, _)| name);
+            let ParsedType::Scalar(mut ty) = declarator.ty else {
+                unreachable!("function pointer declarators are scalar");
+            };
+            if declarator.array_len.is_some() {
+                ty = ty.pointer_to().ok_or_else(|| pointer_depth_error(&pspan))?;
+            }
+            return Ok((name, ty));
+        }
+        let ParsedType::Scalar(pty) = base else {
+            return Err(self.struct_value_error(base, pspan));
+        };
         if pty == ScalarType::Void {
             return Err(CompilerError::single(Diagnostic::error(
                 "C_VOID_PARAM",
@@ -251,16 +297,16 @@ impl Parser {
                 pspan,
             )));
         }
-        let pname_tok = self.bump();
-        let TokKind::Ident(pname) = pname_tok.kind else {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_EXPECTED_IDENT",
-                format!("expected parameter name, got {:?}", pname_tok.kind),
-                pname_tok.span,
-            )));
+        let name = match &self.peek().kind {
+            TokKind::Ident(name) => {
+                let name = name.clone();
+                self.bump();
+                name
+            }
+            _ => String::new(),
         };
         let pty = self.maybe_parse_array_param_decay(pty, &pspan)?;
-        Ok((pname, pty))
+        Ok((name, pty))
     }
 
     /// C array parameters `int a[]` / `int a[N]` decay to pointers.
@@ -283,13 +329,7 @@ impl Parser {
             }
         }
         self.expect_punct("]")?;
-        pty.pointer_to().ok_or_else(|| {
-            CompilerError::single(Diagnostic::error(
-                "C_BAD_PTR_DEPTH",
-                "pointer indirection depth overflow",
-                pspan.clone(),
-            ))
-        })
+        pty.pointer_to().ok_or_else(|| pointer_depth_error(pspan))
     }
 
     /// Pre-scan the upcoming function body `{ ... }` for identifiers whose

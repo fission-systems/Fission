@@ -14,6 +14,24 @@ pub(super) struct FnSig {
     pub(super) ret: ScalarType,
 }
 
+/// Where `break` and `continue` go from inside one loop or `switch`.
+pub(super) struct JumpScope {
+    /// `None` for a `switch`: `continue` then belongs to an enclosing loop.
+    pub(super) continue_bb: Option<BlockId>,
+    pub(super) break_bb: BlockId,
+    pub(super) break_used: bool,
+}
+
+impl JumpScope {
+    pub(super) fn new(continue_bb: Option<BlockId>, break_bb: BlockId) -> Self {
+        Self {
+            continue_bb,
+            break_bb,
+            break_used: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum VarStorage {
     /// Mutable `ValueId` slot updated via `Copy`.
@@ -37,6 +55,14 @@ pub(super) struct VarBinding {
     pub(super) storage: VarStorage,
 }
 
+pub(super) struct Checkpoint {
+    next_val: u32,
+    next_block: u32,
+    blocks: usize,
+    current: BlockId,
+    ops: Vec<SemanticOp>,
+}
+
 pub(super) struct FuncBuilder {
     next_val: u32,
     next_block: u32,
@@ -44,7 +70,7 @@ pub(super) struct FuncBuilder {
     pub(super) current: BlockId,
     pub(super) ops: Vec<SemanticOp>,
     vars: Vec<BTreeMap<String, VarBinding>>,
-    pub(super) loops: Vec<(BlockId, BlockId)>,
+    pub(super) jumps: Vec<JumpScope>,
     pub(super) return_type: ScalarType,
     pub(super) layout: DataLayout,
     pub(super) structs: Vec<StructLayout>,
@@ -54,6 +80,8 @@ pub(super) struct FuncBuilder {
     /// Integer values known to hold only 0 or 1, so converting them back to
     /// `bool` cannot be ambiguous.
     boolean_valued: BTreeSet<ValueId>,
+    /// `Bool` values whose C type is `int` (comparison and logical results).
+    c_int: BTreeSet<ValueId>,
 }
 
 impl FuncBuilder {
@@ -71,7 +99,7 @@ impl FuncBuilder {
             current: BlockId(0),
             ops: Vec::new(),
             vars: vec![BTreeMap::new()],
-            loops: Vec::new(),
+            jumps: Vec::new(),
             return_type,
             layout,
             structs,
@@ -79,7 +107,32 @@ impl FuncBuilder {
             address_taken,
             zero_literals: BTreeSet::new(),
             boolean_valued: BTreeSet::new(),
+            c_int: BTreeSet::new(),
         }
+    }
+
+    /// Remember the emission state so that an unevaluated operand can be
+    /// parsed for its type and then thrown away.
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            next_val: self.next_val,
+            next_block: self.next_block,
+            blocks: self.blocks.len(),
+            current: self.current,
+            ops: self.ops.clone(),
+        }
+    }
+
+    pub(super) fn rewind(&mut self, checkpoint: &Checkpoint) {
+        self.blocks.truncate(checkpoint.blocks);
+        self.ops.clone_from(&checkpoint.ops);
+        self.current = checkpoint.current;
+        self.next_val = checkpoint.next_val;
+        self.next_block = checkpoint.next_block;
+        let first_dropped = ValueId(checkpoint.next_val);
+        self.zero_literals.split_off(&first_dropped);
+        self.boolean_valued.split_off(&first_dropped);
+        self.c_int.split_off(&first_dropped);
     }
 
     pub(super) fn is_address_taken(&self, name: &str) -> bool {
@@ -96,6 +149,14 @@ impl FuncBuilder {
 
     pub(super) fn mark_boolean_valued(&mut self, id: ValueId) {
         self.boolean_valued.insert(id);
+    }
+
+    pub(super) fn is_c_int(&self, id: ValueId) -> bool {
+        self.c_int.contains(&id)
+    }
+
+    pub(super) fn mark_c_int(&mut self, id: ValueId) {
+        self.c_int.insert(id);
     }
 
     pub(super) fn fresh_val(&mut self) -> ValueId {
@@ -417,8 +478,18 @@ impl FuncBuilder {
         if from == to {
             return Ok(src);
         }
-        if to.is_pointer() && from.is_integer() && self.is_zero_literal(src) {
+        if to.is_pointer()
+            && (from.is_integer() || to.fn_sig().is_some())
+            && self.is_zero_literal(src)
+        {
             return Ok(self.emit_const(to, 0));
+        }
+        if from.fn_sig().is_some() || to.fn_sig().is_some() {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_TYPE_MISMATCH",
+                format!("incompatible function pointer conversion from {from:?} to {to:?}"),
+                span.clone(),
+            )));
         }
         if from.is_pointer() || to.is_pointer() {
             // Allow implicit conversion to/from `void *`.
@@ -453,6 +524,16 @@ impl FuncBuilder {
     ) -> Result<ValueId, CompilerError> {
         if from == to {
             return Ok(src);
+        }
+        if from.fn_sig().is_some() || to.fn_sig().is_some() {
+            if to.fn_sig().is_some() && self.is_zero_literal(src) {
+                return Ok(self.emit_const(to, 0));
+            }
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_UNSUPPORTED_FNPTR_CAST",
+                format!("casting {from:?} to {to:?} is not supported"),
+                span.clone(),
+            )));
         }
         if to == ScalarType::Bool && from.bits() > 1 {
             if self.is_boolean_valued(src) {

@@ -175,6 +175,7 @@ fn v0_validator_rejects_malformed_memory_ops() {
         contract: SemanticContract::default(),
         structs: vec![],
         globals: vec![],
+        signatures: vec![],
         functions: vec![SemanticFunction {
             name: "bad_mem".to_string(),
             params: vec![],
@@ -301,6 +302,7 @@ fn global_oob_and_v0_struct_global_errors_and_v3_unknown() {
         contract,
         structs: vec![],
         globals: vec![],
+        signatures: vec![],
         functions: vec![SemanticFunction {
             name: "bad_sg".to_string(),
             params: vec![],
@@ -346,4 +348,198 @@ fn global_oob_and_v0_struct_global_errors_and_v3_unknown() {
             "missing {code} in {errs:?}"
         );
     }
+}
+
+fn assert_rejected(source: &str, code: &str) {
+    let err = compile_c_to_ir("bad.c", source, SemanticContract::default())
+        .map(|_| ())
+        .expect_err(source);
+    assert!(
+        err.diagnostics.iter().any(|d| d.code == code),
+        "expected {code} for:\n{source}\ngot {err}"
+    );
+}
+
+#[test]
+fn switch_and_do_while_misuse_is_rejected_explicitly() {
+    assert_rejected(
+        "int f(int x) { case 1: return x; }",
+        "C_CASE_OUTSIDE_SWITCH",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { case 0: if (x) { case 1: return 1; } } return 0; }",
+        "C_CASE_OUTSIDE_SWITCH",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { case 1: break; case 1: break; } return 0; }",
+        "C_DUP_CASE",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { default: break; default: break; } return 0; }",
+        "C_DUP_DEFAULT",
+    );
+    assert_rejected(
+        "int f(int x, int y) { switch (x) { case y: break; } return 0; }",
+        "C_NON_CONST_CASE",
+    );
+    assert_rejected(
+        "int f(int *p) { switch (p) { case 0: break; } return 0; }",
+        "C_SWITCH_NOT_INTEGER",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { x = 1; case 0: break; } return x; }",
+        "C_UNREACHABLE_STMT",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { case 0: int y = 1; return y; } return 0; }",
+        "C_CASE_DECL",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { case 0: continue; } return 0; }",
+        "C_STRAY_CONTINUE",
+    );
+    assert_rejected(
+        "int f(int x) { switch (x) { case 0: return 1; } }",
+        "C_MISSING_RETURN",
+    );
+    assert_rejected(
+        "int f(int x) { do { x += 1; } return x; }",
+        "C_EXPECTED_TOKEN",
+    );
+}
+
+#[test]
+fn sizeof_of_incomplete_types_is_rejected() {
+    assert_rejected("int f(void) { return (int)sizeof(void); }", "C_SIZEOF_VOID");
+    assert_rejected(
+        "struct S; int f(void) { return (int)sizeof(struct S); }",
+        "C_INCOMPLETE_STRUCT",
+    );
+}
+
+#[test]
+fn function_pointer_type_errors_are_rejected() {
+    const ADD: &str = "int add(int a, int b) { return a + b; } ";
+    let case = |body: &str| format!("{ADD}int f(int x) {{ {body} return x; }}");
+    assert_rejected(&case("int (*p)(int) = add;"), "C_TYPE_MISMATCH");
+    assert_rejected(
+        &case("int (*p)(int, int) = add; p = p + 1;"),
+        "C_BAD_PTR_OP",
+    );
+    assert_rejected(
+        &case("int (*p)(int, int) = add; x = (int)p;"),
+        "C_UNSUPPORTED_FNPTR_CAST",
+    );
+    assert_rejected(
+        &case("int (*p)(int, int) = add; if (p < add) { x = 1; }"),
+        "C_BAD_PTR_OP",
+    );
+    assert_rejected(&case("x(1);"), "C_NOT_CALLABLE");
+    assert_rejected(
+        &case("int (*p)(int, int) = add; x = p(1);"),
+        "C_ARITY_MISMATCH",
+    );
+    assert_rejected(
+        &case("int (*p)(int, int) = add; *p = add;"),
+        "C_INVALID_LVALUE",
+    );
+}
+
+#[test]
+fn indirect_calls_through_bad_pointers_fault_instead_of_guessing() {
+    let source = r#"
+int one(int a) { return a; }
+int two(int a, int b) { return a + b; }
+int call_null(int x) { int (*f)(int) = NULL; return f(x); }
+int call_retyped(int x) {
+    int (*f)(int) = one;
+    int (*g)(int, int) = two;
+    *(uint64_t *)&f = *(uint64_t *)&g;
+    return f(x);
+}
+int call_garbage(int x) {
+    int (*f)(int) = one;
+    *(uint64_t *)&f = 12345ull;
+    return f(x);
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("fp_fault.c", source, &InterpreterBackend)
+        .expect("compile");
+    for (name, reason) in [
+        ("call_null", "null_function_pointer"),
+        ("call_retyped", "indirect_call_signature_mismatch"),
+        ("call_garbage", "unknown_call_target:0x3039"),
+    ] {
+        assert_eq!(
+            execute_pcode(&out.pcode, name, &[1], DEFAULT_STEP_BUDGET),
+            ExecOutcome::Fault {
+                reason: reason.to_string()
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn v0_validator_rejects_malformed_function_pointer_ir() {
+    let source = "int one(int a) { return a; } \
+                  int (*table[1])(int) = { one }; \
+                  int f(int x) { int (*p)(int) = one; return p(x); }";
+    let good = compile_c_to_ir("fp.c", source, SemanticContract::default()).expect("compile");
+    validate_module(&good).expect("well-formed module");
+
+    fn ops(module: &mut SemanticModule) -> &mut Vec<SemanticOp> {
+        &mut module.functions[1].blocks[0].ops
+    }
+    let rejects = |code: &str, mutate: &dyn Fn(&mut SemanticModule)| {
+        let mut bad = good.clone();
+        mutate(&mut bad);
+        let errs = validate_module(&bad).expect_err(code);
+        assert!(
+            errs.iter().any(|e| e.code == code),
+            "missing {code}: {errs:?}"
+        );
+    };
+
+    rejects("V0_BAD_FN_ADDR", &|m| {
+        for op in ops(m) {
+            if let SemanticOp::FuncAddr { name, .. } = op {
+                *name = "missing".to_string();
+            }
+        }
+    });
+    rejects("V0_BAD_SIG", &|m| {
+        for op in ops(m) {
+            if let SemanticOp::CallIndirect { sig, .. } = op {
+                *sig = 99;
+            }
+        }
+    });
+    rejects("V0_ARITY_MISMATCH", &|m| {
+        for op in ops(m) {
+            if let SemanticOp::CallIndirect { args, .. } = op {
+                args.clear();
+            }
+        }
+    });
+    rejects("V0_BAD_FNPTR_CAST", &|m| {
+        let (src, from) = ops(m)
+            .iter()
+            .find_map(|op| match op {
+                SemanticOp::FuncAddr { dest, ptr_ty, .. } => Some((*dest, *ptr_ty)),
+                _ => None,
+            })
+            .expect("function address");
+        ops(m).push(SemanticOp::Cast {
+            dest: ValueId(1000),
+            from,
+            to: ScalarType::I64,
+            src,
+        });
+    });
+    rejects("V0_BAD_GLOBAL", &|m| {
+        m.globals[0].relocs[0].symbol = "missing".to_string();
+    });
+    rejects("V0_BAD_GLOBAL", &|m| m.globals[0].relocs[0].offset = 4);
 }

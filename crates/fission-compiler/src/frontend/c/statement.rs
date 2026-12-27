@@ -41,11 +41,18 @@ impl Parser {
         }
         match self.peek().kind {
             TokKind::Kw("return") => self.parse_return_stmt(fb),
-            TokKind::Kw("break") => self.parse_loop_jump(fb, true),
-            TokKind::Kw("continue") => self.parse_loop_jump(fb, false),
+            TokKind::Kw("break") => self.parse_jump_stmt(fb, true),
+            TokKind::Kw("continue") => self.parse_jump_stmt(fb, false),
             TokKind::Kw("if") => self.parse_if_stmt(fb),
             TokKind::Kw("while") => self.parse_while_stmt(fb),
             TokKind::Kw("for") => self.parse_for_stmt(fb),
+            TokKind::Kw("do") => self.parse_do_stmt(fb),
+            TokKind::Kw("switch") => self.parse_switch_stmt(fb),
+            TokKind::Kw("case" | "default") => Err(CompilerError::single(Diagnostic::error(
+                "C_CASE_OUTSIDE_SWITCH",
+                "`case` and `default` must appear directly in a `switch` body",
+                self.peek().span.clone(),
+            ))),
             _ => {
                 let _ = self.parse_expr(fb)?;
                 self.expect_punct(";")?;
@@ -55,36 +62,43 @@ impl Parser {
     }
 
     fn parse_var_decl(&mut self, fb: &mut FuncBuilder) -> Result<bool, CompilerError> {
-        let (parsed_ty, span) = self.parse_full_type()?;
-        if let ParsedType::Struct(struct_id) = parsed_ty {
+        let (base, span) = self.parse_full_type()?;
+        let is_fn_pointer = matches!(self.peek().kind, TokKind::Punct("("));
+        if let ParsedType::Struct(struct_id) = base
+            && !is_fn_pointer
+        {
             return self.parse_struct_var_decl(fb, struct_id, &span);
         }
-        let ParsedType::Scalar(ty) = parsed_ty else {
-            unreachable!();
-        };
-        if ty == ScalarType::Void {
+        if base == ParsedType::Scalar(ScalarType::Void) && !is_fn_pointer {
             return Err(CompilerError::single(Diagnostic::error(
                 "C_VOID_VAR",
                 "local variable cannot have type `void`",
                 span,
             )));
         }
-        let name_tok = self.bump();
-        let TokKind::Ident(name) = name_tok.kind else {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_EXPECTED_IDENT",
-                format!("expected variable name, got {:?}", name_tok.kind),
-                name_tok.span,
-            )));
+        let declarator = self.parse_declarator(base, &span)?;
+        let (name, name_span) = self.require_name(&declarator, "variable")?;
+        let ParsedType::Scalar(ty) = declarator.ty else {
+            unreachable!("struct variables are handled above");
         };
-        if self.eat_punct("[") {
-            return self.parse_array_decl(fb, ty, name, &name_tok.span);
+        match declarator.array_len {
+            Some(len) => self.parse_array_decl(fb, ty, name, len, &name_span),
+            None => self.parse_scalar_decl(fb, ty, name, &name_span),
         }
+    }
+
+    fn parse_scalar_decl(
+        &mut self,
+        fb: &mut FuncBuilder,
+        ty: ScalarType,
+        name: String,
+        name_span: &crate::diagnostic::Span,
+    ) -> Result<bool, CompilerError> {
         if fb.is_address_taken(&name) {
-            let (addr, ptr_ty) = fb.emit_stack_alloc(ty, 1, &name_tok.span)?;
+            let (addr, ptr_ty) = fb.emit_stack_alloc(ty, 1, name_span)?;
             if self.eat_punct("=") {
                 let (v, vty) = self.parse_expr(fb)?;
-                fb.emit_store(addr, ptr_ty, v, vty, &name_tok.span)?;
+                fb.emit_store(addr, ptr_ty, v, vty, name_span)?;
             }
             fb.define_var(
                 name,
@@ -96,7 +110,7 @@ impl Parser {
             );
         } else if self.eat_punct("=") {
             let (v, vty) = self.parse_expr(fb)?;
-            let init_val = fb.emit_cast_implicit(v, vty, ty, &name_tok.span)?;
+            let init_val = fb.emit_cast_implicit(v, vty, ty, name_span)?;
             let slot = fb.emit_copy(ty, init_val);
             fb.define_slot_var(name, slot, ty);
         } else {
@@ -114,20 +128,9 @@ impl Parser {
         fb: &mut FuncBuilder,
         elem_ty: ScalarType,
         name: String,
+        len: u64,
         name_span: &crate::diagnostic::Span,
     ) -> Result<bool, CompilerError> {
-        let len_tok = self.bump();
-        let len = match len_tok.kind {
-            TokKind::Int { value, .. } if value > 0 && value <= 65_536 => value,
-            _ => {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_BAD_ARRAY_SIZE",
-                    "fixed-size array length must be a positive integer constant",
-                    len_tok.span,
-                )));
-            }
-        };
-        self.expect_punct("]")?;
         let (addr, ptr_ty) = fb.emit_stack_alloc(elem_ty, len, name_span)?;
         if self.eat_punct("=") {
             self.expect_punct("{")?;
@@ -409,225 +412,5 @@ impl Parser {
         };
         fb.seal(SemanticTerminator::Return { value });
         Ok(true)
-    }
-
-    fn parse_loop_jump(
-        &mut self,
-        fb: &mut FuncBuilder,
-        is_break: bool,
-    ) -> Result<bool, CompilerError> {
-        let tok = self.bump();
-        let Some(&(cont_bb, break_bb)) = fb.loops.last() else {
-            let (code, kw) = if is_break {
-                ("C_STRAY_BREAK", "break")
-            } else {
-                ("C_STRAY_CONTINUE", "continue")
-            };
-            return Err(CompilerError::single(Diagnostic::error(
-                code,
-                format!("`{kw}` outside loop"),
-                tok.span,
-            )));
-        };
-        self.expect_punct(";")?;
-        let target = if is_break { break_bb } else { cont_bb };
-        fb.seal(SemanticTerminator::Jump { target });
-        Ok(true)
-    }
-
-    fn parse_if_stmt(&mut self, fb: &mut FuncBuilder) -> Result<bool, CompilerError> {
-        let tok = self.bump();
-        self.expect_punct("(")?;
-        let (cv, cty) = self.parse_expr(fb)?;
-        let cond = fb.ensure_cond_bool(cv, cty, &tok.span);
-        self.expect_punct(")")?;
-        let then_bb = fb.fresh_block();
-        let else_bb = fb.fresh_block();
-        let has_else = self.peek_after_stmt_is_else();
-        let merge_bb = if has_else { fb.fresh_block() } else { else_bb };
-        fb.seal(SemanticTerminator::Branch {
-            cond,
-            then_block: then_bb,
-            else_block: else_bb,
-        });
-
-        fb.start_block(then_bb);
-        let then_term = self.parse_stmt(fb)?;
-        if !then_term {
-            fb.seal(SemanticTerminator::Jump { target: merge_bb });
-        }
-
-        if matches!(self.peek().kind, TokKind::Kw("else")) {
-            self.bump();
-            fb.start_block(else_bb);
-            let else_term = self.parse_stmt(fb)?;
-            if !else_term {
-                fb.seal(SemanticTerminator::Jump { target: merge_bb });
-            }
-            if then_term && else_term {
-                return Ok(true);
-            }
-            fb.start_block(merge_bb);
-        } else {
-            fb.start_block(else_bb);
-        }
-        Ok(false)
-    }
-
-    fn parse_while_stmt(&mut self, fb: &mut FuncBuilder) -> Result<bool, CompilerError> {
-        let tok = self.bump();
-        let cond_bb = fb.fresh_block();
-        let body_bb = fb.fresh_block();
-        let exit_bb = fb.fresh_block();
-        fb.seal(SemanticTerminator::Jump { target: cond_bb });
-
-        fb.start_block(cond_bb);
-        self.expect_punct("(")?;
-        let (cv, cty) = self.parse_expr(fb)?;
-        let cond = fb.ensure_cond_bool(cv, cty, &tok.span);
-        self.expect_punct(")")?;
-        fb.seal(SemanticTerminator::Branch {
-            cond,
-            then_block: body_bb,
-            else_block: exit_bb,
-        });
-
-        fb.loops.push((cond_bb, exit_bb));
-        fb.start_block(body_bb);
-        let body_term = self.parse_stmt(fb)?;
-        fb.loops.pop();
-        if !body_term {
-            fb.seal(SemanticTerminator::Jump { target: cond_bb });
-        }
-        fb.start_block(exit_bb);
-        Ok(false)
-    }
-
-    fn parse_for_stmt(&mut self, fb: &mut FuncBuilder) -> Result<bool, CompilerError> {
-        let tok = self.bump();
-        fb.push_scope();
-        self.expect_punct("(")?;
-        if !self.eat_punct(";") {
-            if self.is_type_start() {
-                let (ty, span) = self.parse_type()?;
-                let name_tok = self.bump();
-                let TokKind::Ident(name) = name_tok.kind else {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_EXPECTED_IDENT",
-                        "expected loop variable name",
-                        name_tok.span,
-                    )));
-                };
-                if self.eat_punct("=") {
-                    let (v, vty) = self.parse_expr(fb)?;
-                    let init_val = fb.emit_cast_implicit(v, vty, ty, &span)?;
-                    let slot = fb.emit_copy(ty, init_val);
-                    fb.define_slot_var(name, slot, ty);
-                } else {
-                    let slot = fb.fresh_val();
-                    fb.define_slot_var(name, slot, ty);
-                }
-            } else {
-                let _ = self.parse_expr(fb)?;
-            }
-            self.expect_punct(";")?;
-        }
-        let cond_bb = fb.fresh_block();
-        let body_bb = fb.fresh_block();
-        let step_bb = fb.fresh_block();
-        let exit_bb = fb.fresh_block();
-        fb.seal(SemanticTerminator::Jump { target: cond_bb });
-
-        fb.start_block(cond_bb);
-        let cond = if self.eat_punct(";") {
-            fb.emit_const(ScalarType::Bool, 1)
-        } else {
-            let (cv, cty) = self.parse_expr(fb)?;
-            self.expect_punct(";")?;
-            fb.ensure_cond_bool(cv, cty, &tok.span)
-        };
-        fb.seal(SemanticTerminator::Branch {
-            cond,
-            then_block: body_bb,
-            else_block: exit_bb,
-        });
-
-        let (step_start, step_end) = self.scan_paren_slice();
-        self.expect_punct(")")?;
-
-        fb.loops.push((step_bb, exit_bb));
-        fb.start_block(body_bb);
-        let body_term = self.parse_stmt(fb)?;
-        fb.loops.pop();
-        if !body_term {
-            fb.seal(SemanticTerminator::Jump { target: step_bb });
-        }
-
-        let after_body = self.pos;
-        fb.start_block(step_bb);
-        if step_start < step_end {
-            self.pos = step_start;
-            let _ = self.parse_expr(fb)?;
-        }
-        self.pos = after_body;
-        fb.seal(SemanticTerminator::Jump { target: cond_bb });
-        fb.start_block(exit_bb);
-        fb.pop_scope();
-        Ok(false)
-    }
-
-    fn scan_paren_slice(&mut self) -> (usize, usize) {
-        let start = self.pos;
-        let mut depth = 0usize;
-        while self.pos < self.tokens.len() {
-            match self.peek().kind {
-                TokKind::Punct("(") => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokKind::Punct(")") if depth == 0 => break,
-                TokKind::Punct(")") => {
-                    depth -= 1;
-                    self.bump();
-                }
-                TokKind::Eof => break,
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-        (start, self.pos)
-    }
-
-    fn peek_after_stmt_is_else(&self) -> bool {
-        let mut p = self.pos;
-        let mut brace_depth = 0usize;
-        let mut paren_depth = 0usize;
-        while p < self.tokens.len() {
-            match self.tokens[p].kind {
-                TokKind::Punct("{") => brace_depth += 1,
-                TokKind::Punct("}") if brace_depth > 0 => {
-                    brace_depth -= 1;
-                    if brace_depth == 0 && paren_depth == 0 {
-                        return matches!(
-                            self.tokens.get(p + 1).map(|t| &t.kind),
-                            Some(TokKind::Kw("else"))
-                        );
-                    }
-                }
-                TokKind::Punct("(") => paren_depth += 1,
-                TokKind::Punct(")") if paren_depth > 0 => paren_depth -= 1,
-                TokKind::Punct(";") if brace_depth == 0 && paren_depth == 0 => {
-                    return matches!(
-                        self.tokens.get(p + 1).map(|t| &t.kind),
-                        Some(TokKind::Kw("else"))
-                    );
-                }
-                TokKind::Eof => return false,
-                _ => {}
-            }
-            p += 1;
-        }
-        false
     }
 }

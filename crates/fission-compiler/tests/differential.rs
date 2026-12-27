@@ -5,8 +5,11 @@
 //!
 //! Skips external-toolchain assertions gracefully when `clang` is not present.
 
+mod common;
+
 use std::process::Command;
 
+use common::{CONTROL_CASES, CONTROL_CORPUS};
 use fission_compiler::{
     ArtifactKind, Compiler, DEFAULT_STEP_BUDGET, ExecOutcome, IntegerModel, InterpreterBackend,
     LlvmIrBackend, OptLevel, SemanticContract, compile_c_to_ir, emit_llvm_ir, execute_pcode,
@@ -802,4 +805,94 @@ int main(void) {
         pcode_stdout, ref_stdout,
         "P-code interpreter struct/global backend diverged from clang C oracle"
     );
+}
+
+/// The shared control corpus: LLVM IR output linked by clang must print what
+/// clang prints for the original C source.
+#[test]
+fn control_corpus_matches_llvm_and_clang_oracle() {
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping external clang control-flow differential test: clang not found");
+        return;
+    };
+    let ir = Compiler::new()
+        .emit(ArtifactKind::LlvmIr)
+        .optimization(OptLevel::O2)
+        .compile_c("control.c", CONTROL_CORPUS, &LlvmIrBackend)
+        .expect("emit control llvm ir");
+
+    let prelude = "#include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n";
+    let reference = format!("{prelude}{CONTROL_CORPUS}\n");
+    let mut harness = String::from(prelude);
+    let mut calls = String::new();
+    let mut declared = std::collections::BTreeSet::new();
+    for &(name, args, _) in CONTROL_CASES {
+        let arity = args.len();
+        if declared.insert(name) {
+            // The corpus definitions are the prototypes: copy their first line.
+            let signature = CONTROL_CORPUS
+                .lines()
+                .find(|line| line.contains(&format!(" {name}(")) && line.contains('{'))
+                .unwrap_or_else(|| panic!("no definition of {name}"));
+            let prototype = signature.split('{').next().unwrap().trim_end();
+            harness.push_str(&format!("{prototype};\n"));
+        }
+        let rendered: Vec<String> = args
+            .iter()
+            .map(|value| {
+                if *value == i64::MIN {
+                    "(-9223372036854775807ll - 1)".to_string()
+                } else {
+                    format!("{value}ll")
+                }
+            })
+            .collect();
+        assert_eq!(rendered.len(), arity);
+        calls.push_str(&format!(
+            "    printf(\"%lld\\n\", (long long){name}({}));\n",
+            rendered.join(", ")
+        ));
+    }
+    harness.push_str(&format!("int main(void) {{\n{calls}    return 0;\n}}\n"));
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "fission-comp-control-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(dir.join("control.ll"), &ir.artifact.bytes).expect("write ll");
+    std::fs::write(dir.join("ref.c"), reference).expect("write ref.c");
+    std::fs::write(dir.join("main.c"), harness).expect("write main.c");
+
+    let run = |unit: &str, bin: &str| {
+        let build = Command::new(&clang)
+            .args(["-O2", "-w", "-Wno-override-module"])
+            .arg(dir.join(unit))
+            .arg(dir.join("main.c"))
+            .arg("-o")
+            .arg(dir.join(bin))
+            .output()
+            .expect("run clang");
+        assert!(
+            build.status.success(),
+            "clang build of {unit} failed: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let out = Command::new(dir.join(bin)).output().expect("run binary");
+        assert!(out.status.success(), "{bin} exited with {:?}", out.status);
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let from_llvm = run("control.ll", "from_llvm");
+    let from_ref = run("ref.c", "from_ref");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(from_llvm, from_ref, "LLVM IR backend diverged from clang");
+    let expected: String = CONTROL_CASES
+        .iter()
+        .map(|(_, _, value)| format!("{value}\n"))
+        .collect();
+    assert_eq!(from_ref, expected, "embedded expectations are stale");
 }
