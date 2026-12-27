@@ -77,7 +77,11 @@ pub(super) fn plan_stack_view_merges(
             let Some((offset2, size2, is_derived2)) = spans[j] else {
                 continue;
             };
-            let distinct_read_stack_states = offset1 != offset2 && is_read[i] && is_read[j];
+            // Different starting offsets cannot share one variable name by
+            // renaming when either view is read: renaming drops the byte
+            // offset and access width (e.g. a dword read at +8 becomes the
+            // enclosing 32-byte struct at +0).
+            let distinct_read_stack_states = offset1 != offset2 && (is_read[i] || is_read[j]);
             let can_merge = (!is_slot[i] && !is_slot[j])
                 && !distinct_read_stack_states
                 && ((is_derived1 == is_derived2

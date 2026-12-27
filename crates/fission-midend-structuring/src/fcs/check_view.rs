@@ -5,7 +5,7 @@
 use super::cfg::{Cfg, Term};
 use super::check::{CheckError, Clause, err};
 use super::check_dispatch::DispatchCheck;
-use super::dispatch::Original;
+use super::dispatch::{Original, Readers};
 use super::view::{EdgeReturns, HostTables, HostTerm, View};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
 
@@ -64,6 +64,7 @@ struct Comparison<'a> {
     tables: &'a HostTables,
     own: &'a EdgeReturns,
     places: &'a Places,
+    readers: &'a Readers<'a>,
     dispatches: Vec<bool>,
 }
 
@@ -163,6 +164,7 @@ impl Comparison<'_> {
             from: self.from,
             view: self.view,
             places: self.places,
+            readers: self.readers,
             root: b,
             at,
         };
@@ -204,6 +206,9 @@ impl Comparison<'_> {
 /// replaced by a `return` where they leave, and comparisons of one value
 /// replaced by the `switch` that sends every value the same way: every other
 /// block once with its body and terminator, every edge realized once.
+///
+/// Both graphs may have cycles. Both are entered at block 0 only: what enters
+/// one elsewhere is not compared, so it is refused.
 pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     let Original {
         cfg, tables, own, ..
@@ -222,6 +227,9 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     let bodies = view.tables.bodies.iter().map(Vec::is_empty);
     if !bodies.eq(view.tables.empty.iter().copied()) {
         return err(Clause::Prov, "the view is wrong about which body is empty");
+    }
+    if cfg.entries() != [0] || view.cfg.entries() != [0] {
+        return err(Clause::Edge, "a graph is entered at a further block");
     }
     if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");
@@ -244,6 +252,7 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
         own,
         dispatches: dispatching(cfg, view, &places),
         places: &places,
+        readers: &Readers::new(from),
     };
     (0..cfg.n()).try_for_each(|b| compared.check_place(b))
 }

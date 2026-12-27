@@ -3,12 +3,6 @@
 use crate::HashSet;
 use fission_midend_core::fast_hash::FastMap as HashMap;
 
-#[cfg(test)]
-thread_local! {
-    /// The steps [`cooper_intersect`] has gone up on this thread.
-    pub static CLIMBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// Cooper et al.'s `intersect(b1, b2)`: walk both fingers up the idom tree
 /// (guided by RPO numbers) until they meet.  Returns the LCA node.
 pub fn cooper_intersect(
@@ -46,8 +40,6 @@ pub fn cooper_intersect(
             }
             b1 = p;
             climb += 1;
-            #[cfg(test)]
-            CLIMBED.with(|steps| steps.set(steps.get() + 1));
             if climb > n {
                 return b1;
             }
@@ -59,8 +51,6 @@ pub fn cooper_intersect(
             }
             b2 = p;
             climb += 1;
-            #[cfg(test)]
-            CLIMBED.with(|steps| steps.set(steps.get() + 1));
             if climb > n {
                 return b2;
             }
