@@ -1028,6 +1028,18 @@ pub(super) fn bpf_relocation_patches_64(
                 break;
             };
             let reloc_type = (r_info & 0xffff_ffff) as u32;
+            let width = match reloc_type {
+                R_BPF_64_64 => 16,
+                R_BPF_64_ABS64 => 8,
+                R_BPF_64_ABS32 => 4,
+                _ => continue,
+            };
+            if r_offset
+                .checked_add(width)
+                .is_none_or(|end| end > target_section.sh_size)
+            {
+                continue;
+            }
             let symbol_index = (r_info >> 32) as usize;
             let Some(symbol_value) =
                 symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
@@ -1528,5 +1540,16 @@ mod tests {
             patches_32,
             vec![(text_off + 4, 0x10_0030), (text_off + 12, 0)]
         );
+
+        let mut short = shdrs;
+        short[1].sh_size = 15;
+        let (wide, split) = bpf_relocation_patches_64(
+            &data,
+            &short,
+            &addrs,
+            Endian::Little,
+            &ExternalSlots::default(),
+        );
+        assert!(wide.is_empty() && split.is_empty());
     }
 }
