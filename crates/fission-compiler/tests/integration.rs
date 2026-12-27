@@ -390,3 +390,66 @@ fn v3_solver_checks_fault_definedness_and_masked_shifts() {
         }
     );
 }
+
+#[test]
+fn v0_validator_rejects_use_not_dominated_by_definition() {
+    use fission_compiler::{
+        BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticModule, SemanticOp,
+        SemanticParam, SemanticTerminator, Span, ValueId, validate_module,
+    };
+
+    // Value `v1` is defined only on `then` branch (bb1), then returned in `merge` (bb3).
+    let func = SemanticFunction {
+        name: "bad_dom".to_string(),
+        params: vec![SemanticParam {
+            name: "c".to_string(),
+            ty: ScalarType::Bool,
+            value: ValueId(0),
+        }],
+        return_type: ScalarType::I32,
+        entry: BlockId(0),
+        blocks: vec![
+            SemanticBlock {
+                id: BlockId(0),
+                ops: vec![],
+                terminator: SemanticTerminator::Branch {
+                    cond: ValueId(0),
+                    then_block: BlockId(1),
+                    else_block: BlockId(2),
+                },
+            },
+            SemanticBlock {
+                id: BlockId(1),
+                ops: vec![SemanticOp::Const {
+                    dest: ValueId(1),
+                    ty: ScalarType::I32,
+                    bits: 7,
+                }],
+                terminator: SemanticTerminator::Jump { target: BlockId(3) },
+            },
+            SemanticBlock {
+                id: BlockId(2),
+                ops: vec![],
+                terminator: SemanticTerminator::Jump { target: BlockId(3) },
+            },
+            SemanticBlock {
+                id: BlockId(3),
+                ops: vec![],
+                terminator: SemanticTerminator::Return {
+                    value: Some(ValueId(1)),
+                },
+            },
+        ],
+        span: Span::synthetic("dom.c"),
+    };
+    let module = SemanticModule {
+        name: "dom.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![func],
+    };
+    let errs = validate_module(&module).expect_err("non-dominated use must fail V0");
+    assert!(
+        errs.iter().any(|e| e.code == "V0_USE_NOT_DOMINATED"),
+        "{errs:?}"
+    );
+}

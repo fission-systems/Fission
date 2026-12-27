@@ -625,12 +625,173 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                 },
             }
         }
+
+        // COMP-IR-01: dominance and definite-assignment check across reachable blocks.
+        check_dominance(func, &mut errors);
     }
 
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Verify that every use of a value in a reachable block is defined either as
+/// a function parameter, earlier in the same block, or in a block that
+/// dominates the using block.
+fn check_dominance(func: &SemanticFunction, errors: &mut Vec<Diagnostic>) {
+    let block_map: BTreeMap<BlockId, &SemanticBlock> =
+        func.blocks.iter().map(|b| (b.id, b)).collect();
+    if !block_map.contains_key(&func.entry) {
+        return;
+    }
+
+    let mut succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    let mut preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    for block in &func.blocks {
+        let targets = match &block.terminator {
+            SemanticTerminator::Jump { target } => vec![*target],
+            SemanticTerminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block, *else_block],
+            SemanticTerminator::Return { .. } => Vec::new(),
+        };
+        for &t in &targets {
+            if block_map.contains_key(&t) {
+                preds.entry(t).or_default().push(block.id);
+            }
+        }
+        succs.insert(block.id, targets);
+    }
+
+    // BFS from entry to collect reachable blocks.
+    let mut reachable: BTreeSet<BlockId> = BTreeSet::new();
+    let mut work = vec![func.entry];
+    reachable.insert(func.entry);
+    while let Some(bb) = work.pop() {
+        if let Some(targets) = succs.get(&bb) {
+            for &t in targets {
+                if block_map.contains_key(&t) && reachable.insert(t) {
+                    work.push(t);
+                }
+            }
+        }
+    }
+
+    // Iterative fixed-point dominator computation over reachable blocks.
+    let mut dom: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
+    for &bb in &reachable {
+        if bb == func.entry {
+            dom.insert(bb, BTreeSet::from([bb]));
+        } else {
+            dom.insert(bb, reachable.clone());
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &bb in &reachable {
+            if bb == func.entry {
+                continue;
+            }
+            let r_preds: Vec<BlockId> = preds
+                .get(&bb)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|p| reachable.contains(p))
+                .collect();
+            let mut next = if let Some(&first) = r_preds.first() {
+                dom[&first].clone()
+            } else {
+                BTreeSet::new()
+            };
+            for &p in r_preds.iter().skip(1) {
+                next.retain(|d| dom[&p].contains(d));
+            }
+            next.insert(bb);
+            if next != dom[&bb] {
+                dom.insert(bb, next);
+                changed = true;
+            }
+        }
+    }
+
+    // Record defining blocks for every value (parameters dominate everything).
+    let param_vals: BTreeSet<ValueId> = func.params.iter().map(|p| p.value).collect();
+    let mut def_blocks: BTreeMap<ValueId, BTreeSet<BlockId>> = BTreeMap::new();
+    for &bb in &reachable {
+        for op in &block_map[&bb].ops {
+            if let Some((dest, _)) = op.dest() {
+                def_blocks.entry(dest).or_default().insert(bb);
+            }
+        }
+    }
+
+    // Check every use in every reachable block.
+    for &bb in &reachable {
+        let block = block_map[&bb];
+        let mut defined_here: BTreeSet<ValueId> = BTreeSet::new();
+        let dominators = &dom[&bb];
+
+        let mut check_use = |v: ValueId, defined_here: &BTreeSet<ValueId>| {
+            if param_vals.contains(&v) || defined_here.contains(&v) {
+                return;
+            }
+            let dominated = def_blocks
+                .get(&v)
+                .is_some_and(|dbs| dbs.iter().any(|d| *d != bb && dominators.contains(d)));
+            if !dominated {
+                errors.push(Diagnostic::error(
+                    "V0_USE_NOT_DOMINATED",
+                    format!(
+                        "value {:?} used in block {:?} is not definitely defined by a dominating block",
+                        v, bb
+                    ),
+                    func.span.clone(),
+                ));
+            }
+        };
+
+        for op in &block.ops {
+            match op {
+                SemanticOp::Const { .. } => {}
+                SemanticOp::Copy { src, .. } => check_use(*src, &defined_here),
+                SemanticOp::Binary { lhs, rhs, .. } => {
+                    check_use(*lhs, &defined_here);
+                    check_use(*rhs, &defined_here);
+                }
+                SemanticOp::Unary { src, .. } | SemanticOp::Cast { src, .. } => {
+                    check_use(*src, &defined_here);
+                }
+                SemanticOp::Select {
+                    cond,
+                    when_true,
+                    when_false,
+                    ..
+                } => {
+                    check_use(*cond, &defined_here);
+                    check_use(*when_true, &defined_here);
+                    check_use(*when_false, &defined_here);
+                }
+                SemanticOp::Call { args, .. } => {
+                    for &arg in args {
+                        check_use(arg, &defined_here);
+                    }
+                }
+            }
+            if let Some((dest, _)) = op.dest() {
+                defined_here.insert(dest);
+            }
+        }
+        match &block.terminator {
+            SemanticTerminator::Branch { cond, .. } => check_use(*cond, &defined_here),
+            SemanticTerminator::Return { value: Some(v) } => check_use(*v, &defined_here),
+            SemanticTerminator::Jump { .. } | SemanticTerminator::Return { value: None } => {}
+        }
     }
 }
 
