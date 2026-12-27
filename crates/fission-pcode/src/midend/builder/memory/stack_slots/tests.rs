@@ -272,6 +272,163 @@ mod signed_global_displacement_tests {
     }
 
     #[test]
+    fn interior_byte_load_from_integer_stack_slot_extracts_shifted_lane() {
+        let rsp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x20,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ptr = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x100,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let loaded = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset: 0x108,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let add_op = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0x1000,
+            output: Some(ptr.clone()),
+            inputs: vec![rsp, Varnode::constant(-7, 8)],
+            asm_mnemonic: None,
+        };
+        let load_op = PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::Load,
+            address: 0x1000,
+            output: Some(loaded),
+            inputs: vec![Varnode::constant(3, 4), ptr],
+            asm_mnemonic: None,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![add_op, load_op.clone()],
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.is_64bit = true;
+        options.pointer_size = 8;
+        options.calling_convention = CallingConvention::SystemVAmd64;
+        options.sla_register_map = Some([((0x20, 8), "RSP".into())].into_iter().collect());
+        let make_builder = |big_endian: bool| {
+            let mut opts = options.clone();
+            opts.is_big_endian = big_endian;
+            opts
+        };
+        let le_opts = make_builder(false);
+        let mut le_builder = PreviewBuilder::new(&pcode, &le_opts, None);
+        le_builder.locals.insert(
+            -8,
+            StackSlot {
+                id: 0,
+                name: "local_8".to_string(),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                origin: NirBindingOrigin::StackOffset(-8),
+                base: StackBase::Rsp,
+            },
+        );
+        let byte_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let le_expr = le_builder
+            .with_lowering_site(
+                LoweringSite {
+                    block_idx: 0,
+                    op_idx: 1,
+                },
+                |this| this.try_covering_stack_slot_load(&load_op, &byte_ty),
+            )
+            .expect("expected LE shifted extract");
+        assert_eq!(
+            format!("{le_expr:?}"),
+            format!(
+                "{:?}",
+                PreHirExpr::Cast {
+                    ty: byte_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                            expr: Box::new(PreHirExpr::Var("local_8".to_string())),
+                        }),
+                        rhs: Box::new(PreHirExpr::Const(
+                            8,
+                            NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    }),
+                }
+            )
+        );
+        let be_opts = make_builder(true);
+        let mut be_builder = PreviewBuilder::new(&pcode, &be_opts, None);
+        be_builder.locals.insert(
+            -8,
+            StackSlot {
+                id: 0,
+                name: "local_8".to_string(),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                origin: NirBindingOrigin::StackOffset(-8),
+                base: StackBase::Rsp,
+            },
+        );
+        let be_expr = be_builder
+            .with_lowering_site(
+                LoweringSite {
+                    block_idx: 0,
+                    op_idx: 1,
+                },
+                |this| this.try_covering_stack_slot_load(&load_op, &byte_ty),
+            )
+            .expect("expected BE shifted extract");
+        let PreHirExpr::Cast { expr: inner, .. } = be_expr else {
+            panic!("expected Cast");
+        };
+        let PreHirExpr::Binary { rhs, .. } = *inner else {
+            panic!("expected Shr");
+        };
+        assert_eq!(
+            *rhs,
+            PreHirExpr::Const(
+                16,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                }
+            )
+        );
+    }
+
+    #[test]
     fn global_ptr_sub_sign_extends_width_four_negative_displacement() {
         assert_eq!(
             resolve_global(
@@ -284,4 +441,106 @@ mod signed_global_displacement_tests {
             Some(0x3fff_fbd4)
         );
     }
+}
+
+#[test]
+fn sp_copy_lowers_to_address_of_covering_local_but_skips_frame_pointer() {
+    use crate::pcode::PcodeFunction;
+
+    let reg = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rsp = reg(0x20);
+    let rbp = reg(0x28);
+    let rsi = reg(0x30);
+    let r10 = reg(0x90);
+
+    let sub_rsp = PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::IntSub,
+        address: 0x1000,
+        output: Some(rsp.clone()),
+        inputs: vec![rsp.clone(), Varnode::constant(8, 8)],
+        asm_mnemonic: None,
+    };
+    let copy_to_rsi = PcodeOp {
+        seq_num: 1,
+        opcode: PcodeOpcode::Copy,
+        address: 0x1004,
+        output: Some(rsi.clone()),
+        inputs: vec![rsp.clone()],
+        asm_mnemonic: None,
+    };
+    let load_via_rsi = PcodeOp {
+        seq_num: 2,
+        opcode: PcodeOpcode::Load,
+        address: 0x1007,
+        output: Some(r10),
+        inputs: vec![Varnode::constant(3, 4), rsi],
+        asm_mnemonic: None,
+    };
+    let copy_to_rbp = PcodeOp {
+        seq_num: 3,
+        opcode: PcodeOpcode::Copy,
+        address: 0x100a,
+        output: Some(rbp),
+        inputs: vec![rsp],
+        asm_mnemonic: None,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                sub_rsp,
+                copy_to_rsi.clone(),
+                load_via_rsi,
+                copy_to_rbp.clone(),
+            ],
+        }],
+    };
+    let mut options = NirRenderOptions {
+        format: "ELF64".into(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        pointer_size: 8,
+        is_64bit: true,
+        ..NirRenderOptions::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    let (_, slot_offset) = builder
+        .resolve_stack_address_of_op(
+            &copy_to_rsi,
+            builder.current_lowering_site,
+            &mut HashSet::default(),
+        )
+        .expect("copy from rsp resolves to a stack offset");
+    builder
+        .ensure_stack_slot_binding(StackBase::Rsp, slot_offset, type_from_size(4, false))
+        .expect("register slot covering rsp");
+
+    assert!(
+        matches!(
+            builder.stack_local_address_expr(&copy_to_rsi),
+            Some(PreHirExpr::AddressOfLocal(_))
+        ),
+        "Copy rsi <- rsp (zero-disp lea) must take the address of the covering local even when only dereferenced as a Load pointer"
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    assert!(
+        builder.stack_local_address_expr(&copy_to_rbp).is_none(),
+        "frame-pointer setup copy (mov rbp, rsp) must not rewrite to AddressOfLocal"
+    );
 }

@@ -141,6 +141,7 @@ mod tests {
             shared_translation_unit: false,
             resource_limits: Default::default(),
             global_names: Default::default(),
+            indirect_global_names: Default::default(),
             global_sizes: Default::default(),
             relocation_names: Default::default(),
             declared_signatures: Default::default(),
@@ -149,6 +150,7 @@ mod tests {
             language_id: None,
             compiler_spec_id: None,
             userops: Default::default(),
+            userop_classes: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
             cspec_float_param_regs: None,
@@ -163,6 +165,7 @@ mod tests {
             cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
+            cspec_return_thunk_targets: Vec::new(),
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: Default::default(),
@@ -188,7 +191,7 @@ mod tests {
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
         builder.successors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         builder.predecessors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        builder.fas_virtual_edges.push((0, 2));
+        builder.structuring.fas_virtual_edges.push((0, 2));
 
         let targets = builder.collect_jump_targets().expect("target inventory");
         assert!(targets.contains(&builder.block_target_key(2)));

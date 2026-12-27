@@ -56,8 +56,11 @@ fn a_select_agrees_with_the_machine_code_and_calls_nothing() {
         ]))
         .expect("verify json");
         let ground_truth = &verdict["tiers"]["ground_truth"];
+        // `a64_csel_select.so` is ET_DYN; with page 0 unmapped (#2952), one
+        // additional low/NULL pointer run faults with SIGSEGV instead of
+        // reading the ELF header (253 -> 252 checked runs, 0 diverged).
         let (category, checked) = if name == "count_char" {
-            ("inconclusive", 253)
+            ("inconclusive", 252)
         } else {
             ("equivalent", 256)
         };
