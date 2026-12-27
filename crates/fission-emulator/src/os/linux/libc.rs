@@ -325,6 +325,25 @@ impl SimProcedure for Memcpy {
     }
 }
 
+fn check_fortify_len(what: &str, len: u64, dstlen: u64) -> Result<()> {
+    anyhow::ensure!(
+        len <= dstlen,
+        "{what}: buffer overflow detected ({len} bytes > dstlen {dstlen})"
+    );
+    Ok(())
+}
+
+/// `void *__memcpy_chk(void *dst, const void *src, size_t len, size_t dstlen)`.
+pub struct MemcpyChk;
+impl SimProcedure for MemcpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__memcpy_chk", len, dstlen)?;
+        Memcpy.run(emu)
+    }
+}
+
 pub struct Memmove;
 impl SimProcedure for Memmove {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -347,6 +366,17 @@ impl SimProcedure for Memset {
         tracing::info!("SimProcedure: memset(0x{:X}, {}, {})", dst, c, n);
         emu.write_return_val(dst)?;
         Ok(HleResult::Continue)
+    }
+}
+
+/// `void *__memset_chk(void *dst, int c, size_t len, size_t dstlen)`.
+pub struct MemsetChk;
+impl SimProcedure for MemsetChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__memset_chk", len, dstlen)?;
+        Memset.run(emu)
     }
 }
 
@@ -422,6 +452,46 @@ impl SimProcedure for Printf {
         let out = format_printf(emu, &fmt, 1)?;
         emu.guest_stdout(out.as_bytes());
         tracing::info!("SimProcedure: printf => {:?}", out);
+        emu.write_return_val(out.len() as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int __printf_chk(int flag, const char *fmt, ...)`.
+pub struct PrintfChk;
+impl SimProcedure for PrintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let _flag = emu.read_arg(0)?;
+        let addr = emu.read_arg(1).unwrap_or(0);
+        let fmt = read_string(emu, addr)?;
+        let out = format_printf(emu, &fmt, 2)?;
+        emu.guest_stdout(out.as_bytes());
+        tracing::info!("SimProcedure: __printf_chk => {:?}", out);
+        emu.write_return_val(out.len() as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int __sprintf_chk(char *dst, int flag, size_t dstlen, const char *fmt, ...)`.
+pub struct SprintfChk;
+impl SimProcedure for SprintfChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dst = emu.read_arg(0)?;
+        let _flag = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let fmt_addr = emu.read_arg(3)?;
+        let fmt = read_string(emu, fmt_addr)?;
+        let out = format_printf(emu, &fmt, 4)?;
+        let mut bytes = out.as_bytes().to_vec();
+        bytes.push(0);
+        check_fortify_len("__sprintf_chk", bytes.len() as u64, dstlen)?;
+        emu.hle_write(dst, &bytes)?;
+        tracing::info!(
+            "SimProcedure: __sprintf_chk(0x{:X}, \"{}\") -> {}",
+            dst,
+            fmt.escape_debug(),
+            out.len()
+        );
         emu.write_return_val(out.len() as u64)?;
         Ok(HleResult::Continue)
     }
@@ -1212,6 +1282,60 @@ impl SimProcedure for Strcpy {
     }
 }
 
+/// `char *__strcpy_chk(char *dest, const char *src, size_t dstlen)`.
+pub struct StrcpyChk;
+impl SimProcedure for StrcpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let mut bytes = read_c_bytes(emu, src, "__strcpy_chk")?;
+        bytes.push(0);
+        check_fortify_len("__strcpy_chk", bytes.len() as u64, dstlen)?;
+        copy_guest(emu, dest, src, &bytes)?;
+        tracing::info!("SimProcedure: __strcpy_chk(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *__strncpy_chk(char *dest, const char *src, size_t len, size_t dstlen)`.
+pub struct StrncpyChk;
+impl SimProcedure for StrncpyChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let len = emu.read_arg(2)?;
+        let dstlen = emu.read_arg(3)?;
+        check_fortify_len("__strncpy_chk", len, dstlen)?;
+        anyhow::ensure!(
+            len <= HLE_MEMORY_LIMIT,
+            "__strncpy_chk request of {len} bytes exceeds the {HLE_MEMORY_LIMIT}-byte budget"
+        );
+        let n = len as usize;
+        if n > 0 {
+            let ram = emu.state.ram_space();
+            let mut out = vec![0u8; n];
+            for (i, slot) in out.iter_mut().enumerate() {
+                let b = emu.state.read_space(ram, src.wrapping_add(i as u64), 1)?;
+                if b[0] == 0 {
+                    break;
+                }
+                *slot = b[0];
+            }
+            emu.hle_write(dest, &out)?;
+        }
+        tracing::info!(
+            "SimProcedure: __strncpy_chk(0x{:X}, 0x{:X}, {})",
+            dest,
+            src,
+            n
+        );
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 /// `char *strcat(char *dest, const char *src)`: appends `src` (and its
 /// terminator) at the end of `dest` and returns `dest`.
 pub struct Strcat;
@@ -1224,6 +1348,25 @@ impl SimProcedure for Strcat {
         bytes.push(0);
         copy_guest(emu, tail, src, &bytes)?;
         tracing::info!("SimProcedure: strcat(0x{:X}, 0x{:X})", dest, src);
+        emu.write_return_val(dest)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *__strcat_chk(char *dest, const char *src, size_t dstlen)`.
+pub struct StrcatChk;
+impl SimProcedure for StrcatChk {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let dest = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let dstlen = emu.read_arg(2)?;
+        let dest_len = read_c_bytes(emu, dest, "__strcat_chk")?.len() as u64;
+        let mut bytes = read_c_bytes(emu, src, "__strcat_chk")?;
+        bytes.push(0);
+        let needed = dest_len.saturating_add(bytes.len() as u64);
+        check_fortify_len("__strcat_chk", needed, dstlen)?;
+        copy_guest(emu, dest.wrapping_add(dest_len), src, &bytes)?;
+        tracing::info!("SimProcedure: __strcat_chk(0x{:X}, 0x{:X})", dest, src);
         emu.write_return_val(dest)?;
         Ok(HleResult::Continue)
     }
@@ -1290,6 +1433,18 @@ impl SimProcedure for Strtol {
             value
         );
         emu.write_return_val(value as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `int atoi(const char *nptr)` — converts base-10 prefix to `int`.
+pub struct Atoi;
+impl SimProcedure for Atoi {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let nptr = emu.read_arg(0)?;
+        let bytes = read_c_bytes(emu, nptr, "atoi")?;
+        let (value, _, _) = parse_strtol(&bytes, 10, 32);
+        emu.write_return_val((value as i32) as i64 as u64)?;
         Ok(HleResult::Continue)
     }
 }
@@ -1391,11 +1546,182 @@ impl SimProcedure for ErrnoLocation {
     }
 }
 
-/// Minimal printf formatter: `%%`, `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%p`,
-/// plus a single `l` length modifier (`%ld`, `%lu`, `%lx`).
-///
-/// `first_arg` is the argument index of the first conversion value (1 for
-/// `printf(fmt, ...)` where arg0 is the format string).
+struct PrintfSpec {
+    left: bool,
+    plus: bool,
+    space: bool,
+    alt: bool,
+    zero: bool,
+    width: usize,
+    precision: Option<usize>,
+    signed_mod: SignedMod,
+}
+
+#[derive(Clone, Copy)]
+enum SignedMod {
+    Default,
+    Char,
+    Short,
+    Wide,
+}
+
+fn printf_number(bytes: &[u8], i: &mut usize) -> usize {
+    let mut n = 0usize;
+    while let Some(&b) = bytes.get(*i).filter(|b| b.is_ascii_digit()) {
+        n = n.saturating_mul(10).saturating_add(usize::from(b - b'0'));
+        *i += 1;
+    }
+    n
+}
+
+fn printf_length(bytes: &[u8], pointer_size: u8) -> (SignedMod, usize) {
+    match bytes {
+        [b'h', b'h', ..] => (SignedMod::Char, 2),
+        [b'h', ..] => (SignedMod::Short, 1),
+        [b'l', b'l', ..] => (SignedMod::Wide, 2),
+        [b'l' | b'j', ..] => (SignedMod::Wide, 1),
+        [b'z' | b't', ..] if pointer_size == 8 => (SignedMod::Wide, 1),
+        [b'z' | b't', ..] => (SignedMod::Default, 1),
+        _ => (SignedMod::Default, 0),
+    }
+}
+
+fn printf_flags(bytes: &[u8], start: usize) -> (PrintfSpec, usize) {
+    let mut i = start;
+    let mut spec = PrintfSpec {
+        left: false,
+        plus: false,
+        space: false,
+        alt: false,
+        zero: false,
+        width: 0,
+        precision: None,
+        signed_mod: SignedMod::Default,
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' => spec.left = true,
+            b'+' => spec.plus = true,
+            b' ' => spec.space = true,
+            b'#' => spec.alt = true,
+            b'0' => spec.zero = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    (spec, i)
+}
+
+fn parse_printf_spec(
+    emu: &mut Emulator,
+    bytes: &[u8],
+    start: usize,
+    arg_i: &mut usize,
+) -> Option<(PrintfSpec, u8, usize)> {
+    let (mut spec, mut i) = printf_flags(bytes, start);
+    let mut star = || {
+        let value = emu.read_arg(*arg_i).unwrap_or(0) as i32;
+        *arg_i += 1;
+        value
+    };
+    if bytes.get(i) == Some(&b'*') {
+        let width = star();
+        spec.left |= width < 0;
+        spec.width = width.unsigned_abs() as usize;
+        i += 1;
+    } else {
+        spec.width = printf_number(bytes, &mut i);
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        spec.precision = if bytes.get(i) == Some(&b'*') {
+            i += 1;
+            usize::try_from(star()).ok()
+        } else {
+            Some(printf_number(bytes, &mut i))
+        };
+    }
+    let (modifier, skip) = printf_length(&bytes[i..], emu.arch.pointer_size);
+    spec.signed_mod = modifier;
+    i += skip;
+    bytes.get(i).map(|&conv| (spec, conv, i))
+}
+
+fn push_padded(out: &mut String, prefix: &str, body: &str, spec: &PrintfSpec, allow_zero: bool) {
+    let total = prefix.len() + body.len();
+    let pad = spec.width.saturating_sub(total).min(4096);
+    let zero_pad = !spec.left && allow_zero && spec.zero;
+    if !spec.left && !zero_pad {
+        out.extend(std::iter::repeat_n(' ', pad));
+    }
+    out.push_str(prefix);
+    if zero_pad {
+        out.extend(std::iter::repeat_n('0', pad));
+    }
+    out.push_str(body);
+    if spec.left {
+        out.extend(std::iter::repeat_n(' ', pad));
+    }
+}
+
+fn format_int_field(out: &mut String, prefix: &str, mut digits: String, spec: &PrintfSpec) {
+    if let Some(prec) = spec.precision {
+        if prec == 0 && digits == "0" {
+            digits.clear();
+        } else if digits.len() < prec {
+            let need = (prec - digits.len()).min(4096);
+            digits = format!("{}{digits}", "0".repeat(need));
+        }
+    }
+    let allow_zero = spec.precision.is_none();
+    push_padded(out, prefix, &digits, spec, allow_zero);
+}
+
+fn format_signed_field(out: &mut String, raw: u64, spec: &PrintfSpec) {
+    let signed = match spec.signed_mod {
+        SignedMod::Char => (raw as i8) as i64,
+        SignedMod::Short => (raw as i16) as i64,
+        SignedMod::Wide => raw as i64,
+        SignedMod::Default => (raw as i32) as i64,
+    };
+    let prefix = if signed < 0 {
+        "-"
+    } else if spec.plus {
+        "+"
+    } else if spec.space {
+        " "
+    } else {
+        ""
+    };
+    format_int_field(out, prefix, signed.unsigned_abs().to_string(), spec);
+}
+
+fn format_unsigned_field(out: &mut String, raw: u64, spec: &PrintfSpec, conv: u8) {
+    let val = match spec.signed_mod {
+        SignedMod::Char => u64::from(raw as u8),
+        SignedMod::Short => u64::from(raw as u16),
+        SignedMod::Wide => raw,
+        SignedMod::Default => u64::from(raw as u32),
+    };
+    let (prefix, digits) = match conv {
+        b'u' => ("", format!("{val}")),
+        b'x' => (
+            if spec.alt && val != 0 { "0x" } else { "" },
+            format!("{val:x}"),
+        ),
+        b'X' => (
+            if spec.alt && val != 0 { "0X" } else { "" },
+            format!("{val:X}"),
+        ),
+        _ => (
+            if spec.alt && val != 0 { "0" } else { "" },
+            format!("{val:o}"),
+        ),
+    };
+    format_int_field(out, prefix, digits, spec);
+}
+
+/// Format guest arguments starting at `first_arg`, after the format string.
 pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<String> {
     let mut out = String::new();
     let mut arg_i = first_arg;
@@ -1407,81 +1733,60 @@ pub fn format_printf(emu: &mut Emulator, fmt: &str, first_arg: usize) -> Result<
             i += 1;
             continue;
         }
+        let spec_start = i;
         i += 1;
         if i >= bytes.len() {
             out.push('%');
             break;
         }
-        // Optional single 'l' length modifier (treated as 64-bit where relevant).
-        let mut long = false;
-        if bytes[i] == b'l' {
-            long = true;
-            i += 1;
-            if i >= bytes.len() {
-                out.push_str("%l");
-                break;
-            }
-        }
-        match bytes[i] {
+        let Some((spec, conv, end)) = parse_printf_spec(emu, bytes, i, &mut arg_i) else {
+            out.push_str(&String::from_utf8_lossy(&bytes[spec_start..]));
+            break;
+        };
+        i = end;
+        match conv {
             b'%' => out.push('%'),
             b's' => {
                 let p = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                out.push_str(&read_string(emu, p)?);
+                let raw = read_string(emu, p)?;
+                let text = match spec.precision {
+                    Some(prec) if prec < raw.len() => {
+                        String::from_utf8_lossy(&raw.as_bytes()[..prec]).into_owned()
+                    }
+                    _ => raw,
+                };
+                push_padded(&mut out, "", &text, &spec, false);
             }
             b'c' => {
                 let v = emu.read_arg(arg_i).unwrap_or(0) as u8;
                 arg_i += 1;
-                out.push(v as char);
+                let ch = [v];
+                let s = std::str::from_utf8(&ch).unwrap_or("?");
+                push_padded(&mut out, "", s, &spec, false);
             }
             b'd' | b'i' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
+                let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                if long {
-                    out.push_str(&format!("{}", v as i64));
-                } else {
-                    out.push_str(&format!("{}", v as i32));
-                }
+                format_signed_field(&mut out, raw, &spec);
             }
-            b'u' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
+            b'u' | b'x' | b'X' | b'o' => {
+                let raw = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                if long {
-                    out.push_str(&format!("{}", v));
-                } else {
-                    out.push_str(&format!("{}", v as u32));
-                }
-            }
-            b'x' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
-                arg_i += 1;
-                if long {
-                    out.push_str(&format!("{:x}", v));
-                } else {
-                    out.push_str(&format!("{:x}", v as u32));
-                }
-            }
-            b'X' => {
-                let v = emu.read_arg(arg_i).unwrap_or(0);
-                arg_i += 1;
-                if long {
-                    out.push_str(&format!("{:X}", v));
-                } else {
-                    out.push_str(&format!("{:X}", v as u32));
-                }
+                format_unsigned_field(&mut out, raw, &spec, conv);
             }
             b'p' => {
                 let v = emu.read_arg(arg_i).unwrap_or(0);
                 arg_i += 1;
-                out.push_str(&format!("0x{:x}", v));
+                let text = if v == 0 {
+                    "(nil)".to_string()
+                } else {
+                    format!("0x{v:x}")
+                };
+                push_padded(&mut out, "", &text, &spec, false);
             }
-            other => {
-                // Unknown conversion: emit literally and do not consume an arg.
-                out.push('%');
-                if long {
-                    out.push('l');
-                }
-                out.push(other as char);
+            _ => {
+                out.push_str(&String::from_utf8_lossy(&bytes[spec_start..=end]));
             }
         }
         i += 1;
@@ -1614,6 +1919,40 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn format_printf_honors_flags_width_precision_and_length() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.state
+            .write_ram_unwatched(base, b"ab\0abcdef\0")
+            .unwrap();
+        emu.write_register_u64("RDI", 0x5).unwrap();
+        emu.write_register_u64("RSI", 42).unwrap();
+        emu.write_register_u64("RDX", base).unwrap();
+        emu.write_register_u64("RCX", base + 3).unwrap();
+        emu.write_register_u64("R8", 7).unwrap();
+        let out = format_printf(&mut emu, "[%02x] [%5d] [%-4s] [%.3s] %d", 0).unwrap();
+        assert_eq!(out, "[05] [   42] [ab  ] [abc] 7");
+
+        emu.write_register_u64("RDI", 0x1f).unwrap();
+        emu.write_register_u64("RSI", 5).unwrap();
+        emu.write_register_u64("RDX", 6).unwrap();
+        emu.write_register_u64("RCX", 255).unwrap();
+        emu.write_register_u64("R8", 0).unwrap();
+        let out2 = format_printf(&mut emu, "[%08lx] %llu %zu %X %p-ok", 0).unwrap();
+        assert_eq!(out2, "[0000001f] 5 6 FF (nil)-ok");
+
+        // Negative signed integer with zero-pad and width, plus `+` and `#x`.
+        emu.write_register_u64("RDI", (-7i32) as u64).unwrap();
+        emu.write_register_u64("RSI", 9).unwrap();
+        emu.write_register_u64("RDX", 0x2a).unwrap();
+        let out3 = format_printf(&mut emu, "%05d %+d %#x", 0).unwrap();
+        assert_eq!(out3, "-0007 +9 0x2a");
+    }
+
+    #[test]
     fn libc_lseek_sign_extends_32_bit_offsets() {
         assert_eq!(libc_lseek_offset(u32::MAX as u64, 4), -1);
         assert_eq!(libc_lseek_offset(0xffff_fffe, 4), -2);
@@ -1696,6 +2035,24 @@ mod tests {
 
     fn ret(emu: &mut Emulator) -> u64 {
         emu.read_register_u64("RAX").unwrap()
+    }
+
+    #[test]
+    fn atoi_parses_signed_decimal_prefix() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+        emu.state.write_ram_unwatched(base, b"  42\n\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 42);
+
+        emu.state.write_ram_unwatched(base, b"-17x\0").unwrap();
+        emu.write_register_u64("RDI", base).unwrap();
+        Atoi.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap() as i32, -17);
     }
 
     #[test]
@@ -2563,6 +2920,77 @@ mod tests {
         let got = read_string(&mut emu, buf).unwrap();
         assert_eq!(got, "n=7");
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+    }
+
+    #[test]
+    fn fortified_libc_chk_handlers_match_argument_order_and_check_bounds() {
+        let mut emu = tiny_emu();
+        let base = 0x402000u64;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        let src = base;
+        let dst = base + 0x100;
+        let fmt = base + 0x200;
+        emu.state.write_ram_unwatched(src, b"hi\0").unwrap();
+        emu.state.write_ram_unwatched(fmt, b"a=%d\0").unwrap();
+
+        // __printf_chk(1, "a=%d", 5)
+        emu.write_register_u64("RDI", 1).unwrap();
+        emu.write_register_u64("RSI", fmt).unwrap();
+        emu.write_register_u64("RDX", 5).unwrap();
+        PrintfChk.run(&mut emu).unwrap();
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"a=5");
+
+        // __sprintf_chk(dst, 1, 8, "a=%d", 9)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", 1).unwrap();
+        emu.write_register_u64("RDX", 8).unwrap();
+        emu.write_register_u64("RCX", fmt).unwrap();
+        emu.write_register_u64("R8", 9).unwrap();
+        SprintfChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "a=9");
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 3);
+
+        // __memcpy_chk(dst, src, 3, 4) succeeds; dstlen 2 fails.
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 3).unwrap();
+        emu.write_register_u64("RCX", 4).unwrap();
+        MemcpyChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hi");
+        emu.write_register_u64("RCX", 2).unwrap();
+        assert!(MemcpyChk.run(&mut emu).is_err());
+
+        // __memset_chk(dst, 'z', 3, 4)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", u64::from(b'z')).unwrap();
+        emu.write_register_u64("RDX", 3).unwrap();
+        emu.write_register_u64("RCX", 4).unwrap();
+        MemsetChk.run(&mut emu).unwrap();
+        let ram = emu.state.ram_space();
+        assert_eq!(emu.state.read_space(ram, dst, 3).unwrap(), b"zzz");
+
+        // __strcpy_chk(dst, src, 4) and __strcat_chk(dst, src, 8)
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 4).unwrap();
+        StrcpyChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hi");
+        emu.write_register_u64("RDX", 8).unwrap();
+        StrcatChk.run(&mut emu).unwrap();
+        assert_eq!(read_string(&mut emu, dst).unwrap(), "hihi");
+        emu.write_register_u64("RDX", 6).unwrap();
+        assert!(StrcatChk.run(&mut emu).is_err());
+
+        // __strncpy_chk(dst, src, 5, 8) zero-pads after NUL.
+        emu.write_register_u64("RDI", dst).unwrap();
+        emu.write_register_u64("RSI", src).unwrap();
+        emu.write_register_u64("RDX", 5).unwrap();
+        emu.write_register_u64("RCX", 8).unwrap();
+        StrncpyChk.run(&mut emu).unwrap();
+        assert_eq!(emu.state.read_space(ram, dst, 5).unwrap(), b"hi\0\0\0");
     }
 
     #[test]
