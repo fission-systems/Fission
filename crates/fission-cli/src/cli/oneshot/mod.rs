@@ -1767,10 +1767,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 args.avoid.clone(),
             )));
         }
-        let outcome = sym_runner
-            .explore()
-            .map(|_| ())
-            .map_err(anyhow::Error::from);
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
         outcome

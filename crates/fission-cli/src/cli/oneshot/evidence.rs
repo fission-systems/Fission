@@ -28,8 +28,7 @@ pub(super) fn run_with_indirect_trace(
         let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
         write_indirect_trace(emu, path, inputs, error.as_deref())?;
     }
-    outcome?;
-    Ok(())
+    outcome
 }
 
 pub(super) fn dump_run_trace(emu: &Emulator, path: Option<&Path>, partial: bool) -> Result<()> {
