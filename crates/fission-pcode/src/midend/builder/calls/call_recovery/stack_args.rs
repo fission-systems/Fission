@@ -357,7 +357,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
         const MAX_STACK_ARGS: usize = 32;
 
-        if self.stack_pointer_walk_gated {
+        if self.frame.stack_pointer_walk_gated {
             return self.recover_x86_32_stack_args_unwalked(block, call_idx);
         }
         // Prefer ESP-staged [esp+k] (k≥0) for CallInd/Call: gcc -O0 writes

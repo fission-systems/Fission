@@ -45,11 +45,12 @@ use condition_normalization::{
 use counts::*;
 use fission_midend_core::ir::HirSwitchCase;
 use fission_midend_core::ir::{
-    HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBindingOrigin, NirType,
+    FixpointTermination, HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp,
+    IrStructuralMetrics, NirBindingOrigin, NirType, PresentationStageMetrics,
 };
 use frame_memory::exposed_locals;
 use inline::*;
-use invariants::check_hir_presentation_invariants;
+use invariants::check_hir_presentation_invariants_with_effects;
 use loop_folds::*;
 pub use positional_names::{KeptNames, PositionalNames, apply_positional_names, rename_variables};
 use purity::*;
@@ -84,28 +85,87 @@ pub fn apply_hir_presentation_with_globals(
     func: &mut HirFunction,
     globals: &HashSet<String>,
 ) -> Vec<(String, String)> {
+    apply_hir_presentation_with_globals_reported(func, globals).renames
+}
+
+/// Baseline telemetry and rename output returned by
+/// [`apply_hir_presentation_with_globals_reported`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresentationReport {
+    pub renames: Vec<(String, String)>,
+    pub rounds: usize,
+    pub termination: FixpointTermination,
+    pub rolled_back: bool,
+    pub violation_codes: Vec<&'static str>,
+    pub metrics: PresentationStageMetrics,
+}
+
+/// As [`apply_hir_presentation_with_globals`], also reporting fixed-point
+/// convergence, structural firewall rollback status, violation codes, and
+/// shared structural + firewall effect metrics (BA-00).
+pub fn apply_hir_presentation_with_globals_reported(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> PresentationReport {
     let before = func.clone();
+    let before_structural = IrStructuralMetrics::of_hir(&before);
     let mut memory = exposed_locals(func, globals);
     memory.extend(globals.iter().cloned());
-    let renames = apply_hir_presentation_passes(func, &memory, globals);
+    let (renames, rounds, termination) = apply_hir_presentation_passes(func, &memory, globals);
     // The firewall counts how often the tree names memory, not how often that
     // runs: `return local_10` copied over a `goto` still reads once. With the
     // exposed locals it would undo such polish for the whole function, so it
     // gets the globals only.
-    if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
+    let (effect_before, effect_after, verdict) =
+        check_hir_presentation_invariants_with_effects(&before, func, globals);
+    let candidate_structural = IrStructuralMetrics::of_hir(func);
+    if let Err(violations) = verdict {
+        let mut violation_codes: Vec<&'static str> = violations.iter().map(|v| v.code).collect();
+        violation_codes.sort_unstable();
+        violation_codes.dedup();
         // Prefer mechanical NIR-shaped tree over observationally broken HIR polish.
         *func = before;
         #[cfg(debug_assertions)]
         {
             // Surface in debug builds without aborting release decomp paths.
             eprintln!(
-                "hir presentation invariants failed; restored pre-polish tree: {_violations:?}"
+                "hir presentation invariants failed; restored pre-polish tree: {violations:?}"
             );
         }
-        return Vec::new();
+        return PresentationReport {
+            renames: Vec::new(),
+            rounds,
+            termination,
+            rolled_back: true,
+            violation_codes,
+            metrics: PresentationStageMetrics {
+                before: before_structural,
+                after: before_structural,
+                candidate: Some(candidate_structural),
+                effect_before,
+                effect_after: effect_before,
+                effect_candidate: Some(effect_after),
+            },
+        };
     }
-    renames
+    PresentationReport {
+        renames,
+        rounds,
+        termination,
+        rolled_back: false,
+        violation_codes: Vec::new(),
+        metrics: PresentationStageMetrics {
+            before: before_structural,
+            after: candidate_structural,
+            candidate: None,
+            effect_before,
+            effect_after,
+            effect_candidate: None,
+        },
+    }
 }
+
+const MAX_PRESENTATION_ROUNDS: usize = 16;
 
 /// `globals` is what a call or a store can change: `file_globals` and the
 /// exposed locals.
@@ -113,14 +173,17 @@ fn apply_hir_presentation_passes(
     func: &mut HirFunction,
     globals: &HashSet<String>,
     file_globals: &HashSet<String>,
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, usize, FixpointTermination) {
     // Store targets (globals, stack-backed locals, address-taken and exposed
     // locals) are memory: presentation folds must not delete or move their
     // writes where that could be observed. Only a file global's write can be
     // seen with nothing run after it, so the seed folds keep every one of
     // those and may fold another slot's across pure expressions.
     let protected_stores = protected_store_targets(func, globals);
-    for _ in 0..16 {
+    let mut rounds = 0usize;
+    let mut termination = FixpointTermination::RoundCapHit;
+    for _ in 0..MAX_PRESENTATION_ROUNDS {
+        rounds += 1;
         let mut changed = false;
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
@@ -194,6 +257,7 @@ fn apply_hir_presentation_passes(
             &func.protected_labels,
         );
         if !changed {
+            termination = FixpointTermination::Converged;
             break;
         }
     }
@@ -203,5 +267,5 @@ fn apply_hir_presentation_passes(
     let renames = naming::apply_semantic_naming(func);
     simplify_presentation_casts(func);
     drop_unused_presentation_locals(func);
-    renames
+    (renames, rounds, termination)
 }

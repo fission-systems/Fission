@@ -377,7 +377,8 @@ impl<'a> PreviewBuilder<'a> {
 
     /// `esp`, or `ebp` while it holds the frame.
     fn x86_32_frame_base(&self, vn: &Varnode) -> bool {
-        self.is_x86_32_esp(vn) || self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(vn)
+        self.is_x86_32_esp(vn)
+            || self.frame.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(vn)
     }
 
     /// Whether an address into the frame -- `esp` or the frame pointer, or
@@ -524,7 +525,7 @@ impl<'a> PreviewBuilder<'a> {
             // stays put; what is computed from it is a frame address the
             // builder names (`&local_14`), whatever `esp` does later. Not
             // where the function uses it as an ordinary register.
-            if self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(&vn) {
+            if self.frame.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(&vn) {
                 continue;
             }
             // A call in between defines the result registers without saying

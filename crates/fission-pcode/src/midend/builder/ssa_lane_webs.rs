@@ -275,7 +275,7 @@ impl<'a> PreviewBuilder<'a> {
                 initializer: None,
             },
         );
-        record_register_origin(&name, low.offset, web_size);
+        self.record_register_origin(&name, low.offset, web_size);
         let index = self.ssa_emission.lane_webs.len() as u32;
         self.ssa_emission.lane_webs.push(name.clone());
         for member in members {
