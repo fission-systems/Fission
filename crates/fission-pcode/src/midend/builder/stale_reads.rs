@@ -26,7 +26,7 @@
 //!   It changes only right after the register does, so it has the register's
 //!   value wherever one of those writes was the last, loops included;
 //! - where such a write runs before the expression is read, one that takes the
-//!   value at the head of the merge;
+//!   value at the head of the merge, unless control can be back there by then;
 //! - behind a single write, one assigned after that write, or at the entry.
 //!
 //! The function is then lowered again with those variables. The result is kept
@@ -48,7 +48,7 @@ use track::{FirstLowering, NameTrack};
 /// [`HEAD`], an operation at [`at_op`].
 type Point = (usize, usize);
 
-const HEAD: usize = 1;
+pub(super) const HEAD: usize = 1;
 
 fn at_op(op_idx: usize) -> usize {
     op_idx + HEAD + 1
@@ -60,11 +60,11 @@ type Storage = (u64, u64, u32);
 /// Where an expression is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ReadAt {
-    point: Point,
+    pub(super) point: Point,
     /// The block control comes straight from whenever the value read counts:
     /// a `return` that several blocks share states what one of them left in
     /// the register.
-    along: Option<usize>,
+    pub(super) along: Option<usize>,
 }
 
 /// The names one read came out as, each with every place its expression was
@@ -119,7 +119,7 @@ pub(super) struct CarrierCopy {
 /// was made for read it.
 #[derive(Debug, Clone)]
 pub(super) struct Carrier {
-    binding: PreHirBinding,
+    pub(super) binding: PreHirBinding,
     pub(super) copies: Vec<CarrierCopy>,
 }
 
@@ -466,7 +466,13 @@ impl<'a> PreviewBuilder<'a> {
         let from = (read.0, at_op(read.1));
         if (places.iter()).any(|&to| self.runs_between(&writes, from, to)) {
             origin = match origin {
-                Origin::Merge(block) => Origin::Latch(block),
+                // Back at the head of the merge, the value it had there is no
+                // longer the one that was read.
+                Origin::Merge(merge)
+                    if !(places.iter()).any(|&to| self.reenters(merge, from, to)) =>
+                {
+                    Origin::Latch(merge)
+                }
                 _ => return None,
             };
         }
@@ -504,6 +510,43 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         between
+    }
+
+    /// Whether `merge`, which every path to `from` comes through, can be
+    /// entered again before what is read at `from` counts at `to`.
+    pub(super) fn reenters(&self, merge: usize, from: Point, to: ReadAt) -> bool {
+        let (goal, end) = match to.along {
+            Some(pred) => (pred, usize::MAX),
+            None => to.point,
+        };
+        if from.0 == goal && from.1 <= end {
+            return false;
+        }
+        // Without passing `from`, where the value is read anew.
+        let leads_to_goal = merge == goal
+            || from.0 == goal
+            || (from.0 != merge && self.blocks_between(from.0, goal).contains(&merge));
+        if !leads_to_goal {
+            return false;
+        }
+        // A value chosen at the head of a block for the edge from `from`
+        // counts only when control comes straight along that edge.
+        let is_edge_value =
+            to.along.is_none() && end == HEAD && self.heritage_predecessors[goal].contains(&from.0);
+        let mut seen = BTreeSet::from([from.0]);
+        if is_edge_value {
+            seen.insert(goal);
+        }
+        let mut pending = self.heritage_successors[from.0].clone();
+        while let Some(block) = pending.pop() {
+            if block == merge {
+                return true;
+            }
+            if seen.insert(block) {
+                pending.extend(&self.heritage_successors[block]);
+            }
+        }
+        false
     }
 
     /// Whether one of `points` is on a path from `from` to `to` that does not

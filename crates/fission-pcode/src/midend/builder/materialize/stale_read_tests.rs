@@ -10,7 +10,7 @@ use super::split_join_tests::{
 };
 use super::*;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
-use crate::midend::builder::stale_reads::CarrierCopy;
+use crate::midend::builder::stale_reads::{CarrierCopy, HEAD, ReadAt};
 
 /// Whether the scalar-SSA emission plan left the return register alone: what it
 /// takes it names itself, and the repairs have nothing to do.
@@ -389,4 +389,154 @@ fn a_kept_part_of_a_parameter_leaves_out_the_rest() {
         matches!(&kept[..], [PreHirExpr::Cast { ty, .. }] if *ty == half),
         "{kept:?}"
     );
+}
+
+fn rsi() -> Varnode {
+    register(0x30)
+}
+
+/// `to = from + value`, over the whole register.
+fn add_whole(to: Varnode, from: Varnode, value: i64) -> Vec<PcodeOp> {
+    let terms = vec![from, Varnode::constant(value, 8)];
+    vec![op(0, PcodeOpcode::IntAdd, Some(to), terms)]
+}
+
+/// `esi = esi + eax`.
+fn accumulate() -> Vec<PcodeOp> {
+    let terms = vec![low_half(rsi()), low_half(rax())];
+    set(rsi(), PcodeOpcode::IntAdd, terms)
+}
+
+/// `call(); esi = 0; edx = 1; ebp = 3; goto next`.
+fn before_the_loop(next: i64) -> Vec<Vec<PcodeOp>> {
+    vec![
+        save_param(),
+        call(),
+        mov(rsi(), 0),
+        mov(rdx(), 1),
+        mov(rbp(), 3),
+        goto(next),
+    ]
+}
+
+/// `do { if (ebp != 2) { rax = rdx + 10; edx = 7; } else { rax = rdx + 20;
+/// edx = 5; } esi += eax; } while (--ebp != 0); return esi + 1`. Both sums are
+/// put where the arms meet, past the write that follows them: only the value
+/// `rdx` had at the head of the loop is right there.
+#[test]
+fn a_sum_read_past_the_next_write_in_a_loop_has_the_value_of_its_pass() {
+    let is_two = vec![Varnode::constant(-2, 4), low_half(rbp())];
+    let left = low_half(varnode(0x840));
+    let compare = vec![op(0, PcodeOpcode::IntAdd, Some(left.clone()), is_two)];
+    let pcode = beside_a_call_result(vec![
+        (0x1000, vec![1], before_the_loop(0x2000)),
+        (
+            0x2000,
+            vec![2, 3],
+            vec![compare, goto_if_zero(left, 0x4000)],
+        ),
+        (
+            0x3000,
+            vec![4],
+            vec![add_whole(rax(), rdx(), 10), mov(rdx(), 7), goto(0x5000)],
+        ),
+        (
+            0x4000,
+            vec![4],
+            vec![add_whole(rax(), rdx(), 20), mov(rdx(), 5)],
+        ),
+        (
+            0x5000,
+            vec![5, 6],
+            vec![
+                accumulate(),
+                add(rbp(), rbp(), -1),
+                goto_if_zero(low_half(rbp()), 0x6000),
+            ],
+        ),
+        (0x5800, vec![1], vec![goto(0x2000)]),
+        (0x6000, vec![], vec![add(rax(), rsi(), 1), ret()]),
+    ]);
+    assert_built_right(&pcode);
+}
+
+/// A loop whose head merges `rax` from `other` and from its last block, which
+/// branches to either: `last: rax = rdx + 10; edx = [saved]; if (ebp-- == 3)
+/// goto other; head: esi += eax; ...; other: rax = rdx + 100; goto head`. The
+/// sum of `last` is put at the head, where the next pass has begun: what `rdx`
+/// has there is not what `last` read. The test of `ebp` stays in `last`, past
+/// the decrement, and does want the value from the head.
+#[test]
+fn a_sum_put_at_the_head_of_its_loop_is_not_given_the_value_of_the_next_pass() {
+    const HEAD_OF_LOOP: usize = 3;
+    let flag = varnode(0x940);
+    let is_three = vec![low_half(rbp()), Varnode::constant(3, 4)];
+    let test = op(0, PcodeOpcode::IntEqual, Some(flag.clone()), is_three);
+    let taken = vec![constant(0x5000), flag];
+    let last = vec![
+        add_whole(rax(), rdx(), 10),
+        load(rdx()),
+        vec![test],
+        add(rbp(), rbp(), -1),
+        vec![op(0, PcodeOpcode::CBranch, None, taken)],
+    ];
+    let pcode = beside_a_call_result(vec![
+        (0x1000, vec![4], before_the_loop(0x5000)),
+        (0x2000, vec![2, 4], last),
+        (
+            0x3000,
+            vec![3, 5],
+            vec![accumulate(), goto_if_zero(low_half(rbp()), 0x6000)],
+        ),
+        (0x4000, vec![1], vec![goto(0x2000)]),
+        (
+            0x5000,
+            vec![2],
+            vec![add_whole(rax(), rdx(), 100), goto(0x3000)],
+        ),
+        (0x6000, vec![], vec![add(rax(), rsi(), 1), ret()]),
+    ]);
+    let options = test_options();
+    let mut builder = repairing(&pcode, &options, None);
+    builder.build_hir("fixture", 0x800).expect("body");
+    let repairs = builder.join_web.stale_reads.as_ref();
+    let repairs = repairs.expect("the rebuild was not kept");
+    let kept_at_the_head: Vec<u64> = (repairs.carriers())
+        .filter(|carrier| (carrier.copies.iter()).any(|copy| copy.block == HEAD_OF_LOOP))
+        .map(|carrier| builder.register_origins[&carrier.binding.name].0)
+        .collect();
+    assert_eq!(kept_at_the_head, [rbp().offset]);
+}
+
+/// `0 -> 1; 1 -> 2 | 3; 2 -> 4; 3 -> 4; 4 -> 1 | 5`, and reads whose value
+/// comes from the merge at 1.
+#[test]
+fn a_merge_is_entered_again_only_on_a_way_to_where_the_read_counts() {
+    let branch = |target| goto_if_zero(saved(), target);
+    let pcode = function(vec![
+        (0x1000, vec![1], vec![save_param()]),
+        (0x2000, vec![2, 3], vec![branch(0x4000)]),
+        (0x3000, vec![4], vec![goto(0x5000)]),
+        (0x4000, vec![4], vec![call()]),
+        (0x5000, vec![1, 5], vec![branch(0x2000)]),
+        (0x6000, vec![], vec![ret()]),
+    ]);
+    let options = test_options();
+    let builder = repairing(&pcode, &options, None);
+    let reenters = |from, point, along| builder.reenters(1, from, ReadAt { point, along });
+    let (early, late) = (HEAD + 1, HEAD + 4);
+    // Chosen for the edge from 2: only control coming along it counts.
+    assert!(!reenters((2, early), (4, HEAD), None));
+    // In 4 for good: the next pass may come through 3 and still read it.
+    assert!(reenters((2, early), (4, late), None));
+    // At the merge itself, from another block and from its own.
+    assert!(reenters((2, early), (1, HEAD), None));
+    assert!(reenters((1, late), (1, HEAD), None));
+    // Later in the same block, or before the merge comes again.
+    assert!(!reenters((2, early), (2, late), None));
+    assert!(!reenters((1, early), (4, late), None));
+    // Every way from the merge to 5 reads it anew in 4.
+    assert!(!reenters((4, early), (5, late), None));
+    // On the way out of 2, whatever block states it.
+    assert!(!reenters((2, early), (4, late), Some(2)));
 }
