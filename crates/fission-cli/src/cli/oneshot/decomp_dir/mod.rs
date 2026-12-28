@@ -112,8 +112,8 @@ struct Suspicion {
     crashed_functions: BTreeSet<u64>,
     /// In flight with other work when a run died: rendered alone first.
     suspect_functions: BTreeSet<u64>,
-    /// A stage was in flight when a run died: the whole file runs alone.
-    suspect_stage: bool,
+    /// Stages in flight when a run died: the whole file runs alone.
+    suspect_stages: Vec<Phase>,
 }
 
 impl Suspicion {
@@ -130,7 +130,7 @@ impl Suspicion {
         }
         for unit in history.suspects.iter().filter(mine) {
             match unit.unit {
-                Unit::Phase(_) => suspicion.suspect_stage = true,
+                Unit::Phase(phase) => suspicion.suspect_stages.push(phase),
                 Unit::Function(address) => {
                     suspicion.suspect_functions.insert(address);
                 }
@@ -278,11 +278,21 @@ struct StillRunning {
     address: String,
 }
 
+/// Work that was in flight when an earlier run died and, run alone by this
+/// one, did not end the process.
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+struct NotReproduced {
+    path: String,
+    /// A function's address or a stage's name.
+    unit: String,
+}
+
 #[derive(Serialize)]
 struct Summary<'a> {
     results: &'a [FileRow],
     skipped: &'a [SkippedFile],
     still_running: &'a [StillRunning],
+    not_reproduced: &'a [NotReproduced],
 }
 
 pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
@@ -341,7 +351,7 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     if crate::cli::interrupt::set_flag_on_interrupt(&INTERRUPTED).is_ok() {
         let _ = crate::cli::interrupt::also_flag_on_terminate();
     }
-    let results = decompile_all(&run, &args, &attempted, &history, &build)?;
+    let (results, not_reproduced) = decompile_all(&run, &args, &attempted, &history, &build)?;
     let still_running = still_running(&run);
     run.end(RunEndReason::Done);
     run.check()?;
@@ -350,6 +360,7 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
         results: &results,
         skipped: &skipped,
         still_running: &still_running,
+        not_reproduced: &not_reproduced,
     };
     let text = serde_json::to_string_pretty(&summary)? + "\n";
     let path = args.output.join("summary.json");
@@ -378,15 +389,16 @@ struct Work<'a> {
     suspicion: Suspicion,
 }
 
-/// One row per entry, in the order of `entries`. What was in flight when an
-/// earlier run died goes first, one thing at a time.
+/// One row per entry, in the order of `entries`, and what did not fail when
+/// run alone. What was in flight when an earlier run died goes first, one thing
+/// at a time.
 fn decompile_all(
     run: &Arc<Run>,
     args: &DecompDirArgs,
     entries: &[&ScanEntry],
     history: &History,
     build: &str,
-) -> Result<Vec<FileRow>> {
+) -> Result<(Vec<FileRow>, Vec<NotReproduced>)> {
     let stack_bytes = resolve_decomp_stack_size_bytes();
     let mut printed = Instant::now();
     let mut tick = || {
@@ -448,27 +460,82 @@ fn decompile_all(
         forget(work.entry);
         (work.at, row.ok())
     };
+    let suspects = suspects(&work);
     let (alone, together): (Vec<Work>, Vec<Work>) = work
         .into_iter()
-        .partition(|work| work.suspicion.suspect_stage);
-    let mut done = Vec::new();
-    for (work, gate, cap) in [
-        (alone, &run.probe_gate, 1),
-        (together, &run.gate, MAX_FILES_IN_FLIGHT),
-    ] {
-        done.extend(schedule(
-            work,
-            gate,
-            cap,
-            |work| work.entry.hash.clone(),
-            stack_bytes,
-            &each,
-            &mut tick,
-        ));
-        run.check()?;
-    }
+        .partition(|work| !work.suspicion.suspect_stages.is_empty());
+    let same_content = |work: &Work| work.entry.hash.clone();
+    let mut done = schedule(
+        alone,
+        &run.probe_gate,
+        1,
+        same_content,
+        stack_bytes,
+        &each,
+        &mut tick,
+    );
+    run.check()?;
+    // Said before the rest is run: what takes several things at once to die
+    // may die again.
+    tell(&suspects, history.crashed.is_empty());
+    done.extend(schedule(
+        together,
+        &run.gate,
+        MAX_FILES_IN_FLIGHT,
+        same_content,
+        stack_bytes,
+        &each,
+        &mut tick,
+    ));
+    run.check()?;
     done.sort_by_key(|(at, _)| *at);
-    Ok(done.into_iter().filter_map(|(_, row)| row).collect())
+    let rows = done.into_iter().filter_map(|(_, row)| row).collect();
+    Ok((rows, suspects))
+}
+
+/// Everything this run runs alone to see whether it kills the process.
+fn suspects(work: &[Work]) -> Vec<NotReproduced> {
+    let mut found = Vec::new();
+    for work in work {
+        if work.suspicion.crashed_stage.is_some() {
+            continue;
+        }
+        let path = label(&work.entry.rel);
+        let functions = work.suspicion.suspect_functions.iter();
+        let stages = work.suspicion.suspect_stages.iter();
+        found.extend(
+            functions
+                .map(|address| format!("{address:#x}"))
+                .chain(stages.map(|&phase| phase_name(phase).to_string()))
+                .map(|unit| NotReproduced {
+                    path: path.clone(),
+                    unit,
+                }),
+        );
+    }
+    found.sort();
+    found
+}
+
+/// Say on stderr that `survived` ran alone. `nothing_died` is whether no death
+/// has been reproduced so far.
+fn tell(survived: &[NotReproduced], nothing_died: bool) {
+    if survived.is_empty() {
+        return;
+    }
+    for unit in survived {
+        complain(&format!(
+            "ran alone without dying: {} {}",
+            unit.path, unit.unit
+        ));
+    }
+    if nothing_died {
+        complain(
+            "nothing that was in flight when an earlier run died fails alone; if it dies again, \
+             the cause takes several things at once (memory, for one): lower --jobs or --skip \
+             the largest files",
+        );
+    }
 }
 
 /// Drop what a finished file left in process-wide state.
@@ -488,6 +555,14 @@ fn interrupt(run: &Run, args: &DecompDirArgs, entries: &[&ScanEntry]) -> ! {
             unit.what,
             unit.age.as_secs()
         ));
+        if let Some(entry) = entries.iter().find(|entry| label(&entry.rel) == unit.file) {
+            let address = match unit.unit {
+                Unit::Function(address) => Some(address),
+                Unit::Phase(_) => None,
+            };
+            let command = reproduce_command(args, &entry.path, address);
+            complain(&format!("    reproduce: {command}"));
+        }
     }
     run.end(RunEndReason::Interrupted);
     for entry in entries {
@@ -577,9 +652,11 @@ fn one_file(
     let database = database_digest(args, &entry.path);
     // The file on disk must still be the one this row describes: a later run
     // over other content or options writes to the same path. A file the
-    // process has died in gets a row that says so.
+    // process has died in gets a row that says so, and one with a suspect
+    // stage has to be run to clear it.
     if suspicion.crashed_stage.is_none()
         && suspicion.crashed_functions.is_empty()
+        && suspicion.suspect_stages.is_empty()
         && let Some(known) = history.ok.get(&(file.clone(), entry.hash.clone()))
         && known.database == database
         && std::fs::read(&output).is_ok_and(|bytes| known.output_sha256 == Some(hex_sha256(&bytes)))
@@ -617,7 +694,7 @@ fn one_file(
         create_parent(&output)?;
         let temporary = temporary_path(&output);
         let hooks = Arc::new(FileHooks {
-            solo: suspicion.suspect_stage,
+            solo: !suspicion.suspect_stages.is_empty(),
             excluded: suspicion.crashed_functions.clone(),
             ..FileHooks::new(run, file, &entry.hash)
         });
@@ -863,6 +940,9 @@ fn status_line(row: &FileRow) -> String {
     }
     if let Some(error) = &row.error {
         line.push_str(&format!("  ({error})"));
+    }
+    for command in &row.reproduce {
+        line.push_str(&format!("\n    reproduce: {command}"));
     }
     line
 }

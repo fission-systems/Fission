@@ -7,7 +7,8 @@
   "required": [
     "results",
     "skipped",
-    "still_running"
+    "still_running",
+    "not_reproduced"
   ],
   "properties": {
     "results": {
@@ -145,7 +146,7 @@
     },
     "still_running": {
       "type": "array",
-      "description": "Functions that were in flight when the run was interrupted.",
+      "description": "Functions abandoned at their deadline that had not ended when the run did.",
       "items": {
         "type": "object",
         "description": "One unfinished function.",
@@ -161,6 +162,29 @@
           "address": {
             "type": "string",
             "description": "The function's address."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "not_reproduced": {
+      "type": "array",
+      "description": "Work that was in flight when an earlier run died and, run alone by this one, did not end the process.",
+      "items": {
+        "type": "object",
+        "description": "One function or stage.",
+        "required": [
+          "path",
+          "unit"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to DIR."
+          },
+          "unit": {
+            "type": "string",
+            "description": "The function's address, or the stage: `load`, `discover`, `facts` or `assemble`."
           }
         },
         "additionalProperties": false

@@ -579,7 +579,13 @@ fn a_proven_crash_is_left_out_on_the_third_run() {
     };
     assert!(!go().status.success(), "the run dies");
     assert!(!go().status.success(), "it dies again, alone");
-    ok(&go());
+    let third = go();
+    ok(&third);
+    let printed = text(&third.stdout);
+    assert!(
+        printed.contains("reproduce: fission_cli decomp"),
+        "{printed}"
+    );
 
     let crashed = row(out.path(), "x86/typedb.so");
     assert_eq!(crashed["status"], "partial", "{crashed}");
@@ -644,10 +650,23 @@ fn a_suspect_that_survives_alone_is_cleared() {
         &format!("x86/typedb.so:{address}"),
     );
     assert!(!died.status.success());
-    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let next = decomp_dir(folder.path(), out.path(), &[]);
+    ok(&next);
     let cleared = row(out.path(), "x86/typedb.so");
     assert_eq!(cleared["status"], "ok", "{cleared}");
     assert_eq!(cleared["crashed_functions"], serde_json::json!([]));
+    // What was in flight did not die alone: say so, and what it was.
+    let told = summary(out.path())["not_reproduced"].clone();
+    assert!(
+        told.as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "path": "x86/typedb.so", "unit": address })),
+        "{told}"
+    );
+    let stderr = text(&next.stderr);
+    assert!(stderr.contains("fails alone"), "{stderr}");
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    assert_eq!(summary(out.path())["not_reproduced"], serde_json::json!([]));
 }
 
 #[cfg(unix)]
@@ -694,6 +713,13 @@ fn an_interrupt_condemns_nothing() {
     let stderr = text(&output.stderr);
     assert!(
         stderr.contains("x86/typedb.so") && stderr.contains(&address),
+        "{stderr}"
+    );
+    assert!(
+        stderr.lines().any(|line| {
+            line.contains("reproduce: fission_cli decomp")
+                && line.ends_with(&format!("--addr {address}"))
+        }),
         "{stderr}"
     );
 

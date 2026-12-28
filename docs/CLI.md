@@ -1834,8 +1834,11 @@ file are applied as `decomp` applies them.
 
 - `files/<relative path>.c` (`.json` with `--json`), one per program that
   produced output;
-- `summary.json`: `results`, one row per attempted file, and `skipped`, the
-  files left out with the reason. `--json` prints the same object to stdout;
+- `summary.json`: `results`, one row per attempted file; `skipped`, the files
+  left out with the reason; `still_running`, functions abandoned at their
+  deadline that never ended; and `not_reproduced`, work that was in flight when
+  an earlier run died and did not fail alone. `--json` prints the same object to
+  stdout;
 - `journal.jsonl`: what was started and finished. Keep it to resume.
 
 A row's `status` is `ok`, `partial` (there is output; some functions failed or
@@ -1881,16 +1884,20 @@ unless the configuration says otherwise) is abandoned, counted as timed out and
 listed in `still_running` if it never ends. A stage has no deadline: press
 Ctrl+C. That (and SIGTERM) prints everything in flight, records that the run
 was interrupted so that nothing is blamed for it, and exits with status 130.
-`--skip` the file to go on without it.
+Each unit comes with the `decomp` command that runs it alone; `--skip` the file
+to go on without it.
 
 **A crash** ends the whole process. Run the same command again:
 
 1. What was in flight is run alone first: each suspect function by itself, and
-   a file whose stage was in flight by itself. What survives is cleared.
+   a file whose stage was in flight by itself. What survives is cleared and
+   listed in `not_reproduced`, and on stderr before the rest of the run.
 2. What the process dies in while alone is proven. The run after that leaves a
    proven function out (the row is `partial` and lists `crashed_functions`), or
    does not run a file whose stage crashed (the row is `crashed`).
-3. The row's `reproduce` commands show the same death with `decomp` alone.
+3. The row's `reproduce` commands, also printed, show the same death with
+   `decomp` alone. The `--addr` one is quicker but builds fewer facts, so it may
+   not die.
 
 Proven crashes are kept in `journal.jsonl` until `--force`, a new
 `fission_cli` build or different output options. A death that takes several
