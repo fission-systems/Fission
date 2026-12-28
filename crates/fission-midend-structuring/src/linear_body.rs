@@ -200,6 +200,7 @@ pub fn lower_linear_body_with_depth_detailed(
             ));
         }
 
+        let block_stmts = host.lower_block_stmts(idx)?;
         let terminator = host.lower_block_terminator(idx)?;
         if region_recovery
             && let LoweredTerminator::Cond {
@@ -238,12 +239,12 @@ pub fn lower_linear_body_with_depth_detailed(
                     ));
                 }
             };
-            body.extend(host.lower_block_stmts(idx)?);
+            body.extend(block_stmts);
             body.push(tail_stmt);
             return Ok(LinearBodyLoweringOutcome::Lowered((Rc::new(body), skip_to)));
         }
 
-        body.extend(host.lower_block_stmts(idx)?);
+        body.extend(block_stmts);
         match terminator {
             LoweredTerminator::Return(expr, origin) => {
                 body.push(PreHirStmt::Return(expr, origin));
@@ -1404,6 +1405,8 @@ mod tests {
         stmts: Vec<Vec<PreHirStmt>>,
         /// `(idx, next_idx)` pairs `is_trivial_forwarding_block` accepts.
         trivial_forwards: HashSet<(usize, usize)>,
+        /// Order of `(stmts|term, block_idx)` calls made during lowering.
+        call_log: Vec<(&'static str, usize)>,
     }
 
     impl MockDiamondExitHost {
@@ -1437,6 +1440,7 @@ mod tests {
                 resource_usage: std::rc::Rc::new(Default::default()),
                 stmts: vec![Vec::new(); n],
                 trivial_forwards: HashSet::default(),
+                call_log: Vec::new(),
                 start_addrs,
                 terminators,
             }
@@ -1548,12 +1552,14 @@ mod tests {
             idx
         }
         fn lower_block_stmts(&mut self, idx: usize) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            self.call_log.push(("stmts", idx));
             Ok(self.stmts[idx].clone())
         }
         fn lower_block_terminator(
             &mut self,
             block_idx: usize,
         ) -> Result<LoweredTerminator, MlilPreviewError> {
+            self.call_log.push(("term", block_idx));
             Ok(self.terminators[block_idx].clone())
         }
         fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
@@ -2015,5 +2021,28 @@ mod tests {
             .expect("the arm lowers to the join");
         assert!(body.is_empty());
         assert_eq!(skip_to, 2);
+    }
+
+    #[test]
+    fn lower_linear_body_lowers_block_stmts_before_terminator() {
+        let mut host = forwarding_arm_host(vec![assign("x", 1)]);
+        let _ = lower_linear_body(&mut host, 0, LinearExit::Join(4))
+            .expect("lowering succeeds")
+            .expect("diamond lowers to join");
+        let first_stmts = host
+            .call_log
+            .iter()
+            .position(|&entry| entry == ("stmts", 0))
+            .expect("block 0 stmts lowered");
+        let first_term = host
+            .call_log
+            .iter()
+            .position(|&entry| entry == ("term", 0))
+            .expect("block 0 terminator lowered");
+        assert!(
+            first_stmts < first_term,
+            "block statements must lower before block terminator so materialized bindings are visible to the condition: {:?}",
+            host.call_log
+        );
     }
 }
