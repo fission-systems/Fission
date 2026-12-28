@@ -3074,17 +3074,19 @@ fn add_return_registers(options: &MlilPreviewOptions, mut add: impl FnMut(u64, u
         .cspec_return_live_outs
         .as_deref()
         .unwrap_or_default();
-    for &(offset, size) in outputs {
-        if !options.cspec_unaffected_offsets.contains(&offset)
-            && options.cspec_stack_pointer_offset != Some(offset)
-        {
-            add(offset, size);
-        }
-    }
-    for ret in namer.return_registers() {
-        if !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id) {
-            add(ret.offset, ret.size);
-        }
+    let declared = outputs.iter().copied().filter(|(off, _)| {
+        !options.cspec_unaffected_offsets.contains(off)
+            && options.cspec_stack_pointer_offset != Some(*off)
+    });
+    let registers = namer.return_registers();
+    let inferred = registers
+        .iter()
+        .filter(|ret| {
+            !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id)
+        })
+        .map(|ret| (ret.offset, ret.size));
+    for (offset, size) in declared.chain(inferred) {
+        add(offset, size);
     }
 }
 
