@@ -10,7 +10,9 @@ use super::split_join_tests::{
 };
 use super::*;
 use crate::midend::builder::join_web::reads_before_assignment;
-use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
+use crate::midend::builder::materialize::test_support::{
+    constant, in_forced_fcs_run, op, test_options, varnode,
+};
 use crate::midend::builder::stale_reads::{CarrierCopy, HEAD, ReadAt};
 use crate::midend::{CallEdgeKind, CallTargetProvenance, CallTargetRef};
 
@@ -365,6 +367,66 @@ fn a_merge_written_only_by_calls_that_return_nothing_gets_no_variable() {
         .map(|carrier| carrier.copies.len())
         .collect();
     assert_eq!(copies, [2], "{:#?}", hir.body);
+}
+
+/// `ebp = 3; esi = 0; for (;;) { eax = 5; if (param != 0) eax = call(); if
+/// (--ebp == 0) break; esi += 1; } return eax + 1`. An FCS run writes the loop
+/// as `while (1)` (FCS itself declines a function with a loop, so another driver
+/// writes this body), and the variable for the value read after it is assigned
+/// on every way to its `break`.
+#[test]
+fn a_repair_read_past_a_loop_left_by_a_break_is_kept() {
+    if !in_forced_fcs_run(concat!(
+        module_path!(),
+        "::a_repair_read_past_a_loop_left_by_a_break_is_kept"
+    )) {
+        return;
+    }
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1],
+            vec![
+                save_param(),
+                call(),
+                mov(rbp(), 3),
+                mov(rsi(), 0),
+                goto(0x2000),
+            ],
+        ),
+        (
+            0x2000,
+            vec![2, 3],
+            vec![mov(rax(), 5), goto_if_zero(low_half(saved()), 0x3000)],
+        ),
+        (0x2800, vec![3], vec![call()]),
+        (
+            0x3000,
+            vec![4, 5],
+            vec![add(rbp(), rbp(), -1), goto_if_zero(low_half(rbp()), 0x5000)],
+        ),
+        (0x4000, vec![1], vec![add(rsi(), rsi(), 1), goto(0x2000)]),
+        (0x5000, vec![], vec![add(rax(), rax(), 1), ret()]),
+    ]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    let is_endless = |stmt: &PreHirStmt| {
+        matches!(
+            stmt,
+            PreHirStmt::While {
+                cond: PreHirExpr::Const(1, _),
+                ..
+            }
+        )
+    };
+    assert!(hir.body.iter().any(is_endless), "{:#?}", hir.body);
+    assert!(
+        builder.join_web.stale_reads.is_some(),
+        "the repair was discarded: {:#?}",
+        hir.body
+    );
+    assert_body_matches_pcode(&pcode, &hir.body);
 }
 
 /// `test edx, edx`, as far as `je` reads it.
