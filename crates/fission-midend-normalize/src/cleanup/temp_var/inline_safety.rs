@@ -308,10 +308,18 @@ pub(super) fn if_arm_use_sees_changed_inputs(
     };
     let mut inputs = HashSet::default();
     collect_all_body_names_expr(rhs, &mut inputs);
+    // A global is read as `Var(g)`, so nothing in the expression says it is a
+    // read of memory, yet a call or a store can change it. Empty unless the
+    // context says so (`calls_change_storage`).
+    let reads_storage = crate::pipeline::storage_calls_change(std::slice::from_ref(defining_stmt))
+        .iter()
+        .any(|storage| inputs.contains(storage));
     let check = InputWriteOrder {
         name,
         inputs,
-        reads_memory: condexe::expr_reads_memory(rhs) || expr_has_side_effects(rhs),
+        reads_memory: reads_storage
+            || condexe::expr_reads_memory(rhs)
+            || expr_has_side_effects(rhs),
     };
     // A label in an arm can be a loop's head: a `goto` back to it runs the
     // use again after the writes that follow it.
@@ -327,7 +335,8 @@ pub(super) fn if_arm_use_sees_changed_inputs(
 
 /// Walks statements in execution order, asking whether a use of `name` runs
 /// after a write to one of the inputs of its definition -- a variable it
-/// reads, or memory when it reads memory.
+/// reads, or memory when it reads memory (file-scope storage included, where
+/// calls change storage).
 struct InputWriteOrder<'a> {
     name: &'a str,
     inputs: HashSet<String>,

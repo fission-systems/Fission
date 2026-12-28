@@ -1,6 +1,8 @@
 //! Facade for signature resources resolved via [`fission_core::resources::ResourceProvider`].
 
 use crate::api_types::{ApiSignature, ApiTypeDatabase, ApiTypeError};
+use crate::import_flat::symbol_for_win_api_database_lookup;
+use fission_core::core::ghidra_no_return;
 use serde::Serialize;
 use std::sync::{LazyLock, OnceLock};
 
@@ -62,6 +64,41 @@ impl SignatureResourceProvider {
         let signatures: Vec<&ApiSignature> = self.api_signatures().ok()?.collect();
         serde_json::to_string(&signatures).ok()
     }
+}
+
+/// Whether a call of `name` leaves nothing for its caller to read.
+///
+/// Two independent sources, either of which is decisive:
+///
+/// 1. The API type library's signature says the return type is `void`.
+/// 2. Ghidra's no-return lists name it. A function that never returns cannot
+///    have left a result behind either, and that covers the ones missing from
+///    the signature library (`__stack_chk_fail`, `setutent`). Asked across
+///    every executable format rather than the binary's own, which callers do
+///    not carry: the names on those lists are libc/OS primitives whose
+///    no-return-ness does not vary by container.
+///
+/// The builder's repair and normalize's receiver cleanup both ask this, so
+/// that neither takes a value from a receiver the other drops.
+pub fn callee_leaves_no_result(name: &str) -> bool {
+    let returns_void = |name: &str| {
+        SIGNATURE_RESOURCES
+            .api_signature(name)
+            .map(|signature| matches!(signature.return_type.trim(), "void" | "VOID"))
+    };
+    let declared = returns_void(name)
+        .or_else(|| symbol_for_win_api_database_lookup(name).and_then(returns_void));
+    if declared == Some(true) {
+        return true;
+    }
+    let index = ghidra_no_return::ghidra_no_return_index();
+    [
+        ghidra_no_return::GHIDRA_FORMAT_ELF,
+        ghidra_no_return::GHIDRA_FORMAT_PE,
+        ghidra_no_return::GHIDRA_FORMAT_MACHO,
+    ]
+    .iter()
+    .any(|format| index.is_no_return(format, None, None, name))
 }
 
 impl Serialize for SignatureResourceProvider {
