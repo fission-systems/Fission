@@ -623,7 +623,10 @@ dependencies = [
 name = "fission-compiler"
 version = "1.2.0"
 dependencies = [
+ "fission-emulator",
+ "fission-loader",
  "fission-pcode-ir",
+ "fission-sleigh",
  "fission-solver",
  "serde",
  "serde_json",
