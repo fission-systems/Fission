@@ -1090,18 +1090,9 @@ fn call_result_use_in_caller_pcode_with(
             if op.opcode == PcodeOpcode::BranchInd {
                 return CallResultUse::Unknown;
             }
-            if let Some(output) = op.output.as_ref() {
-                let mut wrote_carrier = false;
-                for (index, mask, exact) in carrier_access(output, namer, carriers) {
-                    if exact {
-                        live[index] &= !mask;
-                        wrote_carrier = true;
-                    }
-                }
-                if wrote_carrier && live.iter().all(|&bytes| bytes == 0) {
-                    path_ended = true;
-                    break;
-                }
+            if kills_last_carrier(op, namer, carriers, &mut live) {
+                path_ended = true;
+                break;
             }
             op_idx += 1;
         }
@@ -2046,4 +2037,23 @@ mod tests {
             CallResultUse::Observed
         );
     }
+}
+
+fn kills_last_carrier(
+    op: &PcodeOp,
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    live: &mut [u32],
+) -> bool {
+    let Some(output) = op.output.as_ref() else {
+        return false;
+    };
+    let mut wrote_carrier = false;
+    for (index, mask, exact) in carrier_access(output, namer, carriers) {
+        if exact {
+            live[index] &= !mask;
+            wrote_carrier = true;
+        }
+    }
+    wrote_carrier && live.iter().all(|&bytes| bytes == 0)
 }

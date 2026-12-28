@@ -785,6 +785,16 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    fn merged_definition_name(
+        &self,
+        vn: &Varnode,
+        site: LoweringSite,
+        op: &PcodeOp,
+    ) -> Option<PreHirExpr> {
+        self.name_emitted_for_definition(vn, site, op)
+            .filter(|expr| self.merged_read_may_use_dominating_def_name(vn, site, expr))
+    }
+
     /// Whether `site`'s emitted variable actually holds `vn` at the current
     /// use site: `site` must still reach the use without being killed on every
     /// path, and no other emitted reaching write may store into a different
@@ -1586,10 +1596,7 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(name) = self.stack_pointer_static_name(vn) {
                 return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
-            if let Some(expr) = self
-                .name_emitted_for_definition(vn, site, op)
-                .filter(|expr| self.merged_read_may_use_dominating_def_name(vn, site, expr))
-            {
+            if let Some(expr) = self.merged_definition_name(vn, site, op) {
                 return Ok(expr);
             }
             // A cmov's guarded write is read past its skip branch before its

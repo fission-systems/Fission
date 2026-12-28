@@ -217,26 +217,13 @@ pub(super) fn propagate_signed_byte_ptr_constraints_through_aliases(
             continue;
         };
         for &source in sources {
-            let compatible = match known_binding_types.get(source) {
-                None | Some(NirType::Unknown) => true,
-                Some(NirType::Ptr(p)) => matches!(
-                    p.as_ref(),
-                    NirType::Unknown
-                        | NirType::Int {
-                            bits: 8,
-                            signed: false
-                        }
-                ),
-                _ => false,
-            };
-            if !compatible {
+            if !accepts_signed_byte(known_binding_types.get(source)) {
                 continue;
             }
-            if let Some(items) = constraints.get_mut(source) {
-                items.push(UseConstraint::SignedBytePtr);
-            } else {
-                constraints.insert(source.to_owned(), vec![UseConstraint::SignedBytePtr]);
-            }
+            constraints
+                .entry(source.to_owned())
+                .or_default()
+                .push(UseConstraint::SignedBytePtr);
             work.push(source.to_owned());
         }
     }
@@ -253,5 +240,20 @@ fn pointer_copy_source(mut source: &PreHirExpr) -> Option<&str> {
     match source {
         PreHirExpr::Var(name) => Some(name.as_str()),
         _ => None,
+    }
+}
+
+fn accepts_signed_byte(ty: Option<&NirType>) -> bool {
+    match ty {
+        None | Some(NirType::Unknown) => true,
+        Some(NirType::Ptr(p)) => matches!(
+            p.as_ref(),
+            NirType::Unknown
+                | NirType::Int {
+                    bits: 8,
+                    signed: false
+                }
+        ),
+        _ => false,
     }
 }

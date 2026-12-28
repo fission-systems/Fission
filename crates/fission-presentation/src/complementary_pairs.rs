@@ -40,32 +40,7 @@ pub(crate) fn fold_complementary_if_pairs(
 
     let mut i = 0;
     while i + 1 < stmts.len() {
-        let is_pair = match (&stmts[i], &stmts[i + 1]) {
-            (
-                HirStmt::If {
-                    cond: c1,
-                    then_body: then1,
-                    else_body: else1,
-                    ..
-                },
-                HirStmt::If {
-                    cond: c2,
-                    then_body: then2,
-                    else_body: else2,
-                    ..
-                },
-            ) if else1.is_empty()
-                && else2.is_empty()
-                && expr_is_presentation_pure(c1)
-                && expr_is_presentation_pure(c2)
-                && conditions_are_complementary(c1, c2)
-                && !stmts_may_alter_cond(then1, c1, globals)
-                && !then2.iter().any(|s| matches!(s, HirStmt::Label(_))) =>
-            {
-                true
-            }
-            _ => false,
-        };
+        let is_pair = can_combine(&stmts[i], &stmts[i + 1], globals);
         if is_pair {
             let HirStmt::If {
                 then_body: then2, ..
@@ -210,5 +185,34 @@ fn expr_has_call(expr: &HirExpr) -> bool {
         | HirExpr::Const(..)
         | HirExpr::AddressOfGlobal(_)
         | HirExpr::AddressOfLocal(_) => false,
+    }
+}
+
+fn can_combine(left: &HirStmt, right: &HirStmt, globals: &HashSet<String>) -> bool {
+    match (left, right) {
+        (
+            HirStmt::If {
+                cond: c1,
+                then_body: then1,
+                else_body: else1,
+                ..
+            },
+            HirStmt::If {
+                cond: c2,
+                then_body: then2,
+                else_body: else2,
+                ..
+            },
+        ) if else1.is_empty()
+            && else2.is_empty()
+            && expr_is_presentation_pure(c1)
+            && expr_is_presentation_pure(c2)
+            && conditions_are_complementary(c1, c2)
+            && !stmts_may_alter_cond(then1, c1, globals)
+            && !then2.iter().any(|s| matches!(s, HirStmt::Label(_))) =>
+        {
+            true
+        }
+        _ => false,
     }
 }

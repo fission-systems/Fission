@@ -353,17 +353,7 @@ fn return_live_ranges(
 ) -> Option<Vec<(u64, u64, u64)>> {
     // Collect register spaces used in this function so ABI live-out ranges
     // match the exact numbering this lift uses.
-    let mut reg_spaces: Vec<u64> = Vec::new();
-    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
-        for vn in op.output.iter().chain(&op.inputs) {
-            if !vn.is_constant
-                && fission_pcode_ir::space::is_register_space_id(vn.space_id)
-                && !reg_spaces.contains(&vn.space_id)
-            {
-                reg_spaces.push(vn.space_id);
-            }
-        }
-    }
+    let reg_spaces = register_spaces(pcode);
     if reg_spaces.is_empty() {
         return None;
     }
@@ -377,20 +367,9 @@ fn return_live_ranges(
         }
     };
 
-    if let Some(outputs) = options.cspec_return_live_outs.as_deref() {
-        for &(offset, size) in outputs {
-            if !options.cspec_unaffected_offsets.contains(&offset)
-                && options.cspec_stack_pointer_offset != Some(offset)
-            {
-                push_reg_all_spaces(&mut abi_live, offset, size);
-            }
-        }
-    }
-    for ret in namer.return_registers() {
-        if !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id) {
-            push_reg_all_spaces(&mut abi_live, ret.offset, ret.size);
-        }
-    }
+    add_return_registers(options, |off, size| {
+        push_reg_all_spaces(&mut abi_live, off, size)
+    });
     let word = options.pointer_size.max(1);
     let max_reg_size = |offset: u64| {
         options
@@ -408,11 +387,13 @@ fn return_live_ranges(
         push_reg_all_spaces(&mut abi_live, offset, max_reg_size(offset));
     }
     if let Some(map) = options.sla_register_map.as_ref() {
-        for &sp_name in namer.stack_pointer_names() {
-            for (&(offset, size), name) in map {
-                if name.eq_ignore_ascii_case(sp_name) {
-                    push_reg_all_spaces(&mut abi_live, offset, size);
-                }
+        for (&(offset, size), name) in map {
+            if namer
+                .stack_pointer_names()
+                .iter()
+                .any(|sp| name.eq_ignore_ascii_case(sp))
+            {
+                push_reg_all_spaces(&mut abi_live, offset, size);
             }
         }
     }
@@ -3138,5 +3119,37 @@ mod return_thunk_tests {
             )
             .is_none()
         );
+    }
+}
+
+fn register_spaces(pcode: &PcodeFunction) -> Vec<u64> {
+    let mut reg_spaces: Vec<u64> = Vec::new();
+    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
+        for vn in op.output.iter().chain(&op.inputs) {
+            if !vn.is_constant
+                && fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                && !reg_spaces.contains(&vn.space_id)
+            {
+                reg_spaces.push(vn.space_id);
+            }
+        }
+    }
+    reg_spaces
+}
+fn add_return_registers(options: &MlilPreviewOptions, mut add: impl FnMut(u64, u32)) {
+    let namer = crate::midend::cspec::RegisterNamer::from_options(options);
+    if let Some(outputs) = options.cspec_return_live_outs.as_deref() {
+        for &(offset, size) in outputs {
+            if !options.cspec_unaffected_offsets.contains(&offset)
+                && options.cspec_stack_pointer_offset != Some(offset)
+            {
+                add(offset, size);
+            }
+        }
+    }
+    for ret in namer.return_registers() {
+        if !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id) {
+            add(ret.offset, ret.size);
+        }
     }
 }

@@ -87,20 +87,7 @@ pub(super) fn rederive_return_type(
     // do not let a pointer candidate win over status returns such as `1` or `-1`.
     let has_scalar_literal = literals.iter().copied().any(contradicts_pointer_return);
     let every: Vec<NirType> = all.iter().map(|c| c.ty.clone()).collect();
-    let candidate = consensus(&every);
-    let chosen = if has_scalar_literal && matches!(candidate, NirType::Ptr(_)) {
-        let scalar: Vec<_> = every
-            .into_iter()
-            .filter(|t| !matches!(t, NirType::Ptr(_)))
-            .collect();
-        if scalar.is_empty() {
-            candidate
-        } else {
-            consensus(&scalar)
-        }
-    } else {
-        candidate
-    };
+    let chosen = literal_consensus(every, has_scalar_literal, consensus);
     if others.is_empty() {
         *return_type = chosen;
         return false;
@@ -2809,5 +2796,26 @@ mod tests {
             &HashMap::default(),
         );
         assert_eq!(ptr_return_type, ptr_char);
+    }
+}
+
+fn literal_consensus(
+    every: Vec<NirType>,
+    has_scalar_literal: bool,
+    consensus: impl Fn(&[NirType]) -> NirType,
+) -> NirType {
+    let candidate = consensus(&every);
+    if has_scalar_literal && matches!(candidate, NirType::Ptr(_)) {
+        let scalar: Vec<_> = every
+            .into_iter()
+            .filter(|t| !matches!(t, NirType::Ptr(_)))
+            .collect();
+        if scalar.is_empty() {
+            candidate
+        } else {
+            consensus(&scalar)
+        }
+    } else {
+        candidate
     }
 }
