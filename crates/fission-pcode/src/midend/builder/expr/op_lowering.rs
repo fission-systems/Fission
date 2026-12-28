@@ -81,25 +81,15 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        let created_trace = if self.active_trace_id.is_none() {
-            let trace_id = self.next_trace_id();
-            self.active_trace_id = Some(trace_id);
-            true
-        } else {
-            false
-        };
-        let result = if op.opcode == PcodeOpcode::Copy
-            && let Some(address) = self.stack_local_address_expr(op)
-        {
-            Ok(address)
-        } else {
-            self.lower_def_op_inner(op, visiting)
-        };
-        if created_trace {
-            self.last_trace_id = self.active_trace_id;
-            self.active_trace_id = None;
-        }
-        result
+        self.with_lowering_trace(false, |this| {
+            if op.opcode == PcodeOpcode::Copy
+                && let Some(address) = this.stack_local_address_expr(op)
+            {
+                Ok(address)
+            } else {
+                this.lower_def_op_inner(op, visiting)
+            }
+        })
     }
 
     /// Lower `op` as the definition at `site`, for a use at the enclosing

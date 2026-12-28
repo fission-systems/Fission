@@ -1,0 +1,568 @@
+//! Public-API integration tests for `fission-compiler` (COMP-01).
+
+use fission_compiler::{
+    Compiler, DEFAULT_STEP_BUDGET, EquivalenceVerdict, ExecOutcome, InterpreterBackend,
+    SemanticContract, compile_c_to_ir, execute_pcode, lower_module_to_pcode,
+    prove_equivalent_functions,
+};
+
+#[test]
+fn compiles_executes_and_validates_clamp_add() {
+    let source = r#"
+int clamp_add(int a, int b) {
+    int s = a + b;
+    if (s > 10) {
+        return 10;
+    }
+    if (s < -10) {
+        return -10;
+    }
+    return s;
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("clamp.c", source, &InterpreterBackend)
+        .expect("compile clamp_add");
+
+    assert_eq!(out.pcode.functions.len(), 1);
+    assert!(out.pcode.functions[0].pcode.validate().is_ok());
+
+    for (a, b, expected) in [
+        (0, 0, 0),
+        (3, 4, 7),
+        (12, 15, 10),
+        (-12, -15, -10),
+        (-3, 7, 4),
+    ] {
+        let got = execute_pcode(&out.pcode, "clamp_add", &[a, b], 50_000);
+        assert_eq!(
+            got,
+            ExecOutcome::Value {
+                value: (expected as i32 as u32) as u64,
+                signed_value: expected,
+            },
+            "clamp_add({a}, {b})"
+        );
+    }
+}
+
+#[test]
+fn executes_loops_and_recursive_functions() {
+    let source = r#"
+int sum_to(int n) {
+    int acc = 0;
+    for (int i = 1; i <= n; i += 1) {
+        acc += i;
+    }
+    return acc;
+}
+
+int fact(int n) {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("loops.c", source, &InterpreterBackend)
+        .expect("compile loops");
+
+    assert_eq!(
+        execute_pcode(&out.pcode, "sum_to", &[10], 50_000),
+        ExecOutcome::Value {
+            value: 55,
+            signed_value: 55
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "fact", &[6], 50_000),
+        ExecOutcome::Value {
+            value: 720,
+            signed_value: 720
+        }
+    );
+}
+
+#[test]
+fn handles_unsigned_vs_signed_division_and_narrowing() {
+    let source = r#"
+uint32_t udiv(uint32_t a, uint32_t b) {
+    return a / b;
+}
+
+int32_t sdiv(int32_t a, int32_t b) {
+    return a / b;
+}
+
+uint8_t low_byte(uint32_t x) {
+    return (uint8_t)x;
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("widths.c", source, &InterpreterBackend)
+        .expect("compile widths");
+
+    assert_eq!(
+        execute_pcode(&out.pcode, "udiv", &[0xFFFF_FFFE, 2], 50_000),
+        ExecOutcome::Value {
+            value: 0x7FFF_FFFF,
+            signed_value: 0x7FFF_FFFF
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sdiv", &[-10, 3], 50_000),
+        ExecOutcome::Value {
+            value: (-3i32 as u32) as u64,
+            signed_value: -3
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "low_byte", &[0x1234_56AB], 50_000),
+        ExecOutcome::Value {
+            value: 0xAB,
+            signed_value: 0xAB
+        }
+    );
+}
+
+#[test]
+fn v3_solver_proves_mul5_equiv_and_catches_tampered_clamp() {
+    let contract = SemanticContract::default();
+    let mul5 = compile_c_to_ir(
+        "a.c",
+        "uint64_t f(uint64_t x) { return x * 5ull; }",
+        contract,
+    )
+    .expect("mul5");
+    let lea_form = compile_c_to_ir(
+        "b.c",
+        "uint64_t g(uint64_t x) { return x + (x << 2ull); }",
+        contract,
+    )
+    .expect("lea_form");
+
+    let proved = prove_equivalent_functions(&mul5.functions[0], &lea_form.functions[0]);
+    assert_eq!(proved.verdict, EquivalenceVerdict::Equivalent, "{proved:?}");
+
+    let clamp10 = compile_c_to_ir(
+        "c1.c",
+        "int c(int a, int b) { int s = a + b; return s > 10 ? 10 : s; }",
+        contract,
+    )
+    .expect("clamp10");
+    let clamp20 = compile_c_to_ir(
+        "c2.c",
+        "int c(int a, int b) { int s = a + b; return s > 20 ? 20 : s; }",
+        contract,
+    )
+    .expect("clamp20");
+    let diverged = prove_equivalent_functions(&clamp10.functions[0], &clamp20.functions[0]);
+    assert_eq!(
+        diverged.verdict,
+        EquivalenceVerdict::Diverged,
+        "{diverged:?}"
+    );
+    assert_eq!(diverged.counterexample.len(), 2, "{diverged:?}");
+    let a = diverged.counterexample["a"] as i32 as i64;
+    let b = diverged.counterexample["b"] as i32 as i64;
+    let p10 = lower_module_to_pcode(&clamp10).expect("lower clamp10");
+    let p20 = lower_module_to_pcode(&clamp20).expect("lower clamp20");
+    let v10 = execute_pcode(&p10, "c", &[a, b], 50_000);
+    let v20 = execute_pcode(&p20, "c", &[a, b], 50_000);
+    assert_ne!(
+        v10, v20,
+        "solver counterexample ({a}, {b}) must separate clamp10 and clamp20"
+    );
+
+    // Loops must stay Unknown, never falsely proved Equivalent.
+    let loop_fn = compile_c_to_ir(
+        "l.c",
+        "int s(int n) { int r = 0; while (n > 0) { r += n; n -= 1; } return r; }",
+        contract,
+    )
+    .expect("loop");
+    let unk = prove_equivalent_functions(&loop_fn.functions[0], &loop_fn.functions[0]);
+    assert_eq!(unk.verdict, EquivalenceVerdict::Unknown);
+}
+
+#[test]
+fn rejects_unsupported_constructs_and_ambiguous_bool_casts() {
+    let contract = SemanticContract::default();
+
+    for (label, src, expected_code) in [
+        (
+            "preproc",
+            "#include <stdio.h>\nint f(void){return 0;}",
+            "C_UNSUPPORTED_PREPROC",
+        ),
+        (
+            "pointer",
+            "int f(int *p) { return 0; }",
+            "C_UNSUPPORTED_POINTER",
+        ),
+        (
+            "float",
+            "int f(void) { return 1.5; }",
+            "C_UNSUPPORTED_FLOAT",
+        ),
+        (
+            "bool_cast",
+            "bool f(int x) { return (bool)x; }",
+            "C_AMBIGUOUS_BOOL_CAST",
+        ),
+        (
+            "unknown_var",
+            "int f(void) { return nope; }",
+            "C_UNKNOWN_VAR",
+        ),
+        (
+            "unknown_call",
+            "int f(void) { return missing(1); }",
+            "C_UNKNOWN_CALLEE",
+        ),
+    ] {
+        let err = compile_c_to_ir("bad.c", src, contract)
+            .expect_err(&format!("{label} must fail explicitly"));
+        assert!(
+            err.diagnostics.iter().any(|d| d.code == expected_code),
+            "{label}: expected {expected_code}, got {err}"
+        );
+    }
+}
+
+#[test]
+fn compilation_output_is_deterministic() {
+    let src = "int add(int a, int b) { return a + b; }\n";
+    let a = Compiler::new()
+        .compile_c("det.c", src, &InterpreterBackend)
+        .expect("a");
+    let b = Compiler::new()
+        .compile_c("det.c", src, &InterpreterBackend)
+        .expect("b");
+    assert_eq!(a.artifact.bytes, b.artifact.bytes);
+}
+
+#[test]
+fn divide_by_zero_faults_explicitly() {
+    let ir = compile_c_to_ir(
+        "dz.c",
+        "int d(int a, int b) { return a / b; }",
+        SemanticContract::default(),
+    )
+    .expect("ir");
+    let lowered = lower_module_to_pcode(&ir).expect("lower");
+    assert_eq!(
+        execute_pcode(&lowered, "d", &[10, 0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Fault {
+            reason: "divide_by_zero".to_string()
+        }
+    );
+    assert_eq!(
+        execute_pcode(&lowered, "d", &[i32::MIN as i64, -1], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Fault {
+            reason: "signed_div_overflow".to_string()
+        }
+    );
+}
+
+#[test]
+fn short_circuit_logical_and_ternary_skip_faulting_branches() {
+    let source = r#"
+int sc_and(int x) {
+    return (x != 0 && 10 / x > 1) ? 1 : 0;
+}
+int sc_or(int x) {
+    return (x == 0 || 10 / x > 1) ? 1 : 0;
+}
+int sc_ternary(int x) {
+    return x == 0 ? 0 : 10 / x;
+}
+int sc_nested(int x, int y) {
+    return (x != 0 && y != 0) ? (x / y) : -1;
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("sc.c", source, &InterpreterBackend)
+        .expect("compile short-circuit");
+
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[2], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_and", &[10], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_or", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_or", &[10], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_ternary", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 0,
+            signed_value: 0
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_ternary", &[2], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 5,
+            signed_value: 5
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "sc_nested", &[10, 0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: (-1i32 as u32) as u64,
+            signed_value: -1
+        }
+    );
+}
+
+#[test]
+fn v3_solver_checks_fault_definedness_and_masked_shifts() {
+    let contract = SemanticContract::default();
+
+    // Unguarded x / x diverges from constant 1 at x == 0 (fault vs defined).
+    let div_self = compile_c_to_ir("d1.c", "uint32_t f(uint32_t x) { return x / x; }", contract)
+        .expect("div_self");
+    let const_one = compile_c_to_ir("d2.c", "uint32_t g(uint32_t x) { return 1u; }", contract)
+        .expect("const_one");
+    let bad = prove_equivalent_functions(&div_self.functions[0], &const_one.functions[0]);
+    assert_eq!(bad.verdict, EquivalenceVerdict::Diverged, "{bad:?}");
+    assert_eq!(bad.counterexample.get("x"), Some(&0), "{bad:?}");
+
+    // Guarded `x == 0 ? 1 : x / x` IS equivalent to constant 1 (no fault path).
+    let guarded = compile_c_to_ir(
+        "d3.c",
+        "uint32_t f(uint32_t x) { return x == 0u ? 1u : x / x; }",
+        contract,
+    )
+    .expect("guarded");
+    let ok = prove_equivalent_functions(&guarded.functions[0], &const_one.functions[0]);
+    assert_eq!(ok.verdict, EquivalenceVerdict::Equivalent, "{ok:?}");
+
+    // Shift masking agreement: `1u << 32u == 1u` in SMT AND P-code interpreter.
+    let shift32 = compile_c_to_ir(
+        "s1.c",
+        "uint32_t f(uint32_t x) { return 1u << 32u; }",
+        contract,
+    )
+    .expect("shift32");
+    let shift_eq = prove_equivalent_functions(&shift32.functions[0], &const_one.functions[0]);
+    assert_eq!(
+        shift_eq.verdict,
+        EquivalenceVerdict::Equivalent,
+        "{shift_eq:?}"
+    );
+
+    let pcode_shift = lower_module_to_pcode(&shift32).expect("lower shift32");
+    assert_eq!(
+        execute_pcode(&pcode_shift, "f", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 1,
+            signed_value: 1
+        }
+    );
+}
+
+#[test]
+fn v0_definite_assignment_accepts_both_arms_and_rejects_one_arm() {
+    use fission_compiler::{
+        BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticModule, SemanticOp,
+        SemanticParam, SemanticTerminator, Span, ValueId, validate_module,
+    };
+
+    // Negative control: `v1` defined only on `then` branch (bb1), returned in `merge` (bb3).
+    let one_arm = SemanticFunction {
+        name: "one_arm".to_string(),
+        params: vec![SemanticParam {
+            name: "c".to_string(),
+            ty: ScalarType::Bool,
+            value: ValueId(0),
+        }],
+        return_type: ScalarType::I32,
+        entry: BlockId(0),
+        blocks: vec![
+            SemanticBlock {
+                id: BlockId(0),
+                ops: vec![],
+                terminator: SemanticTerminator::Branch {
+                    cond: ValueId(0),
+                    then_block: BlockId(1),
+                    else_block: BlockId(2),
+                },
+            },
+            SemanticBlock {
+                id: BlockId(1),
+                ops: vec![SemanticOp::Const {
+                    dest: ValueId(1),
+                    ty: ScalarType::I32,
+                    bits: 7,
+                }],
+                terminator: SemanticTerminator::Jump { target: BlockId(3) },
+            },
+            SemanticBlock {
+                id: BlockId(2),
+                ops: vec![],
+                terminator: SemanticTerminator::Jump { target: BlockId(3) },
+            },
+            SemanticBlock {
+                id: BlockId(3),
+                ops: vec![],
+                terminator: SemanticTerminator::Return {
+                    value: Some(ValueId(1)),
+                },
+            },
+        ],
+        span: Span::synthetic("da.c"),
+    };
+    let bad_mod = SemanticModule {
+        name: "da.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![one_arm.clone()],
+    };
+    let errs = validate_module(&bad_mod).expect_err("one-arm init must fail V0");
+    assert!(
+        errs.iter()
+            .any(|e| e.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
+        "{errs:?}"
+    );
+
+    // Positive control: `v1` defined on BOTH incoming arms before returning in `merge`.
+    let mut both_arms = one_arm;
+    both_arms.name = "both_arms".to_string();
+    both_arms.blocks[2].ops.push(SemanticOp::Const {
+        dest: ValueId(1),
+        ty: ScalarType::I32,
+        bits: 9,
+    });
+    let ok_mod = SemanticModule {
+        name: "da.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![both_arms],
+    };
+    assert!(
+        validate_module(&ok_mod).is_ok(),
+        "both-arms definite assignment must pass V0"
+    );
+}
+
+#[test]
+fn c_frontend_rejects_uninitialized_reads_and_accepts_both_branch_init() {
+    let contract = SemanticContract::default();
+
+    // Direct uninitialized read fails V0 definite-assignment.
+    let direct_err = compile_c_to_ir("u1.c", "int f(void) { int x; return x; }", contract)
+        .expect_err("direct uninit read must fail");
+    assert!(
+        direct_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
+        "{direct_err}"
+    );
+
+    // One-branch initialization fails V0 definite-assignment.
+    let partial_err = compile_c_to_ir(
+        "u2.c",
+        "int f(int c) { int x; if (c) { x = 1; } return x; }",
+        contract,
+    )
+    .expect_err("partial branch init must fail");
+    assert!(
+        partial_err
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "V0_USE_NOT_DEFINITELY_ASSIGNED"),
+        "{partial_err}"
+    );
+
+    // Both-branch initialization compiles and executes cleanly.
+    let out = Compiler::new()
+        .compile_c(
+            "u3.c",
+            "int f(int c) { int x; if (c) { x = 11; } else { x = 22; } return x; }",
+            &InterpreterBackend,
+        )
+        .expect("both-branch init must succeed");
+    assert_eq!(
+        execute_pcode(&out.pcode, "f", &[1], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 11,
+            signed_value: 11
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "f", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 22,
+            signed_value: 22
+        }
+    );
+}
+
+#[test]
+fn v0_validator_rejects_non_byte_aligned_integer_width() {
+    use fission_compiler::{
+        BlockId, ScalarType, SemanticBlock, SemanticFunction, SemanticModule, SemanticOp,
+        SemanticTerminator, Span, ValueId, validate_module,
+    };
+
+    let func = SemanticFunction {
+        name: "odd_width".to_string(),
+        params: vec![],
+        return_type: ScalarType::Int {
+            bits: 12,
+            signed: false,
+        },
+        entry: BlockId(0),
+        blocks: vec![SemanticBlock {
+            id: BlockId(0),
+            ops: vec![SemanticOp::Const {
+                dest: ValueId(0),
+                ty: ScalarType::Int {
+                    bits: 12,
+                    signed: false,
+                },
+                bits: 5,
+            }],
+            terminator: SemanticTerminator::Return {
+                value: Some(ValueId(0)),
+            },
+        }],
+        span: Span::synthetic("w.c"),
+    };
+    let module = SemanticModule {
+        name: "w.c".to_string(),
+        contract: SemanticContract::default(),
+        functions: vec![func],
+    };
+    let errs = validate_module(&module).expect_err("12-bit integer must fail V0");
+    assert!(errs.iter().any(|e| e.code == "V0_BAD_WIDTH"), "{errs:?}");
+}

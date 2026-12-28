@@ -296,17 +296,7 @@ impl<'a> PreviewBuilder<'a> {
             def_sites,
             block_defs,
         } = index_definitions(pcode, options);
-        let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
-        for block in &pcode.blocks {
-            for op in &block.ops {
-                for input in &op.inputs {
-                    if input.is_constant {
-                        continue;
-                    }
-                    *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
-                }
-            }
-        }
+        let use_counts = count_varnode_uses(pcode);
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
         let target_key_to_index: HashMap<u64, usize> = block_target_keys
@@ -356,15 +346,7 @@ impl<'a> PreviewBuilder<'a> {
             &irreducible_edges,
         );
 
-        // Remove irreducible edges from downstream structuring passes.
-        for &(src, dst) in &irreducible_edges {
-            if let Some(succs) = successors.get_mut(src) {
-                succs.retain(|&s| s != dst);
-            }
-            if let Some(preds) = predecessors.get_mut(dst) {
-                preds.retain(|&p| p != src);
-            }
-        }
+        prune_irreducible_edges(&mut successors, &mut predecessors, &irreducible_edges);
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.
         let cfg_facts =
@@ -454,6 +436,7 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             current_function_name: None,
             operand_metatypes: HashMap::default(),
+            refined_operand_metatype_names: HashSet::default(),
             defs,
             def_sites,
             use_counts,
@@ -475,7 +458,7 @@ impl<'a> PreviewBuilder<'a> {
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
             composed_reads: super::ssa_composed_reads::ComposedReads::default(),
-            join_web: super::join_web::JoinWebState::default(),
+            join_web: super::join_web::JoinWebState::new(super::stale_reads::is_enabled()),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -507,6 +490,7 @@ impl<'a> PreviewBuilder<'a> {
             sized_global_index: std::sync::OnceLock::new(),
             global_name_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
+            register_origins: HashMap::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
@@ -531,47 +515,32 @@ impl<'a> PreviewBuilder<'a> {
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
-            stack_frame_size,
             stack_frame_backing: None,
-            entry_frame_pointer_established,
-            rbp_frame_bias,
-            rsp_prologue_delta_table,
-            rsp_frame_coordinate_table,
-            block_stack_pointer_deltas: block_stack_pointer_table.deltas,
-            stack_pointer_walk_gated,
-            stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
-            frame_pointer_holds_frame,
-            linear_exit_cache: BuilderCacheMap::default(),
-            linear_body_cache: BuilderCacheMap::default(),
-            active_linear_body_keys: BuilderCacheSet::default(),
-            active_conditional_tail_keys: BuilderCacheSet::default(),
+            frame: super::state::FrameLayoutState {
+                stack_frame_size,
+                entry_frame_pointer_established,
+                rbp_frame_bias,
+                rsp_prologue_delta_table,
+                rsp_frame_coordinate_table,
+                block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+                stack_pointer_walk_gated,
+                stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+                frame_pointer_holds_frame,
+            },
+            structuring: super::state::StructuringState::default(),
+            dispatch: super::state::DispatchState::default(),
             jump_targets_cache: None,
-            branchind_jump_table_exprs: HashMap::default(),
             string_literal_addresses: HashMap::default(),
             global_entry_read_names: HashSet::default(),
-            branchind_bound_probes: HashSet::default(),
-            branchind_jump_table_targets: HashMap::default(),
-            dispatch_entry_constants: None,
-            active_trace_id: None,
-            last_trace_id: None,
-            next_trace_id: 1,
-            lowering_site_depth: 0,
-            placement_site: None,
+            lowering: super::state::LoweringContext::default(),
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),
             current_stack_home_ptr: None,
-            active_switch_targets: HashSet::default(),
             telemetry: super::telemetry::BuilderTelemetry::default(),
-            structuring_start: None,
-            fas_virtual_edges: Vec::new(),
             lowered_block_stmts_cache: Default::default(),
             partial_gpr_live_binding_cache: Default::default(),
-            follow_blocks: Vec::new(),
-            failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
-            structured_body: None,
-            block_layout: Default::default(),
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),
@@ -596,11 +565,8 @@ impl<'a> PreviewBuilder<'a> {
             structuring_total_work_units: std::rc::Rc::new(std::cell::Cell::new(0)),
             resource_usage: std::rc::Rc::default(),
             active_loop_heads: Vec::new(),
-            varnode_redirect_depth: 0,
-            varnode_lowering_work: 0,
             phi_operand_values: Default::default(),
             explicit_def_sites: None,
-            diamond_select_depth: 0,
         };
         let mut b = b;
         // Before any isolated builder is forked from this one: each fork
@@ -609,4 +575,30 @@ impl<'a> PreviewBuilder<'a> {
         b.prepare_instruction_loops();
         b
     }
+}
+
+fn prune_irreducible_edges(
+    successors: &mut [Vec<usize>],
+    predecessors: &mut [Vec<usize>],
+    irreducible_edges: &HashSet<(usize, usize)>,
+) {
+    // Remove irreducible edges from downstream structuring passes.
+    for &(src, dst) in irreducible_edges {
+        if let Some(succs) = successors.get_mut(src) {
+            succs.retain(|&s| s != dst);
+        }
+        if let Some(preds) = predecessors.get_mut(dst) {
+            preds.retain(|&p| p != src);
+        }
+    }
+}
+
+/// How many p-code operands read each non-constant varnode.
+fn count_varnode_uses(pcode: &PcodeFunction) -> HashMap<VarnodeKey, usize> {
+    let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
+    let ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+    for input in ops.flat_map(|op| &op.inputs).filter(|i| !i.is_constant) {
+        *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
+    }
+    use_counts
 }

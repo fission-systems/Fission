@@ -13,6 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Compile strict C subset (COMP-01/02) | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
@@ -943,7 +944,7 @@ cat request.bin | fission_cli sandbox ./protocol.elf --stdin-file - --json
 ```
 
 A successful CLI process means the sandbox/report command completed. Inspect
-`halt_requested`, the guest `exit_code` or `signal`, output and quality budgets to determine
+`halt_requested`, the guest `exit_code` or `exit_signal`, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
 input. An instruction-bound run without a guest exit is incomplete.
 
@@ -2466,6 +2467,25 @@ These JSON fields went with it, without a deprecation period
 
 The `die_dir` setting under `[paths]` in `fission.toml` is gone too. A file
 that still sets it loads as before and the key is ignored.
+
+---
+
+### `compile`
+
+Compiles a strict minimal-C scalar subset through Fission's L2 `SemanticModule`
+(`fission-compiler`) into validated L1 P-code JSON, opaque-pointer LLVM IR text,
+or an object file via optional external `clang`:
+
+```bash
+fission_cli compile clamp.c --emit pcode --run clamp_add --arg 12 --arg 15 --json
+fission_cli compile mul5.c --emit llvm-ir -O2
+fission_cli compile mul5.c --emit object -O2 -o mul5.o
+fission_cli compile mul5.c --verify-against mul5_lea.c --json
+```
+
+`--verify-against OTHER.c` runs V3 bit-vector equivalence checks through
+`fission-solver` (distinct from `fission_cli verify`, which verifies decompiler
+output per ADR 0021). Output under `--json` conforms to `fission.compile.v1`.
 
 ---
 

@@ -278,12 +278,12 @@ impl<'a> PreviewBuilder<'a> {
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
                     0x10c => Some((StackBase::Rsp, 0)),
-                    0x158 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
+                    0x158 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch64 => match ptr.offset {
                     0x118 => Some((StackBase::Rsp, 0)),
-                    0x1b0 if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
+                    0x1b0 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips32 => match ptr.offset {
@@ -316,14 +316,14 @@ impl<'a> PreviewBuilder<'a> {
                     0x20 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x28 if self.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    0x28 if self.frame.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
                     }
                     0x10 if !self.options.is_64bit => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 if !self.options.is_64bit && self.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    0x14 if !self.options.is_64bit && self.frame.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
                     }
                     _ => None,
                 },
@@ -334,8 +334,8 @@ impl<'a> PreviewBuilder<'a> {
                     // `ebp` is a frame base only where nothing but the
                     // frame writes it; elsewhere `[ebp]` reads through an
                     // ordinary pointer.
-                    0x14 if self.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    0x14 if self.frame.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
                     }
                     _ => None,
                 },
@@ -374,7 +374,7 @@ impl<'a> PreviewBuilder<'a> {
             return if self.is_stack_pointer_operand(ptr) {
                 self.rsp_register_space_offset_at(use_site)
                     .map(|offset| (StackBase::Rsp, offset))
-            } else if self.frame_pointer_holds_frame && self.is_frame_pointer_operand(ptr) {
+            } else if self.frame.frame_pointer_holds_frame && self.is_frame_pointer_operand(ptr) {
                 Some((StackBase::Rbp, 0))
             } else {
                 None
@@ -570,11 +570,11 @@ impl<'a> PreviewBuilder<'a> {
         }
         if let Some(rest) = mem
             .strip_prefix("RBP")
-            .filter(|_| self.frame_pointer_holds_frame)
+            .filter(|_| self.frame.frame_pointer_holds_frame)
         {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
-                    self.rbp_frame_bias.checked_add(disp)?
+                    self.frame.rbp_frame_bias.checked_add(disp)?
                 } else {
                     disp
                 };
@@ -594,11 +594,11 @@ impl<'a> PreviewBuilder<'a> {
         }
         if let Some(rest) = mem
             .strip_prefix("EBP")
-            .filter(|_| self.frame_pointer_holds_frame)
+            .filter(|_| self.frame.frame_pointer_holds_frame)
         {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
-                    self.rbp_frame_bias.checked_add(disp)?
+                    self.frame.rbp_frame_bias.checked_add(disp)?
                 } else {
                     disp
                 };

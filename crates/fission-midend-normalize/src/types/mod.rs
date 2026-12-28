@@ -9,7 +9,6 @@ mod integer_viewed_memory;
 mod interproc_sig_prop;
 mod procedure_summary;
 mod type_flow;
-pub use type_flow::{set_operand_metatype_names, snapshot_operand_metatype_names};
 mod type_infer;
 mod use_type_infer;
 mod variadic_stack_region;

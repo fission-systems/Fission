@@ -462,10 +462,10 @@ pub struct SandboxMetricsReport {
     /// it regardless of `halt_requested` being `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
-    /// The signal that terminated the guest, when one did. `exit_code` is then
-    /// absent, and a plain `halt` exit reason reads `signal`.
+    /// Signal number that killed the guest when terminated by signal default
+    /// action (e.g. `SIGABRT` = 6, `SIGSEGV` = 11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signal: Option<i32>,
+    pub exit_signal: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_output: Option<GuestOutputReport>,
     /// What a symbolic exploration (`--sym-explore`) found, when one ran.
@@ -661,7 +661,7 @@ impl SandboxMetricsReport {
             budget,
             behavior: None,
             exit_code: None,
-            signal: None,
+            exit_signal: None,
             guest_output: None,
             symbolic: None,
             ttd_state: None,
@@ -687,36 +687,10 @@ impl SandboxMetricsReport {
         self
     }
 
-    /// Records the signal that killed the guest. A more specific exit reason
-    /// (`memory_fault`, a budget) is kept.
-    pub fn with_signal(mut self, signal: Option<i32>) -> Self {
-        self.signal = signal;
-        if signal.is_some() && self.metrics.exit_reason.as_deref() == Some("halt") {
-            self.metrics.exit_reason = Some("signal".into());
-        }
+    /// Records the signal number that terminated the guest.
+    pub fn with_exit_signal(mut self, exit_signal: Option<i32>) -> Self {
+        self.exit_signal = exit_signal;
         self
-    }
-
-    /// How the guest ended, when that is worth saying after its own output:
-    /// a signal, or a non-zero exit status.
-    pub fn abnormal_end(&self) -> Option<String> {
-        if let Some(signal) = self.signal {
-            let name = match signal {
-                4 => " (SIGILL)",
-                5 => " (SIGTRAP)",
-                6 => " (SIGABRT)",
-                7 => " (SIGBUS)",
-                8 => " (SIGFPE)",
-                9 => " (SIGKILL)",
-                11 => " (SIGSEGV)",
-                15 => " (SIGTERM)",
-                _ => "",
-            };
-            return Some(format!("guest terminated by signal {signal}{name}"));
-        }
-        self.exit_code
-            .filter(|code| *code != 0)
-            .map(|code| format!("guest exited with status {code}"))
     }
 
     /// Attach the existing guest VFS console capture, without consuming it.
@@ -892,37 +866,33 @@ impl SandboxMetricsReport {
 }
 
 #[cfg(test)]
-mod end_of_run_tests {
+mod exit_signal_tests {
     use super::*;
 
-    fn halted() -> SandboxMetricsReport {
-        let metrics = EmulatorMetrics {
-            exit_reason: Some("halt".into()),
-            ..Default::default()
-        };
-        SandboxMetricsReport::from_run("a", "ELF64", true, 0, metrics, None)
-    }
-
     #[test]
-    fn a_guest_killed_by_a_signal_is_not_an_ordinary_halt() {
-        let report = halted().with_exit_code(None).with_signal(Some(6));
-        assert_eq!(report.signal, Some(6));
-        assert_eq!(report.metrics.exit_reason.as_deref(), Some("signal"));
-        assert_eq!(
-            report.abnormal_end().as_deref(),
-            Some("guest terminated by signal 6 (SIGABRT)")
-        );
-    }
+    fn sandbox_metrics_report_serializes_exit_signal_only_when_present() {
+        let mut metrics = EmulatorMetrics::default();
+        metrics.exit_reason = Some("signal".into());
+        let report = SandboxMetricsReport::from_run("ab", "ELF64", true, 0x1000, metrics, None)
+            .with_exit_signal(Some(6));
+        let json: serde_json::Value =
+            serde_json::from_str(&report.to_json_pretty().unwrap()).expect("valid JSON");
+        assert_eq!(json["exit_signal"], 6);
+        assert_eq!(json["metrics"]["exit_reason"], "signal");
+        assert!(json.get("exit_code").is_none());
 
-    #[test]
-    fn a_clean_exit_says_nothing_and_a_failing_one_names_its_status() {
-        let clean = halted().with_exit_code(Some(0)).with_signal(None);
-        assert_eq!(clean.metrics.exit_reason.as_deref(), Some("halt"));
-        assert_eq!(clean.abnormal_end(), None);
-        let failed = halted().with_exit_code(Some(3)).with_signal(None);
-        assert_eq!(
-            failed.abnormal_end().as_deref(),
-            Some("guest exited with status 3")
-        );
+        let clean = SandboxMetricsReport::from_run(
+            "ok",
+            "ELF64",
+            true,
+            0x1000,
+            EmulatorMetrics::default(),
+            None,
+        )
+        .with_exit_code(Some(3));
+        let clean_json: serde_json::Value =
+            serde_json::from_str(&clean.to_json_pretty().unwrap()).expect("valid JSON");
+        assert_eq!(clean_json["exit_code"], 3);
+        assert!(clean_json.get("exit_signal").is_none());
     }
 }

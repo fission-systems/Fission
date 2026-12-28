@@ -42,6 +42,7 @@ members = [
     "crates/fission-debug-native",
     "crates/fission-provider",
     "crates/fission-workspace-hack",
+    "crates/fission-compiler",
     "xtask",
 ]
 

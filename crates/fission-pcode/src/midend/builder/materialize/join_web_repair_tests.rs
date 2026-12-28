@@ -1275,13 +1275,11 @@ fn a_conditional_copy_snapshot_that_reads_a_web_register_declines_the_rebuild() 
 #[test]
 fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
     use crate::midend::builder::join_web::LAST_GUARD_STAGE;
-    use crate::midend::builder::{record_register_origin, take_register_origins};
 
     let pcode = branch_block_reading_a_web_through_a_flag();
     let options = options();
 
     for (name, expected) in [("independent_condition", true), ("lr", false)] {
-        let previous_origins = take_register_origins();
         let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
         let mut checkpoint = None;
         first
@@ -1289,29 +1287,57 @@ fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
             .expect("first pass");
         let seed = first.join_web.repair.take().expect("repairable web");
         let checkpoint = checkpoint.expect("prelude checkpoint");
-        take_register_origins();
-        for (name, &(offset, size)) in &checkpoint.origins {
-            record_register_origin(name, offset, size);
-        }
         let mut fresh = checkpoint.builder;
         fresh.join_web.seed = Some(std::rc::Rc::new(seed));
         // Branch 7 has no operation touching lr. With no recorded origin
         // for the hardware name, only reader_names can reject this condition.
-        assert!(!crate::midend::builder::snapshot_register_origins().contains_key("lr"));
+        assert!(!fresh.register_origins.contains_key("lr"));
         fresh.insert_test_conditional_edge(7, var(name));
         let _ = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
         let accepted = fresh.prepare_join_web_emission();
         let stage = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
-        take_register_origins();
-        for (name, (offset, size)) in previous_origins {
-            record_register_origin(&name, offset, size);
-        }
         assert_eq!(accepted, expected, "snapshot {name}: {stage:?}");
         assert_eq!(
             stage.as_deref(),
             if expected { None } else { Some("prepare#6") }
         );
     }
+}
+
+#[test]
+fn register_origins_isolate_observed_and_rejected_forks_and_merge_accepted_ones() {
+    use fission_midend_structuring::StructuringHost;
+
+    let pcode = branch_block_reading_a_web_through_a_flag();
+    let options = options();
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    builder.record_register_origin("parent", 0x10, 8);
+
+    // Discarded observation never mutates parent.
+    let _ = builder.lower_observed(|obs| {
+        obs.record_register_origin("observed", 0x20, 4);
+        Ok(())
+    });
+    assert!(!builder.register_origins.contains_key("observed"));
+
+    // Declined isolated fork never mutates parent.
+    let _ = builder.lower_isolated(|iso| {
+        iso.record_register_origin("declined", 0x30, 4);
+        Ok::<Option<()>, MlilPreviewError>(None)
+    });
+    assert!(!builder.register_origins.contains_key("declined"));
+
+    // Accepted isolated fork merges new origins while preserving parent entries.
+    let accepted = builder
+        .lower_isolated(|iso| {
+            iso.record_register_origin("parent", 0x99, 1);
+            iso.record_register_origin("accepted", 0x40, 8);
+            Ok(Some(()))
+        })
+        .expect("isolated ok");
+    assert_eq!(accepted, Some(()));
+    assert_eq!(builder.register_origins.get("parent"), Some(&(0x10, 8)));
+    assert_eq!(builder.register_origins.get("accepted"), Some(&(0x40, 8)));
 }
 
 #[test]
@@ -1459,13 +1485,13 @@ fn an_isolated_structuring_fork_cannot_hide_a_violation_or_its_web_reads() {
 fn a_cached_dispatch_expression_used_away_from_its_block_declines_in_release_too() {
     let (mut fresh, _seed) = rebuilt_builder(&reevaluated_across_a_later_write());
     fresh.join_web.aborted.set(None);
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 3,
         op_idx: 0,
     });
     fresh.guard_cached_expr_at_own_block(3);
     assert_eq!(fresh.join_web.aborted.get(), None, "own block is fine");
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 4,
         op_idx: 0,
     });
@@ -1527,7 +1553,7 @@ fn a_web_read_placed_at_an_unknown_site_declines_the_rebuild() {
         block_idx: 3,
         op_idx: 1,
     });
-    fresh.placement_site = None;
+    fresh.lowering.placement_site = None;
     fresh.join_web.pin = None;
     fresh.note_join_web_read_result(&reg(LR), &Ok(PreHirExpr::Var(name)));
     assert_eq!(fresh.join_web.placements.len(), 1);

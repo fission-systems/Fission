@@ -127,6 +127,30 @@ fn stubbed_calls_are_recorded_instead_of_run() {
     assert!(plain.get("calls").is_none(), "{plain}");
 }
 
+/// `call` places a position-independent image where a process would, so a
+/// null pointer faults instead of reading the ELF header at address 0 (#2952).
+/// `verify` maps the same image at its link-time addresses (#3172).
+#[test]
+fn call_faults_on_a_null_pointer_in_a_position_independent_image() {
+    // `count_char(const char *s, char c)` reads `*s` until a zero byte.
+    const PIE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-sleigh/fixtures/a64_csel_select.so"
+    );
+    let body = json(&[
+        "call",
+        PIE,
+        "--name",
+        "count_char",
+        "--arg",
+        "0",
+        "--arg",
+        "69",
+        "--json",
+    ]);
+    assert_ne!(body["outcome"], "returned", "{body}");
+}
+
 #[test]
 fn an_unknown_function_name_is_an_error() {
     let out = run(&["call", GROUND_TRUTH, "--name", "no_such_function"]);
