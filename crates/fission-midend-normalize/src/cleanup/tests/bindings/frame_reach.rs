@@ -5,6 +5,18 @@ use super::*;
 /// arithmetic and must not be pruned (or later deleted as dead local clobbers).
 #[test]
 fn prune_unused_dead_local_bindings_keeps_slots_reached_by_lower_address() {
+    let mut func = adjacent_byte_slots();
+    prune_unused_dead_local_bindings(&mut func);
+
+    assert_eq!(
+        local_names(&func),
+        vec!["local_4", "local_3", "local_2", "local_1"]
+    );
+    eliminate_dead_local_clobber_assigns(&mut func);
+    assert_eq!(func.body.len(), 5);
+}
+
+fn adjacent_byte_slots() -> PreHirFunction {
     let slot = |name: &str, offset: i64| PreHirBinding {
         name: name.to_string(),
         ty: NirType::Int {
@@ -23,7 +35,7 @@ fn prune_unused_dead_local_bindings_keeps_slots_reached_by_lower_address() {
         bits: 64,
         signed: false,
     };
-    let mut func = PreHirFunction {
+    PreHirFunction {
         name: "crypt".to_string(),
         locals: vec![
             slot("local_4", -4),
@@ -66,14 +78,5 @@ fn prune_unused_dead_local_bindings_keeps_slots_reached_by_lower_address() {
             ),
         ],
         ..Default::default()
-    };
-
-    prune_unused_dead_local_bindings(&mut func);
-
-    assert_eq!(
-        local_names(&func),
-        vec!["local_4", "local_3", "local_2", "local_1"]
-    );
-    eliminate_dead_local_clobber_assigns(&mut func);
-    assert_eq!(func.body.len(), 5);
+    }
 }
