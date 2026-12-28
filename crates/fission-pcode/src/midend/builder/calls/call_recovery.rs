@@ -192,7 +192,11 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         op: &PcodeOp,
     ) -> Option<fission_midend_core::ir::NirCalleeStackFrame> {
-        super::callee_stack_frame_of_call(self.type_context, op, self.pcode_space_numbering)
+        super::callee_stack_frame_of_call(
+            self.type_context,
+            op,
+            self.analysis.pcode_space_numbering,
+        )
     }
 
     fn is_x86_32_frame_pointer(&self, vn: &Varnode) -> bool {

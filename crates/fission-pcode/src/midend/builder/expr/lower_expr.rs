@@ -573,7 +573,7 @@ impl<'a> PreviewBuilder<'a> {
         let candidate_keys = self.lookup_candidate_def_keys(&key);
         let mut resolved_site: Option<LoweringSite> = None;
         if let Some(site) = scope {
-            if let Some(defs_in_block) = self.block_defs.get(site.block_idx) {
+            if let Some(defs_in_block) = self.analysis.block_defs.get(site.block_idx) {
                 // Find the most recent definition among all candidate keys (exact and aliased) block-locally
                 let mut best_def_idx: Option<usize> = None;
                 for candidate_key in candidate_keys.iter() {
@@ -613,7 +613,7 @@ impl<'a> PreviewBuilder<'a> {
                 // Find the most dominating/recent definition among all candidate keys across blocks
                 resolved_site = candidate_keys
                     .iter()
-                    .filter_map(|candidate_key| self.def_sites.get(candidate_key))
+                    .filter_map(|candidate_key| self.analysis.def_sites.get(candidate_key))
                     .flat_map(|sites| sites.iter())
                     .filter_map(|site| {
                         let candidate = LoweringSite {
@@ -648,7 +648,7 @@ impl<'a> PreviewBuilder<'a> {
                 // Find the most recent definition when scope is None
                 resolved_site = candidate_keys
                     .iter()
-                    .filter_map(|candidate_key| self.defs.get(candidate_key))
+                    .filter_map(|candidate_key| self.analysis.defs.get(candidate_key))
                     .filter_map(|def| {
                         let site = LoweringSite {
                             block_idx: def.block_idx,
@@ -708,7 +708,8 @@ impl<'a> PreviewBuilder<'a> {
         }
         if is_register_space_id(key.space_id) {
             candidates.extend(
-                self.def_sites
+                self.analysis
+                    .def_sites
                     .keys()
                     .filter(|candidate| *candidate != key)
                     .filter(|candidate| {
@@ -721,7 +722,8 @@ impl<'a> PreviewBuilder<'a> {
             );
         } else if is_unique_space_id(key.space_id) {
             candidates.extend(
-                self.def_sites
+                self.analysis
+                    .def_sites
                     .keys()
                     .filter(|candidate| *candidate != key)
                     .filter(|candidate| Self::unique_key_covers(candidate, key))
@@ -738,7 +740,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let key = VarnodeKey::from(vn);
         let candidate_keys = self.lookup_candidate_def_keys(&key);
-        let Some(defs_in_block) = self.block_defs.get(site.block_idx) else {
+        let Some(defs_in_block) = self.analysis.block_defs.get(site.block_idx) else {
             return false;
         };
         candidate_keys.iter().any(|candidate_key| {

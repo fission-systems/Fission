@@ -5941,7 +5941,10 @@ fn redefined_abi_merge_checks_entry_path_even_if_structuring_pruned_it() {
     let (pcode, options, carrier) = redefined_abi_merge_fixture(Some(8), false, false);
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     // Model an original incoming edge removed only by structuring.
-    builder.heritage_predecessors[3].push(0);
+    std::rc::Rc::get_mut(&mut builder.analysis)
+        .expect("the builder has not been forked")
+        .heritage_predecessors[3]
+        .push(0);
     builder.predecessors[3].push(0);
     builder.predecessors[3].retain(|&pred| pred != 0);
     assert!(!builder.merge_has_independent_incoming_definitions(3, &carrier));
@@ -5981,7 +5984,10 @@ fn redefined_abi_merge_follows_forwarded_values_on_every_original_path() {
 
     // The forwarding block additionally receives an unchanged entry value.
     // One seeded predecessor is not enough to initialize every path.
-    builder.heritage_predecessors[4].push(0);
+    std::rc::Rc::get_mut(&mut builder.analysis)
+        .expect("the builder has not been forked")
+        .heritage_predecessors[4]
+        .push(0);
     assert!(!builder.merge_has_independent_incoming_definitions(3, &carrier));
 }
 

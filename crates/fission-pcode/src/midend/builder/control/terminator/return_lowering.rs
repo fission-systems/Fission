@@ -279,6 +279,7 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let whole = self
+            .analysis
             .heritage_predecessors
             .get(return_idx)?
             .iter()
@@ -613,7 +614,7 @@ impl<'a> PreviewBuilder<'a> {
                     && !Self::varnode_covers(part, output);
             }
             // Block 0 is also entered from the caller.
-            let predecessors = self.heritage_predecessors.get(idx);
+            let predecessors = self.analysis.heritage_predecessors.get(idx);
             if call.is_some() || idx == 0 || predecessors.is_none_or(|preds| preds.is_empty()) {
                 return false;
             }

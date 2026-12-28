@@ -372,6 +372,7 @@ impl PreviewBuilder<'_> {
             pass.step_block(&blocks[block_idx], &mut env, None);
             let out = pass.for_successor(&env);
             for &succ in self
+                .analysis
                 .heritage_successors
                 .get(block_idx)
                 .into_iter()
@@ -590,7 +591,7 @@ impl SightPass<'_, '_> {
         let purge = super::callee_return_stack_delta(
             self.builder.type_context,
             op,
-            self.builder.pcode_space_numbering,
+            self.builder.analysis.pcode_space_numbering,
         );
         match purge {
             Some(delta) => self.set_stack_pointer(env, StackRef::At(stack_pointer).shift(delta)),

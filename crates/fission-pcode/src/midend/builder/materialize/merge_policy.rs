@@ -12,7 +12,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         // Structuring may prune irreducible edges; initialization is a fact
         // about the original lifted CFG, including those incoming paths.
-        let Some(predecessors) = self.heritage_predecessors.get(block_idx) else {
+        let Some(predecessors) = self.analysis.heritage_predecessors.get(block_idx) else {
             return false;
         };
         if predecessors.len() < 2 {
@@ -55,7 +55,7 @@ impl<'a> PreviewBuilder<'a> {
             if self.has_call_between_ops(block, 0, block.ops.len()) {
                 return false;
             }
-            let Some(incoming) = self.heritage_predecessors.get(pred_idx) else {
+            let Some(incoming) = self.analysis.heritage_predecessors.get(pred_idx) else {
                 return false;
             };
             if incoming.is_empty() {

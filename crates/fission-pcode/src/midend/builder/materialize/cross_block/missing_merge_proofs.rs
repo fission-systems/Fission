@@ -19,7 +19,11 @@ impl<'a> PreviewBuilder<'a> {
         def_op_idx: usize,
         output: &Varnode,
     ) -> Option<(u64, usize, u32)> {
-        let current_block_idx = self.address_to_index.get(&current_block_addr).copied()?;
+        let current_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&current_block_addr)
+            .copied()?;
         self.first_output_use_site_outside_block_by_index(current_block_idx, def_op_idx, output)
             .map(|(_, block_addr, op_idx, seq_num)| (block_addr, op_idx, seq_num))
     }

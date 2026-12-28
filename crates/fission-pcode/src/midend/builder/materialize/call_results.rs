@@ -521,7 +521,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             if !replaced {
-                let Some(successors) = self.heritage_successors.get(block_idx) else {
+                let Some(successors) = self.analysis.heritage_successors.get(block_idx) else {
                     return carrier.size;
                 };
                 if successors.is_empty() {

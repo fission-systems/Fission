@@ -67,7 +67,7 @@ impl<'a> PreviewBuilder<'a> {
 
     pub(super) fn find_block_index_by_address(&self, address: u64) -> Option<usize> {
         self.target_key_to_index.get(&address).copied().or_else(|| {
-            canonical_block_index_for_address(self.pcode, &self.address_to_index, address)
+            canonical_block_index_for_address(self.pcode, &self.analysis.address_to_index, address)
         })
     }
 
@@ -75,7 +75,7 @@ impl<'a> PreviewBuilder<'a> {
         if idx >= self.pcode.blocks.len() {
             return None;
         }
-        self.layout_fallthrough[idx].filter(|succ| self.successors[idx].contains(succ))
+        self.analysis.layout_fallthrough[idx].filter(|succ| self.successors[idx].contains(succ))
     }
 
     pub(super) fn collect_jump_targets(&mut self) -> Result<HashSet<u64>, MlilPreviewError> {

@@ -160,7 +160,7 @@ impl<'a> PreviewBuilder<'a> {
             if merges_here(block) {
                 return false;
             }
-            match self.heritage_idom.get(block).copied().flatten() {
+            match self.analysis.heritage_idom.get(block).copied().flatten() {
                 Some(parent) if parent == definition_block => return true,
                 Some(parent) => block = parent,
                 // The entry block: the definition does not dominate the use
@@ -950,7 +950,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let Some(true_succ_idx) = resolve_branch_target_index(
             self.pcode,
-            &self.address_to_index,
+            &self.analysis.address_to_index,
             branch_idx,
             &branch_op,
             target_vn,

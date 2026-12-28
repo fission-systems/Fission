@@ -630,7 +630,7 @@ fn a_web_whose_cfg_differs_between_heritage_and_lowering_is_declined() {
     );
     // Lowering splits a successor edge heritage never saw.
     let join_block = web.readers[0].0.0;
-    let pred = builder.heritage_predecessors[join_block]
+    let pred = builder.analysis.heritage_predecessors[join_block]
         .first()
         .copied()
         .expect("the join has a predecessor");

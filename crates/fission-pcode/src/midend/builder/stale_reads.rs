@@ -439,7 +439,7 @@ impl<'a> PreviewBuilder<'a> {
                     );
                 return is_plain.then_some(Origin::Write(block, op_idx));
             }
-            match self.heritage_predecessors.get(block)?.as_slice() {
+            match self.analysis.heritage_predecessors.get(block)?.as_slice() {
                 [] => return (block == 0).then_some(Origin::Entry),
                 [pred] if block != 0 => block = *pred,
                 _ => return Some(Origin::Merge(block)),
@@ -491,7 +491,7 @@ impl<'a> PreviewBuilder<'a> {
             Origin::Merge(block) | Origin::Latch(block) => block,
         };
         let mut writes = BTreeSet::new();
-        for &pred in self.heritage_predecessors.get(block)? {
+        for &pred in self.analysis.heritage_predecessors.get(block)? {
             writes.extend(self.writes_reaching_end(pred, storage)?);
         }
         Some(writes)
@@ -503,10 +503,10 @@ impl<'a> PreviewBuilder<'a> {
             return BTreeSet::new();
         }
         let mut between = BTreeSet::from([from]);
-        let mut pending = self.heritage_predecessors[to].clone();
+        let mut pending = self.analysis.heritage_predecessors[to].clone();
         while let Some(block) = pending.pop() {
             if between.insert(block) {
-                pending.extend(&self.heritage_predecessors[block]);
+                pending.extend(&self.analysis.heritage_predecessors[block]);
             }
         }
         between
@@ -531,19 +531,20 @@ impl<'a> PreviewBuilder<'a> {
         }
         // A value chosen at the head of a block for the edge from `from`
         // counts only when control comes straight along that edge.
-        let is_edge_value =
-            to.along.is_none() && end == HEAD && self.heritage_predecessors[goal].contains(&from.0);
+        let is_edge_value = to.along.is_none()
+            && end == HEAD
+            && self.analysis.heritage_predecessors[goal].contains(&from.0);
         let mut seen = BTreeSet::from([from.0]);
         if is_edge_value {
             seen.insert(goal);
         }
-        let mut pending = self.heritage_successors[from.0].clone();
+        let mut pending = self.analysis.heritage_successors[from.0].clone();
         while let Some(block) = pending.pop() {
             if block == merge {
                 return true;
             }
             if seen.insert(block) {
-                pending.extend(&self.heritage_successors[block]);
+                pending.extend(&self.analysis.heritage_successors[block]);
             }
         }
         false

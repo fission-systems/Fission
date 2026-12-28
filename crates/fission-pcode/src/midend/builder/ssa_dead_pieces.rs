@@ -285,7 +285,7 @@ impl<'a> PreviewBuilder<'a> {
         terminators: &[LoweredTerminator],
     ) -> BTreeSet<SsaValueId> {
         let writes = self.ssa_piece_writes();
-        if writes.is_empty() || bodies.len() != self.heritage_successors.len() {
+        if writes.is_empty() || bodies.len() != self.analysis.heritage_successors.len() {
             return BTreeSet::new();
         }
         // Names a return may still be given later are the return registers';
@@ -321,14 +321,14 @@ impl<'a> PreviewBuilder<'a> {
             match &terminators[block] {
                 LoweredTerminator::Fallthrough(_) | LoweredTerminator::Goto(_) => {
                     let mut live = Liveness::none();
-                    for &succ in &self.heritage_successors[block] {
+                    for &succ in &self.analysis.heritage_successors[block] {
                         live.union_with(&live_in[succ]);
                     }
                     live
                 }
                 LoweredTerminator::Cond { cond, .. } => {
                     let mut live = Liveness::none();
-                    for &succ in &self.heritage_successors[block] {
+                    for &succ in &self.analysis.heritage_successors[block] {
                         live.union_with(&live_in[succ]);
                     }
                     live.read_expr(cond);

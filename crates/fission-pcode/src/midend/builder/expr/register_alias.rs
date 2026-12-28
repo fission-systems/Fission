@@ -347,7 +347,7 @@ impl<'a> PreviewBuilder<'a> {
             {
                 continue;
             }
-            if let Some(sites) = self.def_sites.get(&mkey.varnode) {
+            if let Some(sites) = self.analysis.def_sites.get(&mkey.varnode) {
                 for site in sites {
                     if loop_body.body.contains(&site.block_idx) {
                         let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];

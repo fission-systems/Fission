@@ -545,13 +545,13 @@ impl<'a> PreviewBuilder<'a> {
         scope: LoweringSite,
     ) -> Result<LoweringSite, CallTargetConstReject> {
         let key = VarnodeKey::from(vn);
-        let Some(sites) = self.def_sites.get(&key) else {
+        let Some(sites) = self.analysis.def_sites.get(&key) else {
             return Err(CallTargetConstReject::NoDef);
         };
         if sites.is_empty() {
             return Err(CallTargetConstReject::NoDef);
         }
-        if let Some(defs_in_block) = self.block_defs.get(scope.block_idx)
+        if let Some(defs_in_block) = self.analysis.block_defs.get(scope.block_idx)
             && let Some(def_indices) = defs_in_block.get(&key)
         {
             let prior_count = def_indices.partition_point(|idx| *idx < scope.op_idx);

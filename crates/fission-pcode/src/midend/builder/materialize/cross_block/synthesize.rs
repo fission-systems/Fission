@@ -611,12 +611,12 @@ impl<'a> PreviewBuilder<'a> {
 
         // Case 1: One of the direct predecessors has the CBranch
         for pred_addr in predecessor_blocks {
-            let pred_idx = *self.address_to_index.get(pred_addr)?;
+            let pred_idx = *self.analysis.address_to_index.get(pred_addr)?;
             let other_addr = predecessor_blocks
                 .iter()
                 .copied()
                 .find(|candidate| candidate != pred_addr)?;
-            let other_idx = *self.address_to_index.get(&other_addr)?;
+            let other_idx = *self.analysis.address_to_index.get(&other_addr)?;
             let other_target = self.block_target_key(other_idx);
             let false_target = self.pcode_fallthrough_address(pred_idx)?;
             if let Some((true_target, cond)) = self.lower_cbranch_condition_for_block(pred_idx) {
@@ -646,8 +646,8 @@ impl<'a> PreviewBuilder<'a> {
         // Case 2: Diamond branch (the branch is a predecessor of the two direct predecessors)
         let pred_addr_a = predecessor_blocks[0];
         let pred_addr_b = predecessor_blocks[1];
-        let pred_idx_a = *self.address_to_index.get(&pred_addr_a)?;
-        let pred_idx_b = *self.address_to_index.get(&pred_addr_b)?;
+        let pred_idx_a = *self.analysis.address_to_index.get(&pred_addr_a)?;
+        let pred_idx_b = *self.analysis.address_to_index.get(&pred_addr_b)?;
 
         if let Some((branch_idx, _)) =
             self.find_diamond_branch_for_predecessors(pred_idx_a, pred_idx_b)

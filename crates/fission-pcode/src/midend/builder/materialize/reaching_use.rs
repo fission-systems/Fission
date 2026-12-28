@@ -255,7 +255,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let built = Rc::new(KeyBlockEvents::build(
             &self.pcode.blocks,
-            &self.space_op_index.candidate_ops(key),
+            &self.analysis.space_op_index.candidate_ops(key),
             key,
         ));
         self.key_block_events

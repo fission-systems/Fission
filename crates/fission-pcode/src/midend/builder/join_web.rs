@@ -447,7 +447,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.scalar_ssa.value(phi).map(|value| value.definition)
             {
                 involved.insert(block as usize);
-                if let Some(preds) = self.heritage_predecessors.get(block as usize) {
+                if let Some(preds) = self.analysis.heritage_predecessors.get(block as usize) {
                     involved.extend(preds.iter().copied());
                 }
             }
@@ -460,7 +460,7 @@ impl<'a> PreviewBuilder<'a> {
         );
         involved.extend(readers.iter().map(|((block, ..), _)| *block));
         involved.iter().any(|&block| {
-            self.successors.get(block) != self.heritage_successors.get(block)
+            self.successors.get(block) != self.analysis.heritage_successors.get(block)
                 || self
                     .irreducible_edges
                     .iter()
@@ -1180,13 +1180,13 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let reach = |from: usize, to: usize| -> bool {
             let mut seen = BTreeSet::new();
-            let mut pending: Vec<usize> = self.heritage_successors[from].clone();
+            let mut pending: Vec<usize> = self.analysis.heritage_successors[from].clone();
             while let Some(block) = pending.pop() {
                 if block == to {
                     return true;
                 }
                 if seen.insert(block) {
-                    pending.extend(self.heritage_successors[block].iter().copied());
+                    pending.extend(self.analysis.heritage_successors[block].iter().copied());
                 }
             }
             false

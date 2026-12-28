@@ -178,7 +178,7 @@ impl<'a> PreviewBuilder<'a> {
                 Some(false) => return None,
                 None => {}
             }
-            match self.heritage_idom.get(block).copied().flatten() {
+            match self.analysis.heritage_idom.get(block).copied().flatten() {
                 Some(parent) => {
                     let writes_register = self.pcode.blocks.get(parent).is_some_and(|parent| {
                         parent.ops.iter().any(|op| {
@@ -225,7 +225,7 @@ impl<'a> PreviewBuilder<'a> {
         let call_sites = self
             .lookup_candidate_def_keys(&VarnodeKey::from(output))
             .iter()
-            .filter_map(|candidate| self.def_sites.get(candidate))
+            .filter_map(|candidate| self.analysis.def_sites.get(candidate))
             .flatten()
             .filter(|site| {
                 self.pcode
@@ -267,7 +267,7 @@ impl<'a> PreviewBuilder<'a> {
                 if killed {
                     continue;
                 }
-                if let Some(successors) = self.heritage_successors.get(block_idx) {
+                if let Some(successors) = self.analysis.heritage_successors.get(block_idx) {
                     pending.extend(successors.iter().map(|successor| (*successor, 0)));
                 }
             }
@@ -933,7 +933,11 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let definition_block_idx = self.lowering_block_index(block);
-        let merge_block_idx = self.address_to_index.get(&proof.merge_block).copied()?;
+        let merge_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&proof.merge_block)
+            .copied()?;
         let reach_proof = self.prove_definition_reaches_block_entry(
             definition_block_idx,
             op_idx,

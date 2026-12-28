@@ -830,7 +830,10 @@ impl<'a> PreviewBuilder<'a> {
         }) {
             return Some(indexed);
         }
-        self.address_to_index.get(&block.start_address).copied()
+        self.analysis
+            .address_to_index
+            .get(&block.start_address)
+            .copied()
     }
 
     fn may_write_global(&self, candidate: &PcodeOp, read_address: u64, addresses: &[u64]) -> bool {

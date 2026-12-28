@@ -65,7 +65,7 @@ pub(super) fn pcode_function(
     crate::pcode::PcodeFunction { blocks }
 }
 
-pub(super) fn test_options() -> MlilPreviewOptions {
+pub(in crate::midend::builder) fn test_options() -> MlilPreviewOptions {
     let mut options = MlilPreviewOptions {
         pe_x64_only: true,
         is_64bit: true,

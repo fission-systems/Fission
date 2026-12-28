@@ -119,14 +119,20 @@ impl<'a> PreviewBuilder<'a> {
         merge_block: u64,
         output: &Varnode,
     ) -> Vec<MissingIncomingPredProof> {
-        let Some(merge_block_idx) = self.address_to_index.get(&merge_block).copied() else {
+        let Some(merge_block_idx) = self.analysis.address_to_index.get(&merge_block).copied()
+        else {
             return Vec::new();
         };
         let Some(entry_block_addr) = self.pcode.blocks.first().map(|block| block.start_address)
         else {
             return Vec::new();
         };
-        let Some(entry_block_idx) = self.address_to_index.get(&entry_block_addr).copied() else {
+        let Some(entry_block_idx) = self
+            .analysis
+            .address_to_index
+            .get(&entry_block_addr)
+            .copied()
+        else {
             return Vec::new();
         };
         let Some(predecessor_idxs) = self.predecessors.get(merge_block_idx) else {
@@ -186,8 +192,8 @@ impl<'a> PreviewBuilder<'a> {
         consumer_kind: DisallowedSingleConsumerConsumerKind,
         rhs_kind: DisallowedSingleConsumerRhsKind,
     ) -> Option<DominatingPriorDefIncomingProof> {
-        let merge_block_idx = self.address_to_index.get(&merge_block).copied()?;
-        let pred_block_idx = self.address_to_index.get(&pred_block).copied()?;
+        let merge_block_idx = self.analysis.address_to_index.get(&merge_block).copied()?;
+        let pred_block_idx = self.analysis.address_to_index.get(&pred_block).copied()?;
         let best_prior_def = self.best_prior_definition_for_missing_pred(pred_block_idx, output)?;
         if !best_prior_def.4 {
             return None;
@@ -236,10 +242,14 @@ impl<'a> PreviewBuilder<'a> {
         consumer_kind: DisallowedSingleConsumerConsumerKind,
         rhs_kind: DisallowedSingleConsumerRhsKind,
     ) -> Option<MissingNoPriorDefProof> {
-        let merge_block_idx = self.address_to_index.get(&merge_block).copied()?;
-        let pred_block_idx = self.address_to_index.get(&pred_block).copied()?;
+        let merge_block_idx = self.analysis.address_to_index.get(&merge_block).copied()?;
+        let pred_block_idx = self.analysis.address_to_index.get(&pred_block).copied()?;
         let entry_block_addr = self.pcode.blocks.first()?.start_address;
-        let entry_block_idx = self.address_to_index.get(&entry_block_addr).copied()?;
+        let entry_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&entry_block_addr)
+            .copied()?;
         let pred_block_ref = self.pcode.blocks.get(pred_block_idx)?;
         if Self::first_output_redefinition_in_block_from(pred_block_ref, 0, output).is_some() {
             return None;
@@ -409,7 +419,11 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let function_entry_block = self.pcode.blocks.first()?.start_address;
-        let merge_block_idx = self.address_to_index.get(&proof.merge_block).copied();
+        let merge_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&proof.merge_block)
+            .copied();
         let merge_block_is_entry = proof.merge_block == function_entry_block;
         let successor_count = merge_block_idx
             .and_then(|idx| self.successors.get(idx))
@@ -480,10 +494,15 @@ impl<'a> PreviewBuilder<'a> {
         }
         let event_block_idx = self.block_position(block)?;
         let entry_block_idx = self
+            .analysis
             .address_to_index
             .get(&unknown.function_entry_block)
             .copied()?;
-        let selected_merge_idx = self.address_to_index.get(&unknown.merge_block).copied()?;
+        let selected_merge_idx = self
+            .analysis
+            .address_to_index
+            .get(&unknown.merge_block)
+            .copied()?;
         let nearest_join = self.nearest_forward_join_block(event_block_idx);
         let nearest_postdom_join = self.nearest_postdom_join_block(event_block_idx);
         let missing = self.describe_missing_merge_binding_proof(block, op_idx, output, rhs)?;
@@ -560,7 +579,11 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        let event_block_idx = self.address_to_index.get(&synthetic.event_block).copied()?;
+        let event_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&synthetic.event_block)
+            .copied()?;
         let forward_join = self
             .nearest_postdom_join_block(event_block_idx)
             .or_else(|| self.nearest_forward_join_block(event_block_idx))?;
@@ -618,8 +641,13 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        let event_block_idx = self.address_to_index.get(&proof.event_block).copied()?;
+        let event_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&proof.event_block)
+            .copied()?;
         let forward_join_idx = self
+            .analysis
             .address_to_index
             .get(&proof.forward_join_block)
             .copied()?;
@@ -763,7 +791,10 @@ impl<'a> PreviewBuilder<'a> {
     ) -> MalformedDefUseWindowDetail {
         let rhs_kind = Self::classify_no_consumer_suppression_rhs_kind(rhs);
         let terminator_idx = self.block_terminator_index(block);
-        let block_index_present = self.address_to_index.contains_key(&block.start_address);
+        let block_index_present = self
+            .analysis
+            .address_to_index
+            .contains_key(&block.start_address);
         if op_idx >= block.ops.len() {
             return MalformedDefUseWindowDetail {
                 relation: MalformedDefUseWindowRelation::OpIndexMissing,
@@ -826,7 +857,11 @@ impl<'a> PreviewBuilder<'a> {
         let (consumer_block_addr, consumer_idx, consumer_op_seq) =
             self.first_output_use_site_outside_block(block.start_address, op_idx, output)?;
         let def_block_idx = self.block_position(block)?;
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let consumer_block = self.pcode.blocks.get(consumer_block_idx)?;
         let consumer_op = consumer_block.ops.get(consumer_idx)?;
         let consumer_is_multiequal = consumer_op.opcode == PcodeOpcode::MultiEqual;
@@ -860,7 +895,11 @@ impl<'a> PreviewBuilder<'a> {
             CrossBlockConsumerRelation::PostDominatorBlock
         } else if immediate_successor {
             CrossBlockConsumerRelation::SuccessorBlock
-        } else if self.address_to_index.contains_key(&consumer_block_addr) {
+        } else if self
+            .analysis
+            .address_to_index
+            .contains_key(&consumer_block_addr)
+        {
             CrossBlockConsumerRelation::OrdinaryDataConsumer
         } else {
             CrossBlockConsumerRelation::UnreachableOrUnclassified
@@ -893,7 +932,11 @@ impl<'a> PreviewBuilder<'a> {
         let def_block_idx = self.block_position(block)?;
         let (consumer_block_addr, _, _) =
             self.first_output_use_site_outside_block(block.start_address, op_idx, output)?;
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let dominates_consumer = self.dom_tree.dominates(def_block_idx, consumer_block_idx);
         let rhs_low_cost = Self::expr_is_low_cost_builder_inline_candidate(rhs);
         let preserve_materialization = Self::should_preserve_materialized_expr(rhs);
@@ -933,7 +976,11 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<CrossBlockRedefinitionDetail> {
         let def_block_idx = self.block_position(block)?;
         let consumer_block_addr = consumer_block_addr?;
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let consumer_block = self.pcode.blocks.get(consumer_block_idx)?;
         let (consumer_idx, consumer_op) =
             consumer_block

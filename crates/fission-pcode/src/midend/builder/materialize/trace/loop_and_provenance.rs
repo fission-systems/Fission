@@ -461,6 +461,7 @@ impl<'a> PreviewBuilder<'a> {
             );
         }
         let def_successors = self
+            .analysis
             .address_to_index
             .get(&block.start_address)
             .and_then(|idx| self.successors.get(*idx))

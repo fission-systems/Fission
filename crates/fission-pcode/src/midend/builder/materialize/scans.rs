@@ -312,10 +312,10 @@ impl<'a> PreviewBuilder<'a> {
         let (with_calls, plain);
         let candidates: &[(usize, usize)] =
             if self.register_namer().is_primary_return_register(output) {
-                with_calls = self.space_op_index.candidate_ops_with_calls(&key);
+                with_calls = self.analysis.space_op_index.candidate_ops_with_calls(&key);
                 &with_calls
             } else {
-                plain = self.space_op_index.candidate_ops(&key);
+                plain = self.analysis.space_op_index.candidate_ops(&key);
                 &plain
             };
         if candidates.is_empty() {
@@ -392,10 +392,10 @@ impl<'a> PreviewBuilder<'a> {
         let (with_calls, plain);
         let candidates: &[(usize, usize)] =
             if self.register_namer().is_primary_return_register(output) {
-                with_calls = self.space_op_index.candidate_ops_with_calls(&key);
+                with_calls = self.analysis.space_op_index.candidate_ops_with_calls(&key);
                 &with_calls
             } else {
-                plain = self.space_op_index.candidate_ops(&key);
+                plain = self.analysis.space_op_index.candidate_ops(&key);
                 &plain
             };
         if SpaceOpIndex::candidates_in_block(candidates, definition_block_idx)

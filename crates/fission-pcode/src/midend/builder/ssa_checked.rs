@@ -20,8 +20,8 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn checked_scalar_ssa(&self) -> Result<ScalarSsaChecked, ScalarSsaValidationError> {
         validate_scalar_ssa_with_context(
             self.pcode,
-            &self.heritage_successors,
-            &self.heritage_predecessors,
+            &self.analysis.heritage_successors,
+            &self.analysis.heritage_predecessors,
             &self.scalar_ssa,
             self.options,
             self.type_context,

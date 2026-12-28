@@ -7,6 +7,7 @@
 pub(super) use super::support::*;
 use super::*;
 use indexmap::IndexMap;
+mod analysis_context;
 mod frame_state;
 mod lowering_context;
 mod state;
@@ -1170,11 +1171,17 @@ impl<'a> PreviewBuilder<'a> {
     /// such a transfer can run. A conditional branch keeps its fall-through
     /// edge and a call returns, so neither qualifies.
     fn transfer_leaves_function(&self, source_block: Option<u64>) -> bool {
-        let Some(idx) = source_block.and_then(|start| self.address_to_index.get(&start).copied())
+        let Some(idx) =
+            source_block.and_then(|start| self.analysis.address_to_index.get(&start).copied())
         else {
             return false;
         };
-        if !self.heritage_successors.get(idx).is_some_and(Vec::is_empty) {
+        if !self
+            .analysis
+            .heritage_successors
+            .get(idx)
+            .is_some_and(Vec::is_empty)
+        {
             return false;
         }
         let block = &self.pcode.blocks[self.pcode_block_idx(idx)];
@@ -1195,7 +1202,7 @@ impl<'a> PreviewBuilder<'a> {
     /// the raw block's address.
     pub(super) fn pcode_fallthrough_address(&self, idx: usize) -> Option<u64> {
         let layout_idx = self.pcode_block_idx(idx);
-        let raw_next = self.layout_fallthrough[layout_idx]?;
+        let raw_next = self.analysis.layout_fallthrough[layout_idx]?;
         let cfg_next = self.successors.get(idx).and_then(|succs| {
             succs
                 .iter()
@@ -1209,7 +1216,7 @@ impl<'a> PreviewBuilder<'a> {
         if idx >= self.pcode.blocks.len() {
             return None;
         }
-        self.layout_fallthrough[idx].map(|next_idx| self.block_target_key(next_idx))
+        self.analysis.layout_fallthrough[idx].map(|next_idx| self.block_target_key(next_idx))
     }
 
     pub(super) fn block_target_key(&self, idx: usize) -> u64 {

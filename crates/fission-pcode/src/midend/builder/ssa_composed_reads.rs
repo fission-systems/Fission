@@ -1196,6 +1196,7 @@ impl<'a> PreviewBuilder<'a> {
                 if !is_register_space_id(root.space_id)
                     || root.size > 8
                     || !self
+                        .analysis
                         .heritage_predecessors
                         .first()
                         .is_some_and(Vec::is_empty)
@@ -1330,8 +1331,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             reached
         };
-        let after = reach(&self.heritage_successors, from_block);
-        let before = reach(&self.heritage_predecessors, to_block);
+        let after = reach(&self.analysis.heritage_successors, from_block);
+        let before = reach(&self.analysis.heritage_predecessors, to_block);
         (0..self.pcode.blocks.len())
             .any(|block| after[block] && before[block] && in_block(block, 0, usize::MAX))
     }

@@ -12,9 +12,14 @@ impl<'a> PreviewBuilder<'a> {
         if redef.overwrite_shape != SameBlockOverwriteShapeKind::OverwriteAtLoopUpdate {
             return None;
         }
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let consumer_block = self.pcode.blocks.get(consumer_block_idx)?;
         let redef_block_idx = self
+            .analysis
             .address_to_index
             .get(&redef.redef_block_addr)
             .copied()?;
@@ -70,11 +75,13 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let loop_header_idx = self
+            .analysis
             .address_to_index
             .get(&provenance.loop_header)
             .copied()?;
         let loop_header = self.pcode.blocks.get(loop_header_idx)?;
         let backedge_block_idx = self
+            .analysis
             .address_to_index
             .get(&provenance.backedge_block)
             .copied()?;
@@ -149,8 +156,13 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        let loop_header_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let loop_header_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let backedge_block_idx = self
+            .analysis
             .address_to_index
             .get(&redef.redef_block_addr)
             .copied()?;
@@ -277,7 +289,11 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         redef: &CrossBlockRedefinitionDetail,
     ) -> String {
-        let Some(redef_block_idx) = self.address_to_index.get(&redef.redef_block_addr).copied()
+        let Some(redef_block_idx) = self
+            .analysis
+            .address_to_index
+            .get(&redef.redef_block_addr)
+            .copied()
         else {
             return "<unknown>".to_string();
         };

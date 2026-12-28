@@ -114,6 +114,7 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let consumer_block_idx = self
+            .analysis
             .address_to_index
             .get(&proof.predicate_consumer_block_addr)
             .copied()?;
@@ -199,7 +200,11 @@ impl<'a> PreviewBuilder<'a> {
             redef.redef_op_idx,
             output,
         )?;
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let consumer_block = self.pcode.blocks.get(consumer_block_idx)?;
         let (_consumer_idx, consumer_op) =
             consumer_block
@@ -250,7 +255,11 @@ impl<'a> PreviewBuilder<'a> {
             redef.redef_op_idx,
             output,
         )?;
-        let consumer_block_idx = self.address_to_index.get(&consumer_block_addr).copied()?;
+        let consumer_block_idx = self
+            .analysis
+            .address_to_index
+            .get(&consumer_block_addr)
+            .copied()?;
         let consumer_block = self.pcode.blocks.get(consumer_block_idx)?;
         let (_consumer_idx, consumer_op) =
             consumer_block

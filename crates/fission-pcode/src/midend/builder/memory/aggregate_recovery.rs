@@ -25,6 +25,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let mut current = rhs.clone();
         let mut current_block_idx = self
+            .analysis
             .address_to_index
             .get(&block.start_address)
             .copied()

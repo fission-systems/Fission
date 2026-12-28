@@ -134,7 +134,7 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|&block| blocks[block].ops.iter().any(|op| replaces_register(op, vn)))
             .collect();
         while let Some(block) = work.pop() {
-            for &successor in &self.heritage_successors[block] {
+            for &successor in &self.analysis.heritage_successors[block] {
                 if !std::mem::replace(&mut reached[successor], true) {
                     work.push(successor);
                 }

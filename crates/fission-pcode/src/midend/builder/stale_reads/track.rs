@@ -241,8 +241,8 @@ impl<'a> PreviewBuilder<'a> {
             effects: BTreeMap::new(),
             assigned: BTreeSet::new(),
             entering: OnceCell::new(),
-            successors: &self.heritage_successors,
-            predecessors: &self.heritage_predecessors,
+            successors: &self.analysis.heritage_successors,
+            predecessors: &self.analysis.heritage_predecessors,
             on_entry: self.is_param_in(name, &read),
         };
         let assigning = first.assigning.get(name.as_str());

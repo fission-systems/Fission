@@ -114,7 +114,7 @@ impl<'a> PreviewBuilder<'a> {
         let first = joins.first()?;
         for join in joins {
             // The function's entry is an edge into its first block.
-            let preds = self.heritage_predecessors.get(join.block)?;
+            let preds = self.analysis.heritage_predecessors.get(join.block)?;
             if join.block == 0 || preds.is_empty() || join.storage.offset != first.storage.offset {
                 return None;
             }
@@ -252,7 +252,13 @@ impl<'a> PreviewBuilder<'a> {
             if Some(next) == stop || !seen.insert(next) {
                 continue;
             }
-            pending.extend(self.heritage_predecessors.get(next).into_iter().flatten());
+            pending.extend(
+                self.analysis
+                    .heritage_predecessors
+                    .get(next)
+                    .into_iter()
+                    .flatten(),
+            );
         }
         seen
     }
@@ -337,7 +343,7 @@ impl<'a> PreviewBuilder<'a> {
                 found.insert((block_idx, op_idx));
                 continue;
             }
-            let preds = self.heritage_predecessors.get(block_idx)?;
+            let preds = self.analysis.heritage_predecessors.get(block_idx)?;
             if block_idx == 0 || preds.is_empty() {
                 return None;
             }

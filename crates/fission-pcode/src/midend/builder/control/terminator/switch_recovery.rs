@@ -171,30 +171,29 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         vn: &Varnode,
     ) -> Option<usize> {
-        let target_idx = resolve_branch_target_index(
-            self.pcode,
-            &self.address_to_index,
-            idx,
-            op,
-            vn,
-        )
-        .or_else(|| {
-            let peeled = self.peel_passthrough_varnode(vn);
-            if peeled != *vn {
-                if let Some(target_idx) = resolve_branch_target_index(
-                    self.pcode,
-                    &self.address_to_index,
-                    idx,
-                    op,
-                    &peeled,
-                ) {
-                    return Some(target_idx);
+        let target_idx =
+            resolve_branch_target_index(self.pcode, &self.analysis.address_to_index, idx, op, vn)
+                .or_else(|| {
+                let peeled = self.peel_passthrough_varnode(vn);
+                if peeled != *vn {
+                    if let Some(target_idx) = resolve_branch_target_index(
+                        self.pcode,
+                        &self.analysis.address_to_index,
+                        idx,
+                        op,
+                        &peeled,
+                    ) {
+                        return Some(target_idx);
+                    }
                 }
-            }
 
-            let target_addr = self.infer_branch_target_address_one_step(vn)?;
-            canonical_block_index_for_address(self.pcode, &self.address_to_index, target_addr)
-        })?;
+                let target_addr = self.infer_branch_target_address_one_step(vn)?;
+                canonical_block_index_for_address(
+                    self.pcode,
+                    &self.analysis.address_to_index,
+                    target_addr,
+                )
+            })?;
         if self.virtual_block_map.is_empty() {
             return Some(target_idx);
         }
@@ -350,7 +349,7 @@ impl<'a> PreviewBuilder<'a> {
         // candidate target when it already lands inside the current CFG slice.
         let load_addr_vn = def.inputs.last()?;
         let load_addr = self.infer_branch_target_address_one_step(load_addr_vn)?;
-        canonical_block_index_for_address(self.pcode, &self.address_to_index, load_addr)
+        canonical_block_index_for_address(self.pcode, &self.analysis.address_to_index, load_addr)
     }
 
     /// See [`restore_table_base_symbols`].
@@ -792,6 +791,7 @@ impl<'a> PreviewBuilder<'a> {
         let term_idx = self.block_terminator_index(block)?;
         let key = VarnodeKey::from(switch_var);
         let exact_local = self
+            .analysis
             .block_defs
             .get(pcode_idx)
             .and_then(|defs| defs.get(&key))
@@ -1277,7 +1277,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 if !successor_bounded
                     && ordinal >= proven_case_count
-                    && self.address_to_index.contains_key(&entry_addr)
+                    && self.analysis.address_to_index.contains_key(&entry_addr)
                 {
                     break;
                 }
@@ -1294,7 +1294,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 let Some(target_idx) = canonical_block_index_for_address(
                     self.pcode,
-                    &self.address_to_index,
+                    &self.analysis.address_to_index,
                     target_addr,
                 ) else {
                     if successor_bounded || ordinal >= proven_case_count {
@@ -1361,7 +1361,7 @@ impl<'a> PreviewBuilder<'a> {
         switch_var: &Varnode,
     ) -> Option<InferredJumpTableTargets> {
         let (ordered_ops, leaves) =
-            collect_switch_dependencies(switch_var, &self.defs, self.pcode)?;
+            collect_switch_dependencies(switch_var, &self.analysis.defs, self.pcode)?;
 
         let little_endian = if let Some(bin) = self.binary {
             bin.is_little_endian()
@@ -1412,7 +1412,7 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(target_addr) =
                 emulate_path(&ordered_ops, &leaf_values, self.binary, !little_endian)
             {
-                if let Some(&target_idx) = self.address_to_index.get(&target_addr) {
+                if let Some(&target_idx) = self.analysis.address_to_index.get(&target_addr) {
                     let target = self.block_target_key(target_idx);
                     recovered_cases.push((s as i64, target));
                     if !unique_targets.contains(&target) {

@@ -127,7 +127,7 @@ impl<'a> PreviewBuilder<'a> {
                 &mut observed,
                 arguments_at_return,
             );
-            let successors = self.heritage_successors.get(block).cloned();
+            let successors = self.analysis.heritage_successors.get(block).cloned();
             let successors = successors.unwrap_or_default();
             if successors.is_empty() {
                 // A block that leaves without returning may be a tail call,

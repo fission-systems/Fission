@@ -46,7 +46,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let Some(target_idx) = resolve_branch_target_index(
             self.pcode,
-            &self.address_to_index,
+            &self.analysis.address_to_index,
             branch_block_idx,
             branch_op,
             &branch_op.inputs[0],
@@ -142,8 +142,8 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
 
-        let true_idx = self.address_to_index.get(&true_target).copied();
-        let false_idx = self.address_to_index.get(&false_target).copied();
+        let true_idx = self.analysis.address_to_index.get(&true_target).copied();
+        let false_idx = self.analysis.address_to_index.get(&false_target).copied();
         let (return_on_true, return_idx, tail_idx) = match (true_idx, false_idx) {
             (Some(true_idx), Some(false_idx))
                 if matches!(
@@ -187,7 +187,9 @@ impl<'a> PreviewBuilder<'a> {
             {
                 tail_body.push(self.emit_unsupported_control_surface(evidence, target_expr));
             }
-            LoweredTerminator::Goto(target) if self.address_to_index.get(&target).is_none() => {
+            LoweredTerminator::Goto(target)
+                if self.analysis.address_to_index.get(&target).is_none() =>
+            {
                 tail_body.push(PreHirStmt::Goto(block_label(target)));
             }
             LoweredTerminator::Fallthrough(None) | LoweredTerminator::Return(None, _) => {}

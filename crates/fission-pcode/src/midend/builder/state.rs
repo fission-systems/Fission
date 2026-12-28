@@ -19,14 +19,11 @@ pub(crate) struct RegisterParamWidthUndo {
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewBuilder<'a> {
     pub(crate) pcode: &'a PcodeFunction,
-    /// Space numbering derived once from `pcode` for branch-target address
-    /// classification (legacy versus Rust-Sleigh).
-    pub(crate) pcode_space_numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
-    /// Ops touching each address space, derived once from `pcode`.
-    pub(in crate::midend::builder) space_op_index: std::rc::Rc<super::materialize::SpaceOpIndex>,
     pub(crate) options: &'a MlilPreviewOptions,
     pub(crate) binary: Option<&'a LoadedBinary>,
     pub(crate) type_context: Option<&'a PreviewTypeContext>,
+    /// What the p-code alone settles at construction; shared by trial forks.
+    pub(crate) analysis: std::rc::Rc<super::analysis_context::AnalysisContext<'a>>,
     pub(crate) current_function_name: Option<String>,
     /// Operand-side metatype evidence, keyed by the name the operand lowered
     /// to. Filled during lowering because `map_binary_op` discards the
@@ -39,21 +36,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// explicitly to `NormalizeContext::operand_metatype_names` in
     /// `orchestrate.rs` (no cross-crate TLS channel; BA-02).
     pub(crate) refined_operand_metatype_names: HashSet<String>,
-    pub(crate) defs: HashMap<VarnodeKey, DefSite<'a>>,
-    pub(crate) def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>>,
-    /// How many op inputs across the whole function read each storage key.
-    ///
-    /// The symmetric counterpart to `def_sites`, and the fact Ghidra's
-    /// `ActionMarkExplicit` decides on (`desccount > max_implied_ref`).
-    /// Everything else here counts uses *within one block*
-    /// (`output_use_sites_in_block`), which cannot see that a value used once
-    /// where it is defined is read by twenty successors -- and it is exactly
-    /// those that `lower_varnode` re-derives once per path.
-    ///
-    /// Keyed by storage, not by SSA value, so a register reused for many
-    /// values over-counts. That direction is safe: it forces a name where a
-    /// duplicate would otherwise be inlined.
-    pub(crate) use_counts: HashMap<VarnodeKey, usize>,
     /// Name given to a definition that was materialized as its own statement,
     /// keyed by the exact def site that produced it.
     ///
@@ -67,7 +49,6 @@ pub(crate) struct PreviewBuilder<'a> {
     /// The name a merged read or a guarded write gave a definition lowered
     /// after it: `merged_read_name_claim`.
     pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
-    pub(crate) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
     /// Per (use site, storage): the definition the legacy scan settles on,
     /// whether it is the only one reaching the use, and whether a call may
     /// have overwritten it (global storage) before the use.
@@ -80,21 +61,8 @@ pub(crate) struct PreviewBuilder<'a> {
         RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[VarnodeKey]>>>,
     pub(crate) terminator_cache: BuilderCacheMap<usize, LoweredTerminator>,
     pub(crate) x86_branch_recovery_attempts: usize,
-    pub(crate) address_to_index: HashMap<u64, usize>,
     pub(crate) block_target_keys: Vec<u64>,
     pub(crate) target_key_to_index: HashMap<u64, usize>,
-    pub(crate) layout_fallthrough: Vec<Option<usize>>,
-    /// Original lifted CFG used by Heritage/SSA. Structuring may prune
-    /// irreducible edges from `successors`/`predecessors`, but must not alter
-    /// the semantic data-flow graph.
-    pub(crate) heritage_successors: Vec<Vec<usize>>,
-    pub(crate) heritage_predecessors: Vec<Vec<usize>>,
-    /// Immediate dominators of the heritage CFG, as scalar SSA computed them
-    /// to place its phis: `None` for the entry block and for a block the
-    /// entry cannot reach. `dom_tree` below follows the structuring CFG,
-    /// which has irreducible edges removed and so can call a block a
-    /// dominator that the lifted program can go around.
-    pub(crate) heritage_idom: Vec<Option<usize>>,
     /// Shared, not copied, by every trial fork: built once in `new` and only
     /// read afterwards, while structuring forks the builder once per region
     /// it tries.
@@ -543,7 +511,7 @@ impl<'a> PreviewBuilder<'a> {
     /// numbering, so legacy space 3 (temporary) and Rust-Sleigh space 3
     /// (RAM/code address) are never conflated.
     pub(crate) fn branch_target_address(&self, vn: &Varnode) -> Option<u64> {
-        if let Some(addr) = branch_target_address(vn, self.pcode_space_numbering) {
+        if let Some(addr) = branch_target_address(vn, self.analysis.pcode_space_numbering) {
             return Some(addr);
         }
         // No register/temporary evidence in this function leaves space 3
@@ -551,11 +519,12 @@ impl<'a> PreviewBuilder<'a> {
         // an undefined space-3 operand is a minimal function's direct branch
         // target; a defined one is a computed temporary and must be recovered
         // through its defining operation.
-        if self.pcode_space_numbering == fission_pcode_ir::space::PcodeSpaceNumbering::Unknown
+        if self.analysis.pcode_space_numbering
+            == fission_pcode_ir::space::PcodeSpaceNumbering::Unknown
             && !vn.is_constant
             && vn.space_id == 3
-            && !self.defs.contains_key(&VarnodeKey::from(vn))
-            && !self.def_sites.contains_key(&VarnodeKey::from(vn))
+            && !self.analysis.defs.contains_key(&VarnodeKey::from(vn))
+            && !self.analysis.def_sites.contains_key(&VarnodeKey::from(vn))
         {
             return Some(vn.offset);
         }

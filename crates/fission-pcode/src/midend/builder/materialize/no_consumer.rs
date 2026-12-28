@@ -86,7 +86,7 @@ impl<'a> PreviewBuilder<'a> {
             return Self::collect_output_use_sites_in_block(block, op_idx, output);
         };
         let key = VarnodeKey::from(output);
-        let candidates = self.space_op_index.candidate_ops(&key);
+        let candidates = self.analysis.space_op_index.candidate_ops(&key);
         let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
         let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
         let mut uses = Vec::new();
@@ -116,7 +116,7 @@ impl<'a> PreviewBuilder<'a> {
             return !Self::collect_output_use_sites_in_block(block, op_idx, output).is_empty();
         };
         let key = VarnodeKey::from(output);
-        let candidates = self.space_op_index.candidate_ops(&key);
+        let candidates = self.analysis.space_op_index.candidate_ops(&key);
         let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
         let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
         for &(_, idx) in &in_block[start..] {
@@ -145,7 +145,7 @@ impl<'a> PreviewBuilder<'a> {
             return Self::collect_output_use_sites_in_block(block, op_idx, output).len();
         };
         let key = VarnodeKey::from(output);
-        let candidates = self.space_op_index.candidate_ops(&key);
+        let candidates = self.analysis.space_op_index.candidate_ops(&key);
         let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
         let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
         let mut count = 0usize;
@@ -347,7 +347,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let summary = std::rc::Rc::new(OutsideUseSummary::build(
             &self.pcode.blocks,
-            &self.space_op_index,
+            &self.analysis.space_op_index,
             key,
         ));
         self.outside_use_index

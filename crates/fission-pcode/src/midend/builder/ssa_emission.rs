@@ -665,7 +665,7 @@ impl<'a> PreviewBuilder<'a> {
         let only_irreducible_pruned = self
             .successors
             .iter()
-            .zip(self.heritage_successors.iter())
+            .zip(self.analysis.heritage_successors.iter())
             .enumerate()
             .all(|(src, (succs, h_succs))| {
                 h_succs
@@ -675,7 +675,7 @@ impl<'a> PreviewBuilder<'a> {
                     .collect::<Vec<_>>()
                     == *succs
             })
-            && self.successors.len() == self.heritage_successors.len();
+            && self.successors.len() == self.analysis.heritage_successors.len();
         if !self.virtual_block_map.is_empty() || !only_irreducible_pruned {
             discard!();
         }
@@ -827,7 +827,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if self
             .ssa_emission
-            .validate(&self.scalar_ssa, &self.heritage_successors)
+            .validate(&self.scalar_ssa, &self.analysis.heritage_successors)
             .is_err()
         {
             // No emitted statement may observe a partially admitted plan.
@@ -923,12 +923,12 @@ impl<'a> PreviewBuilder<'a> {
         let mut pending = vec![0];
         while let Some(block) = pending.pop() {
             if reachable.insert(block) {
-                pending.extend(self.heritage_successors[block].iter().copied());
+                pending.extend(self.analysis.heritage_successors[block].iter().copied());
             }
         }
         let mut edge_states = BTreeMap::new();
         for &pred in &reachable {
-            for &succ in &self.heritage_successors[pred] {
+            for &succ in &self.analysis.heritage_successors[pred] {
                 edge_states.insert((pred, succ), full.clone());
             }
         }
@@ -937,7 +937,7 @@ impl<'a> PreviewBuilder<'a> {
                 return seed.clone();
             }
             let mut state = full.clone();
-            for &pred in &self.heritage_predecessors[block] {
+            for &pred in &self.analysis.heritage_predecessors[block] {
                 if reachable.contains(&pred) {
                     state.intersect_with(&edges[&(pred, block)]);
                 }
@@ -949,7 +949,7 @@ impl<'a> PreviewBuilder<'a> {
             let mut changed = false;
             for &block in &reachable {
                 let input = incoming(block, &edge_states);
-                for &succ in &self.heritage_successors[block] {
+                for &succ in &self.analysis.heritage_successors[block] {
                     let mut state = input.clone();
                     let decision = self
                         .ssa_emission
@@ -978,7 +978,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         for &block in &reachable {
             let input = incoming(block, &edge_states);
-            let successors = &self.heritage_successors[block];
+            let successors = &self.analysis.heritage_successors[block];
             for successor in successors
                 .iter()
                 .copied()
@@ -1097,6 +1097,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             for &next in self
+                .analysis
                 .heritage_successors
                 .get(block_idx)
                 .into_iter()
@@ -1160,7 +1161,7 @@ impl<'a> PreviewBuilder<'a> {
                 None => {
                     // The entry value of the function is a value too.
                     value |= block_idx == 0;
-                    for &pred in &self.heritage_predecessors[block_idx] {
+                    for &pred in &self.analysis.heritage_predecessors[block_idx] {
                         if seen.insert(pred) {
                             work.push((pred, usize::MAX));
                         }
@@ -1211,8 +1212,8 @@ impl<'a> PreviewBuilder<'a> {
         super::ssa_live_ranges::values_crossing_barriers(
             self.pcode,
             &self.scalar_ssa,
-            &self.heritage_successors,
-            &self.heritage_predecessors,
+            &self.analysis.heritage_successors,
+            &self.analysis.heritage_predecessors,
             &values,
             &|phi| operand_live.contains(&phi),
         )
@@ -1479,7 +1480,7 @@ impl<'a> PreviewBuilder<'a> {
                 reject!();
             }
             let pred = copy.predecessor as usize;
-            let Some(successors) = self.heritage_successors.get(pred) else {
+            let Some(successors) = self.analysis.heritage_successors.get(pred) else {
                 reject!();
             };
             if successors.len() != 1 {
@@ -1506,7 +1507,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some(pcode) = self.pcode.blocks.get(block) else {
             return false;
         };
-        self.heritage_successors[block].len() == 2
+        self.analysis.heritage_successors[block].len() == 2
             && self.block_terminator_index(pcode).is_some_and(|index| {
                 index + 1 == pcode.ops.len()
                     && pcode.ops[index].opcode == PcodeOpcode::CBranch
@@ -1520,7 +1521,7 @@ impl<'a> PreviewBuilder<'a> {
             .copies
             .iter()
             .filter(|((pred, _), copies)| {
-                self.heritage_successors[*pred].len() != 1
+                self.analysis.heritage_successors[*pred].len() != 1
                     && copies.iter().any(|copy| {
                         self.ssa_emission.bindings.get(&copy.source)
                             != self.ssa_emission.bindings.get(&copy.destination)
@@ -1549,7 +1550,7 @@ impl<'a> PreviewBuilder<'a> {
             else {
                 return false;
             };
-            let successors = &self.heritage_successors[block];
+            let successors = &self.analysis.heritage_successors[block];
             let true_successor = successors
                 .iter()
                 .copied()
@@ -1954,7 +1955,7 @@ impl<'a> PreviewBuilder<'a> {
                     } else if block == 0 {
                         self.scalar_ssa.inputs.get(&storage).copied()
                     } else {
-                        let predecessors = &self.heritage_predecessors[block];
+                        let predecessors = &self.analysis.heritage_predecessors[block];
                         let values = predecessors
                             .iter()
                             .map(|&pred| {
@@ -2482,6 +2483,7 @@ impl<'a> PreviewBuilder<'a> {
         body: &mut Vec<PreHirStmt>,
     ) -> Result<(), MlilPreviewError> {
         let successors = self
+            .analysis
             .heritage_successors
             .get(block)
             .cloned()

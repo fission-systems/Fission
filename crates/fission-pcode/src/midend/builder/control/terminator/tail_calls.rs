@@ -162,7 +162,7 @@ impl<'a> PreviewBuilder<'a> {
                         && match (relocated, self.options.relocation_names.get(&jump.address)) {
                             (Some(callee), Some(jumped)) => callee == jumped,
                             (None, None) => {
-                                !self.address_to_index.contains_key(&target)
+                                !self.analysis.address_to_index.contains_key(&target)
                                     && jump
                                         .inputs
                                         .first()
@@ -403,7 +403,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
         target_addr: u64,
     ) -> Option<PreHirExpr> {
-        if self.address_to_index.contains_key(&target_addr) {
+        if self.analysis.address_to_index.contains_key(&target_addr) {
             return None;
         }
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by

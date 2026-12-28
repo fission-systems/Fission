@@ -140,7 +140,7 @@ impl<'a> PreviewBuilder<'a> {
                 super::super::resolve_lifted_direct_call_target(op, self.options, self.type_context)
                     .or_else(|| {
                         let address = self.branch_target_address(op.inputs.first()?)?;
-                        (!self.address_to_index.contains_key(&address))
+                        (!self.analysis.address_to_index.contains_key(&address))
                             .then(|| format!("sub_{address:x}"))
                     })?
             }
@@ -187,7 +187,7 @@ impl<'a> PreviewBuilder<'a> {
     /// The name of the function a jump out of this function to `address`
     /// enters, when that address has a known identity.
     fn external_jump_target_name(&self, address: u64) -> Option<String> {
-        if self.address_to_index.contains_key(&address) {
+        if self.analysis.address_to_index.contains_key(&address) {
             return None;
         }
         crate::midend::support::resolve_call_target_address(address, self.type_context)
