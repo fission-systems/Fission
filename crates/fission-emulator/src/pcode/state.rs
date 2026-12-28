@@ -1,3 +1,4 @@
+use crate::os::linux::image_info::PiePlacement;
 use crate::pcode::page_map::PageMap;
 use crate::pcode::persistent_map::PersistentMap;
 use crate::pcode::spaces::SpaceLayout;
@@ -578,6 +579,12 @@ pub struct MachineState {
     #[serde(skip)]
     pub lazy_memory: Option<LazyMemory>,
 
+    /// Where the ELF loader maps a position-independent main image. A load
+    /// setting, not guest state: set it before loading. A saved snapshot does
+    /// not carry it.
+    #[serde(skip)]
+    pub pie_placement: PiePlacement,
+
     #[serde(skip)]
     pub tracing_memory: bool,
     #[serde(skip)]
@@ -668,6 +675,7 @@ impl MachineState {
             _ => false,
         };
         lazy_equal
+            && self.pie_placement == other.pie_placement
             && self.page_map.mappings() == other.page_map.mappings()
             && self.page_map.mmap_hint == other.page_map.mmap_hint
             && self.page_map.brk == other.page_map.brk
@@ -724,6 +732,7 @@ impl MachineState {
             enforce_page_faults: false,
             hooks: Vec::new(),
             lazy_memory: None,
+            pie_placement: PiePlacement::default(),
             tracing_memory: false,
             trace_mem_reads: Vec::new(),
             trace_mem_writes: Vec::new(),
@@ -760,6 +769,7 @@ impl MachineState {
             enforce_page_faults,
             hooks: _,
             lazy_memory,
+            pie_placement,
             tracing_memory,
             trace_mem_reads: _,
             trace_mem_writes: _,
@@ -781,6 +791,7 @@ impl MachineState {
         self.spaces_layout.clone_from(spaces_layout);
         self.enforce_page_faults = *enforce_page_faults;
         self.lazy_memory.clone_from(lazy_memory);
+        self.pie_placement = *pie_placement;
         self.tracing_memory = *tracing_memory;
         self.trace_mem_reads.clear();
         self.trace_mem_writes.clear();
