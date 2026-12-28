@@ -1249,10 +1249,18 @@ fn windows_native_backend_event_thread_selection_without_a_process() {
     };
     let mut dbg = WindowsDebugger::new();
     dbg.state.attached_pid = Some(1234);
-    dbg.process_debug_event(&raw(1, CREATE_PROCESS_DEBUG_EVENT));
+    assert_eq!(
+        dbg.process_debug_event(&raw(1, CREATE_PROCESS_DEBUG_EVENT))
+            .1,
+        DBG_CONTINUE
+    );
     assert_eq!(dbg.state.main_thread_id, Some(1));
     assert_eq!(dbg.state.selected_thread_id(), Some(1));
-    dbg.process_debug_event(&raw(7, CREATE_THREAD_DEBUG_EVENT));
+    assert_eq!(
+        dbg.process_debug_event(&raw(7, CREATE_THREAD_DEBUG_EVENT))
+            .1,
+        DBG_CONTINUE
+    );
     assert_eq!(dbg.state.selected_thread_id(), Some(7));
 
     // Main selected explicitly; then thread 7 raises a breakpoint.
@@ -1271,7 +1279,10 @@ fn windows_native_backend_event_thread_selection_without_a_process() {
 
     // Thread 7 exits while selected: main is selected, 7 is gone, and
     // the exit is still continued on thread 7.
-    dbg.process_debug_event(&raw(7, EXIT_THREAD_DEBUG_EVENT));
+    assert_eq!(
+        dbg.process_debug_event(&raw(7, EXIT_THREAD_DEBUG_EVENT)).1,
+        DBG_CONTINUE
+    );
     assert!(!dbg.state.threads.contains_key(&7));
     assert_eq!(dbg.state.selected_thread_id(), Some(1));
     assert_eq!(dbg.event_thread_id(), Some(7));
