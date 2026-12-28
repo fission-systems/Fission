@@ -1,0 +1,22 @@
+[package]
+name = "fission-compiler"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Fission-owned compiler IR, strict source frontend, P-code lowering, and backend interfaces"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+
+[dependencies]
+fission-pcode-ir = { path = "../fission-pcode-ir" }
+fission-solver = { path = "../fission-solver" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

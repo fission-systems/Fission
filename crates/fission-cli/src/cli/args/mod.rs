@@ -112,6 +112,59 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Coverage-guided fuzzing in the emulator
     Fuzz(FuzzArgs),
+    /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
+    Compile(CompileArgs),
+}
+
+/// `fission_cli compile`: Fission-owned compiler pipeline (COMP-01/COMP-02).
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+#[command(
+    long_about = "Compile a strict minimal-C scalar subset through Fission's L2 SemanticModule into validated L1 P-code JSON (`--emit pcode`), opaque-pointer LLVM IR text (`--emit llvm-ir`), or an object file via optional external `clang` (`--emit object`).\n\nUse `--run FN` to execute a compiled function on the P-code interpreter and `--verify-against OTHER.c` to run V3 bit-vector equivalence checks via `fission-solver`.",
+    after_help = "Examples:\n  fission_cli compile clamp.c --emit pcode --run clamp_add --arg 12 --arg 15\n  fission_cli compile mul5.c --emit llvm-ir -O2\n  fission_cli compile mul5.c --verify-against mul5_lea.c --json"
+)]
+pub struct CompileArgs {
+    /// Path to the C source file
+    pub source: PathBuf,
+
+    /// Backend: `interpreter` (default) or `llvm`
+    #[arg(long, value_name = "BACKEND")]
+    pub backend: Option<String>,
+
+    /// Output artifact kind: `pcode` (default), `llvm-ir`, or `object`
+    #[arg(long, value_name = "KIND")]
+    pub emit: Option<String>,
+
+    /// Target triple for LLVM IR / object output
+    #[arg(long, value_name = "TRIPLE")]
+    pub target: Option<String>,
+
+    /// Optimization level: O0, O1, O2, or O3
+    #[arg(short = 'O', long = "opt", default_value = "O0", value_name = "LEVEL")]
+    pub opt: String,
+
+    /// Write emitted artifact to FILE instead of stdout
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+
+    /// Execute function NAME in the P-code interpreter backend
+    #[arg(long = "run", value_name = "NAME")]
+    pub run_fn: Option<String>,
+
+    /// Integer argument passed to `--run` (repeatable; decimal, 0x hex, or negative)
+    #[arg(long = "arg", value_name = "VALUE", value_parser = parse_call_argument, allow_hyphen_values = true)]
+    pub run_args: Vec<u64>,
+
+    /// Verify V3 bit-vector equivalence against another strict C source file
+    #[arg(long = "verify-against", value_name = "FILE")]
+    pub verify_against: Option<PathBuf>,
+
+    /// Function name to compare with `--verify-against` (defaults to the first function)
+    #[arg(long = "verify-fn", value_name = "NAME")]
+    pub verify_fn: Option<String>,
+
+    /// Output in JSON format (`fission.compile.v1`)
+    #[arg(short, long)]
+    pub json: bool,
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -647,6 +700,8 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Evidence(EvidenceArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
+    /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
+    Compile(CompileArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running.\n\nWith --install, write it as fission/SKILL.md into the user skill directory of each coding agent found in your home directory: Claude Code (~/.claude/skills), Codex (~/.agents/skills) and OpenCode (~/.config/opencode/skills). --dir installs into DIR/fission/SKILL.md instead. Nothing is fetched from the network, and a SKILL.md that differs from this build's copy is left alone unless --force is given.",
@@ -1892,6 +1947,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "call",
     "evidence",
     "fuzz",
+    "compile",
     "types",
     "whatis",
     "api",
@@ -2058,6 +2114,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
+        ParsedInvocation::Compile(_) => ("compile", "compile"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
     let given = |flag: &str| match flag {
@@ -2456,6 +2513,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
+                CliCommand::Compile(compile) => return ParsedInvocation::Compile(compile),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2520,6 +2578,7 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Compile(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
