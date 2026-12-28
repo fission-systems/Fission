@@ -430,62 +430,41 @@ fn prune_return_block(
     external_targets: &HashSet<u64>,
     numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
 ) -> bool {
-    let Some(ret_idx) = block
-        .ops
-        .iter()
-        .rposition(|op| op.opcode == PcodeOpcode::Return)
-    else {
+    let Some(cursor) = return_instruction_start(&block.ops) else {
         return false;
     };
-    let ret_addr = block.ops[ret_idx].address;
-    // Skip only when there are no ops after the Return instruction itself.
-    if block.ops[ret_idx + 1..]
-        .iter()
-        .any(|op| op.address != ret_addr)
-    {
-        return false;
-    }
-    let mut cursor = ret_idx;
-    while cursor > 0 && block.ops[cursor - 1].address == ret_addr {
-        cursor -= 1;
-    }
-
     let mut live = abi_live.to_vec();
     add_inputs(&mut live, &block.ops[cursor..]);
 
     let mut remove_flags = vec![false; block.ops.len()];
     let mut removed_seqs: HashSet<u32> = HashSet::default();
     let mut end = cursor;
-    while end > 0 {
-        let instr_addr = block.ops[end - 1].address;
-        let mut start = end - 1;
-        while start > 0 && block.ops[start - 1].address == instr_addr {
-            start -= 1;
-        }
+    for slice in block.ops[..cursor]
+        .chunk_by(|a, b| a.address == b.address)
+        .rev()
+    {
+        let instr_addr = slice[0].address;
+        let start = end - slice.len();
         if instr_addr == block.start_address || external_targets.contains(&instr_addr) {
             break;
         }
-        let slice = &block.ops[start..end];
         if !removable_tail_effects(slice, block.ops.get(end), numbering) {
             break;
         }
-        let has_branch = slice
+        if !slice
             .iter()
-            .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
-        let writes_live = slice.iter().any(|op| {
-            op.output
-                .as_ref()
-                .is_some_and(|vn| overlaps_live(&live, vn))
-        });
-        if !writes_live {
-            for idx in start..end {
-                remove_flags[idx] = true;
-                removed_seqs.insert(block.ops[idx].seq_num);
-            }
-        } else if !has_branch {
-            add_inputs(&mut live, slice);
-        } else {
+            .filter_map(|op| op.output.as_ref())
+            .any(|vn| overlaps_live(&live, vn))
+        {
+            remove_flags[start..end].fill(true);
+            removed_seqs.extend(slice.iter().map(|op| op.seq_num));
+        } else if slice
+            .iter()
+            .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+        {
             break;
+        } else {
+            add_inputs(&mut live, slice);
         }
         end = start;
     }
@@ -501,6 +480,14 @@ fn prune_return_block(
     }
     !removed_seqs.is_empty()
 }
+
+fn return_instruction_start(ops: &[PcodeOp]) -> Option<usize> {
+    let tail = ops.chunk_by(|a, b| a.address == b.address).next_back()?;
+    tail.iter()
+        .any(|op| op.opcode == PcodeOpcode::Return)
+        .then_some(ops.len() - tail.len())
+}
+
 fn removable_tail_effects(
     slice: &[PcodeOp],
     next: Option<&PcodeOp>,
