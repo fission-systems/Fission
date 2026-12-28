@@ -1,6 +1,6 @@
 # `decomp-dir`: decompile every binary in a folder
 
-Status: proposed, 2026-12-28. Not implemented.
+Status: implemented, 2026-12-28. Measured under [Result](#result).
 
 "Owner" marks a decision the owner made. "Author call" marks a choice the owner
 has not decided; object to it before implementation.
@@ -67,7 +67,8 @@ they warn, as the CLI does for any global flag a command cannot honor.
   A recognized program that fails to load is `failed`.
 - Symbolic links are not followed; they are `skipped`.
 - A universal Mach-O uses the slice `decomp` uses by default.
-- `OUT` must not be `DIR` or lie inside it.
+- `OUT` must not be `DIR` or lie inside it, and `OUT/files` must not overlap
+  `DIR`, which would overwrite inputs.
 
 ### Output
 
@@ -110,10 +111,10 @@ names nothing. The run therefore records what is in flight.
   `fission_cli decomp <file> --project`, which renders under the same
   whole-binary facts, and `--addr 0x...` as a faster try that may not reproduce,
   because a single-address render builds fewer facts.
-- Ctrl-C and SIGTERM are interrupts, not crashes, and condemn nothing. Before
-  exiting, the run prints every unit in flight with how long it has been running,
+- Ctrl-C, SIGTERM and SIGHUP (unless ignored, as under `nohup`) are
+  interrupts, not crashes, and condemn nothing. `kill -9` and the OOM killer
+  cannot be told from a crash. Before exiting, the run prints every unit in flight with how long it has been running,
   so a hang is located at once; `--skip` gets past it.
-  `crates/fission-cli/src/cli/interrupt.rs` handles only Ctrl-C today.
 - If a crashed unit is a function, the rest of its binary is still written and
   the row is `partial`. If it is a binary-level stage, the binary is `crashed`.
 - If every suspect passes alone (for example, memory exhaustion from the
@@ -130,9 +131,9 @@ finish). Nothing restarts the process automatically.
 ### Resume
 
 Only `ok` results are reused, and only for the same input content hash, the same
-Fission build identity, the same output-affecting options and the same saved
-decisions beside the file, and only while the output file still holds what was
-written. `partial` and
+Fission build identity, the same output-affecting options, the same saved
+decisions and debug files (PDB, split DWARF, split parts) beside the file, and
+only while the output file still holds what was written. `partial` and
 `failed` files are tried again, so a timeout on a busy machine does not stick.
 `crashed` entries are remembered under the same three keys. A rebuilt Fission
 redoes everything. `--force` redoes all.
@@ -150,7 +151,7 @@ redoes everything. `--force` redoes all.
   summary names those still running at the end.
 - The Rayon pool used by whole-program analysis is sized to `N` as well.
 - The next binary is loaded when permits would otherwise sit idle, with a hard
-  cap of 4 binaries in flight (see below).
+  cap of 4 binaries in flight, or `N` when smaller (see below).
 - Per binary, reuse the existing single-binary path (load, discover, apply the
   analysis database, decompile) with its output directed to a file.
 
@@ -210,18 +211,50 @@ Medians of three runs.
 All outputs are identical and none failed. One function-less program takes
 0.06 s, so starting a process is not what the loop pays for.
 
-The last three rows are what overlapping files can give here: **at most 11%
-less wall time**, for 10% more CPU time. One `decomp` already keeps about six
+The last three rows are what overlapping files gave with separate processes:
+**at best 11% less wall time**, for 10% more CPU time. One `decomp` already keeps about six
 of the eight vCPUs busy (1315 s / 215 s), so there is little idle time for a
 second file to use. A larger gain has to come from making one function or one
 binary cheaper, which this command does not do.
+
+## Result
+
+MEASURED, 2026-12-29, at `2e12d8fd3` (`fission_cli` SHA-256 `18fae977…`,
+`quick-release`), against the base build of [Baseline](#baseline). Same machine
+type, inputs and flags, on a second VM, so the loop was run again. The loop and
+`decomp-dir` (`--jobs` default, 8) alternated; medians of three runs.
+
+| | Wall | CPU (user) | Peak RSS |
+|---|---|---|---|
+| Shell loop of `decomp --project`, base build | 209.70 s | 1296 s | 1.34 GiB |
+| `decomp-dir` | 179.83 s | 1390 s | 2.37 GiB |
+| Change | 14% less | 7% more | 77% more |
+
+All 40 outputs are byte-identical to the loop's in every run, and all 40 files
+are `ok`.
+
+The gain is larger than any of the separate-process arrangements in the
+baseline gave, so their 11% was not a ceiling. It is still a scheduling gain:
+CPU time went up, not down, and one function costs what it did.
+
+Other `--jobs` values, one run each, at `630ae886c` (before the review fixes,
+which leave the scheduling at these values unchanged):
+
+| `--jobs` | Wall | CPU (user) | Peak RSS |
+|---|---|---|---|
+| 4 | 224.16 s | 984 s | 1.56 GiB |
+| 16 | 197.83 s | 1526 s | 2.70 GiB |
+
+So the default is the best of the three on this machine, and `--jobs 4` is
+slower than the loop. One sample of 40 small ELF files on one machine type: it
+says nothing about large binaries or other formats.
 
 ## Verification
 
 1. Isolation and determinism: a folder with at least two different binaries of
    different architectures plus an identical copy. Every output equals the
    single-file command, at `--jobs 1` and `--jobs 8`, in either order.
-2. A text file is skipped, a truncated binary fails, the others succeed, a
+2. A text file is skipped, a binary that does not load fails, the others succeed, a
    symlink is not followed, `OUT` inside `DIR` is refused.
 3. No more than `N` functions inside their deadline render at once.
 4. Resume: finished files are skipped; a changed input is redone; a journal with
