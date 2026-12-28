@@ -3,8 +3,10 @@
 //! Parses a strict minimal-C scalar subset into L2 `SemanticModule`, lowers to
 //! L1 `PcodeFunction` (`--emit pcode`) or opaque-pointer LLVM IR text
 //! (`--emit llvm-ir`) / object file via optional external `clang` (`--emit object`),
-//! runs functions on the P-code interpreter (`--run FN`), and checks V3 BV
-//! equivalence against another source file (`--verify-against OTHER.c`).
+//! or a RV64I/AArch64 ELF object from Fission's own code generator
+//! (`--backend native --target riscv64|aarch64`), runs functions on the P-code
+//! interpreter (`--run FN`), and checks V3 BV equivalence against another
+//! source file (`--verify-against OTHER.c`).
 
 use std::io::Write;
 use std::path::Path;
@@ -12,8 +14,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow};
 use fission_compiler::{
     ArtifactKind, CodegenBackend, Compiler, DEFAULT_STEP_BUDGET, ExecOutcome, InterpreterBackend,
-    LlvmIrBackend, OptLevel, SemanticContract, SolverCheckReport, compile_c_to_ir, execute_pcode,
-    prove_equivalent_functions,
+    LlvmIrBackend, NativeBackend, OptLevel, SemanticContract, SolverCheckReport, compile_c_to_ir,
+    execute_pcode, prove_equivalent_functions,
 };
 use serde::Serialize;
 
@@ -63,7 +65,10 @@ pub(crate) fn run(args: &CompileArgs) -> Result<()> {
     let backend_box: Box<dyn CodegenBackend> = match backend_name {
         "interpreter" => Box::new(InterpreterBackend),
         "llvm" => Box::new(LlvmIrBackend),
-        other => anyhow::bail!("unknown --backend `{other}` (expected interpreter or llvm)"),
+        "native" => Box::new(NativeBackend),
+        other => {
+            anyhow::bail!("unknown --backend `{other}` (expected interpreter, llvm or native)")
+        }
     };
 
     let compiled = compiler
@@ -249,12 +254,15 @@ fn resolve_backend_and_emit(
         (Some("llvm"), None) | (_, Some("llvm-ir" | "llvm")) => {
             Ok(("llvm", ArtifactKind::LlvmIr, "llvm-ir"))
         }
+        (Some("native"), None | Some("object" | "obj")) => {
+            Ok(("native", ArtifactKind::ObjectFile, "object"))
+        }
         (_, Some("object" | "obj")) => Ok(("llvm", ArtifactKind::ObjectFile, "object")),
         (Some("interpreter") | None, Some("pcode") | None) => {
             Ok(("interpreter", ArtifactKind::PcodeJson, "pcode"))
         }
         (Some(other), _) => Err(anyhow!(
-            "unknown --backend `{other}` (expected interpreter or llvm)"
+            "unknown --backend `{other}` (expected interpreter, llvm or native)"
         )),
         (_, Some(other)) => Err(anyhow!(
             "unknown --emit `{other}` (expected pcode, llvm-ir or object)"

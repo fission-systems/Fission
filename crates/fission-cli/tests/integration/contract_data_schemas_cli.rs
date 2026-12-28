@@ -1050,6 +1050,25 @@ fn compile() {
             .unwrap()
             .contains("define i64 @f(")
     );
+
+    let object = dir.path("mul5.o");
+    let native = check(
+        "compile",
+        &[
+            "compile",
+            &src_a,
+            "--backend",
+            "native",
+            "--target",
+            "riscv64",
+            "-o",
+            &object,
+            "--json",
+        ],
+    );
+    assert_eq!(native["backend"], "fission-native");
+    assert_eq!(native["emit"], "object");
+    assert!(std::fs::read(&object).unwrap().starts_with(b"\x7fELF"));
 }
 
 #[test]

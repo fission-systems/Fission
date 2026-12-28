@@ -5,7 +5,7 @@
 //!
 //! Skips external-toolchain assertions gracefully when `clang` is not present.
 
-mod common;
+use crate::common;
 
 use std::process::Command;
 

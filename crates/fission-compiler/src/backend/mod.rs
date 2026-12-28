@@ -2,6 +2,7 @@
 
 pub mod interpreter;
 pub mod llvm_ir;
+pub mod native;
 
 use serde::Serialize;
 
