@@ -405,15 +405,13 @@ fn run_fn_blocks(
             }
             let op = &ops[idx];
             match op.opcode {
-                PcodeOpcode::Call => {
+                PcodeOpcode::Call | PcodeOpcode::CallInd => {
                     let target = read_vn(state, &op.inputs[0]);
-                    let Some(callee) = func.call_targets.get(&target) else {
-                        return (
-                            ExecOutcome::Fault {
-                                reason: format!("unknown_call_target:0x{target:x}"),
-                            },
-                            None,
-                        );
+                    let callee = match resolve_call(
+                        module, func, cur_block, op.seq_num, op.opcode, target,
+                    ) {
+                        Ok(callee) => callee,
+                        Err(fault) => return (fault, None),
                     };
                     let mut call_args = Vec::with_capacity(op.inputs.len().saturating_sub(1));
                     let mut call_provs = Vec::with_capacity(op.inputs.len().saturating_sub(1));
@@ -557,6 +555,46 @@ fn run_fn_blocks(
             );
         }
     }
+}
+
+/// Name of the function a call op transfers to. An indirect call also checks
+/// that the target has the signature the pointer's type promised.
+fn resolve_call<'a>(
+    module: &LoweredModule,
+    func: &'a LoweredFunction,
+    block: u32,
+    seq: u32,
+    opcode: PcodeOpcode,
+    target: u64,
+) -> Result<&'a String, ExecOutcome> {
+    let fault = |reason: String| ExecOutcome::Fault { reason };
+    let indirect = opcode == PcodeOpcode::CallInd;
+    if indirect && target == 0 {
+        return Err(fault("null_function_pointer".to_string()));
+    }
+    let callee = func
+        .call_targets
+        .get(&target)
+        .ok_or_else(|| fault(format!("unknown_call_target:0x{target:x}")))?;
+    if indirect {
+        let expected = func
+            .indirect_calls
+            .iter()
+            .find(|site| site.block == block && site.seq == seq)
+            .and_then(|site| module.signatures.get(site.signature as usize));
+        let found = module.functions.iter().find(|f| &f.name == callee);
+        let matches = expected.zip(found).is_some_and(|(expected, found)| {
+            expected.ret == found.return_type
+                && expected
+                    .params
+                    .iter()
+                    .eq(found.params.iter().map(|p| &p.ty))
+        });
+        if !matches {
+            return Err(fault("indirect_call_signature_mismatch".to_string()));
+        }
+    }
+    Ok(callee)
 }
 
 fn derive_data_prov(

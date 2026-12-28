@@ -21,17 +21,23 @@ impl Parser {
         let (parsed, span) = self.parse_full_type()?;
         match parsed {
             ParsedType::Scalar(ty) => Ok((ty, span)),
-            ParsedType::Struct(id) => Err(CompilerError::single(Diagnostic::error(
-                "C_UNSUPPORTED_STRUCT_VALUE",
-                format!(
-                    "by-value struct `{}` is not supported in this position; use a pointer",
-                    self.structs
-                        .get(id as usize)
-                        .map_or("?", |s| s.name.as_str())
-                ),
-                span,
-            ))),
+            ParsedType::Struct(_) => Err(self.struct_value_error(parsed, span)),
         }
+    }
+
+    pub(super) fn struct_value_error(&self, ty: ParsedType, span: Span) -> CompilerError {
+        let name = match ty {
+            ParsedType::Struct(id) => self
+                .structs
+                .get(id as usize)
+                .map_or("?", |s| s.name.as_str()),
+            ParsedType::Scalar(_) => "?",
+        };
+        CompilerError::single(Diagnostic::error(
+            "C_UNSUPPORTED_STRUCT_VALUE",
+            format!("by-value struct `{name}` is not supported in this position; use a pointer"),
+            span,
+        ))
     }
 
     pub(super) fn parse_full_type(&mut self) -> Result<(ParsedType, Span), CompilerError> {
@@ -98,15 +104,9 @@ impl Parser {
         let mut max_align = 1u32;
         while !matches!(self.peek().kind, TokKind::Punct("}") | TokKind::Eof) {
             let (field_ty, fspan) = self.parse_full_type()?;
-            let fname_tok = self.bump();
-            let TokKind::Ident(fname) = fname_tok.kind else {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_EXPECTED_IDENT",
-                    format!("expected field name, got {:?}", fname_tok.kind),
-                    fname_tok.span,
-                )));
-            };
-            let array_len = self.parse_optional_array_len()?;
+            let declarator = self.parse_declarator(field_ty, &fspan)?;
+            let (fname, _) = self.require_name(&declarator, "field")?;
+            let (field_ty, array_len) = (declarator.ty, declarator.array_len);
             self.expect_punct(";")?;
 
             let (kind, elem_size, elem_align) = self.resolve_field_metrics(field_ty, &fspan)?;

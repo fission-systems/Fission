@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use crate::diagnostic::{CompilerError, Diagnostic};
 use crate::semantic_ir::{
-    BinOp, BlockId, DataLayout, MemoryModel, ScalarType, SemanticFunction, SemanticModule,
-    SemanticOp, SemanticTerminator, StructLayout, UnOp, ValueId,
+    BinOp, BlockId, DataLayout, FnSignature, GlobalVar, MemoryModel, ScalarType, SemanticFunction,
+    SemanticModule, SemanticOp, SemanticTerminator, StructLayout, UnOp, ValueId,
 };
 
 const SLOT_STRIDE: u64 = 8;
@@ -67,6 +67,16 @@ pub struct LoweredFunction {
     pub frame_allocs: Vec<FrameAlloc>,
     /// Total 8-byte-aligned size of this function's stack frame.
     pub frame_size: u64,
+    /// Signature expected by each `CallInd` op.
+    pub indirect_calls: Vec<IndirectCallSite>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct IndirectCallSite {
+    pub block: u32,
+    pub seq: u32,
+    /// Index into [`LoweredModule::signatures`].
+    pub signature: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,6 +87,7 @@ pub struct LoweredModule {
     pub globals: Vec<LoweredGlobal>,
     pub functions: Vec<LoweredFunction>,
     pub fn_addresses: BTreeMap<String, u64>,
+    pub signatures: Vec<FnSignature>,
 }
 
 /// Lower every function in `module` into validated `PcodeFunction`s.
@@ -104,7 +115,7 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
             name: g.name.clone(),
             addr,
             size: g.total_bytes,
-            init_bytes: g.init_bytes.clone(),
+            init_bytes: relocated_init_bytes(g, &fn_addresses, module.contract.target_layout)?,
         });
         // Leave a 16-byte guard gap between globals so OOB accesses fault cleanly.
         let step = g.total_bytes.div_ceil(16).saturating_mul(16).max(16);
@@ -132,7 +143,41 @@ pub fn lower_module_to_pcode(module: &SemanticModule) -> Result<LoweredModule, C
         globals,
         functions: lowered_fns,
         fn_addresses,
+        signatures: module.signatures.clone(),
     })
+}
+
+/// The global's initial image with every function address written in.
+fn relocated_init_bytes(
+    global: &GlobalVar,
+    fn_addresses: &BTreeMap<String, u64>,
+    layout: DataLayout,
+) -> Result<Option<Vec<u8>>, CompilerError> {
+    if global.relocs.is_empty() {
+        return Ok(global.init_bytes.clone());
+    }
+    let width = layout.pointer_bytes as usize;
+    let mut bytes = global.init_bytes.clone().unwrap_or_default();
+    for reloc in &global.relocs {
+        let start = reloc.offset as usize;
+        let slot = bytes.get_mut(start..start.saturating_add(width));
+        let (Some(&address), Some(slot)) = (fn_addresses.get(&reloc.symbol), slot) else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "LOWER_BAD_RELOC",
+                format!(
+                    "cannot relocate `{}` against `{}`",
+                    global.name, reloc.symbol
+                ),
+                global.span.clone(),
+            )));
+        };
+        let encoded = address.to_le_bytes();
+        slot.copy_from_slice(&encoded[..width.min(8)]);
+        if layout.big_endian {
+            slot.reverse();
+        }
+    }
+    Ok(Some(bytes))
 }
 
 fn lower_function(
@@ -244,6 +289,7 @@ fn lower_function(
         Ok((vn.clone(), ty))
     };
 
+    let mut indirect_calls = Vec::new();
     let mut pcode_blocks = Vec::with_capacity(func.blocks.len());
     for (dense_idx, block) in func.blocks.iter().enumerate() {
         let block_addr = base_addr + (dense_idx as u64) * 0x10;
@@ -259,6 +305,7 @@ fn lower_function(
                 asm_mnemonic: None,
             });
             seq += 1;
+            seq - 1
         };
 
         for op in &block.ops {
@@ -579,17 +626,44 @@ fn lower_function(
                     push_op(PcodeOpcode::Call, None, inputs);
                     if let Some(dest) = dest {
                         let out = slot_of(*dest, *ret_ty, &mut value_slots);
-                        // Symbolic placeholder copy representing the callee's
-                        // return carrier slot; our interpreter writes the
-                        // callee's return value directly into this op's dest.
-                        push_op(
-                            PcodeOpcode::Copy,
-                            Some(out),
-                            vec![Varnode::constant(
-                                0,
-                                ret_ty.byte_size_with_layout(layout).max(1),
-                            )],
-                        );
+                        let carrier = call_result_carrier(*ret_ty, layout);
+                        push_op(PcodeOpcode::Copy, Some(out), vec![carrier]);
+                    }
+                }
+                SemanticOp::FuncAddr { dest, ptr_ty, name } => {
+                    let Some(&addr) = fn_addresses.get(name) else {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "LOWER_UNKNOWN_CALLEE",
+                            format!("cannot take the address of unknown function `{name}`"),
+                            func.span.clone(),
+                        )));
+                    };
+                    let out = slot_of(*dest, *ptr_ty, &mut value_slots);
+                    let src = Varnode::constant(addr as i64, out.size);
+                    push_op(PcodeOpcode::Copy, Some(out), vec![src]);
+                }
+                SemanticOp::CallIndirect {
+                    dest,
+                    ret_ty,
+                    sig,
+                    callee,
+                    args,
+                } => {
+                    let mut inputs = Vec::with_capacity(1 + args.len());
+                    for &value in std::iter::once(callee).chain(args) {
+                        let (vn, _) = lookup_vn(value, &value_types, &mut value_slots)?;
+                        inputs.push(vn);
+                    }
+                    let call_seq = push_op(PcodeOpcode::CallInd, None, inputs);
+                    indirect_calls.push(IndirectCallSite {
+                        block: dense_idx as u32,
+                        seq: call_seq,
+                        signature: *sig,
+                    });
+                    if let Some(dest) = dest {
+                        let out = slot_of(*dest, *ret_ty, &mut value_slots);
+                        let carrier = call_result_carrier(*ret_ty, layout);
+                        push_op(PcodeOpcode::Copy, Some(out), vec![carrier]);
                     }
                 }
             }
@@ -672,7 +746,14 @@ fn lower_function(
         frame_base_slot,
         frame_allocs,
         frame_size: frame_cursor,
+        indirect_calls,
     })
+}
+
+/// Placeholder source of the `Copy` after a call; the interpreter substitutes
+/// the callee's return value.
+fn call_result_carrier(ret_ty: ScalarType, layout: DataLayout) -> Varnode {
+    Varnode::constant(0, ret_ty.byte_size_with_layout(layout).max(1))
 }
 
 fn map_block(

@@ -377,7 +377,9 @@ fn eval_block(
             | SemanticOp::PtrAdd { .. }
             | SemanticOp::Load { .. }
             | SemanticOp::Store { .. } => return Err("unsupported_memory_op".to_string()),
-            SemanticOp::Call { .. } => return Err("unsupported_call".to_string()),
+            SemanticOp::Call { .. }
+            | SemanticOp::CallIndirect { .. }
+            | SemanticOp::FuncAddr { .. } => return Err("unsupported_call".to_string()),
         }
     }
 

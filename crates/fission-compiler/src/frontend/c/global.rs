@@ -1,7 +1,10 @@
 //! Top-level global variable parsing and constant initializer byte encoding.
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
-use crate::semantic_ir::{AggregateKind, GlobalVar, ScalarType, StructField, encode_scalar_bytes};
+use crate::semantic_ir::{
+    AggregateKind, FnSignature, GlobalReloc, GlobalVar, ScalarType, StructField,
+    encode_scalar_bytes,
+};
 
 use super::Parser;
 use super::token::TokKind;
@@ -12,10 +15,10 @@ impl Parser {
         &mut self,
         ty: ParsedType,
         name: String,
+        array_len: Option<u64>,
         span: Span,
         is_extern: bool,
     ) -> Result<(), CompilerError> {
-        let array_len = self.parse_optional_array_len()?;
         let count = array_len.unwrap_or(1);
         let (kind, elem_bytes, align_bytes) = self.global_type_metrics(ty, &span)?;
         let total_bytes = u64::from(elem_bytes).checked_mul(count).ok_or_else(|| {
@@ -35,7 +38,8 @@ impl Parser {
                 )));
             }
             let mut buf = vec![0u8; total_bytes as usize];
-            self.parse_global_init(kind, elem_bytes, count, array_len.is_some(), &mut buf)?;
+            self.init_relocs.clear();
+            self.parse_global_init(kind, elem_bytes, count, array_len.is_some(), 0, &mut buf)?;
             Some(buf)
         } else {
             None
@@ -65,6 +69,7 @@ impl Parser {
                 total_bytes,
                 align_bytes,
                 init_bytes,
+                relocs: std::mem::take(&mut self.init_relocs),
                 is_extern,
                 span,
             },
@@ -124,10 +129,11 @@ impl Parser {
         elem_bytes: u32,
         count: u64,
         is_array: bool,
+        base: u64,
         buf: &mut [u8],
     ) -> Result<(), CompilerError> {
         if !is_array {
-            return self.parse_single_global_init(kind, buf);
+            return self.parse_single_global_init(kind, base, buf);
         }
         self.expect_punct("{")?;
         let mut idx = 0u64;
@@ -142,7 +148,7 @@ impl Parser {
                 }
                 let start = (idx * u64::from(elem_bytes)) as usize;
                 let end = start + elem_bytes as usize;
-                self.parse_single_global_init(kind, &mut buf[start..end])?;
+                self.parse_single_global_init(kind, base + start as u64, &mut buf[start..end])?;
                 idx += 1;
                 if !self.eat_punct(",") || matches!(self.peek().kind, TokKind::Punct("}")) {
                     break;
@@ -156,9 +162,13 @@ impl Parser {
     fn parse_single_global_init(
         &mut self,
         kind: AggregateKind,
+        offset: u64,
         slot: &mut [u8],
     ) -> Result<(), CompilerError> {
         match kind {
+            AggregateKind::Scalar { ty } if ty.fn_sig().is_some() => {
+                self.parse_fn_pointer_init(ty, offset)
+            }
             AggregateKind::Scalar { ty } => {
                 let val = self.parse_const_scalar_init(ty)?;
                 let size = ty.byte_size_with_layout(self.layout);
@@ -188,6 +198,7 @@ impl Parser {
                             elem_size,
                             count,
                             field.array_len.is_some(),
+                            offset + start as u64,
                             &mut slot[start..end],
                         )?;
                         idx += 1;
@@ -202,24 +213,68 @@ impl Parser {
         }
     }
 
-    fn parse_const_scalar_init(&mut self, ty: ScalarType) -> Result<u64, CompilerError> {
-        let neg = self.eat_punct("-");
+    /// `NULL`, `0`, `name` or `&name` for a function pointer slot.
+    fn parse_fn_pointer_init(&mut self, ty: ScalarType, offset: u64) -> Result<(), CompilerError> {
+        let takes_address = self.eat_punct("&");
         let tok = self.bump();
-        let raw = match tok.kind {
-            TokKind::Int { value, .. } => value,
-            TokKind::Kw("true") if !neg => 1,
-            TokKind::Kw("false") if !neg => 0,
-            TokKind::Kw("NULL") if !neg && ty.is_pointer() => 0,
-            _ => {
+        match tok.kind {
+            TokKind::Kw("NULL") if !takes_address => Ok(()),
+            TokKind::Int { value: 0, .. } if !takes_address => Ok(()),
+            TokKind::Ident(name) => {
+                let Some(signature) = self.function_signature(&name) else {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NON_CONST_INIT",
+                        format!("`{name}` is not a function"),
+                        tok.span,
+                    )));
+                };
+                if ty.fn_sig() != Some(self.intern_signature(signature)) {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_TYPE_MISMATCH",
+                        format!("`{name}` does not match the function pointer type"),
+                        tok.span,
+                    )));
+                }
+                self.init_relocs.push(GlobalReloc {
+                    offset,
+                    symbol: name,
+                });
+                Ok(())
+            }
+            other => Err(CompilerError::single(Diagnostic::error(
+                "C_NON_CONST_INIT",
+                format!("function pointer initializer must name a function, got {other:?}"),
+                tok.span,
+            ))),
+        }
+    }
+
+    pub(super) fn function_signature(&self, name: &str) -> Option<FnSignature> {
+        self.sigs.get(name).map(|sig| FnSignature {
+            params: sig.params.clone(),
+            ret: sig.ret,
+        })
+    }
+
+    fn parse_const_scalar_init(&mut self, ty: ScalarType) -> Result<u64, CompilerError> {
+        let tok = self.peek().clone();
+        let neg = matches!(tok.kind, TokKind::Punct("-"));
+        let raw = if matches!(tok.kind, TokKind::Kw("NULL")) && ty.is_pointer() {
+            self.bump();
+            0
+        } else {
+            let Some(value) = self.parse_const_operand()? else {
+                let bad = self.peek().clone();
                 return Err(CompilerError::single(Diagnostic::error(
                     "C_NON_CONST_INIT",
                     format!(
                         "global initializer must be a constant literal, got {:?}",
-                        tok.kind
+                        bad.kind
                     ),
-                    tok.span,
+                    bad.span,
                 )));
-            }
+            };
+            value
         };
         if ty.is_pointer() && (neg || raw != 0) {
             return Err(CompilerError::single(Diagnostic::error(
@@ -239,7 +294,6 @@ impl Parser {
                 extra.span,
             )));
         }
-        let val = if neg { raw.wrapping_neg() } else { raw };
-        Ok(ty.truncate_u64(val))
+        Ok(ty.truncate_u64(raw))
     }
 }

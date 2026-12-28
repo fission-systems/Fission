@@ -1,19 +1,30 @@
 # fission-compiler
 
-Fission-owned compiler IR, strict source frontend, P-code lowering, and backend interfaces (COMP-01; see `docs/proposals/2026-12-27-fission-compiler-comp00.md`).
+Fission-owned compiler IR, strict source frontend, P-code lowering, and backend interfaces (see `docs/proposals/2026-12-27-fission-compiler-comp00.md`).
 
 ## What it owns
 
-- `semantic_ir`: **L2** `SemanticModule`, explicit `SemanticContract`, scalar types, and V0 structural validation (`validate_module`).
-- `frontend::c`: strict minimal-C scalar frontend (`compile_c_to_ir`) that rejects unsupported syntax, pointers, floats, preprocessor directives, and ambiguous multi-bit narrowing casts to `bool` with structured `Diagnostic`s.
+- `semantic_ir`: **L2** `SemanticModule`, explicit `SemanticContract`, scalar, pointer, struct and function pointer types, globals, and V0 structural validation (`validate_module`).
+- `frontend::c`: strict minimal-C frontend (`compile_c_to_ir`). Anything outside the subset below is rejected with a structured `Diagnostic`.
 - `lowering::pcode`: **L2 → L1** lowering (`lower_module_to_pcode`) into validated `fission_pcode_ir::PcodeFunction`s.
-- `backend`: `CodegenBackend` trait, `CompiledArtifact`, `VerificationLevel` (V0–V4), and Backend C (`InterpreterBackend`, `execute_pcode`).
+- `backend`: `CodegenBackend` trait, `CompiledArtifact`, `VerificationLevel` (V0–V4), the P-code interpreter (`InterpreterBackend`, `execute_pcode`) and LLVM IR text (`LlvmIrBackend`, objects through an external `clang`).
 - `validation::solver`: **V3** bit-vector equivalence / counterexample checking (`prove_equivalent_functions`) backed by `fission-solver` for loop-free, call-free functions.
 - `driver`: `Compiler` pipeline driver.
 
+## C subset
+
+| Area | Supported |
+|---|---|
+| Types | `void`, `bool`, `char`, `short`, `int`, `long` (signed and unsigned), fixed-width integers, pointers, fixed-size arrays, structs (LP64 layout), function pointers |
+| Expressions | integer promotions and usual arithmetic conversions, arithmetic, bitwise, shifts, comparisons, short-circuit `&&`/`\|\|`, `?:`, compound assignment, `&`, `*`, `[]`, `.`, `->`, `sizeof`, direct and indirect calls |
+| Statements | declarations, `if`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return` |
+| Globals | scalars, arrays, structs, function pointer tables |
+
+Not supported, and diagnosed: preprocessor, floating point, by-value structs, pointer casts of function pointers, functions returning function pointers, variadics, `goto`, `case` labels nested inside another statement, and `case` values that are not a literal or `sizeof(type)`.
+
 ## Who uses it
 
-Standalone library crate for COMP-01 (no CLI wiring yet; `fission_cli compile` and optional LLVM IR text backend follow in COMP-02).
+`fission_cli compile` (`--backend interpreter|llvm`).
 
 ## Verification (ADR 0029)
 

@@ -6,7 +6,7 @@ use crate::semantic_ir::{
 };
 
 use super::Parser;
-use super::builder::{FuncBuilder, VarStorage, common_int_type, emit_int_binop};
+use super::builder::{FuncBuilder, VarStorage, common_int_type, emit_int_binop, promote_int_type};
 use super::token::{TokKind, is_type_keyword};
 
 type ExprRes = Result<(ValueId, ScalarType), CompilerError>;
@@ -26,7 +26,13 @@ enum LValue {
     Aggregate {
         addr: ValueId,
         ptr_ty: ScalarType,
-        is_array: bool,
+        /// Element count of an array; `None` for a single struct.
+        len: Option<u64>,
+    },
+    /// A function designator: its value is the function pointer itself.
+    Designator {
+        value: ValueId,
+        ty: ScalarType,
     },
 }
 
@@ -72,11 +78,16 @@ impl Parser {
         let tok = self.peek().clone();
         let base = if self.eat_punct("*") {
             let (addr, ptr_ty) = self.parse_unary(fb)?;
-            if ptr_ty.deref_struct_id().is_some() {
+            if ptr_ty.fn_sig().is_some() {
+                LValue::Designator {
+                    value: addr,
+                    ty: ptr_ty,
+                }
+            } else if ptr_ty.deref_struct_id().is_some() {
                 LValue::Aggregate {
                     addr,
                     ptr_ty,
-                    is_array: false,
+                    len: None,
                 }
             } else {
                 let Some(elem_ty) = ptr_ty.deref_type() else {
@@ -122,7 +133,12 @@ impl Parser {
             )));
         };
         if let Some(binding) = fb.lookup(&name) {
-            return binding_to_lvalue(binding, &name, &name_tok.span);
+            return binding_to_lvalue(binding, &name_tok.span);
+        }
+        if !fb.globals.contains_key(&name)
+            && let Some((value, ty)) = self.emit_function_address(fb, &name)
+        {
+            return Ok(LValue::Designator { value, ty });
         }
         let (addr, g, ptr_ty) = fb.emit_global_addr(&name, &name_tok.span)?;
         match g.kind {
@@ -134,7 +150,7 @@ impl Parser {
             _ => Ok(LValue::Aggregate {
                 addr,
                 ptr_ty,
-                is_array: g.count > 1,
+                len: (g.count > 1).then_some(g.count),
             }),
         }
     }
@@ -154,7 +170,7 @@ impl Parser {
                     LValue::Aggregate {
                         addr,
                         ptr_ty,
-                        is_array: false,
+                        len: None,
                     } if ptr_ty.deref_struct_id().is_some() => {
                         (addr, ptr_ty.deref_struct_id().unwrap())
                     }
@@ -193,7 +209,7 @@ impl Parser {
             LValue::Aggregate {
                 addr,
                 ptr_ty,
-                is_array: true,
+                len: Some(_),
             } => Ok((addr, ptr_ty)),
             _ => Err(CompilerError::single(Diagnostic::error(
                 "C_NOT_INDEXABLE",
@@ -252,7 +268,7 @@ impl Parser {
             _ => Ok(LValue::Aggregate {
                 addr: faddr,
                 ptr_ty: fptr_ty,
-                is_array: farr.is_some(),
+                len: farr,
             }),
         }
     }
@@ -272,7 +288,7 @@ impl Parser {
             return Ok(LValue::Aggregate {
                 addr: elem_ptr,
                 ptr_ty: base_ptr_ty,
-                is_array: false,
+                len: None,
             });
         }
         let elem_ty = base_ptr_ty.deref_type().ok_or_else(|| {
@@ -331,6 +347,11 @@ impl Parser {
             LValue::Aggregate { .. } => Err(CompilerError::single(Diagnostic::error(
                 "C_INVALID_LVALUE",
                 "cannot assign directly to a struct or array",
+                span,
+            ))),
+            LValue::Designator { .. } => Err(CompilerError::single(Diagnostic::error(
+                "C_INVALID_LVALUE",
+                "a function is not assignable",
                 span,
             ))),
         }
@@ -429,6 +450,9 @@ impl Parser {
         )?;
 
         fb.start_block(merge_bb);
+        if tty == ScalarType::Bool && fty == ScalarType::Bool {
+            fb.mark_boolean_valued(slot);
+        }
         Ok((slot, common))
     }
 
@@ -499,6 +523,7 @@ impl Parser {
         fb.seal(SemanticTerminator::Jump { target: merge_bb });
 
         fb.start_block(merge_bb);
+        fb.mark_c_int(slot);
         Ok(slot)
     }
 
@@ -554,6 +579,7 @@ impl Parser {
                 lhs: l,
                 rhs: r,
             });
+            fb.mark_c_int(dest);
             lhs = dest;
             lty = ScalarType::Bool;
         }
@@ -576,6 +602,13 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_shift(fb)?;
+            if lty.fn_sig().is_some() || rty.fn_sig().is_some() {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_OP",
+                    "function pointers cannot be ordered",
+                    span,
+                )));
+            }
             let (l, r, common) = coerce_ptr_or_int(fb, lhs, lty, rhs, rty, &span)?;
             let (a, b) = if swap { (r, l) } else { (l, r) };
             let signed = common.is_signed();
@@ -593,6 +626,7 @@ impl Parser {
                 lhs: a,
                 rhs: b,
             });
+            fb.mark_c_int(dest);
             lhs = dest;
             lty = ScalarType::Bool;
         }
@@ -611,14 +645,7 @@ impl Parser {
             };
             let span = self.peek().span.clone();
             let (rhs, rty) = self.parse_add(fb)?;
-            let kind = if is_left {
-                BinOp::Shl
-            } else if lty.is_signed() {
-                BinOp::AShr
-            } else {
-                BinOp::LShr
-            };
-            let (v, ty) = emit_int_binop(fb, kind, lhs, lty, rhs, rty, &span)?;
+            let (v, ty) = emit_shift(fb, is_left, lhs, lty, rhs, rty, &span)?;
             lhs = v;
             lty = ty;
         }
@@ -692,12 +719,17 @@ impl Parser {
             let casted = fb.emit_cast(v, vty, target_ty, &span)?;
             return Ok((casted, target_ty));
         }
+        if matches!(self.peek().kind, TokKind::Kw("sizeof")) {
+            self.bump();
+            return self.parse_sizeof(fb);
+        }
         if self.eat_punct("&") {
             let span = self.peek().span.clone();
             return match self.parse_lvalue(fb)? {
                 LValue::Mem { addr, ptr_ty, .. } | LValue::Aggregate { addr, ptr_ty, .. } => {
                     Ok((addr, ptr_ty))
                 }
+                LValue::Designator { value, ty } => Ok((value, ty)),
                 LValue::Slot { .. } => Err(CompilerError::single(Diagnostic::error(
                     "C_INVALID_LVALUE",
                     "cannot take address of non-stack-backed value",
@@ -708,10 +740,14 @@ impl Parser {
         if self.eat_punct("*") {
             let span = self.peek().span.clone();
             let (addr, ptr_ty) = self.parse_unary(fb)?;
+            // `*f` designates the function, which decays back to `f`.
+            if ptr_ty.fn_sig().is_some() {
+                return Ok((addr, ptr_ty));
+            }
             return fb.emit_load(addr, ptr_ty, &span);
         }
         if self.eat_punct("-") {
-            let (v, ty) = self.parse_unary(fb)?;
+            let (v, ty) = self.parse_promoted_operand(fb)?;
             let dest = fb.fresh_val();
             fb.ops.push(SemanticOp::Unary {
                 dest,
@@ -722,10 +758,10 @@ impl Parser {
             return Ok((dest, ty));
         }
         if self.eat_punct("+") {
-            return self.parse_unary(fb);
+            return self.parse_promoted_operand(fb);
         }
         if self.eat_punct("~") {
-            let (v, ty) = self.parse_unary(fb)?;
+            let (v, ty) = self.parse_promoted_operand(fb)?;
             let dest = fb.fresh_val();
             fb.ops.push(SemanticOp::Unary {
                 dest,
@@ -746,20 +782,36 @@ impl Parser {
                 kind: UnOp::BoolNot,
                 src: b,
             });
+            fb.mark_c_int(dest);
             return Ok((dest, ScalarType::Bool));
         }
         self.parse_postfix(fb)
     }
 
+    fn parse_promoted_operand(&mut self, fb: &mut FuncBuilder) -> ExprRes {
+        let span = self.peek().span.clone();
+        let (v, ty) = self.parse_unary(fb)?;
+        if ty.is_pointer() {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_OP",
+                "unary arithmetic is not valid on pointers",
+                span,
+            )));
+        }
+        let promoted = promote_int_type(ty);
+        Ok((fb.emit_cast(v, ty, promoted, &span)?, promoted))
+    }
+
     fn parse_postfix(&mut self, fb: &mut FuncBuilder) -> ExprRes {
         // Handle rvalue chains starting from a local/global struct or `(*pp).x`
         // cleanly by reusing `parse_lvalue_postfix`.
-        if self.looks_like_struct_or_arrow_rvalue(fb) {
+        let (mut val, mut ty) = if self.looks_like_struct_or_arrow_rvalue(fb) {
             let span = self.peek().span.clone();
             let lv = self.parse_lvalue(fb)?;
-            return self.read_lvalue(fb, lv, &span);
-        }
-        let (mut val, mut ty) = self.parse_primary(fb)?;
+            self.read_lvalue(fb, lv, &span)?
+        } else {
+            self.parse_primary(fb)?
+        };
         loop {
             if self.eat_punct("[") {
                 let span = self.peek().span.clone();
@@ -773,21 +825,17 @@ impl Parser {
                 let (idx, idx_ty) = self.parse_expr(fb)?;
                 self.expect_punct("]")?;
                 let (elem_ptr, ptr_ty) = fb.emit_ptr_add(val, ty, idx, idx_ty, &span)?;
-                if ptr_ty.deref_struct_id().is_some() {
-                    let lv = self.parse_lvalue_postfix(
-                        fb,
-                        LValue::Aggregate {
-                            addr: elem_ptr,
-                            ptr_ty,
-                            is_array: false,
-                        },
-                        &span,
-                    )?;
-                    return self.read_lvalue(fb, lv, &span);
-                }
-                let (loaded, elem_ty) = fb.emit_load(elem_ptr, ptr_ty, &span)?;
-                val = loaded;
-                ty = elem_ty;
+                (val, ty) = if ptr_ty.deref_struct_id().is_some() {
+                    let element = LValue::Aggregate {
+                        addr: elem_ptr,
+                        ptr_ty,
+                        len: None,
+                    };
+                    let lv = self.parse_lvalue_postfix(fb, element, &span)?;
+                    self.read_lvalue(fb, lv, &span)?
+                } else {
+                    fb.emit_load(elem_ptr, ptr_ty, &span)?
+                };
             } else if self.eat_punct("->") {
                 let span = self.peek().span.clone();
                 let Some(struct_id) = ty.deref_struct_id() else {
@@ -799,7 +847,9 @@ impl Parser {
                 };
                 let lv = self.parse_field_lvalue(fb, val, struct_id)?;
                 let lv = self.parse_lvalue_postfix(fb, lv, &span)?;
-                return self.read_lvalue(fb, lv, &span);
+                (val, ty) = self.read_lvalue(fb, lv, &span)?;
+            } else if matches!(self.peek().kind, TokKind::Punct("(")) {
+                (val, ty) = self.parse_indirect_call(fb, val, ty)?;
             } else {
                 break;
             }
@@ -821,12 +871,92 @@ impl Parser {
         {
             return matches!(g.kind, AggregateKind::Struct { .. });
         }
-        matches!(self.peek().kind, TokKind::Punct("("))
-            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokKind::Punct("*")))
-            && matches!(
-                self.peek_at(2).map(|t| &t.kind),
-                Some(TokKind::Ident(_) | TokKind::Punct("("))
-            )
+        self.is_parenthesized_deref_member()
+    }
+
+    /// `(*e).field`: the one rvalue that must be parsed as an lvalue, because
+    /// `*e` alone would load a whole struct.
+    fn is_parenthesized_deref_member(&self) -> bool {
+        if !matches!(self.peek().kind, TokKind::Punct("("))
+            || !matches!(self.peek_at(1).map(|t| &t.kind), Some(TokKind::Punct("*")))
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        for offset in 0.. {
+            match self.peek_at(offset).map(|t| &t.kind) {
+                Some(TokKind::Punct("(")) => depth += 1,
+                Some(TokKind::Punct(")")) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(
+                            self.peek_at(offset + 1).map(|t| &t.kind),
+                            Some(TokKind::Punct("."))
+                        );
+                    }
+                }
+                Some(TokKind::Eof) | None => break,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Object size of a `sizeof` operand. Arrays and structs keep their own
+    /// type here instead of decaying.
+    pub(super) fn parse_operand_size(
+        &mut self,
+        fb: &mut FuncBuilder,
+    ) -> Result<u64, CompilerError> {
+        let start = self.pos;
+        let checkpoint = fb.checkpoint();
+        let span = self.peek().span.clone();
+        if let Ok(lv) = self.parse_lvalue(fb)
+            && !matches!(self.peek().kind, TokKind::Punct("("))
+        {
+            return self.lvalue_size(&lv, &span);
+        }
+        // Not a designator: size the expression's (promoted) value instead.
+        self.pos = start;
+        fb.rewind(&checkpoint);
+        let (value, ty) = self.parse_unary(fb)?;
+        let ty = if fb.is_c_int(value) {
+            ScalarType::I32
+        } else {
+            ty
+        };
+        if ty == ScalarType::Void {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_SIZEOF_VOID",
+                "`sizeof` cannot be applied to `void`",
+                span,
+            )));
+        }
+        Ok(u64::from(ty.byte_size_with_layout(self.layout)))
+    }
+
+    fn lvalue_size(
+        &self,
+        lv: &LValue,
+        span: &crate::diagnostic::Span,
+    ) -> Result<u64, CompilerError> {
+        let bytes = |ty: ScalarType| u64::from(ty.byte_size_with_layout(self.layout));
+        match *lv {
+            LValue::Slot { ty, .. } => Ok(bytes(ty)),
+            LValue::Mem { elem_ty, .. } => Ok(bytes(elem_ty)),
+            LValue::Aggregate { ptr_ty, len, .. } => {
+                let element = match ptr_ty.deref_struct_id() {
+                    Some(id) => self.struct_size(id, span)?,
+                    None => ptr_ty.deref_type().map_or(0, bytes),
+                };
+                Ok(element.saturating_mul(len.unwrap_or(1)))
+            }
+            LValue::Designator { .. } => Err(CompilerError::single(Diagnostic::error(
+                "C_SIZEOF_FUNCTION",
+                "`sizeof` cannot be applied to a function",
+                span.clone(),
+            ))),
+        }
     }
 
     fn read_lvalue(
@@ -837,11 +967,12 @@ impl Parser {
     ) -> ExprRes {
         match lv {
             LValue::Slot { id, ty } => Ok((id, ty)),
+            LValue::Designator { value, ty } => Ok((value, ty)),
             LValue::Mem { addr, ptr_ty, .. } => fb.emit_load(addr, ptr_ty, span),
             LValue::Aggregate {
                 addr,
                 ptr_ty,
-                is_array: true,
+                len: Some(_),
             } => Ok((addr, ptr_ty)),
             LValue::Aggregate { .. } => Err(CompilerError::single(Diagnostic::error(
                 "C_UNSUPPORTED_STRUCT_VALUE",
@@ -868,8 +999,17 @@ impl Parser {
                 self.expect_punct(")")?;
                 Ok(res)
             }
-            TokKind::Ident(name) if self.eat_punct("(") => self.parse_call(fb, name, tok.span),
             TokKind::Ident(name) => {
+                // A variable shadows a function of the same name; calls through
+                // it are handled as postfix operators.
+                if fb.lookup(&name).is_none() && !fb.globals.contains_key(&name) {
+                    if self.eat_punct("(") {
+                        return self.parse_call(fb, name, tok.span);
+                    }
+                    if let Some(address) = self.emit_function_address(fb, &name) {
+                        return Ok(address);
+                    }
+                }
                 if let Some(binding) = fb.lookup(&name) {
                     return match binding.storage {
                         VarStorage::Slot => Ok((binding.id, binding.ty)),
@@ -914,22 +1054,47 @@ impl Parser {
         }
     }
 
-    fn parse_call(
+    fn emit_function_address(
         &mut self,
         fb: &mut FuncBuilder,
-        name: String,
-        span: crate::diagnostic::Span,
-    ) -> ExprRes {
-        let mut raw_args = Vec::new();
+        name: &str,
+    ) -> Option<(ValueId, ScalarType)> {
+        let signature = self.function_signature(name)?;
+        let ptr_ty = ScalarType::fn_ptr(self.intern_signature(signature));
+        let dest = fb.fresh_val();
+        fb.ops.push(SemanticOp::FuncAddr {
+            dest,
+            ptr_ty,
+            name: name.to_string(),
+        });
+        Some((dest, ptr_ty))
+    }
+
+    /// The arguments of a call whose `(` has been consumed.
+    fn parse_call_args(
+        &mut self,
+        fb: &mut FuncBuilder,
+    ) -> Result<Vec<(ValueId, ScalarType)>, CompilerError> {
+        let mut args = Vec::new();
         if !matches!(self.peek().kind, TokKind::Punct(")")) {
             loop {
-                raw_args.push(self.parse_expr(fb)?);
+                args.push(self.parse_expr(fb)?);
                 if !self.eat_punct(",") {
                     break;
                 }
             }
         }
         self.expect_punct(")")?;
+        Ok(args)
+    }
+
+    fn parse_call(
+        &mut self,
+        fb: &mut FuncBuilder,
+        name: String,
+        span: crate::diagnostic::Span,
+    ) -> ExprRes {
+        let raw_args = self.parse_call_args(fb)?;
         let Some(sig) = self.sigs.get(&name).cloned() else {
             return Err(CompilerError::single(Diagnostic::error(
                 "C_UNKNOWN_CALLEE",
@@ -937,26 +1102,8 @@ impl Parser {
                 span,
             )));
         };
-        if raw_args.len() != sig.params.len() {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_ARITY_MISMATCH",
-                format!(
-                    "call to `{name}` expected {} args, got {}",
-                    sig.params.len(),
-                    raw_args.len()
-                ),
-                span,
-            )));
-        }
-        let mut args = Vec::with_capacity(raw_args.len());
-        for ((v, vty), &pty) in raw_args.into_iter().zip(sig.params.iter()) {
-            args.push(fb.emit_cast_implicit(v, vty, pty, &span)?);
-        }
-        let dest = if sig.ret == ScalarType::Void {
-            None
-        } else {
-            Some(fb.fresh_val())
-        };
+        let args = convert_args(fb, &name, raw_args, &sig.params, &span)?;
+        let dest = (sig.ret != ScalarType::Void).then(|| fb.fresh_val());
         fb.ops.push(SemanticOp::Call {
             dest,
             ret_ty: sig.ret,
@@ -965,6 +1112,60 @@ impl Parser {
         });
         Ok((dest.unwrap_or(ValueId(0)), sig.ret))
     }
+
+    fn parse_indirect_call(
+        &mut self,
+        fb: &mut FuncBuilder,
+        callee: ValueId,
+        callee_ty: ScalarType,
+    ) -> ExprRes {
+        let span = self.peek().span.clone();
+        let Some(sig) = callee_ty.fn_sig() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_NOT_CALLABLE",
+                format!("cannot call a value of type {callee_ty:?}"),
+                span,
+            )));
+        };
+        self.expect_punct("(")?;
+        let raw_args = self.parse_call_args(fb)?;
+        let signature = self.signatures[sig as usize].clone();
+        let args = convert_args(fb, "function pointer", raw_args, &signature.params, &span)?;
+        let dest = (signature.ret != ScalarType::Void).then(|| fb.fresh_val());
+        fb.ops.push(SemanticOp::CallIndirect {
+            dest,
+            ret_ty: signature.ret,
+            sig,
+            callee,
+            args,
+        });
+        Ok((dest.unwrap_or(ValueId(0)), signature.ret))
+    }
+}
+
+fn convert_args(
+    fb: &mut FuncBuilder,
+    target: &str,
+    raw_args: Vec<(ValueId, ScalarType)>,
+    params: &[ScalarType],
+    span: &crate::diagnostic::Span,
+) -> Result<Vec<ValueId>, CompilerError> {
+    if raw_args.len() != params.len() {
+        return Err(CompilerError::single(Diagnostic::error(
+            "C_ARITY_MISMATCH",
+            format!(
+                "call to `{target}` expected {} args, got {}",
+                params.len(),
+                raw_args.len()
+            ),
+            span.clone(),
+        )));
+    }
+    raw_args
+        .into_iter()
+        .zip(params)
+        .map(|((value, ty), &param)| fb.emit_cast_implicit(value, ty, param, span))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1041,6 +1242,13 @@ fn emit_add_sub(
     rty: ScalarType,
     span: &crate::diagnostic::Span,
 ) -> ExprRes {
+    if lty.fn_sig().is_some() || rty.fn_sig().is_some() {
+        return Err(CompilerError::single(Diagnostic::error(
+            "C_BAD_PTR_OP",
+            "pointer arithmetic on function pointers is not supported",
+            span.clone(),
+        )));
+    }
     match (kind, lty.is_pointer(), rty.is_pointer()) {
         (BinOp::Add, true, false) => fb.emit_ptr_add(lhs, lty, rhs, rty, span),
         (BinOp::Add, false, true) => fb.emit_ptr_add(rhs, rty, lhs, lty, span),
@@ -1140,22 +1348,70 @@ fn compute_assign_rhs(
             ))),
         };
     }
-    let rhs_cast = fb.emit_cast_implicit(rhs, rty, lty, span)?;
-    let kind = compound_assign_op(op_str, lty.is_signed());
+    // C computes `a op= b` as `a = (T)(a op b)` in the promoted type.
+    let (value, value_ty) = match op_str {
+        "<<=" => emit_shift(fb, true, lhs, lty, rhs, rty, span)?,
+        ">>=" => emit_shift(fb, false, lhs, lty, rhs, rty, span)?,
+        _ => {
+            let signed = common_int_type(lty, rty).is_signed();
+            emit_int_binop(
+                fb,
+                compound_assign_op(op_str, signed),
+                lhs,
+                lty,
+                rhs,
+                rty,
+                span,
+            )?
+        }
+    };
+    if lty == ScalarType::Bool {
+        // Conversion to `_Bool` is `value != 0` in C.
+        return Ok(fb.ensure_cond_bool(value, value_ty, span));
+    }
+    fb.emit_cast(value, value_ty, lty, span)
+}
+
+fn emit_shift(
+    fb: &mut FuncBuilder,
+    is_left: bool,
+    lhs: ValueId,
+    lty: ScalarType,
+    rhs: ValueId,
+    rty: ScalarType,
+    span: &crate::diagnostic::Span,
+) -> ExprRes {
+    if lty.is_pointer() || rty.is_pointer() {
+        return Err(CompilerError::single(Diagnostic::error(
+            "C_BAD_PTR_OP",
+            "shift operators are not valid on pointer operands",
+            span.clone(),
+        )));
+    }
+    // The result has the type of the promoted left operand.
+    let ty = promote_int_type(lty);
+    let value = fb.emit_cast(lhs, lty, ty, span)?;
+    let count = fb.emit_cast(rhs, rty, ty, span)?;
+    let kind = if is_left {
+        BinOp::Shl
+    } else if ty.is_signed() {
+        BinOp::AShr
+    } else {
+        BinOp::LShr
+    };
     let dest = fb.fresh_val();
     fb.ops.push(SemanticOp::Binary {
         dest,
-        ty: lty,
+        ty,
         kind,
-        lhs,
-        rhs: rhs_cast,
+        lhs: value,
+        rhs: count,
     });
-    Ok(dest)
+    Ok((dest, ty))
 }
 
 fn binding_to_lvalue(
     binding: super::builder::VarBinding,
-    name: &str,
     span: &crate::diagnostic::Span,
 ) -> Result<LValue, CompilerError> {
     match binding.storage {
@@ -1177,7 +1433,7 @@ fn binding_to_lvalue(
                 elem_ty: binding.ty,
             })
         }
-        VarStorage::Array { .. } => {
+        VarStorage::Array { len } => {
             let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
                 CompilerError::single(Diagnostic::error(
                     "C_BAD_PTR_DEPTH",
@@ -1188,26 +1444,24 @@ fn binding_to_lvalue(
             Ok(LValue::Aggregate {
                 addr: binding.id,
                 ptr_ty,
-                is_array: true,
+                len: Some(len),
             })
         }
         VarStorage::Struct { .. } => Ok(LValue::Aggregate {
             addr: binding.id,
             ptr_ty: binding.ty,
-            is_array: false,
+            len: None,
         }),
-        VarStorage::StructArray { .. } => {
-            let _ = name;
-            Ok(LValue::Aggregate {
-                addr: binding.id,
-                ptr_ty: binding.ty,
-                is_array: true,
-            })
-        }
+        VarStorage::StructArray { len, .. } => Ok(LValue::Aggregate {
+            addr: binding.id,
+            ptr_ty: binding.ty,
+            len: Some(len),
+        }),
     }
 }
 
 fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {
+    // `<<=` and `>>=` are lowered by `emit_shift`.
     match op_str {
         "+=" => BinOp::Add,
         "-=" => BinOp::Sub,
@@ -1219,9 +1473,6 @@ fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {
         "&=" => BinOp::And,
         "|=" => BinOp::Or,
         "^=" => BinOp::Xor,
-        "<<=" => BinOp::Shl,
-        ">>=" if signed => BinOp::AShr,
-        ">>=" => BinOp::LShr,
         _ => unreachable!("unexpected compound assignment operator {op_str}"),
     }
 }

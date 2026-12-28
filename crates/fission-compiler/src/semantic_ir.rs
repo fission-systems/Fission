@@ -98,6 +98,11 @@ pub enum PointeeKind {
     Struct {
         struct_id: u32,
     },
+    /// Code with the signature at this index of [`SemanticModule::signatures`];
+    /// a function pointer is a depth-1 pointer to it.
+    Func {
+        sig: u32,
+    },
 }
 
 impl PointeeKind {
@@ -106,7 +111,7 @@ impl PointeeKind {
             Self::Void => Some(ScalarType::Void),
             Self::Bool => Some(ScalarType::Bool),
             Self::Int { bits, signed } => Some(ScalarType::Int { bits, signed }),
-            Self::Struct { .. } => None,
+            Self::Struct { .. } | Self::Func { .. } => None,
         }
     }
 }
@@ -231,6 +236,24 @@ impl ScalarType {
         Self::Ptr {
             base: PointeeKind::Struct { struct_id },
             depth: 1,
+        }
+    }
+
+    pub fn fn_ptr(sig: u32) -> Self {
+        Self::Ptr {
+            base: PointeeKind::Func { sig },
+            depth: 1,
+        }
+    }
+
+    /// Signature index when this type is a function pointer (not a pointer to one).
+    pub fn fn_sig(self) -> Option<u32> {
+        match self {
+            Self::Ptr {
+                base: PointeeKind::Func { sig },
+                depth: 1,
+            } => Some(sig),
+            _ => None,
         }
     }
 
@@ -430,6 +453,20 @@ pub enum SemanticOp {
         callee: String,
         args: Vec<ValueId>,
     },
+    /// Materialize the address of a module function.
+    FuncAddr {
+        dest: ValueId,
+        ptr_ty: ScalarType,
+        name: String,
+    },
+    /// Call through a function pointer value of signature `sig`.
+    CallIndirect {
+        dest: Option<ValueId>,
+        ret_ty: ScalarType,
+        sig: u32,
+        callee: ValueId,
+        args: Vec<ValueId>,
+    },
 }
 
 impl SemanticOp {
@@ -446,9 +483,12 @@ impl SemanticOp {
             | Self::StructAlloc { dest, ptr_ty, .. }
             | Self::GlobalAddr { dest, ptr_ty, .. }
             | Self::FieldAddr { dest, ptr_ty, .. }
+            | Self::FuncAddr { dest, ptr_ty, .. }
             | Self::PtrAdd { dest, ptr_ty, .. } => Some((dest, ptr_ty)),
             Self::Store { .. } => None,
-            Self::Call { dest, ret_ty, .. } => dest.map(|id| (id, ret_ty)),
+            Self::Call { dest, ret_ty, .. } | Self::CallIndirect { dest, ret_ty, .. } => {
+                dest.map(|id| (id, ret_ty))
+            }
         }
     }
 }
@@ -597,8 +637,24 @@ pub struct GlobalVar {
     pub align_bytes: u32,
     /// `None` means zero-initialized BSS storage.
     pub init_bytes: Option<Vec<u8>>,
+    /// Pointer slots in `init_bytes` that hold the address of a function.
+    pub relocs: Vec<GlobalReloc>,
     pub is_extern: bool,
     pub span: Span,
+}
+
+/// An 8-byte slot of a global's initializer that holds a symbol's address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalReloc {
+    pub offset: u64,
+    pub symbol: String,
+}
+
+/// Signature of the code a function pointer may call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FnSignature {
+    pub params: Vec<ScalarType>,
+    pub ret: ScalarType,
 }
 
 impl GlobalVar {
@@ -616,7 +672,17 @@ pub struct SemanticModule {
     pub contract: SemanticContract,
     pub structs: Vec<StructLayout>,
     pub globals: Vec<GlobalVar>,
+    /// Signatures referenced by function pointer types.
+    pub signatures: Vec<FnSignature>,
     pub functions: Vec<SemanticFunction>,
+}
+
+/// Module-wide facts that V0 checks every operation against.
+struct ModuleContext<'a> {
+    structs: &'a [StructLayout],
+    globals: BTreeMap<&'a str, &'a GlobalVar>,
+    fn_sigs: BTreeMap<&'a str, FnSignature>,
+    signatures: &'a [FnSignature],
 }
 
 /// V0 structural validation of a [`SemanticModule`].
@@ -624,21 +690,26 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
     validate_structs(module, &mut errors);
     validate_globals(module, &mut errors);
-    let global_map: BTreeMap<&str, &GlobalVar> = module
-        .globals
-        .iter()
-        .map(|g| (g.name.as_str(), g))
-        .collect();
-    let fn_sigs: BTreeMap<&str, (Vec<ScalarType>, ScalarType)> = module
-        .functions
-        .iter()
-        .map(|f| {
-            (
-                f.name.as_str(),
-                (f.params.iter().map(|p| p.ty).collect(), f.return_type),
-            )
-        })
-        .collect();
+    let context = ModuleContext {
+        structs: &module.structs,
+        globals: module
+            .globals
+            .iter()
+            .map(|g| (g.name.as_str(), g))
+            .collect(),
+        fn_sigs: module
+            .functions
+            .iter()
+            .map(|f| {
+                let signature = FnSignature {
+                    params: f.params.iter().map(|p| p.ty).collect(),
+                    ret: f.return_type,
+                };
+                (f.name.as_str(), signature)
+            })
+            .collect(),
+        signatures: &module.signatures,
+    };
 
     let mut seen_fns = BTreeSet::new();
     for func in &module.functions {
@@ -649,7 +720,7 @@ pub fn validate_module(module: &SemanticModule) -> Result<(), Vec<Diagnostic>> {
                 func.span.clone(),
             ));
         }
-        validate_function(func, &module.structs, &global_map, &fn_sigs, &mut errors);
+        validate_function(func, &context, &mut errors);
     }
 
     if errors.is_empty() {
@@ -695,6 +766,20 @@ fn validate_structs(module: &SemanticModule, errors: &mut Vec<Diagnostic>) {
 fn validate_globals(module: &SemanticModule, errors: &mut Vec<Diagnostic>) {
     let mut seen = BTreeSet::new();
     for g in &module.globals {
+        for reloc in &g.relocs {
+            let in_bounds = reloc.offset.saturating_add(8) <= g.total_bytes;
+            let known = module.functions.iter().any(|f| f.name == reloc.symbol);
+            if !in_bounds || !known || g.init_bytes.is_none() {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_GLOBAL",
+                    format!(
+                        "global `{}` has an invalid address slot for `{}`",
+                        g.name, reloc.symbol
+                    ),
+                    g.span.clone(),
+                ));
+            }
+        }
         if !seen.insert(g.name.as_str()) {
             errors.push(Diagnostic::error(
                 "V0_DUP_GLOBAL",
@@ -737,9 +822,7 @@ fn validate_globals(module: &SemanticModule, errors: &mut Vec<Diagnostic>) {
 
 fn validate_function(
     func: &SemanticFunction,
-    structs: &[StructLayout],
-    globals: &BTreeMap<&str, &GlobalVar>,
-    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
+    context: &ModuleContext<'_>,
     errors: &mut Vec<Diagnostic>,
 ) {
     let block_ids: BTreeSet<BlockId> = func.blocks.iter().map(|b| b.id).collect();
@@ -757,7 +840,7 @@ fn validate_function(
     let value_types = collect_and_validate_value_types(func, errors);
     for block in &func.blocks {
         for op in &block.ops {
-            validate_op(op, func, structs, globals, &value_types, fn_sigs, errors);
+            validate_op(op, func, context, &value_types, errors);
         }
         validate_terminator(&block.terminator, func, &block_ids, &value_types, errors);
     }
@@ -829,13 +912,13 @@ fn validate_dest_type(ty: ScalarType, span: &Span, errors: &mut Vec<Diagnostic>)
 fn validate_op(
     op: &SemanticOp,
     func: &SemanticFunction,
-    structs: &[StructLayout],
-    globals: &BTreeMap<&str, &GlobalVar>,
+    context: &ModuleContext<'_>,
     value_types: &BTreeMap<ValueId, ScalarType>,
-    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
     errors: &mut Vec<Diagnostic>,
 ) {
     let span = &func.span;
+    let structs = context.structs;
+    let globals = &context.globals;
     match op {
         SemanticOp::Const { .. } => {}
         SemanticOp::Copy { ty, src, .. } => {
@@ -854,6 +937,13 @@ fn validate_op(
         }
         SemanticOp::Cast { from, to, src, .. } => {
             check_val_type(value_types, *src, Some(*from), span, errors);
+            if from != to && (from.fn_sig().is_some() || to.fn_sig().is_some()) {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_FNPTR_CAST",
+                    format!("cannot convert {from:?} to {to:?}"),
+                    span.clone(),
+                ));
+            }
             // Align with fission-dir::scalar_semantics: narrowing multi-bit -> Bool
             // is ambiguous (truncate vs `!= 0`) and must be rejected explicitly.
             if *to == ScalarType::Bool && from.bits() > 1 {
@@ -939,17 +1029,75 @@ fn validate_op(
             ret_ty,
             callee,
             args,
-        } => validate_call(
-            dest.is_some(),
-            *ret_ty,
+        } => {
+            let Some(signature) = context.fn_sigs.get(callee.as_str()) else {
+                errors.push(Diagnostic::error(
+                    "V0_UNKNOWN_CALLEE",
+                    format!("call to unknown function `{callee}`"),
+                    span.clone(),
+                ));
+                return;
+            };
+            let call = CallSite {
+                target: callee,
+                has_dest: dest.is_some(),
+                ret_ty: *ret_ty,
+                args,
+            };
+            validate_call(&call, signature, value_types, span, errors);
+        }
+        SemanticOp::FuncAddr { ptr_ty, name, .. } => {
+            let declared = context.fn_sigs.get(name.as_str());
+            let pointed = ptr_ty
+                .fn_sig()
+                .and_then(|id| context.signatures.get(id as usize));
+            if declared.is_none() || declared != pointed {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_FN_ADDR",
+                    format!("address of `{name}` does not match type {ptr_ty:?}"),
+                    span.clone(),
+                ));
+            }
+        }
+        SemanticOp::CallIndirect {
+            dest,
+            ret_ty,
+            sig,
             callee,
             args,
-            value_types,
-            fn_sigs,
-            span,
-            errors,
-        ),
+        } => {
+            let Some(signature) = context.signatures.get(*sig as usize) else {
+                errors.push(Diagnostic::error(
+                    "V0_BAD_SIG",
+                    format!("unknown signature id {sig}"),
+                    span.clone(),
+                ));
+                return;
+            };
+            check_val_type(
+                value_types,
+                *callee,
+                Some(ScalarType::fn_ptr(*sig)),
+                span,
+                errors,
+            );
+            let call = CallSite {
+                target: "<indirect>",
+                has_dest: dest.is_some(),
+                ret_ty: *ret_ty,
+                args,
+            };
+            validate_call(&call, signature, value_types, span, errors);
+        }
     }
+}
+
+/// The parts of a direct or indirect call that must agree with a signature.
+struct CallSite<'a> {
+    target: &'a str,
+    has_dest: bool,
+    ret_ty: ScalarType,
+    args: &'a [ValueId],
 }
 
 fn validate_binary_op(
@@ -1181,48 +1329,40 @@ fn validate_mem_access(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_call(
-    has_dest: bool,
-    ret_ty: ScalarType,
-    callee: &str,
-    args: &[ValueId],
+    call: &CallSite<'_>,
+    signature: &FnSignature,
     value_types: &BTreeMap<ValueId, ScalarType>,
-    fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
     span: &Span,
     errors: &mut Vec<Diagnostic>,
 ) {
-    let Some((param_tys, expected_ret)) = fn_sigs.get(callee) else {
-        errors.push(Diagnostic::error(
-            "V0_UNKNOWN_CALLEE",
-            format!("call to unknown function `{callee}`"),
-            span.clone(),
-        ));
-        return;
-    };
-    if args.len() != param_tys.len() {
+    let callee = call.target;
+    if call.args.len() != signature.params.len() {
         errors.push(Diagnostic::error(
             "V0_ARITY_MISMATCH",
             format!(
                 "call to `{callee}` expected {} args, got {}",
-                param_tys.len(),
-                args.len()
+                signature.params.len(),
+                call.args.len()
             ),
             span.clone(),
         ));
     } else {
-        for (&arg, &pty) in args.iter().zip(param_tys.iter()) {
+        for (&arg, &pty) in call.args.iter().zip(signature.params.iter()) {
             check_val_type(value_types, arg, Some(pty), span, errors);
         }
     }
-    if ret_ty != *expected_ret {
+    if call.ret_ty != signature.ret {
         errors.push(Diagnostic::error(
             "V0_RET_TYPE_MISMATCH",
-            format!("call to `{callee}` return type {ret_ty:?} != declared {expected_ret:?}"),
+            format!(
+                "call to `{callee}` return type {:?} != declared {:?}",
+                call.ret_ty, signature.ret
+            ),
             span.clone(),
         ));
     }
-    if ret_ty == ScalarType::Void && has_dest {
+    if call.ret_ty == ScalarType::Void && call.has_dest {
         errors.push(Diagnostic::error(
             "V0_VOID_DEST",
             format!("void call `{callee}` cannot assign a value"),
@@ -1441,7 +1581,8 @@ fn check_op_uses(
         SemanticOp::Const { .. }
         | SemanticOp::StackAlloc { .. }
         | SemanticOp::StructAlloc { .. }
-        | SemanticOp::GlobalAddr { .. } => {}
+        | SemanticOp::GlobalAddr { .. }
+        | SemanticOp::FuncAddr { .. } => {}
         SemanticOp::Copy { src, .. }
         | SemanticOp::Unary { src, .. }
         | SemanticOp::Cast { src, .. }
@@ -1476,6 +1617,11 @@ fn check_op_uses(
         SemanticOp::Call { args, .. } => {
             for &arg in args {
                 check_value_defined(arg, defined, bb, span, errors);
+            }
+        }
+        SemanticOp::CallIndirect { callee, args, .. } => {
+            for &value in std::iter::once(callee).chain(args) {
+                check_value_defined(value, defined, bb, span, errors);
             }
         }
     }

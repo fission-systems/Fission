@@ -12,8 +12,8 @@ use std::process::Command;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BinOp, IntegerModel, ScalarType, SemanticFunction, SemanticModule, SemanticOp,
-    SemanticTerminator, UnOp, ValueId,
+    BinOp, FnSignature, GlobalVar, IntegerModel, ScalarType, SemanticFunction, SemanticModule,
+    SemanticOp, SemanticTerminator, UnOp, ValueId,
 };
 
 use super::{
@@ -112,7 +112,7 @@ pub fn emit_llvm_ir(
         if idx > 0 {
             writeln!(out).expect("fmt");
         }
-        emit_function(&mut out, func, &module.structs, &fn_sigs)?;
+        emit_function(&mut out, func, module, &fn_sigs)?;
     }
 
     Ok(out)
@@ -131,6 +131,10 @@ fn emit_globals(out: &mut String, module: &SemanticModule) {
             .expect("fmt");
             continue;
         }
+        if !g.relocs.is_empty() {
+            emit_relocated_global(out, g);
+            continue;
+        }
         match &g.init_bytes {
             None => {
                 writeln!(
@@ -141,14 +145,11 @@ fn emit_globals(out: &mut String, module: &SemanticModule) {
                 .expect("fmt");
             }
             Some(bytes) => {
-                let mut lit = String::with_capacity(bytes.len() * 3);
-                for &b in bytes {
-                    let _ = write!(lit, "\\{b:02X}");
-                }
                 writeln!(
                     out,
-                    "@{} = global [{len} x i8] c\"{lit}\", align {align}",
-                    g.name
+                    "@{} = global [{len} x i8] {}, align {align}",
+                    g.name,
+                    byte_string(bytes)
                 )
                 .expect("fmt");
             }
@@ -156,11 +157,55 @@ fn emit_globals(out: &mut String, module: &SemanticModule) {
     }
 }
 
+fn byte_string(bytes: &[u8]) -> String {
+    let mut lit = String::with_capacity(bytes.len() * 3 + 3);
+    lit.push_str("c\"");
+    for &b in bytes {
+        let _ = write!(lit, "\\{b:02X}");
+    }
+    lit.push('"');
+    lit
+}
+
+/// A packed struct alternating byte runs with the symbol addresses.
+fn emit_relocated_global(out: &mut String, global: &GlobalVar) {
+    let bytes = global.init_bytes.as_deref().unwrap_or_default();
+    let mut types = Vec::new();
+    let mut values = Vec::new();
+    let mut cursor = 0usize;
+    let push_bytes = |run: &[u8], types: &mut Vec<String>, values: &mut Vec<String>| {
+        if !run.is_empty() {
+            types.push(format!("[{} x i8]", run.len()));
+            values.push(format!("[{} x i8] {}", run.len(), byte_string(run)));
+        }
+    };
+    let mut relocs: Vec<_> = global.relocs.iter().collect();
+    relocs.sort_by_key(|r| r.offset);
+    for reloc in relocs {
+        let start = reloc.offset as usize;
+        push_bytes(&bytes[cursor..start], &mut types, &mut values);
+        types.push("ptr".to_string());
+        values.push(format!("ptr @{}", reloc.symbol));
+        cursor = start + 8;
+    }
+    push_bytes(&bytes[cursor..], &mut types, &mut values);
+    writeln!(
+        out,
+        "@{} = global <{{ {} }}> <{{ {} }}>, align {}",
+        global.name,
+        types.join(", "),
+        values.join(", "),
+        global.align_bytes.max(1)
+    )
+    .expect("fmt");
+}
+
 struct FnEmitter<'a> {
     out: &'a mut String,
     func: &'a SemanticFunction,
     structs: &'a [crate::semantic_ir::StructLayout],
     fn_sigs: &'a BTreeMap<&'a str, (Vec<ScalarType>, ScalarType)>,
+    signatures: &'a [FnSignature],
     value_types: BTreeMap<ValueId, ScalarType>,
     next_tmp: usize,
 }
@@ -303,6 +348,16 @@ impl<'a> FnEmitter<'a> {
                 callee,
                 args,
             } => self.emit_call(*dest, *ret_ty, callee, args)?,
+            SemanticOp::FuncAddr { dest, name, .. } => {
+                writeln!(self.out, "  store ptr @{name}, ptr %v{}", dest.0).expect("fmt");
+            }
+            SemanticOp::CallIndirect {
+                dest,
+                ret_ty,
+                sig,
+                callee,
+                args,
+            } => self.emit_call_indirect(*dest, *ret_ty, *sig, *callee, args)?,
         }
         Ok(())
     }
@@ -527,6 +582,41 @@ impl<'a> FnEmitter<'a> {
                 self.func.span.clone(),
             )));
         };
+        let param_tys = param_tys.clone();
+        self.emit_call_to(dest, ret_ty, &format!("@{callee}"), &param_tys, args);
+        Ok(())
+    }
+
+    fn emit_call_indirect(
+        &mut self,
+        dest: Option<ValueId>,
+        ret_ty: ScalarType,
+        sig: u32,
+        callee: ValueId,
+        args: &[ValueId],
+    ) -> Result<(), CompilerError> {
+        let Some(signature) = self.signatures.get(sig as usize) else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "LLVM_UNKNOWN_SIGNATURE",
+                format!("indirect call uses unknown signature {sig}"),
+                self.func.span.clone(),
+            )));
+        };
+        let target = self.fresh();
+        writeln!(self.out, "  {target} = load ptr, ptr %v{}", callee.0).expect("fmt");
+        self.emit_null_check(&target);
+        self.emit_call_to(dest, ret_ty, &target, &signature.params, args);
+        Ok(())
+    }
+
+    fn emit_call_to(
+        &mut self,
+        dest: Option<ValueId>,
+        ret_ty: ScalarType,
+        target: &str,
+        param_tys: &[ScalarType],
+        args: &[ValueId],
+    ) {
         let mut rendered_args = Vec::with_capacity(args.len());
         for (arg, &pty) in args.iter().zip(param_tys.iter()) {
             let pt = llvm_type(pty);
@@ -539,7 +629,7 @@ impl<'a> FnEmitter<'a> {
             let res = self.fresh();
             writeln!(
                 self.out,
-                "  {res} = call {rt} @{callee}({})",
+                "  {res} = call {rt} {target}({})",
                 rendered_args.join(", ")
             )
             .expect("fmt");
@@ -547,12 +637,11 @@ impl<'a> FnEmitter<'a> {
         } else {
             writeln!(
                 self.out,
-                "  call void @{callee}({})",
+                "  call void {target}({})",
                 rendered_args.join(", ")
             )
             .expect("fmt");
         }
-        Ok(())
     }
 
     fn emit_terminator(&mut self, terminator: &SemanticTerminator) {
@@ -617,7 +706,7 @@ fn simple_binop_mnemonic(kind: BinOp) -> &'static str {
 fn emit_function(
     out: &mut String,
     func: &SemanticFunction,
-    structs: &[crate::semantic_ir::StructLayout],
+    module: &SemanticModule,
     fn_sigs: &BTreeMap<&str, (Vec<ScalarType>, ScalarType)>,
 ) -> Result<(), CompilerError> {
     let ret_ty = llvm_type(func.return_type);
@@ -647,8 +736,9 @@ fn emit_function(
     let mut emitter = FnEmitter {
         out,
         func,
-        structs,
+        structs: &module.structs,
         fn_sigs,
+        signatures: &module.signatures,
         value_types,
         next_tmp: 0,
     };
@@ -675,6 +765,7 @@ fn module_needs_trap(module: &SemanticModule) -> bool {
                         ..
                     } | SemanticOp::Load { .. }
                         | SemanticOp::Store { .. }
+                        | SemanticOp::CallIndirect { .. }
                 )
             })
         })
