@@ -64,7 +64,7 @@ impl Term {
 pub enum Decline {
     /// No blocks.
     Empty,
-    /// More blocks or edges than a bit set holds, or than the host may bring.
+    /// More blocks or edges than a bit set holds.
     TooManyBlocks,
     /// A terminator names a block that does not exist, or a `Switch` does not
     /// list its targets once each and ascending.

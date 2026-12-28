@@ -6,8 +6,7 @@ use super::cfg::{Cfg, Term};
 use super::check::{CheckError, Clause, err};
 use super::check_dispatch::DispatchCheck;
 use super::dispatch::{Original, Readers};
-use super::view::{EdgeReturns, HostTables, HostTerm, View};
-use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
+use super::view::{EdgeReturns, HostTables, View};
 
 /// Where each block of the function stands in the view.
 pub(super) struct Places {
@@ -68,29 +67,6 @@ struct Comparison<'a> {
     dispatches: Vec<bool>,
 }
 
-/// What `if (test) return value;` at the end of a node says: which arm of
-/// `cond` leaves, and with what.
-fn read_guard<'a>(stmt: &'a PreHirStmt, cond: &PreHirExpr) -> Option<(u8, &'a PreHirStmt)> {
-    let PreHirStmt::If {
-        cond: test,
-        then_body,
-        else_body,
-        ..
-    } = stmt
-    else {
-        return None;
-    };
-    let slot = match test == cond {
-        true => 0,
-        false if *test == negate_expr(cond.clone()) => 1,
-        false => return None,
-    };
-    match (then_body.as_slice(), else_body.is_empty()) {
-        ([leaf], true) => Some((slot, leaf)),
-        _ => None,
-    }
-}
-
 impl Comparison<'_> {
     /// The edge `b -> x` is realized by the way out of node `at`: a `return`
     /// with the edge's own value, or the edge itself.
@@ -98,29 +74,9 @@ impl Comparison<'_> {
         let view = self.view;
         match (self.own.get(&(b, x)), view.cfg.term(at)) {
             (Some(value), Term::Ret) => view.tables.terms[at].as_ref() == Some(value),
-            (None, Term::Br(to)) => view.blocks[to] == x,
+            (None, Term::Br(to)) => view.blocks.get(to) == Some(&x),
             _ => false,
         }
-    }
-
-    /// One arm of block `b` leaves by a guard at the end of node `at`, and the
-    /// other is the node's way out.
-    fn is_guarded(&self, at: usize, b: usize, targets: [usize; 2]) -> bool {
-        let Some(HostTerm::Cond(cond, _)) = &self.tables.terms[b] else {
-            return false;
-        };
-        let Some((last, rest)) = self.view.tables.bodies[at].split_last() else {
-            return false;
-        };
-        let Some((slot, PreHirStmt::Return(value, _))) = read_guard(last, cond) else {
-            return false;
-        };
-        let (left, other) = (targets[slot as usize], targets[1 - slot as usize]);
-        let states_the_edge = matches!(
-            self.own.get(&(b, left)),
-            Some(HostTerm::Ret(want, _)) if want == value
-        );
-        states_the_edge && rest == self.tables.bodies[b] && self.leaves_by(at, b, other)
     }
 
     fn same_body(&self, at: usize, b: usize) -> bool {
@@ -131,9 +87,17 @@ impl Comparison<'_> {
         self.same_body(at, b) && self.view.tables.terms[at] == self.tables.terms[b]
     }
 
-    /// The edge `b -> x` has no value of its own, and node `to` is block `x`.
-    fn enters(&self, b: usize, x: usize, to: usize) -> bool {
-        !self.own.contains_key(&(b, x)) && self.view.blocks[to] == x
+    /// The arm `b -> x` goes to node `to`: the node of block `x`, or one that is
+    /// no block and states the `return` this very edge has of its own. That such
+    /// a node is nothing but a `return`, and has no other way in,
+    /// [`is_one_arms_return`] says.
+    fn goes_to(&self, b: usize, x: usize, to: usize) -> bool {
+        match self.own.get(&(b, x)) {
+            Some(value) => {
+                to >= self.view.blocks.len() && self.view.tables.terms[to].as_ref() == Some(value)
+            }
+            None => self.view.blocks.get(to) == Some(&x),
+        }
     }
 
     /// Node `at` is block `b`: its body, its terminator, and each of its edges
@@ -143,9 +107,9 @@ impl Comparison<'_> {
             (Term::Br(x), _) => self.same_body(at, b) && self.leaves_by(at, b, x),
             (Term::Cond(t, f), Term::Cond(to_t, to_f)) => {
                 let arms = [(t, to_t), (f, to_f)];
-                self.same_body_and_term(at, b) && arms.iter().all(|&(x, to)| self.enters(b, x, to))
+                self.same_body_and_term(at, b) && arms.iter().all(|&(x, to)| self.goes_to(b, x, to))
             }
-            (Term::Cond(t, f), _) => self.is_guarded(at, b, [t, f]),
+            (Term::Cond(..), _) => false,
             (Term::Ret, is) => is == Term::Ret && self.same_body_and_term(at, b),
             // A dispatch, checked by itself.
             (Term::Switch(_), _) => false,
@@ -202,6 +166,16 @@ impl Comparison<'_> {
     }
 }
 
+/// Whether `node`, which is no block, is a `return` and nothing else, entered
+/// by one arm of one decision. Which edge it stands for, and so what it has to
+/// return, the check of the block that enters it says.
+fn is_one_arms_return(view: &View, node: usize) -> bool {
+    let is_only_a_return = view.cfg.term(node) == Term::Ret && view.tables.bodies[node].is_empty();
+    let is_entered_once =
+        matches!(view.cfg.pred(node), &[from] if view.cfg.term(from).is_decision());
+    is_only_a_return && is_entered_once
+}
+
 /// Accept iff `view` is the original CFG with exactly the edges in `own`
 /// replaced by a `return` where they leave, and comparisons of one value
 /// replaced by the `switch` that sends every value the same way: every other
@@ -234,13 +208,7 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");
     }
-    // A node that is no block is one arm's `return`; which one, the check of
-    // the `switch` says, so it may be entered from nowhere else.
-    let entered_by_a_switch = |node: usize| {
-        let mut into = view.cfg.pred(node).iter();
-        into.all(|&p| matches!(view.cfg.term(p), Term::Switch(_)))
-    };
-    if !(view.blocks.len()..n).all(entered_by_a_switch) {
+    if !(view.blocks.len()..n).all(|node| is_one_arms_return(view, node)) {
         return err(Clause::Own, "a node stands for no block");
     }
     let places = Places::new(view, cfg.n());

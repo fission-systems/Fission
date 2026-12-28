@@ -13,7 +13,7 @@ use fission_midend_core::ir::{
 use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
-use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
+use fission_midend_structuring::fcs::cfg::{Cfg, Term};
 use fission_midend_structuring::fcs::check::Clause;
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
@@ -531,10 +531,10 @@ fn an_arm_with_a_return_of_its_own_returns_its_value() {
         host.return_values.insert((pred, 3), var(value));
     }
     let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
-    let HostOutcome::Emitted { body, plan } = outcome else {
+    let HostOutcome::Emitted { body, .. } = outcome else {
         panic!("{outcome:?}");
     };
-    assert_eq!(plan.cost.g, 0);
+    assert!(!format!("{body:?}").contains("Goto("), "{body:#?}");
     let PreHirStmt::Switch { cases, default, .. } = &body[0] else {
         panic!("{body:#?}");
     };
@@ -779,17 +779,13 @@ fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
     });
 }
 
-/// Few enough blocks for the host, but more edges than it accepts. The size
-/// check that comes next would let it pass: most blocks are shared `return`s.
+/// 174 edges between 61 blocks, most of them into shared `return`s.
 #[test]
-fn a_function_with_more_edges_than_the_host_limit_is_declined() {
+fn a_function_with_many_edges_is_planned() {
     let table = |from: usize| B::Table(0, (from..60).collect(), Some(60));
     let mut blocks = vec![table(1), table(2), table(3)];
     blocks.resize(61, B::Ret);
-    match structure_by_fcs_detailed(&mut host_of(&blocks), &HostConfig::default()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
-        other => panic!("expected a size decline, got {other:?}"),
-    }
+    assert!(!switches(&structured(&blocks)).is_empty());
 }
 
 /// A `while` leaves out the body of its test's block if the table calls it
