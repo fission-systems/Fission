@@ -236,7 +236,8 @@ pub fn is_bound_got_slot(state: &MachineState, binary: &LoadedBinary, val: u64) 
     // A bound GLOB_DAT slot for a global defined in the main image points into
     // its writable/read-only data section; only an executable section (a PLT
     // stub) can hold an unbound lazy-binding target.
-    let load_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
+    let load_bias =
+        crate::os::linux::image_info::elf_load_bias(binary.inner(), state.pie_placement);
     let in_main_exec = binary.inner().sections.iter().any(|section| {
         let va = section.virtual_address.wrapping_add(load_bias);
         section.is_executable && val >= va && val - va < section.virtual_size

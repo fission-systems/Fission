@@ -182,7 +182,8 @@ fn prepare_dynlink_inner(
     search_paths: &[PathBuf],
 ) -> Result<DynlinkInfo> {
     let data = binary.inner().data.as_slice();
-    let main_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
+    let main_bias =
+        crate::os::linux::image_info::elf_load_bias(binary.inner(), state.pie_placement);
     let main_entry = binary.inner().entry_point.wrapping_add(main_bias);
     let interp = parse_pt_interp(data);
     let has_got = !binary.inner().iat_symbols.is_empty();
