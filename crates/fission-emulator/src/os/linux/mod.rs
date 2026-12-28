@@ -472,7 +472,7 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
-        let load_bias = image_info::elf_load_bias(binary.inner());
+        let load_bias = image_info::elf_load_bias(binary.inner(), state.pie_placement);
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 

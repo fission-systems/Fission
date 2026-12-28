@@ -97,7 +97,7 @@ mod incoming_stack_param_bounds_tests {
             ..Default::default()
         };
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
-        builder.entry_frame_pointer_established = true;
+        builder.frame.entry_frame_pointer_established = true;
         let ty = type_from_size(4, false);
         let offset = 0x1_0008;
         let binding = builder.ensure_stack_slot_binding(StackBase::Rbp, offset, ty);

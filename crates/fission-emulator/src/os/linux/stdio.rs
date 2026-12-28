@@ -160,7 +160,8 @@ impl LinuxStdio {
         if crate::os::linux::dynlink::should_skip_got_hle(&binary) {
             return Ok(());
         }
-        let load_bias = crate::os::linux::image_info::elf_load_bias(binary.inner());
+        let load_bias =
+            crate::os::linux::image_info::elf_load_bias(binary.inner(), emu.state.pie_placement);
         let ptr = usize::from(emu.arch.pointer_size);
         let ram = emu.state.ram_space();
         let mut entries: Vec<(u64, String)> = binary
