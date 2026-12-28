@@ -1032,19 +1032,6 @@ fn call_result_use_in_caller_pcode_with(
                 return CallResultUse::Observed;
             }
             // Something may still be in a register the callee left it in.
-            let result_live = |arg_only: bool, ignore_float_args: bool| {
-                carriers.iter().zip(&live).any(|(carrier, &bytes)| {
-                    bytes != 0
-                        && carrier.possible
-                        && (carrier.is_arg || !arg_only)
-                        && !(ignore_float_args
-                            && (carrier.float
-                                || namer.float_param_offsets.iter().any(|&param| {
-                                    carrier.base <= param
-                                        && param < carrier.base + u64::from(carrier.width)
-                                })))
-                })
-            };
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                 // A later call's raw inputs name only the target: its
                 // arguments are implicit. A live carrier that is also an
@@ -1052,7 +1039,7 @@ fn call_result_use_in_caller_pcode_with(
                 // result may be consumed. Under SysV AMD64, a variadic call
                 // with proven `%al == 0` consumes no vector argument register.
                 let ignore_float = no_float_arg_read(block, op_idx, op);
-                if result_live(true, ignore_float) {
+                if has_live_result(carriers, &live, namer, true, ignore_float) {
                     return CallResultUse::Observed;
                 }
                 // The path ends here only if the call writes over whatever
@@ -1074,7 +1061,7 @@ fn call_result_use_in_caller_pcode_with(
                 return CallResultUse::Unknown;
             }
             if op.opcode == PcodeOpcode::Return {
-                if result_live(false, false) {
+                if has_live_result(carriers, &live, namer, false, false) {
                     saw_forwarded = true;
                 }
                 path_ended = true;
@@ -2056,4 +2043,23 @@ fn kills_last_carrier(
         }
     }
     wrote_carrier && live.iter().all(|&bytes| bytes == 0)
+}
+
+fn has_live_result(
+    carriers: &[Carrier],
+    live: &[u32],
+    namer: &RegisterNamer,
+    arg_only: bool,
+    ignore_float_args: bool,
+) -> bool {
+    carriers.iter().zip(live).any(|(carrier, &bytes)| {
+        bytes != 0
+            && carrier.possible
+            && (carrier.is_arg || !arg_only)
+            && !(ignore_float_args
+                && (carrier.float
+                    || namer.float_param_offsets.iter().any(|&param| {
+                        carrier.base <= param && param < carrier.base + u64::from(carrier.width)
+                    })))
+    })
 }

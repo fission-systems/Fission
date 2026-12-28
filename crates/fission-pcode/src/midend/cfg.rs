@@ -673,17 +673,6 @@ fn register_int_status_arg_constant_before_call(
             k_end <= offset || k_off >= end
         });
     };
-    let lookup_const =
-        |map: &HashMap<(u64, u32), u64>, vn: &crate::pcode::Varnode| -> Option<u64> {
-            if vn.is_constant {
-                return Some(vn.constant_val as u64);
-            }
-            if !crate::midend::is_register_space_id(vn.space_id) {
-                return None;
-            }
-            map.get(&(vn.offset, vn.size)).copied()
-        };
-
     for op in &block.ops[..call_idx] {
         if op.opcode.is_call() || op.opcode == PcodeOpcode::CallOther {
             consts.clear();
@@ -695,51 +684,7 @@ fn register_int_status_arg_constant_before_call(
         if !crate::midend::is_register_space_id(output.space_id) {
             continue;
         }
-        let value = match op.opcode {
-            PcodeOpcode::Copy | PcodeOpcode::IntZExt if op.inputs.len() == 1 => {
-                lookup_const(&consts, &op.inputs[0]).map(|v| {
-                    if output.size < 8 {
-                        v & ((1u64 << (output.size * 8)) - 1)
-                    } else {
-                        v
-                    }
-                })
-            }
-            PcodeOpcode::IntSExt if op.inputs.len() == 1 => {
-                let in_size = op.inputs[0].size;
-                lookup_const(&consts, &op.inputs[0]).map(|v| {
-                    let bits = in_size.saturating_mul(8);
-                    let extended = if bits == 0 || bits >= 64 {
-                        v
-                    } else {
-                        let shift = 64 - bits;
-                        (((v << shift) as i64) >> shift) as u64
-                    };
-                    if output.size < 8 {
-                        extended & ((1u64 << (output.size * 8)) - 1)
-                    } else {
-                        extended
-                    }
-                })
-            }
-            PcodeOpcode::IntXor if op.inputs.len() == 2 => {
-                let lhs = &op.inputs[0];
-                let rhs = &op.inputs[1];
-                if !lhs.is_constant
-                    && lhs.space_id == rhs.space_id
-                    && lhs.offset == rhs.offset
-                    && lhs.size == rhs.size
-                {
-                    Some(0)
-                } else {
-                    match (lookup_const(&consts, lhs), lookup_const(&consts, rhs)) {
-                        (Some(a), Some(b)) => Some(a ^ b),
-                        _ => None,
-                    }
-                }
-            }
-            _ => None,
-        };
+        let value = status_constant(op, output, &consts);
         clear_overlapping(&mut consts, output.offset, output.size);
         if let Some(val) = value {
             consts.insert((output.offset, output.size), val);
@@ -3151,5 +3096,68 @@ fn add_return_registers(options: &MlilPreviewOptions, mut add: impl FnMut(u64, u
         if !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id) {
             add(ret.offset, ret.size);
         }
+    }
+}
+
+fn status_constant(
+    op: &PcodeOp,
+    output: &Varnode,
+    consts: &HashMap<(u64, u32), u64>,
+) -> Option<u64> {
+    let lookup_const =
+        |map: &HashMap<(u64, u32), u64>, vn: &crate::pcode::Varnode| -> Option<u64> {
+            if vn.is_constant {
+                return Some(vn.constant_val as u64);
+            }
+            if !crate::midend::is_register_space_id(vn.space_id) {
+                return None;
+            }
+            map.get(&(vn.offset, vn.size)).copied()
+        };
+
+    match op.opcode {
+        PcodeOpcode::Copy | PcodeOpcode::IntZExt if op.inputs.len() == 1 => {
+            lookup_const(consts, &op.inputs[0]).map(|v| {
+                if output.size < 8 {
+                    v & ((1u64 << (output.size * 8)) - 1)
+                } else {
+                    v
+                }
+            })
+        }
+        PcodeOpcode::IntSExt if op.inputs.len() == 1 => {
+            let in_size = op.inputs[0].size;
+            lookup_const(consts, &op.inputs[0]).map(|v| {
+                let bits = in_size.saturating_mul(8);
+                let extended = if bits == 0 || bits >= 64 {
+                    v
+                } else {
+                    let shift = 64 - bits;
+                    (((v << shift) as i64) >> shift) as u64
+                };
+                if output.size < 8 {
+                    extended & ((1u64 << (output.size * 8)) - 1)
+                } else {
+                    extended
+                }
+            })
+        }
+        PcodeOpcode::IntXor if op.inputs.len() == 2 => {
+            let lhs = &op.inputs[0];
+            let rhs = &op.inputs[1];
+            if !lhs.is_constant
+                && lhs.space_id == rhs.space_id
+                && lhs.offset == rhs.offset
+                && lhs.size == rhs.size
+            {
+                Some(0)
+            } else {
+                match (lookup_const(consts, lhs), lookup_const(consts, rhs)) {
+                    (Some(a), Some(b)) => Some(a ^ b),
+                    _ => None,
+                }
+            }
+        }
+        _ => None,
     }
 }

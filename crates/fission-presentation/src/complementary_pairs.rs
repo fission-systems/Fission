@@ -11,33 +11,7 @@ pub(crate) fn fold_complementary_if_pairs(
     stmts: &mut Vec<HirStmt>,
     globals: &HashSet<String>,
 ) -> bool {
-    let mut changed = false;
-    for stmt in stmts.iter_mut() {
-        match stmt {
-            HirStmt::Block(b)
-            | HirStmt::While { body: b, .. }
-            | HirStmt::DoWhile { body: b, .. }
-            | HirStmt::For { body: b, .. } => {
-                changed |= fold_complementary_if_pairs(b, globals);
-            }
-            HirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                changed |= fold_complementary_if_pairs(then_body, globals);
-                changed |= fold_complementary_if_pairs(else_body, globals);
-            }
-            HirStmt::Switch { cases, default, .. } => {
-                for case in cases {
-                    changed |= fold_complementary_if_pairs(&mut case.body, globals);
-                }
-                changed |= fold_complementary_if_pairs(default, globals);
-            }
-            _ => {}
-        }
-    }
-
+    let mut changed = fold_child_pairs(stmts, globals);
     let mut i = 0;
     while i + 1 < stmts.len() {
         let is_pair = can_combine(&stmts[i], &stmts[i + 1], globals);
@@ -188,31 +162,55 @@ fn expr_has_call(expr: &HirExpr) -> bool {
     }
 }
 
-fn can_combine(left: &HirStmt, right: &HirStmt, globals: &HashSet<String>) -> bool {
-    match (left, right) {
-        (
+fn fold_child_pairs(stmts: &mut [HirStmt], globals: &HashSet<String>) -> bool {
+    let mut changed = false;
+    for stmt in stmts.iter_mut() {
+        match stmt {
+            HirStmt::Block(b)
+            | HirStmt::While { body: b, .. }
+            | HirStmt::DoWhile { body: b, .. }
+            | HirStmt::For { body: b, .. } => {
+                changed |= fold_complementary_if_pairs(b, globals);
+            }
             HirStmt::If {
-                cond: c1,
-                then_body: then1,
-                else_body: else1,
+                then_body,
+                else_body,
                 ..
-            },
-            HirStmt::If {
-                cond: c2,
-                then_body: then2,
-                else_body: else2,
-                ..
-            },
-        ) if else1.is_empty()
-            && else2.is_empty()
-            && expr_is_presentation_pure(c1)
-            && expr_is_presentation_pure(c2)
-            && conditions_are_complementary(c1, c2)
-            && !stmts_may_alter_cond(then1, c1, globals)
-            && !then2.iter().any(|s| matches!(s, HirStmt::Label(_))) =>
-        {
-            true
+            } => {
+                changed |= fold_complementary_if_pairs(then_body, globals);
+                changed |= fold_complementary_if_pairs(else_body, globals);
+            }
+            HirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    changed |= fold_complementary_if_pairs(&mut case.body, globals);
+                }
+                changed |= fold_complementary_if_pairs(default, globals);
+            }
+            _ => {}
         }
-        _ => false,
     }
+
+    changed
+}
+
+fn simple_if(stmt: &HirStmt) -> Option<(&HirExpr, &[HirStmt])> {
+    let HirStmt::If {
+        cond,
+        then_body,
+        else_body,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    (else_body.is_empty() && expr_is_presentation_pure(cond)).then_some((cond, then_body))
+}
+
+fn can_combine(left: &HirStmt, right: &HirStmt, globals: &HashSet<String>) -> bool {
+    let (Some((c1, then1)), Some((c2, then2))) = (simple_if(left), simple_if(right)) else {
+        return false;
+    };
+    conditions_are_complementary(c1, c2)
+        && !stmts_may_alter_cond(then1, c1, globals)
+        && !then2.iter().any(|s| matches!(s, HirStmt::Label(_)))
 }

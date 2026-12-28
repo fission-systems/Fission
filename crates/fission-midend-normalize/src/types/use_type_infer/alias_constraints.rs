@@ -216,10 +216,11 @@ pub(super) fn propagate_signed_byte_ptr_constraints_through_aliases(
         let Some(sources) = aliases.get(name.as_str()) else {
             continue;
         };
-        for &source in sources {
-            if !accepts_signed_byte(known_binding_types.get(source)) {
-                continue;
-            }
+        for source in sources
+            .iter()
+            .copied()
+            .filter(|source| accepts_signed_byte(known_binding_types.get(*source)))
+        {
             constraints
                 .entry(source.to_owned())
                 .or_default()
