@@ -170,7 +170,7 @@ fn windows_native_backend_a_file_handle_is_named_by_its_win32_path() {
     let path = dir.join("module.dll");
     std::fs::write(&path, b"MZ").unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    let named = file_handle_path(HANDLE(file.as_raw_handle() as isize)).expect("the file is named");
+    let named = file_handle_path(HANDLE(file.as_raw_handle())).expect("the file is named");
     assert!(!named.starts_with(r"\\?\"), "{named}");
     assert!(named.ends_with("module.dll"), "{named}");
     // The temp directory may be spelled with 8.3 names; compare the files.
@@ -178,8 +178,11 @@ fn windows_native_backend_a_file_handle_is_named_by_its_win32_path() {
         std::fs::canonicalize(&named).unwrap(),
         std::fs::canonicalize(&path).unwrap()
     );
-    assert_eq!(file_handle_path(HANDLE(0)), None);
-    assert_eq!(file_handle_path(HANDLE(-1)), None);
+    assert_eq!(file_handle_path(HANDLE::default()), None);
+    assert_eq!(
+        file_handle_path(windows::Win32::Foundation::INVALID_HANDLE_VALUE),
+        None
+    );
     drop(file);
     let _ = std::fs::remove_dir_all(&dir);
 }

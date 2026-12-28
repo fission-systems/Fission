@@ -316,7 +316,7 @@ impl WindowsDebugger {
         unsafe {
             CreateProcessW(
                 windows::core::PCWSTR(wide_path.as_ptr()),
-                PWSTR(wide_cmd.as_mut_ptr()),
+                Some(PWSTR(wide_cmd.as_mut_ptr())),
                 None,
                 None,
                 false,
