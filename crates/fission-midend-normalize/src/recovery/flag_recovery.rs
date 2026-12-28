@@ -1440,7 +1440,7 @@ pub fn apply_flag_recovery_pass(func: &mut PreHirFunction) -> bool {
     let escaped = if flag_assign_count(&func.body) == 0 {
         HashSet::default()
     } else {
-        crate::analysis::exposure::exposed_locals(func)
+        crate::analysis::exposure::exposed_names(func)
     };
     let mut reaching_defs = HashMap::default();
     recover_in_stmts_with_reaching_defs(&mut func.body, &mut reaching_defs, &escaped, &mut changed);

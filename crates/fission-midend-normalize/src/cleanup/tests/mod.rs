@@ -7,6 +7,7 @@ mod casts_and_subvars;
 mod conditions;
 mod direct_returns;
 mod extension_views;
+mod global_storage;
 mod labels;
 mod loop_returns;
 mod switch_guards;

@@ -27,7 +27,7 @@ use fission_signatures::is_known_variadic_runtime_symbol;
 use ops::*;
 use plain::*;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use types::*;
 
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
@@ -236,6 +236,8 @@ struct PrintCtx<'a> {
     /// back to a variable's own type have to spell the declared one or they
     /// are a different type.
     decl_type_text: HashMap<&'a str, String>,
+    /// File-scope names and the locals assigned from them.
+    global_values: HashSet<&'a str>,
     return_type: &'a NirType,
     inline_guard_goto: bool,
     global_names: Option<&'a HashMap<u64, String>>,
@@ -306,6 +308,7 @@ impl<'a> PrintCtx<'a> {
             decl_int_types,
             pointer_decl_names,
             decl_type_text,
+            global_values: HashSet::new(),
             return_enum_groups,
             return_type: &func.return_type,
             inline_guard_goto: func.body.len() <= 6,
@@ -315,6 +318,35 @@ impl<'a> PrintCtx<'a> {
             profile,
             goto_targets,
         }
+    }
+
+    /// Type the integer file-scope names by their declarations, so that an
+    /// expression over one is cast as one over a local is. A name the function
+    /// declares itself keeps its own type.
+    ///
+    /// A pointer or float global is not typed: its declaration is what one
+    /// function inferred for it, and an access through it has to state the type
+    /// it reads, which a bare `*g` leaves to whichever declaration is printed.
+    fn declare_globals(&mut self, globals: &'a BTreeMap<String, NirType>, body: &'a [HirStmt]) {
+        let mut file_scope = HashSet::new();
+        for (name, ty) in globals {
+            let name = name.as_str();
+            if self.var_types.contains_key(name) {
+                continue;
+            }
+            file_scope.insert(name);
+            if !matches!(ty, NirType::Int { .. }) {
+                continue;
+            }
+            let decl = print_type(ty);
+            if let Some(int_ty) = parse_declared_c_int_type(&decl) {
+                self.decl_int_types.insert(name, int_ty);
+            }
+            self.decl_type_text.insert(name, decl);
+            self.var_types.insert(name, ty);
+        }
+        collect_global_holders(body, &file_scope, &mut self.global_values);
+        self.global_values.extend(file_scope);
     }
 
     fn constant_name(&self, value: i64) -> Option<&str> {
@@ -628,7 +660,7 @@ pub(crate) fn print_hir_function_with_provenance(
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
-    print_hir_function_with_address_spelling(func, global_names, None, profile, definitions)
+    print_hir_function_with_address_spelling(func, global_names, None, None, profile, definitions)
 }
 
 /// [`print_hir_function_with_provenance`], spelling constant addresses as
@@ -637,6 +669,7 @@ pub(crate) fn print_hir_function_with_address_spelling(
     func: &HirFunction,
     global_names: Option<&HashMap<u64, String>>,
     address_spelling: Option<&crate::render::globals::AddressSpelling>,
+    global_types: Option<&BTreeMap<String, NirType>>,
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
@@ -656,6 +689,9 @@ pub(crate) fn print_hir_function_with_address_spelling(
     let mut ctx = PrintCtx::build_with_profile(func, profile);
     ctx.global_names = global_names;
     ctx.address_spelling = address_spelling;
+    if let Some(global_types) = global_types {
+        ctx.declare_globals(global_types, &func.body);
+    }
     ctx.line_trace = Some(&trace);
     let code = print_hir_function_impl(func, ctx);
     let (_, _, mappings) = trace.state.into_inner();

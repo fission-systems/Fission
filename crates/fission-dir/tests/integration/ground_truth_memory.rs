@@ -4,15 +4,17 @@
 //! A local whose address the body takes lives in the frame, at the slot the
 //! machine uses: the decompiler places each stack slot relative to the
 //! canonical frame address. A string literal is the bytes the decompiler
-//! read it from.
+//! read it from. A global is read again after a store that may have written it
+//! (`fixtures/global_alias_fixture.c`).
 
 use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
-    EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
-    decompile_one,
+    EmulatorHarness, GroundTruthReport, Grounding, PreHirHirPair, RunPlan,
+    check_ground_truth_report, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
+use fission_midend_core::ir::{HirExpr, HirStmt};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
 
@@ -30,8 +32,7 @@ fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
 }
 
 fn check_at(path: &std::path::Path, name: &str) -> GroundTruthReport {
-    let path = path.to_path_buf();
-    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let binary = LoadedBinary::from_file(path).expect("load fixture");
     let address = {
         let inner = binary.inner();
         let index = *inner
@@ -40,6 +41,13 @@ fn check_at(path: &std::path::Path, name: &str) -> GroundTruthReport {
             .unwrap_or_else(|| panic!("{name} in the fixture's symbols"));
         inner.functions[index].address
     };
+    check_function(path, address, name)
+}
+
+/// The function at `address`, for a fixture that has no symbol for it.
+fn check_function(path: &std::path::Path, address: u64, name: &str) -> GroundTruthReport {
+    let path = path.to_path_buf();
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let facts = FactStore::from_binary(&binary);
     let func = FunctionInfo {
         name: name.to_string(),
@@ -407,4 +415,134 @@ fn assert_frame_agreement(report: GroundTruthReport) {
         }
         other => panic!("expected sampled frame agreement, got {other:?}"),
     }
+}
+
+/// Every run of `name` in `fixtures/{fixture}` agrees with the machine.
+fn assert_every_run_agrees(fixture: &str, name: &str) {
+    match check_in(fixture, name).outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{name}"),
+        other => panic!("{name}: expected agreement, got {other:?}"),
+    }
+}
+
+/// A store through a pointer may write a global
+/// (`fixtures/global_alias_fixture.c`): the value stored in the global before
+/// it is not what a later read gets, and a read before it stays before it.
+/// The builder counted only calls and user operations, so these printed
+/// `g = 3; *p = 9; return 3;`.
+#[test]
+fn a_global_is_read_again_after_a_pointer_store() {
+    for name in [
+        "store_then_alias",
+        "read_then_alias",
+        "alias_on_one_path",
+        "alias_in_loop",
+        "swap_in",
+        "write_read_write",
+        "flag_across",
+        "wide_across",
+        "cond_fact",
+        "reads_in_loop",
+        "compare_across",
+        "store_in_loop",
+        "call_in_loop",
+        "chain_after_store",
+        "switch_after",
+        "narrow_across",
+        "counter_stored",
+        "field_store",
+        "wide_element",
+        "byte_element",
+        "load_before_param_store",
+        "constant_across",
+        "other_object",
+    ] {
+        assert_every_run_agrees("global_alias_fixture.elf", name);
+    }
+}
+
+/// Where stores to a global join, the global holds the value: a select at the
+/// join would test the branch condition after an arm has changed what it
+/// reads. And where the arms' own values are selected at a join, the arm the
+/// tail is copied into decides it, although the arm wrote the global tested.
+#[test]
+fn a_join_is_not_decided_again_after_the_arms_have_run() {
+    for name in ["negate_if_negative", "pick_then_write"] {
+        assert_every_run_agrees("global_alias_fixture.elf", name);
+    }
+}
+
+/// On AArch64 a store to a global was spelled like a local's assignment and a
+/// load of it was not, so normalize dropped the first of `g += 5; *p = 1;
+/// g += 5;`, moved `old = g` past `g = x`, and moved a load through a pointer
+/// to `g` past `g = 2`. The first two were wrong for every input.
+#[test]
+fn a_global_store_is_a_memory_write_to_later_passes() {
+    for name in [
+        "update_alias_update",
+        "swap_in",
+        "write_read_write",
+        "counter_stored",
+        "load_before_param_store",
+        "load_before_arm_store",
+    ] {
+        assert_every_run_agrees("global_alias_fixture_aarch64.elf", name);
+    }
+}
+
+/// The control for the two tests above: a store to the frame cannot write a
+/// global, so the value stored in `g` is still what the function returns.
+#[test]
+fn a_frame_store_does_not_make_a_global_be_read_again() {
+    let pair = decompile_fixture("global_alias_fixture.elf", "frame_store");
+    let value = pair.hir.params[0].name.clone();
+    assert!(
+        matches!(
+            pair.hir.body.last(),
+            Some(HirStmt::Return(Some(HirExpr::Var(name)), _)) if *name == value
+        ),
+        "{:?}",
+        pair.hir.body
+    );
+    assert_every_run_agrees("global_alias_fixture.elf", "frame_store");
+}
+
+/// Nothing writes a constant, and a store to one global does not write
+/// another: neither read is held in a temporary across the store.
+#[test]
+fn a_store_elsewhere_does_not_hold_a_value_in_a_temporary() {
+    for name in ["constant_across", "other_object"] {
+        let pair = decompile_fixture("global_alias_fixture.elf", name);
+        assert!(pair.hir.locals.is_empty(), "{name}: {:?}", pair.hir.body);
+    }
+}
+
+/// Built stripped from `fixtures/tls_overlap_fixture.c`: the `.tbss` range
+/// takes no address space and runs over `.data`, and RELRO seals `.tbss`. The
+/// global there is still written by the callee.
+#[test]
+fn a_global_under_a_tbss_range_is_still_written_by_a_call() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/tls_overlap_fixture.elf");
+    match check_function(&path, 0x13a0, "sub_13a0").outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        other => panic!("expected agreement, got {other:?}"),
+    }
+}
+
+fn decompile_fixture(fixture: &str, name: &str) -> PreHirHirPair {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(fixture);
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let address = {
+        let inner = binary.inner();
+        inner.functions[inner.function_name_index[name]].address
+    };
+    let facts = FactStore::from_binary(&binary);
+    let func = FunctionInfo {
+        name: name.to_string(),
+        address,
+        ..Default::default()
+    };
+    decompile_one(&binary, &facts, &func).expect("decompile")
 }

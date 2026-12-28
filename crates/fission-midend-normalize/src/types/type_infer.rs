@@ -212,7 +212,13 @@ fn infer_type_for_binding(
             .unwrap_or(NirType::Unknown),
         Some(DefEntry::Alias(src)) => {
             let src = src.clone();
-            infer_type_for_binding(&src, defs, known_binding_types, visited)
+            let ty = infer_type_for_binding(&src, defs, known_binding_types, visited);
+            // A global has no binding to say what it holds: the copy of it
+            // keeps the type it is declared with.
+            if ty == NirType::Unknown && crate::pipeline::is_file_scope_storage(&src) {
+                return global_read_type(&src, known_binding_types.get(name));
+            }
+            ty
         }
         Some(DefEntry::TypedAlias { ty, .. }) if *ty != NirType::Unknown => ty.clone(),
         Some(DefEntry::TypedAlias { source, .. }) => {
@@ -225,6 +231,22 @@ fn infer_type_for_binding(
             .cloned()
             .unwrap_or(NirType::Unknown),
     }
+}
+
+/// The type of reading global `name` into a copy declared `copy`: an integer
+/// as wide as the global and signed as the copy, which may be a whole register.
+fn global_read_type(name: &str, copy: Option<&NirType>) -> NirType {
+    let Some(&NirType::Int { bits, signed }) = copy else {
+        return copy.cloned().unwrap_or(NirType::Unknown);
+    };
+    let sizes = crate::pipeline::global_extents(name);
+    let held = sizes
+        .first()
+        .map(|&(_, size)| size)
+        .filter(|size| matches!(size, 1 | 2 | 4 | 8))
+        .filter(|size| sizes.iter().all(|&(_, other)| other == *size))
+        .map_or(bits, |size| bits.min(size as u32 * 8));
+    NirType::Int { bits: held, signed }
 }
 
 fn collect_known_binding_types(func: &PreHirFunction) -> HashMap<String, NirType> {
@@ -505,6 +527,30 @@ mod tests {
                 signed: true
             }
         );
+    }
+
+    /// `x = g; return x;` -- a global has no binding: the return is as wide
+    /// as the global, signed as the local that copies it, however wide that
+    /// local's register is.
+    #[test]
+    fn rederives_return_type_from_a_local_that_copies_a_global() {
+        crate::pipeline::with_globals(&[(0x4000, "g", 4)], || {
+            let int = |bits, signed| NirType::Int { bits, signed };
+            for (copy, returned) in [
+                (int(32, true), int(32, true)),
+                (int(64, false), int(32, false)),
+            ] {
+                let body = vec![
+                    make_assign("x", PreHirExpr::Var("g".to_owned())),
+                    PreHirStmt::Return(Some(PreHirExpr::Var("x".to_owned())), Default::default()),
+                ];
+                let mut x = make_binding("x");
+                x.ty = copy;
+                let mut func = make_func(vec![x], body, NirType::Unknown);
+                super::apply_type_inference_pass(&mut func);
+                assert_eq!(func.return_type, returned);
+            }
+        });
     }
 
     /// If return_type is already known, do not overwrite it.

@@ -19,7 +19,7 @@ use crate::HashSet;
 use crate::prelude::*;
 
 pub fn apply_post_assign_value_representative_pass(func: &mut PreHirFunction) -> bool {
-    let addr_taken = crate::analysis::exposure::exposed_locals(func);
+    let addr_taken = crate::analysis::exposure::exposed_names(func);
     let mut reps = PureExprMap::default();
     stabilize_stmts(&mut func.body, &mut reps, &addr_taken)
 }

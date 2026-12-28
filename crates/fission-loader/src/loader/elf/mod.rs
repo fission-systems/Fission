@@ -161,6 +161,18 @@ fn elf_section_runtime_access(sh_flags: u64) -> (bool, bool, bool) {
     )
 }
 
+/// Marks read-only what the dynamic linker seals after relocation
+/// (`PT_GNU_RELRO`).
+fn seal_relro(sections: &mut [SectionInfo], start: u64, size: u64) {
+    let end = start.saturating_add(size);
+    for section in sections {
+        let section_end = section.virtual_address.saturating_add(section.virtual_size);
+        if start <= section.virtual_address && section_end <= end {
+            section.is_writable = false;
+        }
+    }
+}
+
 fn elf_section_file_size(section_type: u32, virtual_size: u64) -> u64 {
     if section_type == SHT_NOBITS {
         0

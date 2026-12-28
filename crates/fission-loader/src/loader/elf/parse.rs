@@ -387,15 +387,7 @@ impl ElfLoader {
         let pt_gnu_relro = 0x6474e552;
         for phdr in &phdrs {
             if phdr.p_type == pt_gnu_relro {
-                let relro_start = phdr.p_vaddr;
-                let relro_end = phdr.p_vaddr.saturating_add(phdr.p_memsz);
-                for section in &mut sections_info {
-                    let sec_start = section.virtual_address;
-                    let sec_end = section.virtual_address.saturating_add(section.virtual_size);
-                    if sec_start < relro_end && sec_end > relro_start {
-                        section.is_writable = false;
-                    }
-                }
+                seal_relro(&mut sections_info, phdr.p_vaddr, phdr.p_memsz);
             }
         }
 
@@ -722,15 +714,7 @@ impl ElfLoader {
         let pt_gnu_relro = 0x6474e552;
         for phdr in &phdrs {
             if phdr.p_type == pt_gnu_relro {
-                let relro_start = phdr.p_vaddr as u64;
-                let relro_end = (phdr.p_vaddr as u64).saturating_add(phdr.p_memsz as u64);
-                for section in &mut sections_info {
-                    let sec_start = section.virtual_address;
-                    let sec_end = section.virtual_address.saturating_add(section.virtual_size);
-                    if sec_start < relro_end && sec_end > relro_start {
-                        section.is_writable = false;
-                    }
-                }
+                seal_relro(&mut sections_info, phdr.p_vaddr.into(), phdr.p_memsz.into());
             }
         }
 

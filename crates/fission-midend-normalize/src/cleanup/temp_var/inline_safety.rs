@@ -262,7 +262,9 @@ pub(super) fn find_inline_forward_target(
             return Some(scan_idx);
         }
         if !has_uses {
-            if stmt_redefines_expr_dependency(stmt, &stmts[def_idx]) {
+            if stmt_redefines_expr_dependency(stmt, &stmts[def_idx])
+                || global_write_changes_load(stmt, &stmts[def_idx])
+            {
                 return None;
             }
             if stmt_blocks_linear_inline_scan(stmt) {
@@ -280,6 +282,24 @@ pub(super) fn find_inline_forward_target(
         return None;
     }
     None
+}
+
+/// Whether `stmt` assigns a global and the definition reads memory that
+/// store may change.
+fn global_write_changes_load(stmt: &PreHirStmt, defining_stmt: &PreHirStmt) -> bool {
+    let (
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        },
+        PreHirStmt::Assign { rhs, .. },
+    ) = (stmt, defining_stmt)
+    else {
+        return false;
+    };
+    crate::pipeline::is_file_scope_storage(name)
+        && condexe::expr_reads_memory(rhs)
+        && crate::pipeline::global_write_may_change(name, rhs)
 }
 
 /// Whether a use of `name` inside an arm of the `if` `stmt` runs after its
@@ -308,18 +328,11 @@ pub(super) fn if_arm_use_sees_changed_inputs(
     };
     let mut inputs = HashSet::default();
     collect_all_body_names_expr(rhs, &mut inputs);
-    // A global is read as `Var(g)`, so nothing in the expression says it is a
-    // read of memory, yet a call or a store can change it. Empty unless the
-    // context says so (`calls_change_storage`).
-    let reads_storage = crate::pipeline::storage_calls_change(std::slice::from_ref(defining_stmt))
-        .iter()
-        .any(|storage| inputs.contains(storage));
     let check = InputWriteOrder {
         name,
         inputs,
-        reads_memory: reads_storage
-            || condexe::expr_reads_memory(rhs)
-            || expr_has_side_effects(rhs),
+        value: rhs,
+        reads_memory: condexe::expr_reads_memory(rhs) || expr_has_side_effects(rhs),
     };
     // A label in an arm can be a loop's head: a `goto` back to it runs the
     // use again after the writes that follow it.
@@ -335,11 +348,11 @@ pub(super) fn if_arm_use_sees_changed_inputs(
 
 /// Walks statements in execution order, asking whether a use of `name` runs
 /// after a write to one of the inputs of its definition -- a variable it
-/// reads, or memory when it reads memory (file-scope storage included, where
-/// calls change storage).
+/// reads, or memory when it reads memory (file-scope storage included).
 struct InputWriteOrder<'a> {
     name: &'a str,
     inputs: HashSet<String>,
+    value: &'a PreHirExpr,
     reads_memory: bool,
 }
 
@@ -350,7 +363,18 @@ impl InputWriteOrder<'_> {
                 // A global is read as `Var(g)` but stored to as `*(&g)`, and
                 // a call handed `&g` may store to it as well.
                 || (stmt_may_write_memory(stmt) && stmt_takes_address_of(stmt, input))
-        }) || (self.reads_memory && stmt_may_write_memory(stmt))
+        }) || (self.reads_memory && self.changes_what_is_read(stmt))
+    }
+
+    fn changes_what_is_read(&self, stmt: &PreHirStmt) -> bool {
+        if let PreHirStmt::Assign { lhs, rhs, .. } = stmt
+            && let Some(written) = crate::pipeline::global_stored_by(lhs)
+            && !expr_has_side_effects(rhs)
+            && !expr_has_side_effects(self.value)
+        {
+            return crate::pipeline::global_write_may_change(written, self.value);
+        }
+        stmt_may_write_memory(stmt)
     }
 
     fn expr_writes(&self, expr: &PreHirExpr) -> bool {
@@ -491,7 +515,8 @@ fn expr_takes_address_of(expr: &PreHirExpr, name: &str) -> bool {
 fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
-            !matches!(lhs, PreHirLValue::Var(_)) || expr_has_side_effects(rhs)
+            !matches!(lhs, PreHirLValue::Var(name) if !crate::pipeline::is_file_scope_storage(name))
+                || expr_has_side_effects(rhs)
         }
         PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             expr_has_side_effects(expr)

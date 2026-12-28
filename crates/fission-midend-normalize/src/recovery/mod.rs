@@ -5,6 +5,7 @@ mod for_loops;
 mod iv_recovery;
 mod phi_recovery;
 mod variable_merge;
+pub(crate) use variable_merge::type_byte_size;
 mod variable_split;
 
 pub(crate) use flag_recovery::assigned_flag_vars;

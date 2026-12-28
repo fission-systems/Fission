@@ -36,7 +36,8 @@ mod var_rewrite;
 
 use alias_propagation::propagate_pure_var_aliases;
 use cleanup::{
-    drop_unused_presentation_locals, eliminate_pure_dead_assigns, simplify_presentation_casts,
+    drop_implicit_read_conversions, drop_unused_presentation_locals, eliminate_pure_dead_assigns,
+    simplify_presentation_casts, spell_read_conversions,
 };
 use condition_normalization::{
     body_is_effectively_empty, canonicalize_presentation_conditions, expr_result_type,
@@ -180,6 +181,7 @@ fn apply_hir_presentation_passes(
     // seen with nothing run after it, so the seed folds keep every one of
     // those and may fold another slot's across pure expressions.
     let protected_stores = protected_store_targets(func, globals);
+    let conversions = spell_read_conversions(func, file_globals);
     let mut rounds = 0usize;
     let mut termination = FixpointTermination::RoundCapHit;
     for _ in 0..MAX_PRESENTATION_ROUNDS {
@@ -264,6 +266,8 @@ fn apply_hir_presentation_passes(
     // Once, after the structural fixed-point settles: loop-counter detection
     // needs the final While/For/DoWhile shape, and running once avoids
     // transient intermediate shapes producing conflicting guesses.
+    // Before naming, which renames the variables the conversions mention.
+    drop_implicit_read_conversions(func, &conversions);
     let renames = naming::apply_semantic_naming(func);
     simplify_presentation_casts(func);
     drop_unused_presentation_locals(func);

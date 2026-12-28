@@ -181,7 +181,7 @@ pub(super) fn apply_variable_merge_pass_by_name(func: &mut PreHirFunction) -> bo
     );
     // A write through a local's address, by a store or by a callee, assigns it
     // without naming it, so no scan of the assignments sees two values.
-    copy_merge_barriers.extend(crate::analysis::exposure::exposed_locals(func));
+    copy_merge_barriers.extend(crate::analysis::exposure::exposed_names(func));
     // Pairs that appear together in one expression (e.g. `eax = ecx + edx`) must
     // never be unified — applies to both copy-alias and disjoint live-range merge.
     let mut copy_merge_blocked_pairs = collect_cooccurring_var_pairs(&func.body);

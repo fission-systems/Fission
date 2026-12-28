@@ -48,7 +48,7 @@ use crate::{HashMap, HashSet};
 pub fn apply_licm_pass(func: &mut PreHirFunction) -> bool {
     // What a call or a store in a loop can change with no assignment to its
     // name: the exposed locals, and file-scope storage where calls change it.
-    let changed_by_memory = crate::pipeline::names_memory_may_change(func);
+    let changed_by_memory = crate::analysis::exposure::exposed_names(func);
     hoist_in_stmts(&mut func.body, &changed_by_memory)
 }
 
@@ -1049,8 +1049,8 @@ mod tests {
     }
 
     /// `do { y = g; writer(); } while (loop_cond);` reads `g` anew on every
-    /// iteration, since the call or store may write it. A body FCS nested
-    /// keeps the read in the loop.
+    /// iteration, since the call or store may write it. The read stays in the
+    /// loop.
     #[test]
     fn a_read_of_a_global_is_not_hoisted_out_of_a_loop_that_may_write_it() {
         let call = PreHirStmt::Expr(
@@ -1071,12 +1071,8 @@ mod tests {
             rhs: PreHirExpr::Const(0, u32_ty()),
         };
         for write in [call, store] {
-            // (`g` is storage, the body is one FCS nested) -> the read moves
-            for (g_is_global, calls_change_storage, hoisted) in [
-                (true, true, false),
-                (false, true, true),
-                (true, false, true),
-            ] {
+            // (`g` is storage) -> the read moves
+            for (g_is_global, hoisted) in [(true, false), (false, true)] {
                 let mut func = PreHirFunction {
                     body: vec![do_while(vec![
                         assign("y", PreHirExpr::Var("g".to_owned())),
@@ -1084,16 +1080,10 @@ mod tests {
                     ])],
                     ..Default::default()
                 };
-                let changed = crate::pipeline::with_storage_context(
-                    g_is_global,
-                    calls_change_storage,
-                    || apply_licm_pass(&mut func),
-                );
-                assert_eq!(
-                    changed, hoisted,
-                    "global {g_is_global}, decided {calls_change_storage}: {:#?}",
-                    func.body
-                );
+                let changed = crate::pipeline::with_storage_context(g_is_global, || {
+                    apply_licm_pass(&mut func)
+                });
+                assert_eq!(changed, hoisted, "global {g_is_global}: {:#?}", func.body);
             }
         }
     }

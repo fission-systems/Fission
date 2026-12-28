@@ -8,8 +8,8 @@
 //! slots directly.
 
 use fission_midend_core::ir::{FileScopeStorageNames, SharedMap};
-use fission_midend_prehir::ir::PreHirStmt;
-use std::cell::{Cell, RefCell};
+use fission_midend_prehir::ir::{PreHirExpr, PreHirLValue, PreHirStmt};
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 pub type MetatypeNameSet = std::collections::HashSet<String, rustc_hash::FxBuildHasher>;
@@ -18,7 +18,6 @@ thread_local! {
     pub static GLOBAL_SYMBOL_CONTEXT: RefCell<Option<GlobalSymbolContext>> = RefCell::new(None);
     pub static PROTECTED_LSDA_LABELS: RefCell<HashSet<String>> =
         RefCell::new(HashSet::new());
-    static CALLS_CHANGE_STORAGE: Cell<bool> = const { Cell::new(false) };
     static OPERAND_METATYPE_NAMES: RefCell<MetatypeNameSet> =
         RefCell::new(MetatypeNameSet::default());
 }
@@ -64,13 +63,110 @@ pub fn global_storage_names() -> FileScopeStorageNames {
     })
 }
 
-/// The names in `stmts` that denote file-scope storage, which a condition fact
-/// may not outlive a call or a store for. Empty unless the installed context
-/// sets [`NormalizeContext::calls_change_storage`].
-pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
-    if !CALLS_CHANGE_STORAGE.get() {
-        return Vec::new();
+/// Whether `name` denotes file-scope storage in the function being
+/// normalized. Such a name is memory: reading it is a load and assigning it
+/// is a store, although it is spelled as a variable.
+pub(crate) fn is_file_scope_storage(name: &str) -> bool {
+    GLOBAL_SYMBOL_CONTEXT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|context| context.storage_names.contains(name))
+    })
+}
+
+/// Whether storing global `written` can change what `expr` reads. A load
+/// through a pointer may read any object; a global read by name is changed
+/// only by a store that overlaps it.
+pub(crate) fn global_write_may_change(written: &str, expr: &PreHirExpr) -> bool {
+    if crate::cleanup::expr_loads_memory(expr) {
+        return true;
     }
+    let mut names = crate::HashSet::default();
+    crate::analysis::defuse::collect_expr_vars(expr, &mut names);
+    names
+        .iter()
+        .any(|name| is_file_scope_storage(name) && globals_may_overlap(written, name))
+}
+
+/// The global a store to `lhs` writes when it can write no other one: assigned
+/// by name, or stored to at a constant offset inside it, which is how the
+/// builder spells a store to an absolute address.
+pub(crate) fn global_stored_by(lhs: &PreHirLValue) -> Option<&str> {
+    let (ptr, ty) = match lhs {
+        PreHirLValue::Var(name) => return is_file_scope_storage(name).then_some(name.as_str()),
+        PreHirLValue::Deref { ptr, ty } => (ptr, ty),
+        _ => return None,
+    };
+    let (name, offset) = global_address(ptr)?;
+    let end = offset.checked_add(u64::from(crate::recovery::type_byte_size(ty)?))?;
+    let inside = is_file_scope_storage(name) && {
+        let extents = global_extents(name);
+        !extents.is_empty() && extents.iter().all(|&(_, size)| end <= size)
+    };
+    inside.then_some(name)
+}
+
+/// The global, and the constant offset into it, that `ptr` addresses.
+fn global_address(ptr: &PreHirExpr) -> Option<(&str, u64)> {
+    match ptr {
+        PreHirExpr::AddressOfGlobal(name) => Some((name, 0)),
+        PreHirExpr::Cast { expr, .. } => global_address(expr),
+        PreHirExpr::PtrOffset { base, offset } => {
+            let (name, at) = global_address(base)?;
+            Some((name, at.checked_add(u64::try_from(*offset).ok()?)?))
+        }
+        _ => None,
+    }
+}
+
+/// The `(address, size)` of each object `name` denotes. A symbol covers its
+/// size; one of unknown size, and an address with no symbol, the widest access.
+pub(crate) fn global_extents(name: &str) -> Vec<(u64, u64)> {
+    const WIDEST_ACCESS: u64 = 16;
+    GLOBAL_SYMBOL_CONTEXT.with(|slot| {
+        let slot = slot.borrow();
+        let Some(context) = slot.as_ref() else {
+            return Vec::new();
+        };
+        let spelled = name
+            .strip_prefix("tmp_")
+            .or_else(|| name.strip_prefix("DAT_"))
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok());
+        let addresses = match &spelled {
+            Some(address) => std::slice::from_ref(address),
+            None => context.storage_names.symbol_addresses(name),
+        };
+        addresses
+            .iter()
+            .map(|&address| {
+                let size = context.sizes.get(&address).copied();
+                (
+                    address,
+                    size.filter(|&size| size > 0).unwrap_or(WIDEST_ACCESS),
+                )
+            })
+            .collect()
+    })
+}
+
+/// Whether the two globals may share a byte.
+fn globals_may_overlap(first: &str, second: &str) -> bool {
+    if first == second {
+        return true;
+    }
+    let (first, second) = (global_extents(first), global_extents(second));
+    first.is_empty()
+        || second.is_empty()
+        || first.iter().any(|&(start, size)| {
+            second.iter().any(|&(other, other_size)| {
+                start < other.saturating_add(other_size) && other < start.saturating_add(size)
+            })
+        })
+}
+
+/// The names in `stmts` that denote file-scope storage, which a call or a
+/// store through a pointer can change with no assignment to them.
+pub(crate) fn storage_named_in(stmts: &[PreHirStmt]) -> Vec<String> {
     let storage = global_storage_names();
     let mut named = crate::HashSet::default();
     crate::recovery::collect_all_vars_in_stmts(stmts, &mut named);
@@ -81,21 +177,46 @@ pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
         .collect()
 }
 
-/// Runs `run` as for a function whose only file-scope storage is `g`, or that
-/// has none, with [`NormalizeContext::calls_change_storage`] as given.
+/// Runs `run` as for a function whose file-scope storage is the symbols
+/// `globals`, each `(address, name, size)`.
 #[cfg(test)]
-pub(crate) fn with_storage_context<T>(
-    g_is_global: bool,
-    calls_change_storage: bool,
-    run: impl FnOnce() -> T,
-) -> T {
+pub(crate) fn with_globals<T>(globals: &[(u64, &str, u64)], run: impl FnOnce() -> T) -> T {
+    let names: SharedMap<u64, String> = globals
+        .iter()
+        .map(|(address, name, _)| (*address, name.to_string()))
+        .collect();
+    let sizes: SharedMap<u64, u64> = globals
+        .iter()
+        .map(|(address, _, size)| (*address, *size))
+        .collect();
+    let storage_names = FileScopeStorageNames::new(
+        fission_midend_core::ir::GlobalNameIndex::of(&names),
+        Vec::new(),
+        Vec::new(),
+    );
+    let context = NormalizeContext {
+        global_symbols: Some(GlobalSymbolContext {
+            names,
+            sizes,
+            storage_names,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let _guard = NormalizeContextGuard::install(&context);
+    run()
+}
+
+/// Runs `run` as for a function whose only file-scope storage is `g`, or that
+/// has none.
+#[cfg(test)]
+pub(crate) fn with_storage_context<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
     let storage_names = g_is_global.then(|| "g".to_string());
     let context = NormalizeContext {
         global_symbols: Some(GlobalSymbolContext {
             storage_names: storage_names.into_iter().collect(),
             ..Default::default()
         }),
-        calls_change_storage,
         ..Default::default()
     };
     let _guard = NormalizeContextGuard::install(&context);
@@ -119,11 +240,6 @@ pub fn string_literal_alternates() -> std::collections::HashMap<String, String> 
 pub struct NormalizeContext {
     pub global_symbols: Option<GlobalSymbolContext>,
     pub protected_lsda_labels: HashSet<String>,
-    /// The condition folds forget what they know about file-scope storage at
-    /// a call or a store. Set for a body nested by FCS (`FISSION_FCS`), which
-    /// can put two tests of one global into one nest. The default path does
-    /// not set it, so its output does not depend on this.
-    pub calls_change_storage: bool,
     /// Binding names whose types were refined from p-code operand metatypes
     /// during lowering. Passed explicitly from Builder to Normalize (BA-02)
     /// so `type_flow` seeds them at `EvidenceStrength::Semantic` without a
@@ -139,8 +255,25 @@ impl NormalizeContext {
         Self {
             global_symbols: Some(global_symbols),
             protected_lsda_labels: protected_lsda_labels.into_iter().collect(),
-            calls_change_storage: false,
             operand_metatype_names: MetatypeNameSet::default(),
+        }
+    }
+
+    /// The file-scope storage, its names and sizes, and nothing else: what a
+    /// normalize pass run on its own, after the pipeline, needs so it does not
+    /// take a global for a local.
+    pub fn storage_only(&self) -> Self {
+        let global_symbols = self
+            .global_symbols
+            .as_ref()
+            .map(|symbols| GlobalSymbolContext {
+                sizes: symbols.sizes.clone(),
+                storage_names: symbols.storage_names.clone(),
+                ..Default::default()
+            });
+        Self {
+            global_symbols,
+            ..Default::default()
         }
     }
 }
@@ -151,7 +284,6 @@ impl NormalizeContext {
 pub struct NormalizeContextGuard {
     previous_global: Option<GlobalSymbolContext>,
     previous_protected: HashSet<String>,
-    previous_calls_change_storage: bool,
     previous_operand_metatypes: MetatypeNameSet,
     active: bool,
 }
@@ -168,8 +300,6 @@ impl NormalizeContextGuard {
                 context.protected_lsda_labels.clone(),
             )
         });
-        let previous_calls_change_storage =
-            CALLS_CHANGE_STORAGE.replace(context.calls_change_storage);
         let previous_operand_metatypes = OPERAND_METATYPE_NAMES.with(|slot| {
             std::mem::replace(
                 &mut *slot.borrow_mut(),
@@ -179,7 +309,6 @@ impl NormalizeContextGuard {
         Self {
             previous_global,
             previous_protected,
-            previous_calls_change_storage,
             previous_operand_metatypes,
             active: true,
         }
@@ -199,7 +328,6 @@ impl NormalizeContextGuard {
         PROTECTED_LSDA_LABELS.with(|slot| {
             *slot.borrow_mut() = std::mem::take(&mut self.previous_protected);
         });
-        CALLS_CHANGE_STORAGE.set(self.previous_calls_change_storage);
         OPERAND_METATYPE_NAMES.with(|slot| {
             *slot.borrow_mut() = std::mem::take(&mut self.previous_operand_metatypes);
         });

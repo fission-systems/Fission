@@ -72,7 +72,7 @@ pub(super) fn same_width(widths: &HashMap<&str, Width>, a: &str, b: &str) -> boo
     widths.get(a).zip(widths.get(b)).is_none_or(|(a, b)| a == b)
 }
 
-pub(super) fn type_byte_size(ty: &NirType) -> Option<u32> {
+pub(crate) fn type_byte_size(ty: &NirType) -> Option<u32> {
     match ty {
         NirType::Bool => Some(1),
         NirType::Int { bits, .. } => Some(bits / 8),

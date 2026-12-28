@@ -595,25 +595,35 @@ fn stmt_defines_a_label(stmt: &PreHirStmt) -> bool {
 }
 
 /// True when evaluating `expr` reads memory (as opposed to registers/locals).
+/// A global is memory, although it is spelled as a variable.
 pub(crate) fn expr_reads_memory(expr: &PreHirExpr) -> bool {
+    reads_memory(expr, &crate::pipeline::is_file_scope_storage)
+}
+
+/// True when evaluating `expr` reads memory through an address, which a store
+/// to any object may change. A global read by its name is not one.
+pub(crate) fn expr_loads_memory(expr: &PreHirExpr) -> bool {
+    reads_memory(expr, &|_| false)
+}
+
+fn reads_memory(expr: &PreHirExpr, var_is_memory: &dyn Fn(&str) -> bool) -> bool {
+    let sub = |expr: &PreHirExpr| reads_memory(expr, var_is_memory);
     match expr {
-        PreHirExpr::Var(_)
-        | PreHirExpr::AddressOfGlobal(_)
+        PreHirExpr::Var(name) => var_is_memory(name),
+        PreHirExpr::AddressOfGlobal(_)
         | PreHirExpr::AddressOfLocal(_)
         | PreHirExpr::Const(_, _) => false,
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. } => expr_reads_memory(expr),
-        PreHirExpr::Binary { lhs, rhs, .. } => expr_reads_memory(lhs) || expr_reads_memory(rhs),
+        | PreHirExpr::PtrOffset { base: expr, .. } => sub(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => sub(lhs) || sub(rhs),
         PreHirExpr::Select {
             cond,
             then_expr,
             else_expr,
             ..
-        } => {
-            expr_reads_memory(cond) || expr_reads_memory(then_expr) || expr_reads_memory(else_expr)
-        }
-        PreHirExpr::Call { args, .. } => args.iter().any(expr_reads_memory),
+        } => sub(cond) || sub(then_expr) || sub(else_expr),
+        PreHirExpr::Call { args, .. } => args.iter().any(sub),
         // Loads, indexing, field and aggregate accesses all go through memory.
         _ => true,
     }
@@ -621,14 +631,14 @@ pub(crate) fn expr_reads_memory(expr: &PreHirExpr) -> bool {
 
 /// True unless `stmt` provably writes no memory: only plain local assignments
 /// and control flow around them qualify, anything else (a store through a
-/// pointer, a call, an unknown statement) may.
+/// pointer or to a global, a call, an unknown statement) may.
 pub(crate) fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::Assign {
-            lhs: PreHirLValue::Var(_),
+            lhs: PreHirLValue::Var(name),
             rhs,
             ..
-        } => expr_has_side_effects(rhs),
+        } => crate::pipeline::is_file_scope_storage(name) || expr_has_side_effects(rhs),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -920,7 +930,7 @@ fn invalidate_assigned_vars(
 pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
     // A diamond on file-scope storage writes it for the callers too.
-    let storage = crate::pipeline::storage_calls_change(stmts);
+    let storage = crate::pipeline::storage_named_in(stmts);
 
     for _ in 0..8 {
         let mut address_taken: HashSet<String> = storage.iter().cloned().collect();

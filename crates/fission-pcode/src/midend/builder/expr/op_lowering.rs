@@ -1024,6 +1024,10 @@ impl<'a> PreviewBuilder<'a> {
                 .saturating_mul(8)
                 .max(output.size.saturating_mul(8));
             let ty = NirType::Int { bits, signed: true };
+            // The dividend is the low half sign-extended, and C extends an
+            // unsigned operand with zeros: a global read by name has no binding
+            // for normalize to take the signed view from, so it is spelled here.
+            let lhs = Self::view_sext_source_as_signed(lhs, low.size, bits / 8);
             let lhs = PreHirExpr::Cast {
                 ty: ty.clone(),
                 expr: Box::new(lhs),

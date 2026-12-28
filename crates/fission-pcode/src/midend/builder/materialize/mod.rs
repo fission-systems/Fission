@@ -833,10 +833,19 @@ impl<'a> PreviewBuilder<'a> {
         self.address_to_index.get(&block.start_address).copied()
     }
 
-    fn may_write_global(&self, candidate: &PcodeOp, read_address: u64, addresses: &[u64]) -> bool {
+    fn may_write_global(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        candidate: &PcodeOp,
+        read_address: u64,
+        addresses: &[u64],
+    ) -> bool {
         (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
             && candidate.address != read_address)
             || self.is_ordered_userop(candidate)
+            || (candidate.opcode == PcodeOpcode::Store
+                && self.store_may_write_global(block_idx, op_idx, addresses))
             || candidate.output.as_ref().is_some_and(|written| {
                 !written.is_constant
                     && self.output_is_mapped_global_memory(written)
@@ -845,6 +854,35 @@ impl<'a> PreviewBuilder<'a> {
                             && *address < written.offset + u64::from(written.size)
                     })
             })
+    }
+
+    /// Whether the `Store` at `op_idx` of block `block_idx` may write one of
+    /// the globals at `addresses`. Only a store proven to go to the frame, or
+    /// to an absolute address away from all of them, cannot.
+    pub(in crate::midend::builder) fn store_may_write_global(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        addresses: &[u64],
+    ) -> bool {
+        use fission_midend_core::ir::{SsaMemoryRegion, SsaOpSite};
+        // The widest global read: one that starts below the store reaches it.
+        const WIDEST_READ: i128 = 16;
+        let guard = u32::try_from(block_idx)
+            .ok()
+            .zip(u32::try_from(op_idx).ok())
+            .and_then(|(block, op)| self.scalar_ssa.dynamic_guards.get(&SsaOpSite { block, op }));
+        let Some(guard) = guard else {
+            return true;
+        };
+        match (guard.region, guard.maximum_offset_exclusive) {
+            (Some(SsaMemoryRegion::Stack), _) => false,
+            (Some(SsaMemoryRegion::Ram), Some(end)) => addresses.iter().any(|&address| {
+                let address = i128::from(address);
+                guard.minimum_offset < address + WIDEST_READ && address < end
+            }),
+            _ => true,
+        }
     }
 
     /// Whether this op's output names a location in memory rather than a
@@ -875,10 +913,9 @@ impl<'a> PreviewBuilder<'a> {
     /// The globals read are those `op` takes directly and, when its value has
     /// been lowered (`rhs`), every global the expression names -- the read can
     /// sit behind a widening (`rax = zext(eax)`, `eax = [n]`). A write is an op
-    /// whose output covers the global's address, or a call in a later
-    /// instruction (it may write any global). A store through a pointer is not
-    /// counted: nearly all of them are stack writes, and telling the rest
-    /// apart needs alias facts this does not have.
+    /// whose output covers the global's address, a call in a later instruction
+    /// (it may write any global), or a store not proven to go elsewhere
+    /// ([`Self::store_may_write_global`]).
     pub(in crate::midend::builder) fn def_reads_global_written_before_use(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -896,10 +933,16 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(rhs) = rhs {
             self.collect_global_read_addresses(rhs, &mut addresses);
         }
+        // Nothing writes a constant, whatever the store or call.
+        addresses.retain(|&address| !self.is_constant_storage(address));
         if addresses.is_empty() {
             return false;
         }
-        let writes = |candidate: &PcodeOp| self.may_write_global(candidate, op.address, &addresses);
+        let block_idx = self.block_position(block);
+        // A block with no position has no store guards to ask: assume a write.
+        let writes = |at: Option<usize>, idx: usize, candidate: &PcodeOp| {
+            at.is_none_or(|at| self.may_write_global(at, idx, candidate, op.address, &addresses))
+        };
         // Reads of any part of `output`, until a write covers all of it: the
         // read that matters is often a narrower view (`mov edx, eax` after
         // `rax = zext(eax)`), which an exact-key use scan does not see.
@@ -924,7 +967,13 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if let Some(last_use) = last_use
-            && block.ops[op_idx + 1..last_use].iter().any(writes)
+            && block
+                .ops
+                .iter()
+                .enumerate()
+                .take(last_use)
+                .skip(op_idx + 1)
+                .any(|(idx, candidate)| writes(block_idx, idx, candidate))
         {
             return true;
         }
@@ -933,7 +982,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         // A use in another block: any write after the definition in this
         // block, or in any block reachable from it, may come first.
-        if block.ops.iter().skip(op_idx + 1).any(writes) {
+        if block
+            .ops
+            .iter()
+            .enumerate()
+            .skip(op_idx + 1)
+            .any(|(idx, candidate)| writes(block_idx, idx, candidate))
+        {
             return true;
         }
         let Some(start) = self.block_position(block) else {
@@ -953,7 +1008,12 @@ impl<'a> PreviewBuilder<'a> {
             if std::mem::replace(&mut seen[index], true) {
                 continue;
             }
-            if candidate.ops.iter().any(writes) {
+            if candidate
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| writes(Some(index), idx, op))
+            {
                 return true;
             }
             work.extend(
@@ -1060,6 +1120,25 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        let (base, size, name) = self.sized_global_at_or_below(vn.offset)?;
+        // A 16-byte object's lanes are projected from its value by
+        // `opaque_integer_scalar_view` (`(int)(g >> 32)`), which owns them.
+        if end > base + size || (*base == vn.offset && *size == u64::from(vn.size)) || *size == 16 {
+            return None;
+        }
+        let object = PreHirExpr::AddressOfGlobal(name.clone());
+        Some(match vn.offset - base {
+            0 => object,
+            offset => PreHirExpr::PtrOffset {
+                base: Box::new(object),
+                offset: i64::try_from(offset).ok()?,
+            },
+        })
+    }
+
+    /// The named object of known size with the highest base at or below
+    /// `address`, which is the one that holds it if any does.
+    fn sized_global_at_or_below(&self, address: u64) -> Option<&(u64, u64, String)> {
         // One index per binary: it reads nothing but the symbol tables, and a
         // builder is made for every function and every callee preview.
         static SIZED_GLOBALS: fission_midend_core::ir::DerivedTables<Vec<(u64, u64, String)>> =
@@ -1080,21 +1159,120 @@ impl<'a> PreviewBuilder<'a> {
                 globals
             })
         });
-        let (base, size, name) =
-            index[..index.partition_point(|(base, _, _)| *base <= vn.offset)].last()?;
-        // A 16-byte object's lanes are projected from its value by
-        // `opaque_integer_scalar_view` (`(int)(g >> 32)`), which owns them.
-        if end > base + size || (*base == vn.offset && *size == u64::from(vn.size)) || *size == 16 {
-            return None;
+        index[..index.partition_point(|(base, _, _)| *base <= address)].last()
+    }
+
+    /// Whether a read of the global `vn` printed where it happens sees what
+    /// the function's writes of those bytes stored.
+    ///
+    /// It does inside a named object of known size, where every part is read
+    /// and written through the object's address. Not inside a 16-byte object,
+    /// which is read by its whole name (it has no view) unless the access is
+    /// all of it; nor, with no such object around them, where overlapping
+    /// bytes are accessed at another width: an unnamed global is one variable
+    /// per address, so an 8-byte store and a 4-byte read of its second half
+    /// are two variables.
+    pub(in crate::midend::builder) fn global_reread_is_faithful(&self, vn: &Varnode) -> bool {
+        if self.options.indirect_global_names.contains_key(&vn.offset) {
+            return false;
         }
-        let object = PreHirExpr::AddressOfGlobal(name.clone());
-        Some(match vn.offset - base {
-            0 => object,
-            offset => PreHirExpr::PtrOffset {
-                base: Box::new(object),
-                offset: i64::try_from(offset).ok()?,
-            },
+        let ranges = self.global_access_ranges.get_or_init(|| {
+            let mut ranges: Vec<(u64, u32)> = self
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+                .filter(|vn| self.output_is_mapped_global_memory(vn))
+                .map(|vn| (vn.offset, vn.size))
+                .collect();
+            ranges.sort_unstable();
+            ranges.dedup();
+            ranges
+        });
+        let end = vn.offset.saturating_add(u64::from(vn.size));
+        let mut overlapping = ranges.iter().filter(|&&(offset, size)| {
+            offset < end && vn.offset < offset.saturating_add(u64::from(size))
+        });
+        let object = self
+            .sized_global_at_or_below(vn.offset)
+            .filter(|(base, size, _)| vn.offset < base + size);
+        match object {
+            Some(&(base, size, _)) if size != 16 => overlapping.all(|&(offset, width)| {
+                offset >= base && offset.saturating_add(u64::from(width)) <= base + size
+            }),
+            object => {
+                object
+                    .is_none_or(|&(base, size, _)| base == vn.offset && size == u64::from(vn.size))
+                    && overlapping.all(|&range| range == (vn.offset, vn.size))
+            }
+        }
+    }
+
+    /// Whether `address` is in memory the program cannot write: every section
+    /// that holds it is read-only, sealed after relocation (ELF
+    /// `PT_GNU_RELRO`, which the loader reports as read-only), or a Mach-O GOT.
+    pub(in crate::midend) fn is_constant_storage(&self, address: u64) -> bool {
+        self.binary.is_some_and(|binary| {
+            let mut holding = binary
+                .inner()
+                .sections
+                .iter()
+                .filter(|section| {
+                    let start = section.virtual_address;
+                    // `.tbss` takes no address space: the sections after it
+                    // share its range.
+                    !section.name.starts_with(".tbss")
+                        && start
+                            .checked_add(section.virtual_size)
+                            .is_some_and(|end| (start..end).contains(&address))
+                })
+                .peekable();
+            holding.peek().is_some()
+                && holding.all(|section| {
+                    section.is_readable && (!section.is_writable || section.name == "__got")
+                })
         })
+    }
+
+    /// The names this function reads constant memory by
+    /// ([`Self::is_constant_storage`]). They are not storage: no store or call
+    /// changes what they read, though the address is mapped.
+    pub(in crate::midend) fn constant_storage_names(&self) -> Vec<String> {
+        let mut read = std::collections::BTreeSet::new();
+        let mut written = std::collections::BTreeSet::new();
+        for op in self.pcode.blocks.iter().flat_map(|block| &block.ops) {
+            for input in &op.inputs {
+                if self.output_is_mapped_global_memory(input) {
+                    read.insert(input.offset);
+                }
+            }
+            if let Some(output) = &op.output
+                && self.output_is_mapped_global_memory(output)
+            {
+                written.insert(output.offset);
+            }
+        }
+        let symbols = self.global_name_index.get_or_init(|| {
+            fission_midend_core::ir::GlobalNameIndex::of(&self.options.global_names)
+        });
+        read.difference(&written)
+            .filter(|&&address| self.is_constant_storage(address))
+            .flat_map(|&address| {
+                // A symbol name several addresses share stays storage unless
+                // all of them are constant.
+                let symbol = self.options.global_names.get(&address).filter(|name| {
+                    symbols
+                        .addresses(name)
+                        .iter()
+                        .all(|&address| self.is_constant_storage(address))
+                });
+                symbol
+                    .cloned()
+                    .into_iter()
+                    .chain([format!("tmp_{address:x}"), format!("DAT_{address:x}")])
+            })
+            .collect()
     }
 
     /// Whether this function's p-code came from the rust-sleigh runtime.

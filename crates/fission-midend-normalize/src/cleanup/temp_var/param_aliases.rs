@@ -46,7 +46,11 @@ fn hoist_in_list(
                 lhs: PreHirLValue::Var(name),
                 rhs: PreHirExpr::Var(param),
                 ..
-            } if param.starts_with("param_") => (name.clone(), param.clone()),
+            // Storing a parameter to a global is not an alias of it: earlier
+            // reads of the global, and calls, see the value it replaces.
+            } if param.starts_with("param_") && !crate::pipeline::is_file_scope_storage(name) => {
+                (name.clone(), param.clone())
+            }
             _ => {
                 i += 1;
                 continue;
@@ -305,6 +309,18 @@ mod tests {
 
     fn ret(name: &str) -> PreHirStmt {
         PreHirStmt::Return(Some(var(name)), Default::default())
+    }
+
+    /// `x = g; g = param_1;`: the store is not an alias of the parameter, and
+    /// the read before it sees what the global held.
+    #[test]
+    fn a_parameter_stored_to_a_global_does_not_move_above_a_read() {
+        let mut body = vec![assign("x", var("g")), assign("g", var("param_1")), ret("x")];
+        let kept = body.clone();
+        crate::pipeline::with_storage_context(true, || {
+            assert!(!hoist_param_alias_copies_before_first_use(&mut body));
+        });
+        assert_eq!(body, kept);
     }
 
     /// The pass's own case: a use that precedes the only copy moves the copy.

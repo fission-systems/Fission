@@ -1377,10 +1377,10 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
     assert!(run_condexe(&mut body));
 }
 
-/// Runs `run` as for a body FCS nested, with `g` known as file-scope storage
-/// or as nothing in particular.
-fn in_decided_body<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
-    crate::pipeline::with_storage_context(g_is_global, true, run)
+/// Runs `run` with `g` known as file-scope storage or as nothing in
+/// particular.
+fn in_body_with_g<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
+    crate::pipeline::with_storage_context(g_is_global, run)
 }
 
 fn guard_on_g(body: Vec<PreHirStmt>) -> PreHirStmt {
@@ -1397,7 +1397,7 @@ fn guard_on_g(body: Vec<PreHirStmt>) -> PreHirStmt {
 #[test]
 fn a_guard_on_a_global_is_tested_again_after_a_call() {
     for (g_is_global, nested, siblings) in [(true, true, 2), (false, false, 1)] {
-        in_decided_body(g_is_global, || {
+        in_body_with_g(g_is_global, || {
             let mut func = PreHirFunction {
                 name: "caller".to_string(),
                 body: vec![guard_on_g(vec![
@@ -1450,7 +1450,7 @@ fn a_diamond_that_writes_a_global_is_kept() {
             },
             PreHirStmt::Return(Some(PreHirExpr::Var("g".to_string())), Default::default()),
         ];
-        let changed = in_decided_body(g_is_global, || apply_iblock_phi_elimination(&mut stmts));
+        let changed = in_body_with_g(g_is_global, || apply_iblock_phi_elimination(&mut stmts));
         assert_eq!(changed, folded, "g is a global: {g_is_global}; {stmts:#?}");
     }
 }
