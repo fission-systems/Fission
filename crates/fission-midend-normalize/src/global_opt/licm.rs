@@ -46,8 +46,10 @@ use crate::{HashMap, HashSet};
 /// Apply LICM to all loops in `func`.  Returns `true` if any statement was
 /// hoisted.
 pub fn apply_licm_pass(func: &mut PreHirFunction) -> bool {
-    let address_taken = crate::analysis::exposure::exposed_locals(func);
-    hoist_in_stmts(&mut func.body, &address_taken)
+    // What a call or a store in a loop can change with no assignment to its
+    // name: the exposed locals, and file-scope storage where calls change it.
+    let changed_by_memory = crate::pipeline::names_memory_may_change(func);
+    hoist_in_stmts(&mut func.body, &changed_by_memory)
 }
 
 /// Recursively process a statement list, applying LICM innermost-first.
@@ -1043,6 +1045,56 @@ mod tests {
                 ..Default::default()
             };
             assert!(!apply_licm_pass(&mut func), "{:#?}", func.body);
+        }
+    }
+
+    /// `do { y = g; writer(); } while (loop_cond);` reads `g` anew on every
+    /// iteration, since the call or store may write it. A body FCS nested
+    /// keeps the read in the loop.
+    #[test]
+    fn a_read_of_a_global_is_not_hoisted_out_of_a_loop_that_may_write_it() {
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "writer".to_owned(),
+                args: Vec::new(),
+                ty: u32_ty(),
+            },
+            Default::default(),
+        );
+        let store = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                ty: u32_ty(),
+            },
+            rhs: PreHirExpr::Const(0, u32_ty()),
+        };
+        for write in [call, store] {
+            // (`g` is storage, the body is one FCS nested) -> the read moves
+            for (g_is_global, calls_change_storage, hoisted) in [
+                (true, true, false),
+                (false, true, true),
+                (true, false, true),
+            ] {
+                let mut func = PreHirFunction {
+                    body: vec![do_while(vec![
+                        assign("y", PreHirExpr::Var("g".to_owned())),
+                        write.clone(),
+                    ])],
+                    ..Default::default()
+                };
+                let changed = crate::pipeline::with_storage_context(
+                    g_is_global,
+                    calls_change_storage,
+                    || apply_licm_pass(&mut func),
+                );
+                assert_eq!(
+                    changed, hoisted,
+                    "global {g_is_global}, decided {calls_change_storage}: {:#?}",
+                    func.body
+                );
+            }
         }
     }
 

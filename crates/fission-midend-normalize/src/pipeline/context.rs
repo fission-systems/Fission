@@ -81,6 +81,27 @@ pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
         .collect()
 }
 
+/// Runs `run` as for a function whose only file-scope storage is `g`, or that
+/// has none, with [`NormalizeContext::calls_change_storage`] as given.
+#[cfg(test)]
+pub(crate) fn with_storage_context<T>(
+    g_is_global: bool,
+    calls_change_storage: bool,
+    run: impl FnOnce() -> T,
+) -> T {
+    let storage_names = g_is_global.then(|| "g".to_string());
+    let context = NormalizeContext {
+        global_symbols: Some(GlobalSymbolContext {
+            storage_names: storage_names.into_iter().collect(),
+            ..Default::default()
+        }),
+        calls_change_storage,
+        ..Default::default()
+    };
+    let _guard = NormalizeContextGuard::install(&context);
+    run()
+}
+
 /// The other-width spellings of this function's string literals; empty when
 /// no context is installed. See
 /// [`GlobalSymbolContext::string_literal_alternates`].
