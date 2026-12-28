@@ -265,6 +265,8 @@ fn single_char_punct(b: u8) -> Option<&'static str> {
         b')' => Some(")"),
         b'{' => Some("{"),
         b'}' => Some("}"),
+        b'[' => Some("["),
+        b']' => Some("]"),
         b';' => Some(";"),
         b',' => Some(","),
         b'=' => Some("="),

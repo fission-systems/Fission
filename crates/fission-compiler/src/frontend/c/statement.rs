@@ -4,7 +4,7 @@ use crate::diagnostic::{CompilerError, Diagnostic};
 use crate::semantic_ir::{ScalarType, SemanticTerminator};
 
 use super::Parser;
-use super::builder::FuncBuilder;
+use super::builder::{FuncBuilder, VarBinding, VarStorage};
 use super::token::TokKind;
 
 impl Parser {
@@ -70,17 +70,100 @@ impl Parser {
                 name_tok.span,
             )));
         };
-        if self.eat_punct("=") {
+        if self.eat_punct("[") {
+            return self.parse_array_decl(fb, ty, name, &name_tok.span);
+        }
+        if fb.is_address_taken(&name) {
+            let (addr, ptr_ty) = fb.emit_stack_alloc(ty, 1, &name_tok.span)?;
+            if self.eat_punct("=") {
+                let (v, vty) = self.parse_expr(fb)?;
+                fb.emit_store(addr, ptr_ty, v, vty, &name_tok.span)?;
+            }
+            fb.define_var(
+                name,
+                VarBinding {
+                    id: addr,
+                    ty,
+                    storage: VarStorage::StackScalar,
+                },
+            );
+        } else if self.eat_punct("=") {
             let (v, vty) = self.parse_expr(fb)?;
-            let init_val = fb.emit_cast(v, vty, ty, &name_tok.span)?;
+            let init_val = fb.emit_cast_implicit(v, vty, ty, &name_tok.span)?;
             let slot = fb.emit_copy(ty, init_val);
-            fb.define_var(name, slot, ty);
+            fb.define_slot_var(name, slot, ty);
         } else {
             // Leave the slot uninitialized so V0 definite-assignment catches
             // any read on a path that did not assign it first.
             let slot = fb.fresh_val();
-            fb.define_var(name, slot, ty);
+            fb.define_slot_var(name, slot, ty);
         }
+        self.expect_punct(";")?;
+        Ok(false)
+    }
+
+    fn parse_array_decl(
+        &mut self,
+        fb: &mut FuncBuilder,
+        elem_ty: ScalarType,
+        name: String,
+        name_span: &crate::diagnostic::Span,
+    ) -> Result<bool, CompilerError> {
+        let len_tok = self.bump();
+        let len = match len_tok.kind {
+            TokKind::Int { value, .. } if value > 0 && value <= 65_536 => value,
+            _ => {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_BAD_ARRAY_SIZE",
+                    "fixed-size array length must be a positive integer constant",
+                    len_tok.span,
+                )));
+            }
+        };
+        self.expect_punct("]")?;
+        let (addr, ptr_ty) = fb.emit_stack_alloc(elem_ty, len, name_span)?;
+        if self.eat_punct("=") {
+            self.expect_punct("{")?;
+            let mut idx = 0u64;
+            if !matches!(self.peek().kind, TokKind::Punct("}")) {
+                loop {
+                    if idx >= len {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "C_TOO_MANY_INITIALIZERS",
+                            format!("excess initializer for array `{name}` of length {len}"),
+                            self.peek().span.clone(),
+                        )));
+                    }
+                    let (v, vty) = self.parse_expr(fb)?;
+                    let idx_val = fb.emit_const(ScalarType::I64, idx);
+                    let (elem_ptr, _) =
+                        fb.emit_ptr_add(addr, ptr_ty, idx_val, ScalarType::I64, name_span)?;
+                    fb.emit_store(elem_ptr, ptr_ty, v, vty, name_span)?;
+                    idx += 1;
+                    if !self.eat_punct(",") || matches!(self.peek().kind, TokKind::Punct("}")) {
+                        break;
+                    }
+                }
+            }
+            self.expect_punct("}")?;
+            // Zero-initialize any trailing omitted elements per C semantics.
+            while idx < len {
+                let idx_val = fb.emit_const(ScalarType::I64, idx);
+                let (elem_ptr, _) =
+                    fb.emit_ptr_add(addr, ptr_ty, idx_val, ScalarType::I64, name_span)?;
+                let zero = fb.emit_const(elem_ty, 0);
+                fb.emit_store(elem_ptr, ptr_ty, zero, elem_ty, name_span)?;
+                idx += 1;
+            }
+        }
+        fb.define_var(
+            name,
+            VarBinding {
+                id: addr,
+                ty: elem_ty,
+                storage: VarStorage::Array { len },
+            },
+        );
         self.expect_punct(";")?;
         Ok(false)
     }
@@ -91,7 +174,7 @@ impl Parser {
             None
         } else {
             let (v, vty) = self.parse_expr(fb)?;
-            let casted = fb.emit_cast(v, vty, fb.return_type, &ret_tok.span)?;
+            let casted = fb.emit_cast_implicit(v, vty, fb.return_type, &ret_tok.span)?;
             self.expect_punct(";")?;
             Some(casted)
         };
@@ -208,12 +291,12 @@ impl Parser {
                 };
                 if self.eat_punct("=") {
                     let (v, vty) = self.parse_expr(fb)?;
-                    let init_val = fb.emit_cast(v, vty, ty, &span)?;
+                    let init_val = fb.emit_cast_implicit(v, vty, ty, &span)?;
                     let slot = fb.emit_copy(ty, init_val);
-                    fb.define_var(name, slot, ty);
+                    fb.define_slot_var(name, slot, ty);
                 } else {
                     let slot = fb.fresh_val();
-                    fb.define_var(name, slot, ty);
+                    fb.define_slot_var(name, slot, ty);
                 }
             } else {
                 let _ = self.parse_expr(fb)?;

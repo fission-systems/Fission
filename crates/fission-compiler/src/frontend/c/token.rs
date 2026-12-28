@@ -23,7 +23,7 @@ pub(super) struct Token {
 pub(super) const KEYWORDS: &[&str] = &[
     "void", "bool", "_Bool", "char", "short", "int", "long", "signed", "unsigned", "int8_t",
     "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t", "if", "else",
-    "while", "for", "break", "continue", "return", "true", "false",
+    "while", "for", "break", "continue", "return", "true", "false", "NULL",
 ];
 
 pub(super) fn is_type_keyword(kw: &str) -> bool {

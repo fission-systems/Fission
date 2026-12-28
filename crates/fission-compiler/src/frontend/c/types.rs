@@ -57,12 +57,16 @@ impl Parser {
                 )));
             }
         };
-        if self.eat_punct("*") {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_UNSUPPORTED_POINTER",
-                "pointer types are not supported in the COMP-01 scalar subset",
-                self.peek().span.clone(),
-            )));
+        let mut ty = ty;
+        while self.eat_punct("*") {
+            let star_span = self.peek().span.clone();
+            ty = ty.pointer_to().ok_or_else(|| {
+                CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_DEPTH",
+                    "pointer indirection depth overflow",
+                    star_span,
+                ))
+            })?;
         }
         Ok((ty, span))
     }

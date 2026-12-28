@@ -197,9 +197,49 @@ fn rejects_unsupported_constructs_and_ambiguous_bool_casts() {
             "C_UNSUPPORTED_PREPROC",
         ),
         (
-            "pointer",
-            "int f(int *p) { return 0; }",
-            "C_UNSUPPORTED_POINTER",
+            "deref_void",
+            "int f(void *p) { return *p; }",
+            "C_DEREF_VOID_PTR",
+        ),
+        (
+            "bad_array_zero",
+            "int f(void) { int a[0]; return 0; }",
+            "C_BAD_ARRAY_SIZE",
+        ),
+        (
+            "too_many_init",
+            "int f(void) { int a[2] = {1, 2, 3}; return a[0]; }",
+            "C_TOO_MANY_INITIALIZERS",
+        ),
+        (
+            "void_ptr_arith",
+            "void *f(void *p) { return p + 1; }",
+            "C_VOID_PTR_ARITH",
+        ),
+        (
+            "bad_ptr_mul",
+            "int f(int *p) { return p * 2; }",
+            "C_BAD_PTR_OP",
+        ),
+        (
+            "incompatible_ptr",
+            "int f(uint8_t *p) { int *q = p; return 0; }",
+            "C_TYPE_MISMATCH",
+        ),
+        (
+            "non_zero_int_to_ptr",
+            "int *f(void) { int *p = 5; return p; }",
+            "C_TYPE_MISMATCH",
+        ),
+        (
+            "not_pointer",
+            "int f(int x) { return *x; }",
+            "C_NOT_POINTER",
+        ),
+        (
+            "not_indexable",
+            "int f(int x) { return x[0]; }",
+            "C_NOT_INDEXABLE",
         ),
         (
             "float",
@@ -565,4 +605,120 @@ fn v0_validator_rejects_non_byte_aligned_integer_width() {
     };
     let errs = validate_module(&module).expect_err("12-bit integer must fail V0");
     assert!(errs.iter().any(|e| e.code == "V0_BAD_WIDTH"), "{errs:?}");
+}
+
+#[test]
+fn pointers_arrays_and_recursive_frames_execute_correctly() {
+    let source = r#"
+void swap(int *a, int *b) {
+    int tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+
+int test_swap(int x, int y) {
+    swap(&x, &y);
+    return x * 10 + y;
+}
+
+int ptr_to_ptr(int x) {
+    int v = x;
+    int *p = &v;
+    int **pp = &p;
+    **pp = x + 7;
+    return v;
+}
+
+int sum_arr(int arr[], int n) {
+    int acc = 0;
+    for (int i = 0; i < n; i += 1) {
+        acc += arr[i];
+    }
+    return acc;
+}
+
+int test_arrays(int base) {
+    int a[4] = {base, base + 1, base + 2,};
+    a[3] += 100;
+    int *p = &a[1];
+    *p = 20;
+    int *end = a + 4;
+    int span = (int)(end - p);
+    return sum_arr(a, 4) + span;
+}
+
+int ptr_cmp_and_null(int flag) {
+    int v = 42;
+    int *p = flag ? &v : NULL;
+    if (p == 0) {
+        return -1;
+    }
+    return *p;
+}
+
+int rec_frame_isolation(int n) {
+    int local[2] = {n, n * 2};
+    if (n <= 0) {
+        return local[0] + local[1];
+    }
+    int sub = rec_frame_isolation(n - 1);
+    return sub + local[0] + local[1];
+}
+"#;
+    let out = Compiler::new()
+        .compile_c("mem.c", source, &InterpreterBackend)
+        .expect("compile pointers and arrays");
+
+    for func in &out.pcode.functions {
+        assert!(
+            func.pcode.validate().is_ok(),
+            "invalid pcode for {}",
+            func.name
+        );
+    }
+
+    assert_eq!(
+        execute_pcode(&out.pcode, "test_swap", &[3, 8], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 83,
+            signed_value: 83
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "ptr_to_ptr", &[35], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 42,
+            signed_value: 42
+        }
+    );
+    // a = {5, 20, 7, 100}, sum = 132, span = (a+4) - (a+1) = 3 => 135
+    assert_eq!(
+        execute_pcode(&out.pcode, "test_arrays", &[5], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 135,
+            signed_value: 135
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "ptr_cmp_and_null", &[1], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 42,
+            signed_value: 42
+        }
+    );
+    assert_eq!(
+        execute_pcode(&out.pcode, "ptr_cmp_and_null", &[0], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: (-1i32 as u32) as u64,
+            signed_value: -1
+        }
+    );
+    // sum_{k=0..=4} (k + 2k) = 3 * 10 = 30
+    assert_eq!(
+        execute_pcode(&out.pcode, "rec_frame_isolation", &[4], DEFAULT_STEP_BUDGET),
+        ExecOutcome::Value {
+            value: 30,
+            signed_value: 30
+        }
+    );
 }
