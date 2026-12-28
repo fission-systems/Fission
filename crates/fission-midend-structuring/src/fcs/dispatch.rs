@@ -14,7 +14,7 @@
 //! leave.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use fission_midend_core::ir::{NirType, StmtOrigin};
 use fission_midend_prehir::util::expr_type;
@@ -253,14 +253,34 @@ impl<'a> Readers<'a> {
 /// [`Original::is_read_after`] walks forward from the block until every name is
 /// written again. A name that nothing writes again takes it over all that the
 /// block can reach, and in a loop that is the loop, once for each block asked
-/// about. This walks back from the places that read a name, once for each name,
-/// and keeps the answer.
+/// about. This walks back from the places that read a name, only as far as a
+/// question needs, and goes on from there at the next one: a block is looked at
+/// once for each name, however many are asked about.
 struct ReadAfter<'a> {
     from: Original<'a>,
     /// Found when the first name is asked for.
     places: OnceCell<Places<'a>>,
-    /// For each name asked for, the blocks after which it is still read.
-    after: RefCell<FxHashMap<&'a str, FxHashSet<usize>>>,
+    /// The walk for each name asked for.
+    walks: RefCell<FxHashMap<&'a str, Walk>>,
+}
+
+/// The walk back for one name.
+#[derive(Default)]
+struct Walk {
+    /// The blocks after which the name is still read, of those found so far.
+    found: FxHashSet<usize>,
+    /// Those of them whose predecessors are yet to be looked at, nearest first.
+    open: VecDeque<usize>,
+}
+
+impl Walk {
+    fn add(&mut self, blocks: impl Iterator<Item = usize>) {
+        for b in blocks {
+            if self.found.insert(b) {
+                self.open.push_back(b);
+            }
+        }
+    }
 }
 
 /// Where the names of a function are read and written.
@@ -340,45 +360,42 @@ impl<'a> ReadAfter<'a> {
         ReadAfter {
             from,
             places: OnceCell::new(),
-            after: RefCell::default(),
+            walks: RefCell::default(),
         }
     }
 
     /// Whether some way out of block `b` reads `name` before writing it.
     fn is_read_after(&self, b: usize, name: &'a str) -> bool {
         let places = self.places.get_or_init(|| Places::of(self.from));
-        let mut after = self.after.borrow_mut();
-        let found = after
-            .entry(name)
-            .or_insert_with(|| self.blocks_after(places, name));
-        found.contains(&b)
-    }
-
-    /// The blocks after which `name` is still read.
-    fn blocks_after(&self, places: &Places<'a>, name: &str) -> FxHashSet<usize> {
-        let Original { cfg, own, .. } = self.from;
-        // The blocks with an edge that enters `b`: one with a `return` of its
-        // own does not.
-        let entering = |b: usize| {
-            let preds = cfg.pred(b).iter().copied();
-            preds.filter(move |&p| !own.contains_key(&(p, b)))
-        };
-        let reading = places.reading.get(name).into_iter().flatten();
-        let returning = places.returning.get(name).into_iter().flatten();
-        let before_a_read = reading.flat_map(|&b| entering(b));
-        let mut work: Vec<usize> = before_a_read.chain(returning.copied()).collect();
-        let mut found = FxHashSet::default();
-        while let Some(p) = work.pop() {
+        let mut walks = self.walks.borrow_mut();
+        let walk = walks.entry(name).or_insert_with(|| {
+            let mut walk = Walk::default();
+            let reading = places.reading.get(name).into_iter().flatten();
+            walk.add(reading.flat_map(|&b| self.entering(b)));
+            let returning = places.returning.get(name).into_iter().flatten();
+            walk.add(returning.copied());
+            walk
+        });
+        while !walk.found.contains(&b) {
+            let Some(p) = walk.open.pop_front() else {
+                return false;
+            };
+            walked();
             // Read after `p` is read from the start of `p` too, unless `p`
-            // writes the name; one that reads it first is in `reading`.
-            if found.insert(p) {
-                walked();
-                if !places.written[p].contains(name) {
-                    work.extend(entering(p));
-                }
+            // writes the name; one that reads it first was added at the start.
+            if !places.written[p].contains(name) {
+                walk.add(self.entering(p));
             }
         }
-        found
+        true
+    }
+
+    /// The blocks with an edge that enters `b`: one with a `return` of its own
+    /// does not.
+    fn entering(&self, b: usize) -> impl Iterator<Item = usize> {
+        let Original { cfg, own, .. } = self.from;
+        let preds = cfg.pred(b).iter().copied();
+        preds.filter(move |&p| !own.contains_key(&(p, b)))
     }
 
     /// Whether leaving out the statements of block `b` changes nothing: what
@@ -1861,6 +1878,49 @@ mod tests {
         // whose flag the first reads, are in one `switch`.
         assert_eq!(found[0].1.folded.len(), count - 2);
         assert!(WALKED.get() <= 4 * count, "{} blocks walked", WALKED.get());
+    }
+
+    /// A loop in which each block computes a value that the next one reads, so
+    /// that each answer is next door, and that the head reads as well. Following
+    /// each name all the way back from the head goes round the loop for each.
+    #[test]
+    fn a_value_read_next_door_is_not_followed_round_the_loop() {
+        let count = 300;
+        let next = |b: usize| Term::Cond(count, (b + 1) % count);
+        let cfg = Cfg::whole((0..count).map(next).chain([Term::Ret]).collect(), vec![0]);
+        let cfg = cfg.expect("admitted");
+        let assign = |name: String, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let value = |b: usize| format!("t{b}");
+        let read = |b: usize| assign("seen".into(), PreHirExpr::Var(value(b)));
+        let mut bodies: Vec<Vec<PreHirStmt>> = (0..count)
+            .map(|b| {
+                let one = PreHirExpr::Const(1, u32_ty());
+                vec![read((b + count - 1) % count), assign(value(b), one)]
+            })
+            .collect();
+        bodies[0].splice(0..0, (0..count).map(read));
+        bodies.push(Vec::new());
+        let tables = HostTables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
+            bodies,
+            terms: vec![None; count + 1],
+            cases: vec![None; count + 1],
+        };
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; count + 1],
+            widths: &declared(),
+        };
+        WALKED.set(0);
+        let view = ReadAfter::new(from);
+        assert!((0..count).all(|b| !view.is_droppable(b)));
+        assert!(WALKED.get() <= count, "{} blocks walked", WALKED.get());
     }
 
     /// A walk that recursed per block would not fit the thread.
