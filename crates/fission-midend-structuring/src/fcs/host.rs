@@ -19,7 +19,7 @@ use std::rc::Rc;
 use fission_midend_core::ir::{MlilPreviewError, NirType, StmtOrigin};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_expr};
 
-use super::cert::{LoopForm, Region};
+use super::cert::Region;
 use super::cfg::{Cfg, Decline, Term};
 use super::check::{CheckError, check};
 use super::check_view::check_view;
@@ -38,7 +38,7 @@ use crate::host::StructuringHost;
 /// unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostDecline {
-    /// The abstract CFG was not admitted (cycle, unreachable block...).
+    /// The abstract CFG was not admitted (unreachable block...).
     Admission(Decline),
     /// A block ends in a `Switch` whose table the host does not have whole, an
     /// unsupported transfer that is not a branch out of the function, or has no
@@ -106,10 +106,7 @@ impl HostOutcome {
     pub fn reason(&self) -> &'static str {
         match self {
             HostOutcome::Declined(d) => match d {
-                HostDecline::Admission(a) => match a {
-                    Decline::Cyclic => "cyclic",
-                    _ => "admission-other",
-                },
+                HostDecline::Admission(_) => "admission-other",
                 HostDecline::UnsupportedTerminator(_) => "unsupported-terminator",
                 HostDecline::VirtualOrIrreducible => "virtual-or-irreducible",
                 HostDecline::OutOfBandEntry => "out-of-band-entry",
@@ -245,24 +242,35 @@ fn static_admission(host: &impl StructuringHost) -> Result<(), HostDecline> {
     }
 }
 
-/// A loop as a statement. `test` is the condition to go on and whether it is
-/// negated.
-fn loop_stmt(form: LoopForm, test: Option<(&HostTerm, bool)>, body: Vec<PreHirStmt>) -> PreHirStmt {
-    let body = Rc::new(body);
-    let (cond, origin) = match test {
-        None => (PreHirExpr::Const(1, NirType::Bool), StmtOrigin::NONE),
-        Some((HostTerm::Cond(cond, origin), negated)) => {
-            let cond = match negated {
-                true => negate_expr(cond.clone()),
-                false => cond.clone(),
-            };
-            (cond, *origin)
-        }
-        Some(_) => unreachable!("a loop's test carries a Cond terminator"),
+/// The condition a loop asks to go on, and where it came from.
+fn asked(test: &HostTerm, negated: bool) -> (PreHirExpr, StmtOrigin) {
+    let HostTerm::Cond(cond, origin) = test else {
+        unreachable!("a loop's test carries a Cond terminator")
     };
-    match form {
-        LoopForm::Forever | LoopForm::While => PreHirStmt::While { cond, body, origin },
-        LoopForm::DoWhile => PreHirStmt::DoWhile { body, cond, origin },
+    let cond = match negated {
+        true => negate_expr(cond.clone()),
+        false => cond.clone(),
+    };
+    (cond, *origin)
+}
+
+/// A loop as a statement.
+fn loop_stmt(test: &LoopTest<HostTerm>, body: Vec<PreHirStmt>) -> PreHirStmt {
+    let body = Rc::new(body);
+    match test {
+        LoopTest::Forever => PreHirStmt::While {
+            cond: PreHirExpr::Const(1, NirType::Bool),
+            body,
+            origin: StmtOrigin::NONE,
+        },
+        LoopTest::While { cond, negated } => {
+            let (cond, origin) = asked(cond, *negated);
+            PreHirStmt::While { cond, body, origin }
+        }
+        LoopTest::DoWhile { cond, negated } => {
+            let (cond, origin) = asked(cond, *negated);
+            PreHirStmt::DoWhile { body, cond, origin }
+        }
     }
 }
 
@@ -282,16 +290,7 @@ fn to_pre_hir(
             Stmt::Goto(b) => out.push(PreHirStmt::Goto(label(*b)?)),
             Stmt::Break => out.push(PreHirStmt::Break),
             Stmt::Continue => out.push(PreHirStmt::Continue),
-            Stmt::Loop { test, body } => {
-                let (form, test) = match test {
-                    LoopTest::Forever => (LoopForm::Forever, None),
-                    LoopTest::While { cond, negated } => (LoopForm::While, Some((cond, *negated))),
-                    LoopTest::DoWhile { cond, negated } => {
-                        (LoopForm::DoWhile, Some((cond, *negated)))
-                    }
-                };
-                out.push(loop_stmt(form, test, to_pre_hir(label, body)?))
-            }
+            Stmt::Loop { test, body } => out.push(loop_stmt(test, to_pre_hir(label, body)?)),
             Stmt::Return(HostTerm::Ret(expr, origin)) => {
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
@@ -352,7 +351,8 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
-    let cfg = Cfg::new(terms_of(host, &observed)?).map_err(HostDecline::Admission)?;
+    let terms = terms_of(host, &observed)?;
+    let cfg = Cfg::whole(terms, vec![0]).map_err(HostDecline::Admission)?;
     if !successors_agree(host, &cfg) {
         return Err(HostDecline::SuccessorMismatch);
     }
@@ -489,7 +489,11 @@ mod tests {
                 body: Rc::new(body.clone()),
                 origin: StmtOrigin::at(0x40),
             };
-            let got = loop_stmt(LoopForm::While, Some((&test(), negated)), body);
+            let test = LoopTest::While {
+                cond: test(),
+                negated,
+            };
+            let got = loop_stmt(&test, body);
             assert_eq!(got, want);
             // Any two origins are equal, so the address is asked for.
             assert_eq!(got.origin().address(), Some(0x40));
@@ -505,7 +509,11 @@ mod tests {
                 cond,
                 origin: StmtOrigin::at(0x40),
             };
-            let got = loop_stmt(LoopForm::DoWhile, Some((&test(), negated)), body);
+            let test = LoopTest::DoWhile {
+                cond: test(),
+                negated,
+            };
+            let got = loop_stmt(&test, body);
             assert_eq!(got, want);
             // Any two origins are equal, so the address is asked for.
             assert_eq!(got.origin().address(), Some(0x40));
@@ -520,7 +528,7 @@ mod tests {
             body: Rc::new(body.clone()),
             origin: StmtOrigin::NONE,
         };
-        let got = loop_stmt(LoopForm::Forever, None, body);
+        let got = loop_stmt(&LoopTest::Forever, body);
         assert_eq!(got, want);
         assert_eq!(got.origin().address(), None);
     }
@@ -572,7 +580,6 @@ mod tests {
         // Logs of many functions are tallied by this word, so it must not carry
         // a block index or a count, and distinct causes must stay distinct.
         let declines = [
-            HostDecline::Admission(Decline::Cyclic),
             HostDecline::Admission(Decline::Unreachable),
             HostDecline::UnsupportedTerminator(7),
             HostDecline::VirtualOrIrreducible,

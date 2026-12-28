@@ -86,13 +86,36 @@ fn config() -> HostConfig {
 #[derive(Debug, PartialEq)]
 enum Flow {
     Done,
+    Break,
+    Continue,
     Ret,
     Goto(String),
 }
 
-fn eval(e: &PreHirExpr, vals: &HashMap<String, bool>) -> bool {
+/// Where a run that goes on for ever is cut off. A graph without loops visits
+/// no block twice and none here has this many, so none of its runs is cut off.
+const LONGEST: usize = 200;
+
+fn visit(name: &str, trace: &mut Vec<String>) -> Flow {
+    if trace.len() == LONGEST {
+        return Flow::Ret;
+    }
+    trace.push(name.into());
+    Flow::Done
+}
+
+/// What the condition of a block is now. It is the other way round the next
+/// time, so that a loop is not either left at once or never.
+fn ask(name: &str, vals: &mut HashMap<String, bool>) -> bool {
+    let value = vals.get_mut(name).expect("a condition of the graph");
+    *value = !*value;
+    !*value
+}
+
+fn eval(e: &PreHirExpr, vals: &mut HashMap<String, bool>) -> bool {
     match e {
-        PreHirExpr::Var(v) => vals[v],
+        PreHirExpr::Var(v) => ask(v, vals),
+        PreHirExpr::Const(value, _) => *value != 0,
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
             expr,
@@ -105,7 +128,7 @@ fn eval(e: &PreHirExpr, vals: &HashMap<String, bool>) -> bool {
 /// Run one statement; a nested list is run to its own end first.
 fn step(
     stmt: &PreHirStmt,
-    vals: &HashMap<String, bool>,
+    vals: &mut HashMap<String, bool>,
     trace: &mut Vec<String>,
     fuel: &mut u32,
 ) -> Flow {
@@ -114,10 +137,14 @@ fn step(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             ..
-        } => {
-            trace.push(name.clone());
-            Flow::Done
-        }
+        } => visit(name, trace),
+        PreHirStmt::While { cond, body, .. } => match eval(cond, vals) {
+            true => repeat(cond, body, (vals, trace, fuel)),
+            false => Flow::Done,
+        },
+        PreHirStmt::DoWhile { cond, body, .. } => repeat(cond, body, (vals, trace, fuel)),
+        PreHirStmt::Break => Flow::Break,
+        PreHirStmt::Continue => Flow::Continue,
         PreHirStmt::If {
             cond,
             then_body,
@@ -142,6 +169,21 @@ fn step(
     }
 }
 
+/// `do body while (cond);`.
+fn repeat(
+    cond: &PreHirExpr,
+    body: &[PreHirStmt],
+    (vals, trace, fuel): (&mut HashMap<String, bool>, &mut Vec<String>, &mut u32),
+) -> Flow {
+    loop {
+        match exec(body, vals, trace, fuel) {
+            Flow::Done | Flow::Continue if eval(cond, vals) => {}
+            Flow::Done | Flow::Continue | Flow::Break => return Flow::Done,
+            leaves => return leaves,
+        }
+    }
+}
+
 /// How a trace states the value a `return` gives.
 fn returns(value: &PreHirExpr) -> String {
     format!("return {value:?}")
@@ -155,7 +197,7 @@ fn label_position(list: &[PreHirStmt], l: &str) -> Option<usize> {
 
 fn exec(
     list: &[PreHirStmt],
-    vals: &HashMap<String, bool>,
+    vals: &mut HashMap<String, bool>,
     trace: &mut Vec<String>,
     fuel: &mut u32,
 ) -> Flow {
@@ -170,7 +212,7 @@ fn exec(
                 Some(at) => pc = at,
                 None => return Flow::Goto(l),
             },
-            Flow::Ret => return Flow::Ret,
+            leaves => return leaves,
         }
     }
     Flow::Done
@@ -179,21 +221,28 @@ fn exec(
 fn run(body: &[PreHirStmt], vals: &HashMap<String, bool>) -> Vec<String> {
     let mut trace = Vec::new();
     let mut fuel = 10_000;
+    let vals = &mut vals.clone();
     assert_eq!(exec(body, vals, &mut trace, &mut fuel), Flow::Ret);
     trace
 }
 
 fn cfg_trace(terms: &[T], vals: &HashMap<String, bool>) -> Vec<String> {
+    trace_without(terms, vals, None)
+}
+
+/// The blocks a run visits, but for one that leaves no trace.
+fn trace_without(terms: &[T], vals: &HashMap<String, bool>, silent: Option<usize>) -> Vec<String> {
     let mut out = Vec::new();
     let mut b = 0;
-    loop {
-        out.push(format!("b{b}"));
-        match terms[b] {
-            T::Br(x) => b = x,
-            T::Cond(t, f) => b = if vals[&format!("c{b}")] { t } else { f },
-            T::Ret => return out,
-        }
+    let vals = &mut vals.clone();
+    while Some(b) == silent || visit(&format!("b{b}"), &mut out) != Flow::Ret {
+        b = match terms[b] {
+            T::Br(x) => x,
+            T::Cond(t, f) => [f, t][usize::from(ask(&format!("c{b}"), vals))],
+            T::Ret => break,
+        };
     }
+    out
 }
 
 fn every_valuation(n: usize) -> impl Iterator<Item = HashMap<String, bool>> {
@@ -261,13 +310,34 @@ fn a_switch_terminator_is_declined() {
     );
 }
 
-#[test]
-fn a_cyclic_cfg_is_declined_by_admission() {
-    let mut host = host_of(&[T::Cond(1, 2), T::Br(0), T::Ret]);
-    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::Cyclic)) => {}
-        other => panic!("expected a cyclic decline, got {other:?}"),
+fn body_for(terms: &[T], bodies: &[(usize, Vec<PreHirStmt>)]) -> Vec<PreHirStmt> {
+    let mut host = host_of(terms);
+    for (block, body) in bodies {
+        host.stmts[*block] = body.clone();
     }
+    let body = structure_by_fcs(&mut host, &config()).unwrap();
+    body.unwrap_or_else(|| panic!("{terms:?} is planned"))
+}
+
+/// A test in front of the round, at its end, and behind other work.
+#[test]
+fn a_loop_is_written_after_where_its_test_stands() {
+    let top = [T::Cond(1, 2), T::Br(0), T::Ret];
+    let nothing_first = body_for(&top, &[(0, Vec::new())]);
+    assert!(
+        matches!(&nothing_first[0], PreHirStmt::While { cond, .. } if *cond == cond_var(0)),
+        "{nothing_first:?}"
+    );
+    let work_first = body_for(&top, &[]);
+    assert!(
+        matches!(&work_first[0], PreHirStmt::While { cond, .. } if matches!(cond, PreHirExpr::Const(1, _))),
+        "{work_first:?}"
+    );
+    let bottom = body_for(&[T::Br(1), T::Cond(0, 2), T::Ret], &[]);
+    assert!(
+        matches!(&bottom[0], PreHirStmt::DoWhile { cond, .. } if *cond == cond_var(1)),
+        "{bottom:?}"
+    );
 }
 
 /// The answers that the bits of `seed`, repeated, give to `n` tests.
@@ -424,10 +494,131 @@ fn emitted_bodies_follow_the_cfg_on_every_valuation() {
     assert!(emitted == 400 && with_goto >= 1);
 }
 
+/// Give some blocks an edge to themselves or to a block before them.
+fn turn_some_back(terms: &mut [T], rng: &mut u64) {
+    for (b, term) in terms.iter_mut().enumerate() {
+        let back = (next(rng) % (b as u64 + 1)) as usize;
+        match *term {
+            T::Br(to) if next(rng) % 2 == 0 => *term = T::Cond(to, back),
+            T::Cond(_, to) if next(rng) % 4 == 0 => *term = T::Cond(back, to),
+            _ => {}
+        }
+    }
+}
+
+/// Count the `while (1)`, tested `while` and `do` loops of `list`.
+fn count_loops(list: &[PreHirStmt], seen: &mut [usize; 3]) {
+    for s in list {
+        match s {
+            PreHirStmt::While { cond, body, .. } => {
+                let is_tested = !matches!(cond, PreHirExpr::Const(..));
+                seen[usize::from(is_tested)] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::DoWhile { body, .. } => {
+                seen[2] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                count_loops(then_body, seen);
+                count_loops(else_body, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Random CFGs with edges in both directions, from the same generator as the
+/// loop-free ones. A graph the turned edge cut a block off is skipped.
+fn random_loopy_graphs(seed: u64, graphs: usize) -> Vec<Vec<T>> {
+    let mut rng = seed;
+    let mut out = Vec::new();
+    for _ in 0..graphs {
+        let mut terms = random_terms(&mut rng, 6);
+        turn_some_back(&mut terms, &mut rng);
+        let outcome = structure_by_fcs_detailed(&mut host_of(&terms), &config()).unwrap();
+        match outcome {
+            HostOutcome::Emitted { .. } => out.push(terms),
+            HostOutcome::Declined(HostDecline::Admission(Decline::Unreachable)) => {}
+            other => panic!("{terms:?}: {other:?}"),
+        }
+    }
+    out
+}
+
+/// The same with edges in both directions. One block has no statements, which
+/// makes a loop whose first statement is its test.
+#[test]
+fn loops_follow_the_cfg_on_every_valuation() {
+    let mut rng = 0x9a8b_7c6d_5e4f_3021u64;
+    let mut seen = [0usize; 3];
+    for terms in random_loopy_graphs(0x0fed_cba9_8765_4321, 400) {
+        let silent = (next(&mut rng) % 6) as usize;
+        let body = body_for(&terms, &[(silent, Vec::new())]);
+        count_loops(&body, &mut seen);
+        for vals in every_valuation(terms.len()) {
+            assert_eq!(
+                run(&body, &vals),
+                trace_without(&terms, &vals, Some(silent)),
+                "trace differs for {terms:?}: {body:#?}"
+            );
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 15), "{seen:?}");
+}
+
+/// The control of the stop rule on loops: every edge a jump, no loop statement.
+#[test]
+fn a_loop_as_jumps_follows_the_cfg() {
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    let mut fixed = vec![
+        // A test at the top, at the bottom, and a block that leads to itself.
+        vec![T::Cond(1, 2), T::Br(0), T::Ret],
+        vec![T::Br(1), T::Cond(0, 2), T::Ret],
+        vec![T::Cond(0, 1), T::Ret],
+        // A cycle entered at two blocks.
+        vec![T::Cond(1, 2), T::Br(2), T::Cond(1, 3), T::Ret],
+    ];
+    fixed.extend(random_loopy_graphs(0x1f2e_3d4c_5b6a_7988, 100));
+    let mut backward = 0;
+    for terms in fixed {
+        let mut host = host_of(&terms);
+        let outcome = structure_by_fcs_detailed(&mut host, &seed).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("{terms:?}: {outcome:?}");
+        };
+        let mut loops = [0usize; 3];
+        count_loops(&body, &mut loops);
+        assert_eq!(loops, [0; 3], "{body:#?}");
+        let goes_back = |(b, t): (usize, &T)| match *t {
+            T::Br(x) => x <= b,
+            T::Cond(x, y) => x <= b || y <= b,
+            T::Ret => false,
+        };
+        backward += usize::from(terms.iter().enumerate().any(goes_back));
+        for vals in every_valuation(terms.len()) {
+            assert_eq!(
+                run(&body, &vals),
+                cfg_trace(&terms, &vals),
+                "trace differs for {terms:?}: {body:#?}"
+            );
+        }
+    }
+    assert!(backward > 50, "too few loops to mean anything: {backward}");
+}
+
 /// The outcome names the first failed check; the census names every one.
 #[test]
 fn the_census_reports_every_reason_not_only_the_first() {
-    // 0 -> {1, 2}; 1 -> 1 (loop); 2: switch; 3: unreachable return.
+    // 0 -> {1, 2}; 1 -> 1 (a loop, which is no reason); 2: a switch without a
+    // table; 3: unreachable return.
     let mut host = host_of(&[T::Cond(1, 2), T::Br(1), T::Ret, T::Ret]);
     host.replace_terminator(
         2,
@@ -443,7 +634,7 @@ fn the_census_reports_every_reason_not_only_the_first() {
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     assert_eq!(outcome.reason(), "unsupported-terminator");
     let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
-    assert_eq!(reasons, ["cyclic", "switch", "unreachable"]);
+    assert_eq!(reasons, ["switch", "unreachable"]);
 }
 
 /// Admission declines all of these as an unsupported terminator.
