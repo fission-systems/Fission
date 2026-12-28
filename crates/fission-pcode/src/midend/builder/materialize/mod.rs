@@ -380,20 +380,7 @@ impl<'a> PreviewBuilder<'a> {
         let stage_started = diag.then(std::time::Instant::now);
         let lowered = self.lower_block_ops_range(block, 0, block.ops.len(), terminator_index)?;
         if diag {
-            // Which *statement* carries a runaway expression, so a blow-up can
-            // be attributed to one op rather than to the block as a whole.
-            for (i, stmt) in lowered.iter().enumerate() {
-                let size = diag_stmt_expr_size(stmt);
-                if size > 200 {
-                    eprintln!(
-                        "[DIAG] huge stmt: block={} stmt={} expr_nodes={} target={}",
-                        block_idx,
-                        i,
-                        size,
-                        diag_stmt_target(stmt)
-                    );
-                }
-            }
+            Self::report_large_statements(block_idx, &lowered);
         }
         body.extend(lowered);
         body.extend(self.composed_exit_stmts(block_idx));
@@ -411,26 +398,39 @@ impl<'a> PreviewBuilder<'a> {
 
         self.lowered_block_stmts_cache
             .insert(block_idx, std::rc::Rc::new(body.clone()));
-        // If this block's terminator was queried before its statements ran
-        // (e.g. a short-circuit lookahead probe), it may have fallen back to a
-        // raw hardware-register name instead of a binding just minted here.
-        if self.materialized_vns.len() != materialized_before {
-            if self.virtual_block_map.is_empty() {
-                self.terminator_cache.remove(&block_idx);
-            } else {
-                let vmap = &self.virtual_block_map;
-                let pcode_len = self.pcode.blocks.len();
-                self.terminator_cache.retain(|&idx, _| {
-                    let mapped = if idx < pcode_len {
-                        idx
-                    } else {
-                        vmap.get(idx - pcode_len).copied().unwrap_or(idx)
-                    };
-                    mapped != block_idx
-                });
+        self.refresh_materialized_terminators(block_idx, materialized_before);
+        Ok(body)
+    }
+
+    fn report_large_statements(block_idx: usize, lowered: &[PreHirStmt]) {
+        // Which *statement* carries a runaway expression, so a blow-up can
+        // be attributed to one op rather than to the block as a whole.
+        for (i, stmt) in lowered.iter().enumerate() {
+            let size = diag_stmt_expr_size(stmt);
+            if size > 200 {
+                eprintln!(
+                    "[DIAG] huge stmt: block={} stmt={} expr_nodes={} target={}",
+                    block_idx,
+                    i,
+                    size,
+                    diag_stmt_target(stmt)
+                );
             }
         }
-        Ok(body)
+    }
+
+    fn refresh_materialized_terminators(&mut self, block_idx: usize, materialized_before: usize) {
+        // Lookahead can cache a hardware name before its binding exists.
+        if self.materialized_vns.len() == materialized_before {
+            return;
+        }
+        self.terminator_cache.remove(&block_idx);
+        let first_virtual = self.pcode.blocks.len();
+        for (offset, &source) in self.virtual_block_map.iter().enumerate() {
+            if source == block_idx {
+                self.terminator_cache.remove(&(first_virtual + offset));
+            }
+        }
     }
 
     fn lower_block_ops_range(
