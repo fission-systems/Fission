@@ -1940,8 +1940,7 @@ fn must_assigned_follows_do_while_for_switch_break_and_continue() {
     };
     assert!(!check(vec![for_loop(Some(set("m")), None)]));
     assert!(check(vec![for_loop(None, Some(set("m")))]));
-    // switch: a jump to the second case skips the first case's assignment
-    // even though the first falls through into it.
+    // switch: a jump to the second case does not run the first case.
     let switch = |first: Vec<PreHirStmt>, second: Vec<PreHirStmt>| PreHirStmt::Switch {
         expr: var("c"),
         cases: vec![
@@ -1979,6 +1978,60 @@ fn must_assigned_follows_do_while_for_switch_break_and_continue() {
         do_while(vec![when_c(vec![PreHirStmt::Continue]), set("m")]),
         read("m")
     ]));
+}
+
+/// What follows a `switch` is reached by the arms that break or run off their
+/// end, and by no other way: with a `default`, some arm always runs.
+#[test]
+fn a_switch_is_left_only_the_ways_its_arms_leave_it() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    use std::rc::Rc;
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    let names = vec!["m".to_string()];
+    // `switch (c) { case 1: first; case 2: second; default: default } m`.
+    let mut unassigned_after = |arms: [Vec<PreHirStmt>; 3]| {
+        let [first, second, default] = arms;
+        let case = |value, body| PreHirSwitchCase {
+            values: vec![value],
+            body: Rc::new(body),
+        };
+        let switch = PreHirStmt::Switch {
+            expr: var("c"),
+            cases: vec![case(1, first), case(2, second)],
+            default: Rc::new(default),
+            origin: Default::default(),
+        };
+        function.body = vec![switch, read("m")];
+        reads_before_assignment(&function, &names)
+    };
+    let sets = || vec![set("m")];
+    let breaks = || vec![set("m"), PreHirStmt::Break];
+    let returns = || vec![PreHirStmt::Return(None, Default::default())];
+    let breaks_early = || vec![branch_on_c(vec![PreHirStmt::Break], vec![]), set("m")];
+
+    assert!(
+        !unassigned_after([sets(), sets(), sets()]),
+        "every arm sets"
+    );
+    assert!(!unassigned_after([breaks(), sets(), breaks()]));
+    assert!(
+        !unassigned_after([returns(), sets(), sets()]),
+        "an arm that returns does not come here"
+    );
+    assert!(
+        unassigned_after([sets(), sets(), vec![]]),
+        "no `default`: a value without a case comes here directly"
+    );
+    assert!(
+        unassigned_after([vec![], sets(), sets()]),
+        "a case that runs off its end leaves the switch, not for the next one"
+    );
+    assert!(
+        unassigned_after([sets(), sets(), vec![read("c")]]),
+        "a `default` that runs off its end"
+    );
+    assert!(unassigned_after([breaks_early(), sets(), sets()]));
+    assert!(unassigned_after([sets(), sets(), breaks_early()]));
 }
 
 #[test]

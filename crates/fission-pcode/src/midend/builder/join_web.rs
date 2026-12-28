@@ -1565,13 +1565,14 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                     default,
                     ..
                 } => {
-                    let mut entry = self.seq(default, next, Some(next), cont);
-                    let mut entries = vec![entry];
-                    for case in cases.iter().rev() {
-                        entry = self.seq(&case.body, entry, Some(next), cont);
-                        entries.push(entry);
-                    }
-                    entries.push(next);
+                    // One arm runs, and only one that breaks or runs off its
+                    // end goes on after the `switch`: no case falls into the
+                    // next (the printer ends such an arm with `break`), and
+                    // an empty `default` is the way past every case.
+                    let arms = cases.iter().map(|case| &case.body).chain([default]);
+                    let entries = arms
+                        .map(|arm| self.seq(arm, next, Some(next), cont))
+                        .collect();
                     let reads = self.mask(&[expr]);
                     self.add(reads, 0, entries)
                 }
