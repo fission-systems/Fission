@@ -3104,60 +3104,48 @@ fn status_constant(
     output: &Varnode,
     consts: &HashMap<(u64, u32), u64>,
 ) -> Option<u64> {
-    let lookup_const =
-        |map: &HashMap<(u64, u32), u64>, vn: &crate::pcode::Varnode| -> Option<u64> {
-            if vn.is_constant {
-                return Some(vn.constant_val as u64);
-            }
-            if !crate::midend::is_register_space_id(vn.space_id) {
-                return None;
-            }
-            map.get(&(vn.offset, vn.size)).copied()
-        };
-
-    match op.opcode {
-        PcodeOpcode::Copy | PcodeOpcode::IntZExt if op.inputs.len() == 1 => {
-            lookup_const(consts, &op.inputs[0]).map(|v| {
-                if output.size < 8 {
-                    v & ((1u64 << (output.size * 8)) - 1)
-                } else {
-                    v
-                }
-            })
+    let value = |vn: &Varnode| status_operand(vn, consts);
+    match (op.opcode, op.inputs.as_slice()) {
+        (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [src]) => {
+            Some(status_width(value(src)?, output.size))
         }
-        PcodeOpcode::IntSExt if op.inputs.len() == 1 => {
-            let in_size = op.inputs[0].size;
-            lookup_const(consts, &op.inputs[0]).map(|v| {
-                let bits = in_size.saturating_mul(8);
-                let extended = if bits == 0 || bits >= 64 {
-                    v
-                } else {
-                    let shift = 64 - bits;
-                    (((v << shift) as i64) >> shift) as u64
-                };
-                if output.size < 8 {
-                    extended & ((1u64 << (output.size * 8)) - 1)
-                } else {
-                    extended
+        (PcodeOpcode::IntSExt, [src]) => {
+            let raw = value(src)?;
+            let signed = match src.size {
+                1..=7 => {
+                    let shift = 64 - src.size * 8;
+                    (((raw << shift) as i64) >> shift) as u64
                 }
-            })
+                _ => raw,
+            };
+            Some(status_width(signed, output.size))
         }
-        PcodeOpcode::IntXor if op.inputs.len() == 2 => {
-            let lhs = &op.inputs[0];
-            let rhs = &op.inputs[1];
+        (PcodeOpcode::IntXor, [lhs, rhs])
             if !lhs.is_constant
                 && lhs.space_id == rhs.space_id
                 && lhs.offset == rhs.offset
-                && lhs.size == rhs.size
-            {
-                Some(0)
-            } else {
-                match (lookup_const(consts, lhs), lookup_const(consts, rhs)) {
-                    (Some(a), Some(b)) => Some(a ^ b),
-                    _ => None,
-                }
-            }
+                && lhs.size == rhs.size =>
+        {
+            Some(0)
         }
+        (PcodeOpcode::IntXor, [lhs, rhs]) => Some(value(lhs)? ^ value(rhs)?),
         _ => None,
+    }
+}
+
+fn status_operand(vn: &Varnode, consts: &HashMap<(u64, u32), u64>) -> Option<u64> {
+    if vn.is_constant {
+        return Some(vn.constant_val as u64);
+    }
+    if !crate::midend::is_register_space_id(vn.space_id) {
+        return None;
+    }
+    consts.get(&(vn.offset, vn.size)).copied()
+}
+fn status_width(value: u64, size: u32) -> u64 {
+    if size < 8 {
+        value & ((1u64 << (size * 8)) - 1)
+    } else {
+        value
     }
 }

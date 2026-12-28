@@ -987,24 +987,9 @@ fn call_result_use_in_caller_pcode_with(
         })
         .collect();
 
-    let mut blocks = HashMap::with_capacity(pcode.blocks.len());
-    for block in &pcode.blocks {
-        if blocks.insert(block.index, block).is_some() {
-            return CallResultUse::Unknown;
-        }
-    }
-    let mut successors = HashMap::with_capacity(pcode.blocks.len());
-    for block in &pcode.blocks {
-        if block
-            .successors
-            .iter()
-            .any(|successor| !blocks.contains_key(successor))
-        {
-            return CallResultUse::Unknown;
-        }
-        successors.insert(block.index, block.successors.clone());
-    }
-
+    let Some(blocks) = caller_blocks(pcode) else {
+        return CallResultUse::Unknown;
+    };
     let mut work = vec![(block_id, op_idx + 1, initial)];
     let mut visited = HashSet::new();
     let mut saw_forwarded = false;
@@ -1023,12 +1008,7 @@ fn call_result_use_in_caller_pcode_with(
         let mut follow_successors = false;
         while op_idx < block.ops.len() {
             let op = &block.ops[op_idx];
-            let reads_live_carrier = op.inputs.iter().any(|input| {
-                carrier_access(input, namer, carriers)
-                    .iter()
-                    .any(|&(index, mask, _)| mask & live[index] != 0)
-            });
-            if reads_live_carrier {
+            if reads_live_carrier(op, namer, carriers, &live) {
                 return CallResultUse::Observed;
             }
             // Something may still be in a register the callee left it in.
@@ -1090,25 +1070,9 @@ fn call_result_use_in_caller_pcode_with(
             follow_successors = true;
         }
         if follow_successors {
-            let Some(next_blocks) = successors.get(&block_id) else {
+            let Some(next_blocks) = complete_successors(block) else {
                 return CallResultUse::Unknown;
             };
-            if next_blocks.is_empty() {
-                return CallResultUse::Unknown;
-            }
-            // A caller window starts at the call, so a branch back to an
-            // earlier caller block leaves it and the CFG builder silently
-            // drops that edge. Both outcomes of a conditional branch (and the
-            // one target of a jump) must be present, or the path set is
-            // incomplete and no proof can rest on it.
-            let expected = match block.ops.last().map(|op| op.opcode) {
-                Some(PcodeOpcode::CBranch) => Some(2),
-                Some(PcodeOpcode::Branch) => Some(1),
-                _ => None,
-            };
-            if expected.is_some_and(|expected| next_blocks.len() != expected) {
-                return CallResultUse::Unknown;
-            }
             for &successor in next_blocks {
                 work.push((successor, 0, live.clone()));
             }
@@ -2061,5 +2025,60 @@ fn has_live_result(
                     || namer.float_param_offsets.iter().any(|&param| {
                         carrier.base <= param && param < carrier.base + u64::from(carrier.width)
                     })))
+    })
+}
+
+fn caller_blocks(pcode: &PcodeFunction) -> Option<HashMap<u32, &fission_pcode::PcodeBasicBlock>> {
+    let mut blocks = HashMap::with_capacity(pcode.blocks.len());
+    for block in &pcode.blocks {
+        if blocks.insert(block.index, block).is_some() {
+            return None;
+        }
+    }
+
+    for block in &pcode.blocks {
+        if block
+            .successors
+            .iter()
+            .any(|successor| !blocks.contains_key(successor))
+        {
+            return None;
+        }
+    }
+
+    Some(blocks)
+}
+
+fn complete_successors(block: &fission_pcode::PcodeBasicBlock) -> Option<&[u32]> {
+    let next_blocks = &block.successors;
+    if next_blocks.is_empty() {
+        return None;
+    }
+    // A caller window starts at the call, so a branch back to an
+    // earlier caller block leaves it and the CFG builder silently
+    // drops that edge. Both outcomes of a conditional branch (and the
+    // one target of a jump) must be present, or the path set is
+    // incomplete and no proof can rest on it.
+    let expected = match block.ops.last().map(|op| op.opcode) {
+        Some(PcodeOpcode::CBranch) => Some(2),
+        Some(PcodeOpcode::Branch) => Some(1),
+        _ => None,
+    };
+    if expected.is_some_and(|expected| next_blocks.len() != expected) {
+        return None;
+    }
+    Some(next_blocks)
+}
+
+fn reads_live_carrier(
+    op: &PcodeOp,
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    live: &[u32],
+) -> bool {
+    op.inputs.iter().any(|input| {
+        carrier_access(input, namer, carriers)
+            .iter()
+            .any(|&(index, mask, _)| mask & live[index] != 0)
     })
 }

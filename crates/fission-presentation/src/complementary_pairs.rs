@@ -57,41 +57,11 @@ fn stmts_may_alter_cond(stmts: &[HirStmt], cond: &HirExpr, globals: &HashSet<Str
 }
 
 fn collect_expr_vars(expr: &HirExpr, out: &mut HashSet<String>) {
-    match expr {
-        HirExpr::Var(name) => {
-            out.insert(name.clone());
+    crate::counts::visit_names_in_expr(expr, &mut |name, usage| {
+        if matches!(usage, crate::counts::NameUse::Read) {
+            out.insert(name.to_owned());
         }
-        HirExpr::Cast { expr, .. }
-        | HirExpr::Unary { expr, .. }
-        | HirExpr::Load { ptr: expr, .. }
-        | HirExpr::PtrOffset { base: expr, .. }
-        | HirExpr::FieldAccess { base: expr, .. }
-        | HirExpr::AggregateCopy { src: expr, .. } => collect_expr_vars(expr, out),
-        HirExpr::Binary { lhs, rhs, .. } => {
-            collect_expr_vars(lhs, out);
-            collect_expr_vars(rhs, out);
-        }
-        HirExpr::Index { base, index, .. } => {
-            collect_expr_vars(base, out);
-            collect_expr_vars(index, out);
-        }
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            collect_expr_vars(cond, out);
-            collect_expr_vars(then_expr, out);
-            collect_expr_vars(else_expr, out);
-        }
-        HirExpr::Call { args, .. } => {
-            for arg in args {
-                collect_expr_vars(arg, out);
-            }
-        }
-        HirExpr::Const(..) | HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => {}
-    }
+    });
 }
 
 fn stmt_has_call_or_store(stmt: &HirStmt) -> bool {
