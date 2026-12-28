@@ -226,6 +226,10 @@ struct PrintCtx<'a> {
     line_trace: Option<&'a LineTrace<'a>>,
     /// variable name → declared type
     var_types: HashMap<&'a str, &'a NirType>,
+    /// variable name → integer type inferred from the emitted C declaration
+    /// when `surface_type_name` overrides `var_types` (e.g. DWARF `int` on a
+    /// 64-bit register parameter).
+    decl_int_types: HashMap<&'a str, NirType>,
     pointer_decl_names: HashSet<&'a str>,
     /// The type text each binding is actually declared with, which is not
     /// always `print_type(&b.ty)` -- a `surface_type_name` wins there. Casts
@@ -275,11 +279,16 @@ impl<'a> PrintCtx<'a> {
 
     fn build_with_profile(func: &'a HirFunction, profile: PrintProfile) -> Self {
         let mut var_types = HashMap::new();
+        let mut decl_int_types = HashMap::new();
         let mut pointer_decl_names = HashSet::new();
         let mut decl_type_text = HashMap::new();
         for b in func.locals.iter().chain(func.params.iter()) {
             var_types.insert(b.name.as_str(), &b.ty);
-            decl_type_text.insert(b.name.as_str(), print_binding_type(b));
+            let decl = print_binding_type(b);
+            if let Some(int_ty) = parse_declared_c_int_type(&decl) {
+                decl_int_types.insert(b.name.as_str(), int_ty);
+            }
+            decl_type_text.insert(b.name.as_str(), decl);
             if matches!(b.ty, NirType::Ptr(_))
                 || c_surface_type_name(b.surface_type_name.as_deref(), &b.ty)
                     .is_some_and(|surface| surface.contains('*'))
@@ -294,6 +303,7 @@ impl<'a> PrintCtx<'a> {
         Self {
             line_trace: None,
             var_types,
+            decl_int_types,
             pointer_decl_names,
             decl_type_text,
             return_enum_groups,
@@ -567,6 +577,25 @@ impl<'a> PrintCtx<'a> {
                     && !self.direct_var_has_scalar_access_width_mismatch(name, access_ty)
                     && !self.float_access_through_integer_pointee(name, access_ty)
             })
+    }
+}
+
+fn parse_declared_c_int_type(decl: &str) -> Option<NirType> {
+    let int = |bits, signed| Some(NirType::Int { bits, signed });
+    match decl.trim() {
+        "signed char" | "int8_t" => int(8, true),
+        "unsigned char" | "uchar" | "uint8_t" => int(8, false),
+        "short" | "short int" | "signed short" | "int16_t" => int(16, true),
+        "unsigned short" | "unsigned short int" | "ushort" | "uint16_t" => int(16, false),
+        "int" | "signed" | "signed int" | "int32_t" => int(32, true),
+        "unsigned" | "unsigned int" | "uint" | "uint32_t" => int(32, false),
+        "long long" | "long long int" | "signed long long" | "int64_t" => int(64, true),
+        "unsigned long long" | "unsigned long long int" | "ulonglong" | "uint64_t" => {
+            int(64, false)
+        }
+        "__int128" | "signed __int128" => int(128, true),
+        "unsigned __int128" => int(128, false),
+        _ => None,
     }
 }
 

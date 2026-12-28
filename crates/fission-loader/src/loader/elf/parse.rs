@@ -177,8 +177,13 @@ impl ElfLoader {
                 }
             }
 
-            // eh_frame parsing for 64-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 64-bit. Skip relocatable objects (`ET_REL`):
+            // `.rela.eh_frame` is not applied before FDE decoding, so raw
+            // `pc_begin` resolves to phantom addresses inside `.eh_frame`
+            // itself while `.symtab` already names the object's functions.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
@@ -192,7 +197,7 @@ impl ElfLoader {
                 let start = eh_frame_sec.file_offset as usize;
                 let end = start.saturating_add(eh_frame_sec.file_size as usize);
                 if let Some(eh_frame_data) = bytes.get(start..end) {
-                    let eh_funcs = eh_frame::parse_eh_frame(
+                    let mut eh_funcs = eh_frame::parse_eh_frame(
                         eh_frame_data,
                         eh_frame_sec.virtual_address,
                         text_addr,
@@ -200,6 +205,7 @@ impl ElfLoader {
                         endian == Endian::Little,
                         true,
                     );
+                    eh_frame::drop_eh_frame_plt_entries(&mut eh_funcs, &sections_info);
                     functions_info.extend(eh_funcs);
                 }
             }
@@ -282,6 +288,17 @@ impl ElfLoader {
             } else {
                 None
             };
+            let patches_bpf = if is_relocatable && header.machine == EM_BPF {
+                Some(bpf_relocation_patches_64(
+                    bytes,
+                    &shdrs,
+                    &section_addresses,
+                    endian,
+                    &external_slots,
+                ))
+            } else {
+                None
+            };
 
             if let Some(patches) = patches_riscv {
                 apply_u32_relocation_patches(&mut data, patches, endian);
@@ -294,6 +311,10 @@ impl ElfLoader {
                 apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
             if let Some((patches_64, patches_32)) = patches_x86 {
+                apply_u64_relocation_patches(&mut data, patches_64, endian);
+                apply_u32_relocation_patches(&mut data, patches_32, endian);
+            }
+            if let Some((patches_64, patches_32)) = patches_bpf {
                 apply_u64_relocation_patches(&mut data, patches_64, endian);
                 apply_u32_relocation_patches(&mut data, patches_32, endian);
             }
@@ -334,12 +355,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
+        let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
         let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
+            compiler_hint,
             language,
         )?;
 
@@ -538,8 +561,11 @@ impl ElfLoader {
                 }
             }
 
-            // eh_frame parsing for 32-bit
-            if let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame") {
+            // eh_frame parsing for 32-bit. Skip relocatable objects (`ET_REL`)
+            // for the same reason as 64-bit above.
+            if !is_relocatable
+                && let Some(eh_frame_sec) = sections_info.iter().find(|s| s.name == ".eh_frame")
+            {
                 let text_addr = sections_info
                     .iter()
                     .find(|s| s.name == ".text")
@@ -553,7 +579,7 @@ impl ElfLoader {
                 let start = eh_frame_sec.file_offset as usize;
                 let end = start.saturating_add(eh_frame_sec.file_size as usize);
                 if let Some(eh_frame_data) = bytes.get(start..end) {
-                    let eh_funcs = eh_frame::parse_eh_frame(
+                    let mut eh_funcs = eh_frame::parse_eh_frame(
                         eh_frame_data,
                         eh_frame_sec.virtual_address,
                         text_addr,
@@ -561,6 +587,7 @@ impl ElfLoader {
                         endian == Endian::Little,
                         false,
                     );
+                    eh_frame::drop_eh_frame_plt_entries(&mut eh_funcs, &sections_info);
                     functions_info.extend(eh_funcs);
                 }
             }
@@ -663,12 +690,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
+        let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
         let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
+            compiler_hint,
             language,
         )?;
 

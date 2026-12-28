@@ -14,6 +14,7 @@
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
 use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
+use fission_emulator::os::linux::image_info::PiePlacement;
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -355,6 +356,9 @@ pub struct StubbedRun {
     /// Whether the machine read a byte the run seeded in zero-initialized
     /// image memory (see [`EmulatorHarness::begin_run`]).
     pub read_seeded_zero_init: bool,
+    /// Whether the machine read zero-initialized image memory past
+    /// [`MAX_SEEDED_ZERO_INIT_BYTES`], which stayed zero on every run (#3009).
+    pub read_unseeded_zero_init: bool,
     /// The return register pair, for a function that returned on a target
     /// whose ABI returns a two-word value in two registers; `None` elsewhere.
     pub return_pair: Option<ReturnPair>,
@@ -374,8 +378,12 @@ struct ActiveRunObservers {
     typed_return_slot: Option<std::ops::Range<u64>>,
     /// The seeded zero-initialized ranges of this run (empty when unseeded).
     seeded: Vec<std::ops::Range<u64>>,
+    /// Zero-initialized ranges past the seeding cap (empty when unseeded).
+    unseeded: Vec<std::ops::Range<u64>>,
     /// Whether the run read any byte of `seeded`.
     read_seeded: bool,
+    /// Whether the run read any byte of `unseeded`.
+    read_unseeded: bool,
 }
 
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
@@ -416,6 +424,10 @@ impl fission_emulator::observe::Observer for HarnessObserver {
             if !run.read_seeded && !run.seeded.is_empty() {
                 let end = addr.saturating_add(u64::from(size));
                 run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
+            }
+            if !run.read_unseeded && !run.unseeded.is_empty() {
+                let end = addr.saturating_add(u64::from(size));
+                run.read_unseeded = run.unseeded.iter().any(|r| addr < r.end && r.start < end);
             }
             let first_page = addr & !0xfff;
             let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
@@ -629,12 +641,21 @@ pub struct EmulatorHarness {
     /// Writable, zero-initialized parts of the image (`.bss` and the like),
     /// capped at [`MAX_SEEDED_ZERO_INIT_BYTES`] bytes in all.
     zero_init: Vec<std::ops::Range<u64>>,
+    /// Zero-initialized image ranges past [`MAX_SEEDED_ZERO_INIT_BYTES`] that
+    /// stayed zero in every run (#3009).
+    zero_init_unseeded: Vec<std::ops::Range<u64>>,
     /// The state whose bytes the current run put into `zero_init`, when it
     /// did. See [`EmulatorHarness::begin_run`].
     seeded: Option<crate::initial_state::InitialState>,
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
+    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`): zero
+    /// unless it was built with [`PiePlacement::Process`].
+    image_bias: u64,
+    /// Extent of the mapped image relative to `image_bias` (for translating
+    /// observed image-range addresses back to loader coordinates).
+    image_end: u64,
 }
 
 /// The most zero-initialized image bytes one run seeds. Bounds the per-run
@@ -646,7 +667,9 @@ const MAX_SEEDED_ZERO_INIT_BYTES: u64 = 256 * 1024;
 /// a range another section with file bytes also covers, which is how an ELF
 /// `.tbss` (a TLS template with no storage of its own) overlaps the data
 /// behind it.
-fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
+fn zero_init_ranges(
+    binary: &LoadedBinary,
+) -> (Vec<std::ops::Range<u64>>, Vec<std::ops::Range<u64>>) {
     let sections = &binary.inner().sections;
     let file_backed: Vec<std::ops::Range<u64>> = sections
         .iter()
@@ -657,27 +680,34 @@ fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
                     .saturating_add(s.file_size.min(s.virtual_size))
         })
         .collect();
-    let mut out: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut seeded: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut unseeded: Vec<std::ops::Range<u64>> = Vec::new();
     let mut budget = MAX_SEEDED_ZERO_INIT_BYTES;
     for s in sections {
         if !s.is_writable || s.virtual_size <= s.file_size || s.name.starts_with(".tbss") {
             continue;
         }
         let start = s.virtual_address.saturating_add(s.file_size);
-        let end = s
-            .virtual_address
-            .saturating_add(s.virtual_size)
-            .min(start.saturating_add(budget));
-        if end <= start {
+        let full_end = s.virtual_address.saturating_add(s.virtual_size);
+        if full_end <= start {
             continue;
         }
-        if file_backed.iter().any(|f| f.start < end && start < f.end) {
+        if file_backed
+            .iter()
+            .any(|f| f.start < full_end && start < f.end)
+        {
             continue;
         }
-        budget -= end - start;
-        out.push(start..end);
+        let seed_end = full_end.min(start.saturating_add(budget));
+        if seed_end > start {
+            budget -= seed_end - start;
+            seeded.push(start..seed_end);
+        }
+        if full_end > seed_end {
+            unseeded.push(seed_end..full_end);
+        }
     }
-    out
+    (seeded, unseeded)
 }
 
 fn collect_memory_access_audit(
@@ -955,14 +985,31 @@ impl EmulatorHarness {
     /// [`EmulatorHarness::build`] for a binary already in memory: an
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
+    ///
+    /// A position-independent image is mapped at its link-time addresses
+    /// ([`PiePlacement::LinkTime`]): a decompiled tree names those, so what
+    /// the machine computes from an address is what the tree computes (#3172).
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
-        let zero_init = zero_init_ranges(&binary);
+        Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)
+    }
+
+    /// [`EmulatorHarness::from_binary`] with a position-independent image
+    /// mapped as `placement` says. [`PiePlacement::Process`] is for a caller
+    /// that only runs the machine, such as `call`: page 0 stays unmapped, so a
+    /// null dereference faults (#2952). Do not compare such a run with a tree.
+    pub fn from_binary_with_placement(
+        binary: LoadedBinary,
+        max_inst: Option<u64>,
+        placement: PiePlacement,
+    ) -> Result<Self> {
+        let (zero_init, zero_init_unseeded) = zero_init_ranges(&binary);
         let ppc64_toc = binary
             .inner()
             .global_symbols
             .iter()
             .find_map(|(&addr, name)| (name == ".TOC.").then_some(addr));
         let mut state = MachineState::new();
+        state.pie_placement = placement;
         let mut linux_image = None;
         let mut pe_image = None;
         match binary.format.as_str() {
@@ -1015,7 +1062,11 @@ impl EmulatorHarness {
         // report is the only thing that may be.
         emu.set_host_stdout_echo(false);
 
+        let mut image_bias = 0u64;
+        let mut image_end = 0u64;
         if let Some(info) = linux_image {
+            image_bias = info.load_addr.wrapping_sub(emu.binary.inner().image_base);
+            image_end = info.brk.saturating_sub(info.load_addr);
             emu.apply_linux_image(info)?;
         }
         if let Some(info) = pe_image {
@@ -1029,6 +1080,8 @@ impl EmulatorHarness {
         // already done any dynlink reads it was configured for). A caller
         // that wants them back says so through `set_host_files`.
         emu.vfs.host_files = fission_emulator::os::vfs::HostFiles::Deny;
+
+        fission_emulator::os::linux::irelative::fill_irelative_slots(&mut emu)?;
 
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
@@ -1045,8 +1098,79 @@ impl EmulatorHarness {
             last_calls: Vec::new(),
             last_calls_before_unanswered: 0,
             zero_init,
+            zero_init_unseeded,
             seeded: None,
             ppc64_toc,
+            image_bias,
+            image_end,
+        })
+    }
+
+    fn guest_addr(&self, addr: u64) -> u64 {
+        addr.wrapping_add(self.image_bias)
+    }
+
+    fn loader_addr(&self, addr: u64) -> u64 {
+        if self.image_bias != 0
+            && addr >= self.image_bias
+            && addr < self.image_bias.saturating_add(self.image_end)
+        {
+            addr - self.image_bias
+        } else {
+            addr
+        }
+    }
+
+    fn relocate_flow<'a>(
+        &self,
+        flow: &'a crate::call_sites::MachineFlow,
+    ) -> std::borrow::Cow<'a, crate::call_sites::MachineFlow> {
+        let bias = self.image_bias;
+        if bias == 0 {
+            return std::borrow::Cow::Borrowed(flow);
+        }
+        std::borrow::Cow::Owned(crate::call_sites::MachineFlow {
+            calls: flow
+                .calls
+                .iter()
+                .map(|(&site, &ret)| (site.wrapping_add(bias), ret.map(|r| r.wrapping_add(bias))))
+                .collect(),
+            tail_jumps: flow
+                .tail_jumps
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            return_jumps: flow
+                .return_jumps
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            conditional_exits: flow
+                .conditional_exits
+                .iter()
+                .map(|(&site, &target)| (site.wrapping_add(bias), target.wrapping_add(bias)))
+                .collect(),
+            delay_slots: flow
+                .delay_slots
+                .iter()
+                .map(|(&site, &(start, end))| {
+                    (
+                        site.wrapping_add(bias),
+                        (start.wrapping_add(bias), end.wrapping_add(bias)),
+                    )
+                })
+                .collect(),
+            prefix_calls: flow
+                .prefix_calls
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            instructions: flow
+                .instructions
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
+            fp_boundary_site: flow.fp_boundary_site.map(|a| a.wrapping_add(bias)),
         })
     }
 
@@ -1310,7 +1434,8 @@ impl EmulatorHarness {
     }
 
     fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
-        let address = self.emu.normalize_low_bit_code_entry(address);
+        let normalized = self.emu.normalize_low_bit_code_entry(address);
+        let address = self.guest_addr(normalized);
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -1418,7 +1543,10 @@ impl EmulatorHarness {
     ) -> Result<(T, BTreeSet<u64>, BTreeSet<u64>)> {
         let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
         anyhow::ensure!(
-            flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
+            flow.calls.is_empty()
+                && flow.tail_jumps.is_empty()
+                && flow.return_jumps.is_empty()
+                && !flow.instructions.is_empty(),
             "typed memory observation requires a decoded leaf function"
         );
         self.harness_observer().run = Some(ActiveRunObservers {
@@ -1430,10 +1558,17 @@ impl EmulatorHarness {
             typed_reads: Some(Vec::new()),
             typed_return_slot: None,
             seeded: Vec::new(),
+            unseeded: Vec::new(),
             read_seeded: false,
+            read_unseeded: false,
         });
+        let flow_instructions: BTreeSet<u64> = flow
+            .instructions
+            .iter()
+            .map(|&a| self.guest_addr(a))
+            .collect();
         self.emu
-            .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
+            .set_allowed_code_pcs(Some(Arc::new(flow_instructions)));
         let userops_before = self.emu.metrics.userops.clone();
         let syscalls_before = self.emu.metrics.syscalls.clone();
         let result = call(self);
@@ -1467,6 +1602,7 @@ impl EmulatorHarness {
                     continue;
                 }
                 for addr in start..end {
+                    let addr = self.loader_addr(addr);
                     anyhow::ensure!(
                         addresses.contains(&addr),
                         "typed memory observation: read outside declared ranges at {addr:#x}"
@@ -1479,6 +1615,7 @@ impl EmulatorHarness {
                     .checked_add(u64::from(size))
                     .context("typed observed write wraps address space")?;
                 for addr in start..end {
+                    let addr = self.loader_addr(addr);
                     anyhow::ensure!(
                         addresses.contains(&addr),
                         "typed memory observation: write outside declared ranges at {addr:#x}"
@@ -1505,10 +1642,22 @@ impl EmulatorHarness {
         self.baseline_byte(addr).is_some()
     }
 
+    fn baseline_guest_addr(&self, addr: u64) -> u64 {
+        if self.image_bias != 0
+            && addr >= fission_emulator::pcode::page_map::PAGE_SIZE
+            && addr < self.image_end
+        {
+            addr.wrapping_add(self.image_bias)
+        } else {
+            addr
+        }
+    }
+
     pub fn baseline_byte(&self, addr: u64) -> Option<u8> {
         if let Some(byte) = self.seeded_byte(addr) {
             return Some(byte);
         }
+        let addr = self.baseline_guest_addr(addr);
         // The raw space read zero-fills a page nothing mapped, which would
         // let a tree's stray load agree with machine code that never made it.
         if self.baseline_state.enforce_page_faults
@@ -1593,7 +1742,9 @@ impl EmulatorHarness {
             let ram = self.emu.state.ram_space();
             for range in self.zero_init.clone() {
                 let bytes: Vec<u8> = range.clone().map(|a| state.memory_byte(a)).collect();
-                self.emu.state.write_space(ram, range.start, &bytes)?;
+                self.emu
+                    .state
+                    .write_space(ram, self.guest_addr(range.start), &bytes)?;
             }
             self.seeded = Some(*state);
         }
@@ -1863,6 +2014,8 @@ impl EmulatorHarness {
         // harness, without modifying the caller's actual initial state.
         let entry_fp = self.emu.snapshot_preserved_fp_if_supported()?;
 
+        let flow = self.relocate_flow(flow).into_owned();
+        let flow = &flow;
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
         let mut allowed_code_pcs = flow.instructions.clone();
@@ -1882,11 +2035,23 @@ impl EmulatorHarness {
                 typed_reads: None,
                 typed_return_slot: None,
                 seeded: if self.seeded.is_some() {
-                    self.zero_init.clone()
+                    self.zero_init
+                        .iter()
+                        .map(|r| self.guest_addr(r.start)..self.guest_addr(r.end))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                unseeded: if self.seeded.is_some() {
+                    self.zero_init_unseeded
+                        .iter()
+                        .map(|r| self.guest_addr(r.start)..self.guest_addr(r.end))
+                        .collect()
                 } else {
                     Vec::new()
                 },
                 read_seeded: false,
+                read_unseeded: false,
             });
         }
         self.emu.set_allowed_code_pcs(
@@ -1894,8 +2059,13 @@ impl EmulatorHarness {
         );
         self.emu.set_prefix_call_sites(flow.prefix_calls.clone());
 
-        let desired_breakpoints: BTreeSet<u64> =
-            flow.calls.keys().chain(&flow.tail_jumps).copied().collect();
+        let desired_breakpoints: BTreeSet<u64> = flow
+            .calls
+            .keys()
+            .chain(&flow.tail_jumps)
+            .chain(&flow.return_jumps)
+            .copied()
+            .collect();
         let breakpoints_match = self
             .emu
             .breakpoints()
@@ -1917,7 +2087,11 @@ impl EmulatorHarness {
                 break StubbedEnd::Returned(self.emu.read_register_u64(return_reg)?);
             }
             if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
-                break StubbedEnd::LeftDecodedCode(pc);
+                break StubbedEnd::LeftDecodedCode(self.loader_addr(pc));
+            }
+            if flow.return_jumps.contains(&pc) {
+                self.emu.simulate_return_for("")?;
+                continue;
             }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
@@ -1963,9 +2137,12 @@ impl EmulatorHarness {
                     *calls_before_unanswered = Some(n);
                 }
                 let writes = (stub.writes)(n, &args);
-                calls.push(ObservedCall { site: pc, args });
+                calls.push(ObservedCall {
+                    site: self.loader_addr(pc),
+                    args,
+                });
                 if is_call && flow.calls[&pc].is_none() {
-                    break StubbedEnd::NoReturnCall(pc);
+                    break StubbedEnd::NoReturnCall(self.loader_addr(pc));
                 }
                 // What the callee may do: write the memory the stub says,
                 // leave anything in the registers a call kills, and return.
@@ -2018,7 +2195,7 @@ impl EmulatorHarness {
                 && self.emu.pc != SENTINEL_RET
                 && !instructions_arc.contains(&self.emu.pc)
             {
-                break StubbedEnd::LeftDecodedCode(self.emu.pc);
+                break StubbedEnd::LeftDecodedCode(self.loader_addr(self.emu.pc));
             }
             match outcome {
                 RunOutcome::HitBreakpoint(_) => continue,
@@ -2121,7 +2298,21 @@ impl EmulatorHarness {
         }
 
         let (all_writes, writes) = if collect_written_values {
-            read_written_spans(&mut self.emu.state, ram, &all_written_addrs, &written)
+            let (all_w, w) =
+                read_written_spans(&mut self.emu.state, ram, &all_written_addrs, &written);
+            if self.image_bias != 0 {
+                (
+                    all_w
+                        .into_iter()
+                        .map(|(a, b)| (self.loader_addr(a), b))
+                        .collect(),
+                    w.into_iter()
+                        .map(|(a, b)| (self.loader_addr(a), b))
+                        .collect(),
+                )
+            } else {
+                (all_w, w)
+            }
         } else {
             (BTreeMap::new(), BTreeMap::new())
         };
@@ -2213,6 +2404,7 @@ impl EmulatorHarness {
             memory_audit,
             return_pair,
             read_seeded_zero_init: obs.read_seeded,
+            read_unseeded_zero_init: obs.read_unseeded,
         })
     }
 
@@ -2317,7 +2509,8 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
-        let address = self.emu.normalize_low_bit_code_entry(address);
+        let normalized = self.emu.normalize_low_bit_code_entry(address);
+        let address = self.guest_addr(normalized);
         self.last_call_args = args.to_vec();
         // Set up the call like a real `call`/`bl`: write the sentinel
         // return address to the link register (ARM/MIPS/PPC) or push it on
@@ -2336,7 +2529,7 @@ impl EmulatorHarness {
         // address so they can materialize the TOC pointer from it.
         if let Some(toc) = self.ppc64_toc {
             if self.emu.arch.name.starts_with("PowerPC:") {
-                self.emu.write_register_u64("r2", toc)?;
+                self.emu.write_register_u64("r2", self.guest_addr(toc))?;
                 if self.emu.arch.endian == fission_emulator::arch::Endianness::Little {
                     self.emu.write_register_u64("r12", address)?;
                 }

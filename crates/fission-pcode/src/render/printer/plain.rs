@@ -344,8 +344,13 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 // No bindings here: a bare variable's type is unknown, so a
                 // comparison with one keeps its operands as they are.
                 let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
+                let lhs_ty = if matches!(*op, HirBinaryOp::Shl | HirBinaryOp::Shr) {
+                    shift_operand_type(lhs, |_| None)
+                } else {
+                    operand_ty(lhs)
+                };
                 let [lhs_cast, rhs_cast] =
-                    operand_casts(*op, [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))]);
+                    operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
                 let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
                 {
                     Some(cast) => {
@@ -373,8 +378,8 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     lhs_str = as_byte_address(lhs, lhs_str);
                     rhs_str = as_byte_address(rhs, rhs_str);
                 }
-                if *op == HirBinaryOp::Shr {
-                    if let Some(count) = width_minus_shift_count(rhs) {
+                if matches!(*op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
+                    let (rendered, precedence) = if let Some(count) = width_minus_shift_count(rhs) {
                         let count_str = print_expr_prec(count, 60, depth + 1);
                         (
                             format!(
@@ -388,6 +393,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                             format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
                             prec,
                         )
+                    };
+                    if *op == HirBinaryOp::Shl {
+                        wrap_narrow_shift_left(rendered, ty, precedence)
+                    } else {
+                        (rendered, precedence)
                     }
                 } else {
                     (

@@ -27,6 +27,24 @@ impl NirBuildStats {
         merge_dispatcher_stats(self, other);
         merge_admission_stats(self, other);
         merge_structuring_reason_stats(self, other);
+        self.presentation_rollback_count += other.presentation_rollback_count;
+        merge_additive_fields!(
+            self,
+            other,
+            [
+                presentation_stmts_delta,
+                presentation_gotos_delta,
+                presentation_labels_delta,
+                presentation_locals_delta,
+                presentation_casts_delta,
+                presentation_calls_delta,
+                presentation_loads_delta,
+            ]
+        );
+        merge_count_map(
+            &mut self.presentation_violation_counts,
+            &other.presentation_violation_counts,
+        );
         merge_pass_metrics(&mut self.pass_metrics, &other.pass_metrics);
         merge_fixpoint_metrics(&mut self.fixpoint_metrics, &other.fixpoint_metrics);
     }
@@ -500,6 +518,15 @@ fn merge_pass_metrics(
     }
 }
 
+fn merge_count_map(
+    target: &mut std::collections::BTreeMap<String, usize>,
+    other: &std::collections::BTreeMap<String, usize>,
+) {
+    for (name, count) in other {
+        *target.entry(name.clone()).or_default() += count;
+    }
+}
+
 fn merge_fixpoint_metrics(
     target: &mut std::collections::BTreeMap<String, FixpointAggregate>,
     other: &std::collections::BTreeMap<String, FixpointAggregate>,
@@ -537,6 +564,13 @@ mod tests {
                     "stmts_reduced": -1,
                     "locals_reduced": 2
                 }
+            }),
+        );
+        object.insert(
+            "presentation_violation_counts".to_string(),
+            serde_json::json!({
+                "dangling_goto": 1,
+                "use_without_def": 2
             }),
         );
         object.insert(
@@ -666,5 +700,56 @@ mod tests {
         assert_eq!(target.resource_structuring_total_work_trip_count, 4);
         assert_eq!(target.resource_sese_region_proof_calls_peak, 40);
         assert_eq!(target.resource_sese_region_proof_calls_trip_count, 7);
+    }
+
+    #[test]
+    fn merge_assign_merges_presentation_rollback_and_violation_counts() {
+        let mut source = NirBuildStats {
+            presentation_rollback_count: 2,
+            presentation_stmts_delta: -3,
+            presentation_gotos_delta: -2,
+            presentation_labels_delta: -1,
+            presentation_locals_delta: 1,
+            presentation_casts_delta: -4,
+            presentation_calls_delta: 0,
+            presentation_loads_delta: 0,
+            ..NirBuildStats::default()
+        };
+        source
+            .presentation_violation_counts
+            .insert("dangling_goto".to_string(), 1);
+        source
+            .presentation_violation_counts
+            .insert("call_count_increased".to_string(), 3);
+
+        let mut target = NirBuildStats {
+            presentation_rollback_count: 1,
+            presentation_stmts_delta: 1,
+            presentation_gotos_delta: -1,
+            presentation_casts_delta: -2,
+            ..NirBuildStats::default()
+        };
+        target
+            .presentation_violation_counts
+            .insert("dangling_goto".to_string(), 2);
+
+        target.merge_assign(&source);
+
+        assert_eq!(target.presentation_rollback_count, 3);
+        assert_eq!(target.presentation_stmts_delta, -2);
+        assert_eq!(target.presentation_gotos_delta, -3);
+        assert_eq!(target.presentation_labels_delta, -1);
+        assert_eq!(target.presentation_locals_delta, 1);
+        assert_eq!(target.presentation_casts_delta, -6);
+        assert_eq!(
+            target.presentation_violation_counts.get("dangling_goto"),
+            Some(&3)
+        );
+        assert_eq!(
+            target
+                .presentation_violation_counts
+                .get("call_count_increased"),
+            Some(&3)
+        );
     }
 }
