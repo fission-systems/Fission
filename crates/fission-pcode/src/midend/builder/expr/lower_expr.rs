@@ -774,7 +774,10 @@ impl<'a> PreviewBuilder<'a> {
             ));
         }
         self.with_lowering_trace(false, |this| {
-            let result = this.lower_varnode_inner(vn, visiting);
+            let mut result = this.lower_varnode_inner(vn, visiting);
+            if let Ok(read) = &mut result {
+                this.note_named_read(vn, read);
+            }
             if !this.join_web.applied_is_empty() {
                 this.note_join_web_read_result(vn, &result);
             }

@@ -795,7 +795,10 @@ pub(super) fn apply_main_fixups_elf32(
         binary
             .inner()
             .image_base
-            .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()))
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(
+                binary.inner(),
+                state.pie_placement,
+            ))
             & 0xffff_ffff
     } else {
         0

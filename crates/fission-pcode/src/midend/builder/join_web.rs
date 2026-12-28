@@ -91,7 +91,7 @@ use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `(block, op, space, offset, size)` of the read that took the fallback.
-type JoinReadKey = (usize, usize, u64, u64, u32);
+pub(super) type JoinReadKey = (usize, usize, u64, u64, u32);
 
 #[derive(Debug, Clone)]
 pub(super) struct JoinWebRead {
@@ -234,6 +234,18 @@ pub(super) struct JoinWebState {
     /// Rebuild only: the edge copies the first lowering was missing (see
     /// `split_joins.rs`).
     pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
+    /// Whether register reads that come out as a name are recorded, to repair
+    /// those whose name lost the value (see `stale_reads.rs`).
+    pub(super) follows_reads: bool,
+    pub(super) named_reads: super::stale_reads::NamedReads,
+    /// The p-code block whose own return value is being lowered for a `return`
+    /// that it shares.
+    pub(super) returned_from: Option<usize>,
+    /// Rebuild only: what stale reads are given.
+    pub(super) stale_reads: Option<std::rc::Rc<super::stale_reads::StaleReadRepairs>>,
+    /// The name each temporary renamed after the lowering has now. The blocks
+    /// and the definitions were lowered under the old one.
+    pub(super) renamed_temps: BTreeMap<String, String>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -280,6 +292,13 @@ pub(super) struct JoinWebState {
 }
 
 impl JoinWebState {
+    pub(super) fn new(follows_reads: bool) -> Self {
+        Self {
+            follows_reads,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn applied_is_empty(&self) -> bool {
         self.applied.is_empty()
     }
@@ -2034,10 +2053,12 @@ impl<'a> PreviewBuilder<'a> {
         own.conditional_checked
             .extend(theirs.conditional_checked.iter().copied());
         own.web_reads = own.web_reads.max(theirs.web_reads);
+        self.absorb_named_reads(&fork.join_web.named_reads);
     }
 
     pub(in crate::midend) fn disable_join_web_repair(&mut self) {
         self.join_web.repair_disabled = true;
+        self.join_web.follows_reads = false;
     }
 
     /// Whether the function has a phi of a register the SSA emission plan does
@@ -2050,6 +2071,72 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The join webs `first` found, for a rebuild that replaces it.
+    fn carry_join_web_counts(&mut self, first: &Self) {
+        let carried = &first.telemetry.materialization;
+        let join = &mut self.telemetry.materialization;
+        join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
+        join.join_web_inconsistent_function_count = carried.join_web_inconsistent_function_count;
+        join.join_web_declined_cfg_mismatch_count = carried.join_web_declined_cfg_mismatch_count;
+        join.join_web_declined_entry_value_count = carried.join_web_declined_entry_value_count;
+        join.join_web_declined_partial_width_count = carried.join_web_declined_partial_width_count;
+        join.join_web_declined_guarded_write_count = carried.join_web_declined_guarded_write_count;
+        join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
+        join.join_web_declined_excluded_register_count =
+            carried.join_web_declined_excluded_register_count;
+        join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
+        join.join_web_repaired_count = carried.join_web_repaired_count;
+        join.join_web_declined_validation_count = carried.join_web_declined_validation_count;
+        join.join_web_offsite_change_count = carried.join_web_offsite_change_count;
+        join.join_web_declined_reevaluation_count = carried.join_web_declined_reevaluation_count;
+        join.join_web_declined_budget_count = carried.join_web_declined_budget_count;
+        join.join_web_repaired_function_count = carried.join_web_repaired_function_count;
+    }
+
+    /// Build the function body, and rebuild it once more where a register read
+    /// came out under a name without its value (`stale_reads.rs`).
+    pub(in crate::midend) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        use fission_midend_core::wave_stats;
+        if !self.join_web.follows_reads {
+            return self.build_hir_with_join_webs(name, address);
+        }
+        let meter = fission_core::work_budget::current_work_meter();
+        let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let wave_before = wave_stats::snapshot_normalize_wave_stats();
+        let first = self.build_hir_with_join_webs(name, address)?;
+        if self.join_web.named_reads.is_empty() {
+            return Ok(first);
+        }
+        let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
+            return Ok(first);
+        };
+        // The structuring wave counters are a per-thread channel: they are the
+        // first lowering's again if the rebuild is discarded.
+        let wave = wave_stats::snapshot_normalize_wave_stats();
+        wave_stats::set_normalize_wave_stats(wave_before);
+        let rebuild = || self.rebuild_with_stale_read_repairs(address);
+        let rebuilt = match &scratch {
+            Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
+                .filter(|_| scratch.exhausted().is_none()),
+            None => rebuild(),
+        };
+        Ok(match rebuilt {
+            Some((mut fresh, second)) => {
+                fresh.carry_join_web_counts(self);
+                *self = fresh;
+                second
+            }
+            None => {
+                wave_stats::set_normalize_wave_stats(wave);
+                first
+            }
+        })
+    }
+
     /// Build the function body, then rebuild it once when a join web was found
     /// whose last writes were emitted under another name than its readers. The
     /// rebuild names each web with one fresh name and is kept only if every
@@ -2059,7 +2146,7 @@ impl<'a> PreviewBuilder<'a> {
     /// to the budget the first lowering left, and a skipped, failed or
     /// over-budget rebuild leaves the function's budget exactly as the first
     /// lowering did.
-    pub(in crate::midend) fn build_hir(
+    fn build_hir_with_join_webs(
         &mut self,
         name: &str,
         address: u64,
@@ -2234,23 +2321,8 @@ impl<'a> PreviewBuilder<'a> {
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {
                 let mut fresh = fresh;
-                let carried = self.telemetry.materialization.clone();
+                fresh.carry_join_web_counts(self);
                 let join = &mut fresh.telemetry.materialization;
-                join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
-                join.join_web_inconsistent_function_count =
-                    carried.join_web_inconsistent_function_count;
-                join.join_web_declined_cfg_mismatch_count =
-                    carried.join_web_declined_cfg_mismatch_count;
-                join.join_web_declined_entry_value_count =
-                    carried.join_web_declined_entry_value_count;
-                join.join_web_declined_partial_width_count =
-                    carried.join_web_declined_partial_width_count;
-                join.join_web_declined_guarded_write_count =
-                    carried.join_web_declined_guarded_write_count;
-                join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
-                join.join_web_declined_excluded_register_count =
-                    carried.join_web_declined_excluded_register_count;
-                join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
                 join.join_web_repaired_count += webs;
                 join.join_web_repaired_function_count += 1;
                 if join_web_diag_enabled() {
