@@ -657,6 +657,106 @@ fn stmt_reads_var_inner(
     }
 }
 
+/// Calls `visit` with every variable name [`stmt_reads_var`] would answer
+/// `true` for, for a caller that asks about many names and would walk the
+/// statement once for each.
+///
+/// Mirrors it arm for arm: like it, a `while` contributes its body only. A name
+/// may be visited more than once, and a body that two statements share is
+/// walked once.
+pub fn for_each_stmt_read_name<'a, F: FnMut(&'a str)>(stmt: &'a PreHirStmt, visit: &mut F) {
+    stmt_read_names(stmt, &mut Default::default(), visit);
+}
+
+/// The nested bodies a walk has been into.
+type Walked = rustc_hash::FxHashSet<*const PreHirStmt>;
+
+fn body_read_names<'a, F: FnMut(&'a str)>(
+    body: &'a [PreHirStmt],
+    walked: &mut Walked,
+    visit: &mut F,
+) {
+    if !body.is_empty() && walked.insert(body.as_ptr()) {
+        for stmt in body {
+            stmt_read_names(stmt, walked, visit);
+        }
+    }
+}
+
+fn stmt_read_names<'a, F: FnMut(&'a str)>(
+    stmt: &'a PreHirStmt,
+    walked: &mut Walked,
+    visit: &mut F,
+) {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => for_each_expr_var_name(ptr, visit),
+                PreHirLValue::Index { base, index, .. } => {
+                    for_each_expr_var_name(base, visit);
+                    for_each_expr_var_name(index, visit);
+                }
+                PreHirLValue::FieldAccess { base, .. } => for_each_expr_var_name(base, visit),
+            }
+            for_each_expr_var_name(rhs, visit);
+        }
+        PreHirStmt::VaStart { va_list, .. } => for_each_expr_var_name(va_list, visit),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            for_each_expr_var_name(expr, visit);
+        }
+        PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
+            body_read_names(body, walked, visit);
+        }
+        PreHirStmt::DoWhile { body, cond, .. } => {
+            for_each_expr_var_name(cond, visit);
+            body_read_names(body, walked, visit);
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            for_each_expr_var_name(expr, visit);
+            for case in cases {
+                body_read_names(&case.body, walked, visit);
+            }
+            body_read_names(default, walked, visit);
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            for_each_expr_var_name(cond, visit);
+            body_read_names(then_body, walked, visit);
+            body_read_names(else_body, walked, visit);
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            for stmt in init.iter().chain(update.iter()) {
+                stmt_read_names(stmt, walked, visit);
+            }
+            if let Some(cond) = cond {
+                for_each_expr_var_name(cond, visit);
+            }
+            body_read_names(body, walked, visit);
+        }
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
+    }
+}
+
 /// How many times `name` is read inside `stmt`.
 ///
 /// Memoised over the statement DAG on the same terms as
@@ -760,6 +860,137 @@ fn count_var_reads_stmt_inner(
         | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
+    }
+}
+
+#[cfg(test)]
+mod read_name_tests {
+    use super::*;
+    use fission_midend_prehir::PreHirSwitchCase;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.into())
+    }
+
+    fn expr(name: &str) -> PreHirStmt {
+        PreHirStmt::Expr(var(name), Default::default())
+    }
+
+    /// One statement of every kind, each place in it naming a variable of its
+    /// own.
+    #[test]
+    fn the_names_visited_are_those_the_statement_reads() {
+        let origin = fission_midend_core::ir::StmtOrigin::NONE;
+        let ty = fission_midend_core::ir::NirType::Unknown;
+        let body = |name: &str| Rc::new(vec![expr(name)]);
+        let assign = |lhs, rhs: &str| PreHirStmt::Assign {
+            lhs,
+            rhs: var(rhs),
+            origin,
+        };
+        let statements = [
+            assign(PreHirLValue::Var("written".into()), "a"),
+            assign(
+                PreHirLValue::Deref {
+                    ptr: Box::new(var("ptr")),
+                    ty: ty.clone(),
+                },
+                "b",
+            ),
+            assign(
+                PreHirLValue::Index {
+                    base: Box::new(var("base")),
+                    index: Box::new(var("index")),
+                    elem_ty: ty.clone(),
+                },
+                "c",
+            ),
+            assign(
+                PreHirLValue::FieldAccess {
+                    base: Box::new(var("record")),
+                    field_name: "f".into(),
+                    offset: 0,
+                    ty,
+                },
+                "d",
+            ),
+            expr("e"),
+            PreHirStmt::VaStart {
+                va_list: var("list"),
+                last_named_param: "last".into(),
+            },
+            PreHirStmt::Block(body("block")),
+            PreHirStmt::Switch {
+                expr: var("selector"),
+                cases: vec![PreHirSwitchCase {
+                    values: vec![1],
+                    body: body("case"),
+                }],
+                default: body("default"),
+                origin,
+            },
+            PreHirStmt::If {
+                cond: var("cond"),
+                then_body: body("then"),
+                else_body: body("else"),
+                origin,
+            },
+            PreHirStmt::While {
+                cond: var("while_cond"),
+                body: body("while_body"),
+                origin,
+            },
+            PreHirStmt::DoWhile {
+                body: body("do_body"),
+                cond: var("do_cond"),
+                origin,
+            },
+            PreHirStmt::For {
+                init: Some(Box::new(expr("init"))),
+                cond: Some(var("for_cond")),
+                update: Some(Box::new(expr("update"))),
+                body: body("for_body"),
+                origin,
+            },
+            PreHirStmt::Label("label".into()),
+            PreHirStmt::Goto("label".into()),
+            PreHirStmt::Return(Some(var("result")), origin),
+            PreHirStmt::Return(None, origin),
+            PreHirStmt::Break,
+            PreHirStmt::Continue,
+        ];
+        let names = "written a ptr b base index c record d e list last block selector case \
+            default cond then else while_cond while_body do_body do_cond init for_cond \
+            update for_body label f result";
+        for stmt in &statements {
+            let mut visited = BTreeSet::new();
+            for_each_stmt_read_name(stmt, &mut |name| {
+                visited.insert(name);
+            });
+            let names = names.split_whitespace();
+            let read: BTreeSet<&str> = names.filter(|name| stmt_reads_var(stmt, name)).collect();
+            assert_eq!(visited, read, "{stmt:?}");
+        }
+    }
+
+    /// Forty `if`s whose two arms name one body are a million million paths.
+    #[test]
+    fn a_shared_body_is_walked_once() {
+        let mut body = vec![expr("leaf")];
+        for _ in 0..40 {
+            let shared = Rc::new(body);
+            body = vec![PreHirStmt::If {
+                cond: var("c"),
+                then_body: Rc::clone(&shared),
+                else_body: shared,
+                origin: Default::default(),
+            }];
+        }
+        let mut visited = 0;
+        for_each_stmt_read_name(&body[0], &mut |_| visited += 1);
+        assert_eq!(visited, 41);
     }
 }
 
