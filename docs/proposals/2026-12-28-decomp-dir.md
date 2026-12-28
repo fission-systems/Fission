@@ -130,7 +130,9 @@ finish). Nothing restarts the process automatically.
 ### Resume
 
 Only `ok` results are reused, and only for the same input content hash, the same
-Fission build identity and the same output-affecting options. `partial` and
+Fission build identity, the same output-affecting options and the same saved
+decisions beside the file, and only while the output file still holds what was
+written. `partial` and
 `failed` files are tried again, so a timeout on a busy machine does not stick.
 `crashed` entries are remembered under the same three keys. A rebuilt Fission
 redoes everything. `--force` redoes all.
@@ -186,6 +188,33 @@ The list comes from a search for process-wide statics, not from a full audit.
 
 The author recommended A. The owner chose B to see directly where a run gets
 stuck.
+
+## Baseline
+
+MEASURED, 2026-12-28, at `9f4bb07e5` (`fission_cli` SHA-256 `cc22296f…`,
+`quick-release`), before any of `decomp-dir` existed.
+
+Machine: a GCP `n2d-standard-8` VM, AMD EPYC 7B13, 8 vCPUs (4 cores), 31 GB.
+Inputs: 40 ELF files taken evenly by size from the 715 files of at most 2 MB in
+its `/usr/bin` (7,094,872 bytes), only read. Analysis cache off, `--no-db`.
+Medians of three runs.
+
+| How the 40 files are decompiled | Wall | CPU (user) |
+|---|---|---|
+| One `decomp --project` after another | 214.94 s | 1315 s |
+| 4 processes at once, `--jobs 2` each, by name | 215.34 s | 1303 s |
+| 2 processes at once, largest first, no thread limit | 192.01 s | 1451 s |
+| 4 processes at once, largest first, no thread limit | 200.09 s | 1572 s |
+| 8 processes at once, largest first, no thread limit | 202.44 s | 1592 s |
+
+All outputs are identical and none failed. One function-less program takes
+0.06 s, so starting a process is not what the loop pays for.
+
+The last three rows are what overlapping files can give here: **at most 11%
+less wall time**, for 10% more CPU time. One `decomp` already keeps about six
+of the eight vCPUs busy (1315 s / 215 s), so there is little idle time for a
+second file to use. A larger gain has to come from making one function or one
+binary cheaper, which this command does not do.
 
 ## Verification
 
