@@ -99,6 +99,14 @@ pub enum PiePlacement {
     /// At its link-time addresses, for a run whose results are compared with
     /// values written in those addresses, as `verify` compares them with a
     /// decompiled tree (#3172).
+    ///
+    /// Limit: the image then starts at page 0, where the ELF header is
+    /// readable. A read through a null or small pointer gives the machine and
+    /// the tree the same header bytes instead of faulting, so a tree that
+    /// dropped the guard on such a read can verify as equivalent when those
+    /// bytes match the guarded path (bytes 8 to 15 are zero). `verify` did the
+    /// same before #3093. It is weaker than leaving page 0 unmapped, where
+    /// runs that fill unmapped memory read bytes that can tell the two apart.
     LinkTime,
 }
 
