@@ -1429,8 +1429,8 @@ impl<'a> PreviewBuilder<'a> {
 /// some path reaches unassigned counts. The web names are fresh, so nothing
 /// but an assignment initializes them.
 pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String]) -> bool {
-    let by_arms = super::stale_reads::is_enabled();
-    reads_before_assignment_past(function, names, &[], by_arms)
+    let as_run = super::stale_reads::is_enabled();
+    reads_before_assignment_past(function, names, &[], as_run)
 }
 
 /// The statement of the instruction at `address` that assigns `receiver` leaves
@@ -1444,15 +1444,17 @@ pub(super) struct AnyValueAfter {
 /// [`reads_before_assignment`], where the statements of `any_value` count as
 /// assignments too.
 ///
-/// `by_arms`, for FCS runs, leaves a `switch` only by the arms that break or run
-/// off their end, and past an empty `default`. Without it a case also runs into
-/// the next one and the statement after the `switch` is always reached: default
-/// output is decided with those edges.
+/// `as_run`, for FCS runs, follows only the edges the statements take: a
+/// `switch` is left only by the arms that break or run off their end, and past an
+/// empty `default`; a loop whose test is never false is left only by a `break` or
+/// a jump. Without it a case also runs into the next one, and the statement after
+/// a `switch` or a loop is always reached: default output is decided with those
+/// edges.
 pub(super) fn reads_before_assignment_past(
     function: &PreHirFunction,
     names: &[String],
     any_value: &[AnyValueAfter],
-    by_arms: bool,
+    as_run: bool,
 ) -> bool {
     if names.is_empty() {
         return false;
@@ -1470,7 +1472,7 @@ pub(super) fn reads_before_assignment_past(
         labels: HashMap<String, usize>,
         names: &'n [String],
         any_value: &'n [AnyValueAfter],
-        by_arms: bool,
+        as_run: bool,
     }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
@@ -1491,6 +1493,16 @@ pub(super) fn reads_before_assignment_past(
                 succs,
             });
             self.nodes.len() - 1
+        }
+        /// Where a loop's test goes: into the body, and past the loop unless it
+        /// is never false. `None` is the test of a `for` without one.
+        fn test_succs(&self, cond: Option<&PreHirExpr>, entry: usize, next: usize) -> Vec<usize> {
+            let never_false =
+                cond.is_none_or(|cond| matches!(cond, PreHirExpr::Const(value, _) if *value != 0));
+            match self.as_run && never_false {
+                true => vec![entry],
+                false => vec![entry, next],
+            }
         }
         fn seq(
             &mut self,
@@ -1561,14 +1573,14 @@ pub(super) fn reads_before_assignment_past(
                     let reads = self.mask(&[cond]);
                     let head = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, head, Some(next), Some(head));
-                    self.nodes[head].succs = vec![entry, next];
+                    self.nodes[head].succs = self.test_succs(Some(cond), entry, next);
                     head
                 }
                 PreHirStmt::DoWhile { body, cond, .. } => {
                     let reads = self.mask(&[cond]);
                     let test = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, test, Some(next), Some(test));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = self.test_succs(Some(cond), entry, next);
                     entry
                 }
                 PreHirStmt::For {
@@ -1585,7 +1597,7 @@ pub(super) fn reads_before_assignment_past(
                         None => test,
                     };
                     let entry = self.seq(body, after_body, Some(next), Some(after_body));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = self.test_succs(cond.as_ref(), entry, next);
                     match init {
                         Some(init) => self.stmt(init, test, None, None),
                         None => test,
@@ -1597,7 +1609,7 @@ pub(super) fn reads_before_assignment_past(
                     default,
                     ..
                 } => {
-                    let entries = if self.by_arms {
+                    let entries = if self.as_run {
                         // One arm runs, and only one that breaks or runs off
                         // its end goes on after the `switch`: no case falls
                         // into the next (the printer ends such an arm with
@@ -1670,7 +1682,7 @@ pub(super) fn reads_before_assignment_past(
         labels: HashMap::default(),
         names,
         any_value,
-        by_arms,
+        as_run,
     };
     let mut label_names = Vec::new();
     labels(&function.body, &mut label_names);

@@ -9,7 +9,7 @@ use crate::PcodeBasicBlock;
 use crate::midend::builder::join_web::{
     JoinWebDecline, JoinWebPlacement, JoinWebRepairFailure, JoinWebSeed, unassigned_temp_reads,
 };
-use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::builder::materialize::test_support::{in_forced_fcs_run, test_options};
 use crate::midend::support::LoweringSite;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
@@ -2051,6 +2051,113 @@ fn a_default_run_goes_from_a_switch_straight_past_its_arms() {
     let returns = || vec![PreHirStmt::Return(None, Default::default())];
     for arms in [[sets(), sets(), sets()], [returns(), sets(), sets()]] {
         assert!(reads_before_assignment(&switch_then_read_m(arms), &names));
+    }
+}
+
+/// `while (1)`, `do .. while (1)`, `for (;;)` and `for (; 1;)` around `body`.
+fn endless_loops(body: Vec<PreHirStmt>) -> [PreHirStmt; 4] {
+    use std::rc::Rc;
+    let one = || PreHirExpr::Const(1, NirType::Bool);
+    let body = Rc::new(body);
+    let for_loop = |cond| PreHirStmt::For {
+        init: None,
+        cond,
+        update: None,
+        body: Rc::clone(&body),
+        origin: Default::default(),
+    };
+    [
+        PreHirStmt::While {
+            cond: one(),
+            body: Rc::clone(&body),
+            origin: Default::default(),
+        },
+        PreHirStmt::DoWhile {
+            body: Rc::clone(&body),
+            cond: one(),
+            origin: Default::default(),
+        },
+        for_loop(None),
+        for_loop(Some(one())),
+    ]
+}
+
+/// `first; m`.
+fn then_read_m(first: PreHirStmt) -> crate::midend::PreHirFunction {
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    function.body = vec![first, read("m")];
+    function
+}
+
+/// In an FCS run a loop whose test is never false is left only by a `break` or
+/// a jump: what every way to a `break` assigns is assigned after the loop.
+#[test]
+fn an_endless_loop_is_left_only_by_its_breaks_in_an_fcs_run() {
+    use crate::midend::builder::join_web::reads_before_assignment_past;
+    let names = vec!["m".to_string()];
+    let unassigned_after =
+        |stmt| reads_before_assignment_past(&then_read_m(stmt), &names, &[], true);
+    let when_c = |stmt| branch_on_c(vec![stmt], vec![]);
+
+    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+        assert!(!unassigned_after(stmt), "assigned before the only `break`");
+    }
+    for stmt in endless_loops(vec![
+        when_c(PreHirStmt::Continue),
+        set("m"),
+        PreHirStmt::Break,
+    ]) {
+        assert!(
+            !unassigned_after(stmt),
+            "`continue` does not leave the loop"
+        );
+    }
+    for stmt in endless_loops(vec![when_c(PreHirStmt::Break), set("m")]) {
+        assert!(unassigned_after(stmt), "a `break` before the assignment");
+    }
+    for stmt in endless_loops(vec![set("x")]) {
+        assert!(
+            !unassigned_after(stmt),
+            "nothing comes past a loop without a `break`"
+        );
+    }
+    let tested = PreHirStmt::While {
+        cond: var("c"),
+        body: std::rc::Rc::new(vec![set("m"), PreHirStmt::Break]),
+        origin: Default::default(),
+    };
+    assert!(
+        unassigned_after(tested),
+        "a test that may be false passes over the loop"
+    );
+}
+
+/// A default run also passes over a loop whose test is never false: default
+/// output is decided with that edge.
+#[test]
+fn a_default_run_goes_past_an_endless_loop() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    let names = vec!["m".to_string()];
+    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+        assert!(reads_before_assignment(&then_read_m(stmt), &names));
+    }
+}
+
+/// Being an FCS run is what selects those edges, for a `switch` as for a loop.
+#[test]
+fn an_fcs_run_follows_the_edges_the_statements_take() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    if !in_forced_fcs_run(concat!(
+        module_path!(),
+        "::an_fcs_run_follows_the_edges_the_statements_take"
+    )) {
+        return;
+    }
+    let names = vec!["m".to_string()];
+    let arms = [vec![set("m")], vec![set("m")], vec![set("m")]];
+    assert!(!reads_before_assignment(&switch_then_read_m(arms), &names));
+    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+        assert!(!reads_before_assignment(&then_read_m(stmt), &names));
     }
 }
 
