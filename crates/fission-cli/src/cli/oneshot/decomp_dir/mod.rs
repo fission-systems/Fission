@@ -1,15 +1,16 @@
 //! `decomp-dir`: decompile every program under a folder in one process.
 //!
 //! Each binary goes through the `execute_command` path `decomp` uses. What
-//! this adds is a journal of what is in flight, one limit on renders across
-//! binaries, and a summary.
+//! this adds is a scheduler that keeps a few binaries in flight under one
+//! limit on renders, a journal of what is in flight, and a summary.
 
 pub(crate) mod journal;
 pub(crate) mod scan;
+mod scheduler;
 
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -17,38 +18,42 @@ use serde::Serialize;
 
 use self::journal::{FileRow, History, Journal, Record, RunEndReason, Status, Unit, replay};
 use self::scan::{FileClass, ScanEntry, check_output_location, hex_sha256, output_path, scan};
+use self::scheduler::{MAX_FILES_IN_FLIGHT, schedule};
+use super::execute_command_with;
 use super::rust_decomp::hooks::{
-    DecompHooks, FunctionCounts, Phase, RenderGate, RenderPermit, UnitGuard,
+    DecompHooks, FunctionCounts, Phase, RenderGate, RenderPermit, UnitGuard, tagged_hash,
 };
-use super::{execute_command_with, rust_decomp::resolve_resource_limits};
+use super::rust_decomp::{resolve_decomp_stack_size_bytes, resolve_resource_limits};
 use crate::cli::args::{DecompDirArgs, OneShotArgs};
 
 /// What every file of a run shares.
 struct Run {
     journal: Journal,
     gate: Arc<RenderGate>,
-    /// The first journal write that failed. The run stops on it: without the
-    /// journal a crash could not be located.
-    broken: Mutex<Option<io::Error>>,
+    /// Why the run is stopping. Set once; every file in flight reads it.
+    stopped: OnceLock<String>,
 }
 
 impl Run {
     fn record(&self, record: &Record) {
+        // Without the journal a crash could not be located.
         if let Err(error) = self.journal.append(record) {
-            self.broken().get_or_insert(error);
-            self.gate.close();
+            self.stop(format!("cannot write the journal; stopping: {error}"));
         }
+    }
+
+    /// The first reason wins. Renders that have not started never will, so
+    /// files in flight end and are not recorded.
+    fn stop(&self, why: String) {
+        let _ = self.stopped.set(why);
+        self.gate.close();
     }
 
     fn check(&self) -> Result<()> {
-        match self.broken().take() {
-            Some(error) => Err(error).context("cannot write the journal; stopping"),
+        match self.stopped.get() {
+            Some(why) => Err(anyhow!("{why}")),
             None => Ok(()),
         }
-    }
-
-    fn broken(&self) -> MutexGuard<'_, Option<io::Error>> {
-        self.broken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -157,7 +162,7 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     let run = Arc::new(Run {
         journal,
         gate: RenderGate::new(jobs),
-        broken: Mutex::new(None),
+        stopped: OnceLock::new(),
     });
     run.record(&Record::RunStart {
         build: build.clone(),
@@ -165,8 +170,8 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     });
     run.check()?;
 
-    let mut results = Vec::new();
     let mut skipped = Vec::new();
+    let mut attempted = Vec::new();
     for entry in &entries {
         if let FileClass::Skipped(reason) = &entry.class {
             let path = label(&entry.rel);
@@ -175,12 +180,16 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
                 path,
                 reason: reason.clone(),
             });
-            continue;
+        } else {
+            attempted.push(entry);
         }
-        let row = one_file(&run, &args, entry, &history, &build)?;
-        report(&args, &status_line(&row));
-        results.push(row);
     }
+    // Analysis that runs on the shared pool is bounded by `--jobs` too. A
+    // process that already built it keeps the one it has.
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build_global();
+    let results = decompile_all(&run, &args, &attempted, &history, &build)?;
     run.record(&Record::RunEnd {
         reason: RunEndReason::Done,
     });
@@ -210,6 +219,46 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     Ok(())
 }
 
+/// One row per entry, in the order of `entries`.
+fn decompile_all(
+    run: &Arc<Run>,
+    args: &DecompDirArgs,
+    entries: &[&ScanEntry],
+    history: &History,
+    build: &str,
+) -> Result<Vec<FileRow>> {
+    // Largest first: what takes longest should not start last.
+    let mut work: Vec<(usize, &ScanEntry)> = entries.iter().copied().enumerate().collect();
+    work.sort_by_key(|(at, entry)| (std::cmp::Reverse(entry.size), *at));
+    #[cfg(debug_assertions)]
+    if std::env::var_os("FISSION_DECOMP_DIR_TEST_ORDER").is_some_and(|order| order == "reverse") {
+        work.reverse();
+    }
+    let mut done = schedule(
+        work,
+        &run.gate,
+        MAX_FILES_IN_FLIGHT,
+        |(_, entry)| entry.hash.clone(),
+        resolve_decomp_stack_size_bytes(),
+        |(at, entry)| {
+            let row = one_file(run, args, entry, history, build);
+            match &row {
+                Ok(row) => report(args, &status_line(row)),
+                Err(error) => run.stop(format!("{error:#}")),
+            }
+            fission_decompiler::forget_thumb_call_targets(&tagged_hash(
+                &entry.hash,
+                &label(&entry.rel),
+            ));
+            (*at, row.ok())
+        },
+        || {},
+    );
+    run.check()?;
+    done.sort_by_key(|(at, _)| *at);
+    Ok(done.into_iter().filter_map(|(_, row)| row).collect())
+}
+
 /// Decompile one program, or reuse what an earlier run wrote for it.
 fn one_file(
     run: &Arc<Run>,
@@ -218,6 +267,7 @@ fn one_file(
     history: &History,
     build: &str,
 ) -> Result<FileRow> {
+    run.check()?;
     let file = label(&entry.rel);
     let output = output_path(&args.output, &entry.rel, args.json);
     let database = database_digest(args, &entry.path);
@@ -262,7 +312,10 @@ fn one_file(
         });
         let cli = file_args(args, &entry.path, &temporary);
         let outcome = guard_panic(|| execute_command_with(&cli, Some(Arc::clone(&hooks) as _)));
-        run.check()?;
+        if let Err(stopped) = run.check() {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(stopped);
+        }
         let counts = hooks.counted();
         row.functions_total = counts.total;
         row.functions_failed = counts.failed;
@@ -467,6 +520,21 @@ fn disk_full(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_run_stays_stopped() {
+        let out = fission_util::tempdir::tempdir().unwrap();
+        let (journal, _) = Journal::open(&out.path().join("journal.jsonl")).unwrap();
+        let run = Run {
+            journal,
+            gate: RenderGate::new(1),
+            stopped: OnceLock::new(),
+        };
+        run.stop("disk gone".to_string());
+        assert!(run.check().is_err());
+        // Every file in flight has to see it, not only the first to ask.
+        assert!(run.check().is_err());
+    }
 
     #[test]
     fn a_panic_becomes_that_files_error() {

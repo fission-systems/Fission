@@ -6,6 +6,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+/// The content hash a hosted file is cached under.
+pub(crate) fn tagged_hash(hash: &str, tag: &str) -> String {
+    format!("{hash}+{tag}")
+}
+
 /// A stage of one binary's run that is not a single function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

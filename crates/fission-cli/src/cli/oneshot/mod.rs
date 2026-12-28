@@ -2188,7 +2188,7 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     // its own. Set only now: the database is matched against the unchanged
     // hash.
     if let Some(tag) = hooks.as_ref().and_then(|hooks| hooks.cache_tag()) {
-        binary.hash = format!("{}+{tag}", binary.hash);
+        binary.hash = rust_decomp::hooks::tagged_hash(&binary.hash, &tag);
     }
 
     let cached_detection =

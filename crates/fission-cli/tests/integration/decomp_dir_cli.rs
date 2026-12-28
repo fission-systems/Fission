@@ -168,6 +168,55 @@ fn json_output_equals_decomp_all_json() {
     }
 }
 
+/// Files run concurrently over one gate, so neither how many renders are
+/// allowed nor which file starts first may change what is printed.
+#[test]
+fn outputs_do_not_depend_on_jobs_or_neighbours() {
+    let folder = corpus();
+    write(folder.path(), "x86/copy.so", &typedb());
+    let files = [
+        "arm64/csel.so",
+        "win/fkb.exe",
+        "x86/copy.so",
+        "x86/typedb.so",
+    ];
+    let tree = |jobs: &str, order: &str| -> Vec<String> {
+        let out = tempdir().unwrap();
+        let mut command = cli();
+        command.args([
+            "decomp-dir",
+            str(folder.path()),
+            "-o",
+            str(out.path()),
+            "--jobs",
+            jobs,
+        ]);
+        // Read only by a debug build, which is what the tests run.
+        command.env("FISSION_DECOMP_DIR_TEST_ORDER", order);
+        ok(&command.output().expect("run fission_cli"));
+        files
+            .iter()
+            .map(|rel| text(&std::fs::read(output_of(out.path(), rel)).unwrap()))
+            .collect()
+    };
+    let one = tree("1", "");
+    assert_eq!(tree("8", ""), one);
+    assert_eq!(tree("8", "reverse"), one);
+    let alone = tempdir().unwrap();
+    for (rel, batched) in files.iter().zip(&one) {
+        let out = alone.path().join("alone.c");
+        ok(&run(&[
+            "--no-db",
+            "decomp",
+            str(&folder.path().join(rel)),
+            "--project",
+            "-o",
+            str(&out),
+        ]));
+        assert_eq!(batched, &text(&std::fs::read(&out).unwrap()), "{rel}");
+    }
+}
+
 #[test]
 fn skipped_and_failed_files_do_not_stop_the_rest() {
     let (folder, out) = (corpus(), tempdir().unwrap());

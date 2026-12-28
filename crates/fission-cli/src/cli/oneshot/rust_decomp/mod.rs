@@ -13,7 +13,7 @@ mod unit;
 mod workers;
 
 pub(crate) use selection::collect_target_functions;
-pub(super) use workers::resolve_resource_limits;
+pub(super) use workers::{resolve_decomp_stack_size_bytes, resolve_resource_limits};
 
 use crate::cli::args::OneShotArgs;
 use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutableAddress};
