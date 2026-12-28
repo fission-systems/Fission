@@ -505,7 +505,7 @@ fn exec(list: &[PreHirStmt], vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -
 }
 
 /// Names read but never assigned: the formals the body expects.
-fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<String>) {
+pub(super) fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<String>) {
     fn expr_vars(e: &PreHirExpr, out: &mut Vec<String>) {
         match e {
             PreHirExpr::Var(v) => out.push(v.clone()),
