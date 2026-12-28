@@ -52,7 +52,7 @@ fn stmts_may_alter_cond(stmts: &[HirStmt], cond: &HirExpr, globals: &HashSet<Str
     let cond_mentions_global = cond_vars.iter().any(|v| globals.contains(v));
     stmts.iter().any(|stmt| {
         cond_vars.iter().any(|v| assigns_var_name(stmt, v))
-            || (cond_mentions_global && stmt_has_call_or_store(stmt))
+            || (cond_mentions_global && crate::purity::stmt_clobbers_memory(stmt, globals))
     })
 }
 
@@ -62,74 +62,6 @@ fn collect_expr_vars(expr: &HirExpr, out: &mut HashSet<String>) {
             out.insert(name.to_owned());
         }
     });
-}
-
-fn stmt_has_call_or_store(stmt: &HirStmt) -> bool {
-    match stmt {
-        HirStmt::Assign {
-            lhs: HirLValue::Deref { .. },
-            ..
-        } => true,
-        HirStmt::Assign { rhs, .. } | HirStmt::Expr(rhs, _) => expr_has_call(rhs),
-        HirStmt::Return(Some(rhs), _) => expr_has_call(rhs),
-        HirStmt::Block(b) | HirStmt::While { body: b, .. } | HirStmt::DoWhile { body: b, .. } => {
-            b.iter().any(stmt_has_call_or_store)
-        }
-        HirStmt::For {
-            init, update, body, ..
-        } => {
-            init.as_deref().is_some_and(stmt_has_call_or_store)
-                || update.as_deref().is_some_and(stmt_has_call_or_store)
-                || body.iter().any(stmt_has_call_or_store)
-        }
-        HirStmt::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => {
-            expr_has_call(cond)
-                || then_body.iter().any(stmt_has_call_or_store)
-                || else_body.iter().any(stmt_has_call_or_store)
-        }
-        HirStmt::Switch {
-            expr,
-            cases,
-            default,
-            ..
-        } => {
-            expr_has_call(expr)
-                || cases
-                    .iter()
-                    .any(|c| c.body.iter().any(stmt_has_call_or_store))
-                || default.iter().any(stmt_has_call_or_store)
-        }
-        _ => false,
-    }
-}
-
-fn expr_has_call(expr: &HirExpr) -> bool {
-    match expr {
-        HirExpr::Call { .. } => true,
-        HirExpr::Cast { expr, .. }
-        | HirExpr::Unary { expr, .. }
-        | HirExpr::Load { ptr: expr, .. }
-        | HirExpr::PtrOffset { base: expr, .. }
-        | HirExpr::FieldAccess { base: expr, .. }
-        | HirExpr::AggregateCopy { src: expr, .. } => expr_has_call(expr),
-        HirExpr::Binary { lhs, rhs, .. } => expr_has_call(lhs) || expr_has_call(rhs),
-        HirExpr::Index { base, index, .. } => expr_has_call(base) || expr_has_call(index),
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => expr_has_call(cond) || expr_has_call(then_expr) || expr_has_call(else_expr),
-        HirExpr::Var(_)
-        | HirExpr::Const(..)
-        | HirExpr::AddressOfGlobal(_)
-        | HirExpr::AddressOfLocal(_) => false,
-    }
 }
 
 fn fold_child_pairs(stmts: &mut [HirStmt], globals: &HashSet<String>) -> bool {

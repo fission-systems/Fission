@@ -324,18 +324,17 @@ pub(super) fn prune_dead_return_tail_instructions(
     let numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
     // Any instruction address targeted by a Branch/CBranch from another block
     // (or from a non-adjacent op) must not be deleted.
-    let mut external_targets: HashSet<u64> = HashSet::default();
-    for block in &pcode.blocks {
-        for op in &block.ops {
-            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
-                && let Some(target) = op.inputs.first()
-                && let Some(addr) = branch_target_address(target, numbering)
-                && addr != op.address
-            {
-                external_targets.insert(addr);
+    let external_targets: HashSet<u64> = pcode
+        .blocks
+        .iter()
+        .flat_map(|b| &b.ops)
+        .filter_map(|op| {
+            if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+                return None;
             }
-        }
-    }
+            branch_target_address(op.inputs.first()?, numbering).filter(|addr| *addr != op.address)
+        })
+        .collect();
 
     let mut modified = false;
     let mut out = pcode.clone();

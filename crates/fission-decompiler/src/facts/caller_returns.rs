@@ -1003,79 +1003,29 @@ fn call_result_use_in_caller_pcode_with(
         let Some(block) = blocks.get(&block_id) else {
             return CallResultUse::Unknown;
         };
-        let mut op_idx = start_op;
-        let mut path_ended = false;
-        let mut follow_successors = false;
-        while op_idx < block.ops.len() {
-            let op = &block.ops[op_idx];
-            if reads_live_carrier(op, namer, carriers, &live) {
-                return CallResultUse::Observed;
+        match scan_caller_block(
+            block,
+            start_op,
+            &mut live,
+            namer,
+            carriers,
+            overwritten,
+            userop_classes,
+            no_float_arg_read,
+        ) {
+            Some(CallResultUse::Forwarded) => {
+                saw_forwarded = true;
+                continue;
             }
-            // Something may still be in a register the callee left it in.
-            if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                // A later call's raw inputs name only the target: its
-                // arguments are implicit. A live carrier that is also an
-                // argument register may be read by that call, so the earlier
-                // result may be consumed. Under SysV AMD64, a variadic call
-                // with proven `%al == 0` consumes no vector argument register.
-                let ignore_float = no_float_arg_read(block, op_idx, op);
-                if has_live_result(carriers, &live, namer, true, ignore_float) {
-                    return CallResultUse::Observed;
-                }
-                // The path ends here only if the call writes over whatever
-                // may still hold the result; a preserved register stays live
-                // past it.
-                let written = overwritten(op);
-                if carriers
-                    .iter()
-                    .zip(&live)
-                    .zip(written)
-                    .any(|((carrier, &bytes), written)| carrier.possible && bytes & !written != 0)
-                {
-                    return CallResultUse::Unknown;
-                }
-                path_ended = true;
-                break;
-            }
-            if op.opcode == PcodeOpcode::CallOther && clobbers_call_registers(op, userop_classes) {
-                return CallResultUse::Unknown;
-            }
-            if op.opcode == PcodeOpcode::Return {
-                if has_live_result(carriers, &live, namer, false, false) {
-                    saw_forwarded = true;
-                }
-                path_ended = true;
-                break;
-            }
-            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-                if op_idx + 1 != block.ops.len() {
-                    return CallResultUse::Unknown;
-                }
-                follow_successors = true;
-                break;
-            }
-            if op.opcode == PcodeOpcode::BranchInd {
-                return CallResultUse::Unknown;
-            }
-            if kills_last_carrier(op, namer, carriers, &mut live) {
-                path_ended = true;
-                break;
-            }
-            op_idx += 1;
+            Some(CallResultUse::Unobserved) => continue,
+            Some(verdict) => return verdict,
+            None => {}
         }
-        if path_ended {
-            continue;
-        }
-        if !follow_successors && op_idx >= block.ops.len() {
-            follow_successors = true;
-        }
-        if follow_successors {
-            let Some(next_blocks) = complete_successors(block) else {
-                return CallResultUse::Unknown;
-            };
-            for &successor in next_blocks {
-                work.push((successor, 0, live.clone()));
-            }
+        let Some(next_blocks) = complete_successors(block) else {
+            return CallResultUse::Unknown;
+        };
+        for &successor in next_blocks {
+            work.push((successor, 0, live.clone()));
         }
     }
     if saw_forwarded {
@@ -2081,4 +2031,73 @@ fn reads_live_carrier(
             .iter()
             .any(|&(index, mask, _)| mask & live[index] != 0)
     })
+}
+
+fn scan_caller_block(
+    block: &fission_pcode::PcodeBasicBlock,
+    start_op: usize,
+    live: &mut [u32],
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    overwritten: &Overwritten<'_>,
+    userop_classes: &UseropClasses,
+    no_float_arg_read: &dyn Fn(&fission_pcode::PcodeBasicBlock, usize, &PcodeOp) -> bool,
+) -> Option<CallResultUse> {
+    let mut op_idx = start_op;
+
+    while op_idx < block.ops.len() {
+        let op = &block.ops[op_idx];
+        if reads_live_carrier(op, namer, carriers, live) {
+            return Some(CallResultUse::Observed);
+        }
+        // Something may still be in a register the callee left it in.
+        if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            // A later call's raw inputs name only the target: its
+            // arguments are implicit. A live carrier that is also an
+            // argument register may be read by that call, so the earlier
+            // result may be consumed. Under SysV AMD64, a variadic call
+            // with proven `%al == 0` consumes no vector argument register.
+            let ignore_float = no_float_arg_read(block, op_idx, op);
+            if has_live_result(carriers, live, namer, true, ignore_float) {
+                return Some(CallResultUse::Observed);
+            }
+            // The path ends here only if the call writes over whatever
+            // may still hold the result; a preserved register stays live
+            // past it.
+            let written = overwritten(op);
+            if carriers
+                .iter()
+                .zip(live.iter())
+                .zip(written)
+                .any(|((carrier, &bytes), written)| carrier.possible && bytes & !written != 0)
+            {
+                return Some(CallResultUse::Unknown);
+            }
+            return Some(CallResultUse::Unobserved);
+        }
+        if op.opcode == PcodeOpcode::CallOther && clobbers_call_registers(op, userop_classes) {
+            return Some(CallResultUse::Unknown);
+        }
+        if op.opcode == PcodeOpcode::Return {
+            if has_live_result(carriers, live, namer, false, false) {
+                return Some(CallResultUse::Forwarded);
+            }
+            return Some(CallResultUse::Unobserved);
+        }
+        if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            if op_idx + 1 != block.ops.len() {
+                return Some(CallResultUse::Unknown);
+            }
+
+            break;
+        }
+        if op.opcode == PcodeOpcode::BranchInd {
+            return Some(CallResultUse::Unknown);
+        }
+        if kills_last_carrier(op, namer, carriers, live) {
+            return Some(CallResultUse::Unobserved);
+        }
+        op_idx += 1;
+    }
+    None
 }
