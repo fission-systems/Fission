@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFamily};
 use fission_midend_prehir::util::expr_has_side_effecting_call;
 use fission_midend_prehir::{PreHirExpr, PreHirStmt};
+use rustc_hash::FxHashSet;
 
 use super::cert::Edge;
 use super::cfg::{Cfg, Term};
@@ -533,7 +534,7 @@ pub(super) fn capture<H: StructuringHost>(
     }
     let bodies: Vec<HostBody> = bodies.into_iter().flatten().collect();
     Ok(Capture {
-        widths: declared_widths(host, &bodies, &terms),
+        widths: declared_widths(host, cfg, &bodies, &terms),
         tables: Tables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
@@ -546,28 +547,33 @@ pub(super) fn capture<H: StructuringHost>(
     })
 }
 
-/// How wide the host declares every variable that a comparison, a table or an
-/// assignment reads or writes.
+/// How wide the host declares every variable that a block which decides tests,
+/// or computes with: a dispatch is made of such blocks only, so [`find`] and
+/// [`check_view`](super::check_view::check_view) look up no other name.
 fn declared_widths<H: StructuringHost>(
     host: &H,
+    cfg: &Cfg,
     bodies: &[HostBody],
     terms: &[Option<HostTerm>],
 ) -> Widths {
-    let mut names = HashSet::new();
-    for (name, value) in bodies.iter().flatten().filter_map(computed) {
-        names.insert(name);
-        for_each_expr_var_name(value, &mut |name| {
+    let mut names = FxHashSet::default();
+    for b in (0..cfg.n()).filter(|&b| cfg.term(b).is_decision()) {
+        for (name, value) in bodies[b].iter().filter_map(computed) {
             names.insert(name);
-        });
-    }
-    for term in terms.iter().flatten() {
-        if let HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) = term {
+            for_each_expr_var_name(value, &mut |name| {
+                names.insert(name);
+            });
+        }
+        if let Some(HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _)) = &terms[b] {
             for_each_expr_var_name(expr, &mut |name| {
                 names.insert(name);
             });
         }
     }
-    let known = |name: &str| Some((name.to_string(), host.variable_bits(name)?));
+    let known = |name: &str| {
+        let bits = host.variable_bits(name)?;
+        Some((name.to_string(), bits))
+    };
     names.into_iter().filter_map(known).collect()
 }
 
