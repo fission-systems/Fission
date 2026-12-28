@@ -633,26 +633,81 @@ impl<'a> PreviewBuilder<'a> {
         Some(read)
     }
 
-    /// The value of every write `stale` chooses from, right after it.
+    /// The value of every write `stale` chooses from, right after it. A call
+    /// that returns nothing states none: the variable keeps the value it had,
+    /// and so must have one on every way to the merge.
     fn copies_of_writes(
         &self,
         stale: &StaleName,
         first: &FirstLowering<'_>,
     ) -> Option<Vec<CarrierCopy>> {
         let storage = register_varnode(stale.storage);
-        self.writes_of(stale.origin, &storage)?
-            .into_iter()
-            .map(|(block_idx, op_idx)| {
-                let site = LoweringSite { block_idx, op_idx };
-                let (name, width) = self.stated_write(site, &storage, first)?;
-                let address = self.pcode.blocks[block_idx].ops[op_idx].address;
-                Some(CarrierCopy {
-                    block: block_idx,
-                    value: low_bytes(name, width, storage.size),
-                    place: CopyPlace::AfterWrite(address, name.clone()),
-                })
-            })
-            .collect()
+        let mut copies = Vec::new();
+        let mut states_nothing = false;
+        for (block_idx, op_idx) in self.writes_of(stale.origin, &storage)? {
+            let site = LoweringSite { block_idx, op_idx };
+            if self.writes_nothing(site, first) {
+                states_nothing = true;
+                continue;
+            }
+            let (name, width) = self.stated_write(site, &storage, first)?;
+            let address = self.pcode.blocks[block_idx].ops[op_idx].address;
+            copies.push(CarrierCopy {
+                block: block_idx,
+                value: low_bytes(name, width, storage.size),
+                place: CopyPlace::AfterWrite(address, name.clone()),
+            });
+        }
+        if states_nothing {
+            // The variable of a single write has no other value to keep.
+            let Origin::Merge(merge) = stale.origin else {
+                return None;
+            };
+            let assigned = copies.iter().map(|copy| copy.block).collect();
+            if self.is_reached_without(merge, &assigned) {
+                return None;
+            }
+        }
+        Some(copies)
+    }
+
+    /// Whether the write at `site` is the receiver of a call that returns
+    /// nothing. The receiver only stands for the clobbered register, and is
+    /// dropped later (`callsite_type_prop`), so it holds nothing to carry.
+    fn writes_nothing(&self, site: LoweringSite, first: &FirstLowering<'_>) -> bool {
+        let address = self.pcode.blocks[site.block_idx].ops[site.op_idx].address;
+        let Some(name) = self.name_of_write(site) else {
+            return false;
+        };
+        let receiver = (first.statements_at(site.block_idx, Some(address)))
+            .rfind(|stmt| stmt_defines_var(stmt, name));
+        let Some(PreHirStmt::Assign {
+            rhs: PreHirExpr::Call { target, .. },
+            ..
+        }) = receiver
+        else {
+            return false;
+        };
+        fission_signatures::callee_leaves_no_result(target)
+            || (self.type_context)
+                .and_then(|context| context.call_prototype_summaries.get(target))
+                .is_some_and(|summary| summary.returns_void)
+    }
+
+    /// Whether control can come from the entry to `merge` through none of
+    /// `blocks`.
+    fn is_reached_without(&self, merge: usize, blocks: &BTreeSet<usize>) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![0];
+        while let Some(block) = pending.pop() {
+            if block == merge {
+                return true;
+            }
+            if !blocks.contains(&block) && seen.insert(block) {
+                pending.extend(&self.heritage_successors[block]);
+            }
+        }
+        false
     }
 
     /// The variable the write at `site` was emitted under, and its bytes, if a

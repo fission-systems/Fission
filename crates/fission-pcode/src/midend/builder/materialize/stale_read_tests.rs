@@ -9,8 +9,10 @@ use super::split_join_tests::{
     Block, call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
 };
 use super::*;
+use crate::midend::builder::join_web::reads_before_assignment;
 use crate::midend::builder::materialize::test_support::{constant, op, test_options, varnode};
 use crate::midend::builder::stale_reads::{CarrierCopy, HEAD, ReadAt};
+use crate::midend::{CallEdgeKind, CallTargetProvenance, CallTargetRef};
 
 /// Whether the scalar-SSA emission plan left the return register alone: what it
 /// takes it names itself, and the repairs have nothing to do.
@@ -155,6 +157,107 @@ fn a_merge_with_the_result_of_a_call_is_read_as_one() {
         (0x3000, vec![3], vec![]),
         (0x4000, vec![], vec![add(rax(), rax(), 1), ret()]),
     ]));
+}
+
+const CALLEE: u64 = 0x9100;
+
+fn call_callee() -> Vec<PcodeOp> {
+    let target = vec![constant(CALLEE as i64)];
+    vec![op(0, PcodeOpcode::Call, None, target)]
+}
+
+/// The copies the repair makes in `pcode` where the function at `CALLEE` is
+/// `name`, and whether a variable is read unset once the receivers of calls
+/// that return nothing are dropped.
+fn repaired_calling(pcode: &PcodeFunction, name: &str) -> (usize, bool, Vec<PreHirStmt>) {
+    let options = test_options();
+    let mut context = PreviewTypeContext::default();
+    let callee = CallTargetRef {
+        address: Some(CALLEE),
+        symbol: name.to_string(),
+        provenance: CallTargetProvenance::Import,
+        edge_kind: CallEdgeKind::Direct,
+        confidence: 100,
+    };
+    context.call_target_refs.insert(CALLEE, callee);
+    let mut builder = repairing(pcode, &options, Some(&context));
+    let mut hir = builder.build_hir("fixture", 0x1000).expect("body");
+    let planned = planned_copies(&builder).len();
+    fission_midend_normalize::apply_callsite_type_prop_pass(&mut hir);
+    let locals: Vec<String> = hir.locals.iter().map(|local| local.name.clone()).collect();
+    let unset = reads_before_assignment(&hir, &locals);
+    (planned, unset, hir.body)
+}
+
+/// `eax = call(); if (param != 0) eax = <name>(); return eax + 1`, read as
+/// one merge. Where `name` returns nothing, its receiver is dropped later, so
+/// there is no value for the variable to take from that write: it keeps the
+/// one it has, and is not assigned from a local nothing sets.
+#[test]
+fn a_variable_takes_no_value_from_a_call_that_returns_nothing() {
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1, 2],
+            vec![
+                save_param(),
+                call(),
+                goto_if_zero(low_half(saved()), 0x3000),
+            ],
+        ),
+        (0x2000, vec![2], vec![call_callee()]),
+        (0x3000, vec![3], vec![]),
+        (0x4000, vec![], vec![add(rax(), rax(), 1), ret()]),
+    ]);
+
+    let (planned, unset, body) = repaired_calling(&pcode, "strlen");
+    assert!(
+        planned == 2 && !unset,
+        "the fixture reads no stale name: {body:#?}"
+    );
+
+    let (planned, unset, body) = repaired_calling(&pcode, "free");
+    assert!(planned == 1 && !unset, "{body:#?}");
+}
+
+/// `eax = call(); if (param != 0) eax = call(); ebp = eax + 1; if (param != 0)
+/// eax = call(); else free(); return eax + 1`. The variable of the second merge
+/// would have no value on the way through `free`, so it gets none, and the
+/// first merge keeps its own.
+#[test]
+fn a_merge_reached_past_only_a_call_that_returns_nothing_gets_no_variable() {
+    let pcode = function(vec![
+        (
+            0x1000,
+            vec![1, 2],
+            vec![
+                save_param(),
+                call(),
+                goto_if_zero(low_half(saved()), 0x3000),
+            ],
+        ),
+        (0x2000, vec![2], vec![call()]),
+        (
+            0x3000,
+            vec![3, 4],
+            vec![
+                add(rbp(), rax(), 1),
+                goto_if_zero(low_half(saved()), 0x5000),
+            ],
+        ),
+        (0x4000, vec![5], vec![call(), goto(0x6000)]),
+        (0x5000, vec![5], vec![call_callee()]),
+        (0x6000, vec![], vec![add(rax(), rax(), 1), ret()]),
+    ]);
+
+    let (planned, unset, body) = repaired_calling(&pcode, "strlen");
+    assert!(
+        planned == 4 && !unset,
+        "the fixture does not have two stale merges: {body:#?}"
+    );
+
+    let (planned, unset, body) = repaired_calling(&pcode, "free");
+    assert!(planned == 2 && !unset, "{body:#?}");
 }
 
 /// `test edx, edx`, as far as `je` reads it.
