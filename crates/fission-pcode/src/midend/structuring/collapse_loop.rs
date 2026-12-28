@@ -141,6 +141,7 @@ mod tests {
             shared_translation_unit: false,
             resource_limits: Default::default(),
             global_names: Default::default(),
+            indirect_global_names: Default::default(),
             global_sizes: Default::default(),
             relocation_names: Default::default(),
             declared_signatures: Default::default(),
@@ -190,7 +191,7 @@ mod tests {
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
         builder.successors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         builder.predecessors = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        builder.fas_virtual_edges.push((0, 2));
+        builder.structuring.fas_virtual_edges.push((0, 2));
 
         let targets = builder.collect_jump_targets().expect("target inventory");
         assert!(targets.contains(&builder.block_target_key(2)));

@@ -536,7 +536,7 @@ impl TypeFlowState {
         };
         let mut extra_edges = Vec::new();
         let mut extra_incident: HashMap<String, Vec<usize>> = HashMap::default();
-        fission_midend_core::operand_metatypes::with_operand_metatype_names(|metatype_seeded| {
+        crate::pipeline::with_operand_metatype_names(|metatype_seeded| {
             for binding in func.params.iter().chain(func.locals.iter()) {
                 let locked = binding.surface_type_name.is_some();
                 let strength = if locked {
@@ -1292,10 +1292,6 @@ fn expr_mentions_var(expr: &PreHirExpr, name: &str) -> bool {
         PreHirExpr::Call { args, .. } => args.iter().any(|arg| expr_mentions_var(arg, name)),
     }
 }
-
-pub use fission_midend_core::operand_metatypes::{
-    set_operand_metatype_names, snapshot_operand_metatype_names,
-};
 
 pub(super) fn apply_type_flow_pass(func: &mut PreHirFunction) -> bool {
     let graph = TypeFlowGraph::build(func);

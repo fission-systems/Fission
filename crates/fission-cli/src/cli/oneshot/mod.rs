@@ -7,6 +7,7 @@ mod assessment;
 mod binary_info;
 mod call;
 mod callgraph;
+mod compile;
 #[cfg(feature = "debugger")]
 mod debug;
 mod debug_bundle_extra;
@@ -190,6 +191,30 @@ fn run() -> Result<()> {
     result
 }
 
+fn dispatch_resource_status(json: bool, verbose: bool, verify: bool) -> Result<()> {
+    if verbose || std::env::var_os("RUST_LOG").is_some() {
+        let mut logging_options =
+            fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
+        logging_options.level = if verbose { "info" } else { "warn" }.to_string();
+        logging_options.include_span_events = verbose;
+        fission_core::logging::init_with_options(logging_options);
+    }
+
+    let Err(error) = crate::cli::resources::print_resources_status(json, verify) else {
+        return Ok(());
+    };
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+    {
+        return Ok(());
+    }
+    Err(match fission_core::logging::span_trace_context() {
+        Some(context) => error.context(context),
+        None => error,
+    })
+}
+
 fn dispatch(parsed: ParsedInvocation) -> Result<()> {
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
@@ -204,30 +229,11 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
                 other => other,
             }
         }
-        ParsedInvocation::ResourcesStatus { json, verbose } => {
-            if verbose || std::env::var_os("RUST_LOG").is_some() {
-                let mut logging_options = fission_core::logging::LoggingOptions::from_config(
-                    &fission_core::CONFIG.logging,
-                );
-                logging_options.level = if verbose { "info" } else { "warn" }.to_string();
-                logging_options.include_span_events = verbose;
-                fission_core::logging::init_with_options(logging_options);
-            }
-
-            if let Err(error) = crate::cli::resources::print_resources_status(json) {
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
-                {
-                    return Ok(());
-                }
-                return Err(match fission_core::logging::span_trace_context() {
-                    Some(context) => error.context(context),
-                    None => error,
-                });
-            }
-            Ok(())
-        }
+        ParsedInvocation::ResourcesStatus {
+            json,
+            verbose,
+            verify,
+        } => dispatch_resource_status(json, verbose, verify),
         #[cfg(not(feature = "script"))]
         ParsedInvocation::Script(invocation) => {
             let _ = invocation;
@@ -284,6 +290,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
+        ParsedInvocation::Compile(args) => compile::run(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
 }
@@ -1459,6 +1466,51 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+fn emit_sandbox_report(
+    report: &fission_emulator::SandboxMetricsReport,
+    metrics_out: Option<std::path::PathBuf>,
+    json: bool,
+    termination: Option<String>,
+) -> Result<()> {
+    // On stderr in every mode: after the guest's own console output for a
+    // person, and beside the JSON document (which carries the same warnings)
+    // for a program.
+    for warning in &report.warnings {
+        eprintln!(
+            "warning [{}]: the verdict may be wrong: {}",
+            warning.code, warning.message
+        );
+    }
+
+    if let Some(path) = metrics_out {
+        let json = report
+            .to_json_pretty()
+            .context("serialize sandbox metrics report")?;
+        std::fs::write(&path, json)
+            .with_context(|| format!("write metrics to {}", path.display()))?;
+        tracing::info!("Wrote sandbox metrics to {}", path.display());
+    }
+    if json {
+        println!(
+            "{}",
+            report
+                .to_json_pretty()
+                .context("serialize sandbox metrics report")?
+        );
+    } else if let Some(message) = termination {
+        eprintln!("{message}");
+    }
+    Ok(())
+}
+
+fn guest_termination(signal: Option<i32>, code: Option<u32>) -> Option<String> {
+    match (signal, code) {
+        (Some(sig), _) => Some(format!("guest terminated by signal {sig}")),
+        (_, Some(code)) => Some(format!("guest exited with status {code}")),
+        _ => None,
+    }
+}
+
 /// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
 fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
     let info = emu
@@ -1758,7 +1810,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting Emulator Execution Loop at PC=0x{:X}", emu.pc);
 
     let mut symbolic_report = None;
-    if args.sym_explore {
+    let run_outcome = if args.sym_explore {
         let mut sym_runner =
             fission_sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
         if let Some(target) = args.find {
@@ -1767,32 +1819,34 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 args.avoid.clone(),
             )));
         }
-        sym_runner.explore()?;
+        let outcome = sym_runner.explore();
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
+        outcome
     } else {
-        let outcome = emu.run().map(|_| ());
-        // A run that failed still observed something; the trace says it is
-        // incomplete.
-        if let Some(path) = &args.indirect_trace_out {
-            let inputs = fission_analysis_kernel::record::inputs_digest(
-                &args.args,
-                trace_stdin.as_deref(),
-                args.max_inst,
-            );
-            let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
-            evidence::write_indirect_trace(&emu, path, inputs, error.as_deref())?;
-        }
-        outcome?;
-    }
+        evidence::run_with_indirect_trace(
+            &mut emu,
+            args.indirect_trace_out.as_deref(),
+            &args.args,
+            trace_stdin.as_deref(),
+            args.max_inst,
+        )
+    };
+
+    evidence::dump_run_trace(&emu, args.dump_trace.as_deref(), run_outcome.is_err())?;
+    run_outcome?;
 
     // How the run ended. A seek restores the machine to an earlier step,
     // exit and halt state and the guest's output included, but the report's
     // top-level `exit_code`, `halt_requested` and `guest_output` describe the
     // run; the machine at the sought step is `ttd_state`.
+    let run_exit_signal = emu.exit_signal;
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
-    let run_exit_signal = emu.exit_signal;
+    let run_fault = emu
+        .exit_signal
+        .zip(emu.last_fault)
+        .filter(|_| emu.metrics.exit_reason.as_deref() == Some("memory_fault"));
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1814,20 +1868,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             .save_to_disk(path)
             .with_context(|| format!("write snapshot to {}", path.display()))?;
         tracing::info!("Wrote snapshot to {}", path.display());
-    }
-
-    if let Some(trace_path) = args.dump_trace {
-        tracing::info!("Dumping execution trace to {}", trace_path.display());
-        let f = std::fs::File::create(&trace_path)
-            .with_context(|| format!("Failed to create trace file {}", trace_path.display()))?;
-        let mut writer = std::io::BufWriter::new(f);
-        // Writing each entry as a separate JSON object per line (JSONL) is better for large traces,
-        // but for simplicity, we serialize the array if it's small enough, or serialize entry by entry.
-        for entry in &emu.trace.entries {
-            serde_json::to_writer(&mut writer, entry)?;
-            use std::io::Write;
-            writer.write_all(b"\n")?;
-        }
     }
 
     // Metrics JSON + optional quality budget (opcodes + HLE misses + unknown syscalls).
@@ -1879,11 +1919,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = run_exit_code {
-        tracing::info!("Guest exited with code {code}");
-    }
-    if let Some(sig) = run_exit_signal {
-        tracing::info!("Guest terminated by signal {sig}");
+    let termination = guest_termination(run_exit_signal, run_exit_code);
+    if let Some(message) = &termination {
+        tracing::info!("{message}");
     }
     let report = report
         .with_exit_code(run_exit_code)
@@ -1898,34 +1936,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         None => report,
     };
 
-    // On stderr in every mode: after the guest's own console output for a
-    // person, and beside the JSON document (which carries the same warnings)
-    // for a program.
-    for warning in &report.warnings {
-        eprintln!(
-            "warning [{}]: the verdict may be wrong: {}",
-            warning.code, warning.message
-        );
-    }
-
-    if let Some(path) = args.metrics_out {
-        let json = report
-            .to_json_pretty()
-            .context("serialize sandbox metrics report")?;
-        std::fs::write(&path, json)
-            .with_context(|| format!("write metrics to {}", path.display()))?;
-        tracing::info!("Wrote sandbox metrics to {}", path.display());
-    }
-    if args.json {
-        println!(
-            "{}",
-            report
-                .to_json_pretty()
-                .context("serialize sandbox metrics report")?
-        );
-    } else if let Some(summary) = format_guest_termination(run_exit_code, run_exit_signal) {
-        eprintln!("{summary}");
-    }
+    emit_sandbox_report(&report, args.metrics_out, args.json, termination)?;
     if args.fail_on_budget && !report.budget_ok() {
         let err = report
             .budget
@@ -1937,19 +1948,38 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         ));
     }
 
-    if let Some(path) = args.srd_out {
-        let label = args.srd_label.clone().unwrap_or_else(|| {
+    write_run_snapshot(
+        &mut emu,
+        args.srd_out,
+        args.srd_label,
+        binary_path,
+        binary_label,
+        args.srd_mallocng,
+    )?;
+    report_guest_fault(run_fault, args.json)
+}
+
+fn write_run_snapshot(
+    emu: &mut fission_emulator::core::Emulator,
+    out: Option<std::path::PathBuf>,
+    label: Option<String>,
+    binary_path: &std::path::Path,
+    binary_label: String,
+    probe_mallocng: bool,
+) -> Result<()> {
+    if let Some(path) = out {
+        let label = label.unwrap_or_else(|| {
             binary_path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "run".into())
         });
         let snap = fission_emulator::SemanticReplaySnapshot::capture(
-            &mut emu,
+            emu,
             fission_emulator::CaptureOpts {
                 label,
                 binary: binary_label,
-                probe_mallocng: args.srd_mallocng,
+                probe_mallocng,
                 ..Default::default()
             },
         );
@@ -1959,6 +1989,34 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn report_guest_fault(
+    fault: Option<(i32, fission_emulator::core::GuestFault)>,
+    json: bool,
+) -> Result<()> {
+    let Some((signal, fault)) = fault else {
+        return Ok(());
+    };
+    let message = format_unhandled_guest_fault(signal, fault);
+    // Contract consumers must still receive the machine-readable report.
+    if !json {
+        anyhow::bail!("{message}");
+    }
+    eprintln!("{message}");
+    Ok(())
+}
+
+fn format_unhandled_guest_fault(sig: i32, fault: fission_emulator::core::GuestFault) -> String {
+    let reason = if fault.mapped {
+        "permission violation"
+    } else {
+        "page not mapped"
+    };
+    format!(
+        "memory access failed at guest PC 0x{:X}: {reason} at 0x{:X} ({:?}), terminated by signal {sig}",
+        fault.pc, fault.addr, fault.access
+    )
 }
 
 /// Returns whether this one-shot command reads `binary.functions` or
@@ -2963,23 +3021,23 @@ mod disasm_discovery_tests {
     }
 
     #[test]
-    fn format_guest_termination_reports_signal_and_exit_status() {
+    fn format_unhandled_guest_fault_reports_pc_address_and_reason() {
+        let fault = fission_emulator::core::GuestFault {
+            pc: 0x401027,
+            addr: 0x8,
+            access: fission_emulator::pcode::page_map::AccessKind::Write,
+            mapped: false,
+        };
+        let msg = super::format_unhandled_guest_fault(11, fault);
         assert_eq!(
-            super::format_guest_termination(None, Some(6)).as_deref(),
-            Some("guest terminated by signal 6")
+            msg,
+            "memory access failed at guest PC 0x401027: page not mapped at 0x8 (Write), terminated by signal 11"
         );
-        assert_eq!(
-            super::format_guest_termination(Some(3), None).as_deref(),
-            Some("guest exited with status 3")
-        );
-        assert_eq!(super::format_guest_termination(None, None), None);
-    }
-}
 
-fn format_guest_termination(exit_code: Option<u32>, exit_signal: Option<i32>) -> Option<String> {
-    if let Some(sig) = exit_signal {
-        Some(format!("guest terminated by signal {sig}"))
-    } else {
-        exit_code.map(|code| format!("guest exited with status {code}"))
+        let prot = fission_emulator::core::GuestFault {
+            mapped: true,
+            ..fault
+        };
+        assert!(super::format_unhandled_guest_fault(11, prot).contains("permission violation"));
     }
 }

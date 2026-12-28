@@ -462,7 +462,8 @@ pub struct SandboxMetricsReport {
     /// it regardless of `halt_requested` being `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
-    /// The signal that terminated the guest, when the run ended by signal.
+    /// Signal number that killed the guest when terminated by signal default
+    /// action (e.g. `SIGABRT` = 6, `SIGSEGV` = 11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_signal: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,7 +687,7 @@ impl SandboxMetricsReport {
         self
     }
 
-    /// Records the signal that terminated the guest, when it ended by signal.
+    /// Records the signal number that terminated the guest.
     pub fn with_exit_signal(mut self, exit_signal: Option<i32>) -> Self {
         self.exit_signal = exit_signal;
         self
@@ -861,5 +862,37 @@ impl SandboxMetricsReport {
 
     pub fn budget_ok(&self) -> bool {
         self.budget.as_ref().map(|b| b.ok).unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod exit_signal_tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_metrics_report_serializes_exit_signal_only_when_present() {
+        let mut metrics = EmulatorMetrics::default();
+        metrics.exit_reason = Some("signal".into());
+        let report = SandboxMetricsReport::from_run("ab", "ELF64", true, 0x1000, metrics, None)
+            .with_exit_signal(Some(6));
+        let json: serde_json::Value =
+            serde_json::from_str(&report.to_json_pretty().unwrap()).expect("valid JSON");
+        assert_eq!(json["exit_signal"], 6);
+        assert_eq!(json["metrics"]["exit_reason"], "signal");
+        assert!(json.get("exit_code").is_none());
+
+        let clean = SandboxMetricsReport::from_run(
+            "ok",
+            "ELF64",
+            true,
+            0x1000,
+            EmulatorMetrics::default(),
+            None,
+        )
+        .with_exit_code(Some(3));
+        let clean_json: serde_json::Value =
+            serde_json::from_str(&clean.to_json_pretty().unwrap()).expect("valid JSON");
+        assert_eq!(clean_json["exit_code"], 3);
+        assert!(clean_json.get("exit_signal").is_none());
     }
 }

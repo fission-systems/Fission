@@ -378,7 +378,7 @@
           "type": "integer"
         },
         "exit_signal": {
-          "description": "The signal that terminated the guest, when the run ended by signal.",
+          "description": "The signal number that terminated the guest, when killed by a signal default action.",
           "type": "integer"
         },
         "format": {
