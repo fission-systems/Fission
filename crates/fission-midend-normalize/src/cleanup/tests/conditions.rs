@@ -1380,18 +1380,7 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
 /// Runs `run` as for a body FCS nested, with `g` known as file-scope storage
 /// or as nothing in particular.
 fn in_decided_body<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
-    use crate::pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
-    let storage_names = g_is_global.then(|| "g".to_string());
-    let context = NormalizeContext {
-        global_symbols: Some(GlobalSymbolContext {
-            storage_names: storage_names.into_iter().collect(),
-            ..Default::default()
-        }),
-        calls_change_storage: true,
-        ..Default::default()
-    };
-    let _guard = NormalizeContextGuard::install(&context);
-    run()
+    crate::pipeline::with_storage_context(g_is_global, true, run)
 }
 
 fn guard_on_g(body: Vec<PreHirStmt>) -> PreHirStmt {

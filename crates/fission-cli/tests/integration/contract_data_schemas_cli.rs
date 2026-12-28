@@ -42,6 +42,7 @@ const SWITCH: &str = "crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf
 const COVERED: &[&str] = &[
     "api",
     "call",
+    "compile",
     "evidence",
     "fuzz",
     "identify",
@@ -1006,6 +1007,68 @@ fn whatis() {
         ],
     );
     assert!(nothing["memory_block"].is_null(), "{nothing}");
+}
+
+#[test]
+fn compile() {
+    let dir = Scratch::new("compile");
+    let src_a = dir.path("mul5.c");
+    let src_b = dir.path("mul5_lea.c");
+    std::fs::write(&src_a, "uint64_t f(uint64_t x) { return x * 5ull; }\n").expect("write a");
+    std::fs::write(
+        &src_b,
+        "uint64_t f(uint64_t x) { return x + (x << 2ull); }\n",
+    )
+    .expect("write b");
+
+    let pcode = check(
+        "compile",
+        &[
+            "compile", &src_a, "--emit", "pcode", "--run", "f", "--arg", "7", "--json",
+        ],
+    );
+    assert_eq!(pcode["schema"], "fission.compile.v1");
+    assert_eq!(pcode["run_result"]["value"], 35);
+
+    let llvm = check(
+        "compile",
+        &[
+            "compile",
+            &src_a,
+            "--emit",
+            "llvm-ir",
+            "--verify-against",
+            &src_b,
+            "--json",
+        ],
+    );
+    assert_eq!(llvm["emit"], "llvm-ir");
+    assert_eq!(llvm["equivalence"]["verdict"], "equivalent");
+    assert!(
+        llvm["artifact_text"]
+            .as_str()
+            .unwrap()
+            .contains("define i64 @f(")
+    );
+
+    let object = dir.path("mul5.o");
+    let native = check(
+        "compile",
+        &[
+            "compile",
+            &src_a,
+            "--backend",
+            "native",
+            "--target",
+            "riscv64",
+            "-o",
+            &object,
+            "--json",
+        ],
+    );
+    assert_eq!(native["backend"], "fission-native");
+    assert_eq!(native["emit"], "object");
+    assert!(std::fs::read(&object).unwrap().starts_with(b"\x7fELF"));
 }
 
 #[test]

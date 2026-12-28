@@ -254,6 +254,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         effects: &["read"],
         feature_gate: None,
     },
+    CommandSemantics {
+        name: "compile",
+        category: "build",
+        effects: &["read", "write", "execute"],
+        feature_gate: None,
+    },
 ];
 
 fn find_semantics(name: &str) -> Option<&'static CommandSemantics> {
