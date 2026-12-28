@@ -405,7 +405,10 @@ pub(super) fn apply_main_fixups_without_closure(
         binary
             .inner()
             .image_base
-            .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()))
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(
+                binary.inner(),
+                state.pie_placement,
+            ))
     } else {
         0
     };
@@ -452,10 +455,14 @@ pub(super) fn load_shared_libraries_with_paths(
     search_paths: &[PathBuf],
 ) -> Result<SharedLoadResult> {
     let main_data = binary.inner().data.as_slice();
-    let main_base = binary
-        .inner()
-        .image_base
-        .wrapping_add(crate::os::linux::image_info::elf_load_bias(binary.inner()));
+    let main_base =
+        binary
+            .inner()
+            .image_base
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(
+                binary.inner(),
+                state.pie_placement,
+            ));
     let main_is_dyn = Elf(main_data).u16(16) == Some(ET_DYN);
     let main_bias = if main_is_dyn { main_base } else { 0 };
 

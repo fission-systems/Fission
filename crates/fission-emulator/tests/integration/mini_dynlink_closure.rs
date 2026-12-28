@@ -747,7 +747,10 @@ fn build_pie_with_table(
 fn map_pie(bytes: Vec<u8>) -> (MachineState, LoadedBinary, u64) {
     let bin = LoadedBinary::from_bytes(bytes.clone(), "pie.elf".into()).unwrap();
     let base = bin.inner().image_base.wrapping_add(
-        fission_emulator::os::linux::image_info::elf_load_bias(bin.inner()),
+        fission_emulator::os::linux::image_info::elf_load_bias(
+            bin.inner(),
+            fission_emulator::os::linux::image_info::PiePlacement::Process,
+        ),
     );
     let (state, _) = map_main_and_binary(bytes, base);
     (state, bin, base)
