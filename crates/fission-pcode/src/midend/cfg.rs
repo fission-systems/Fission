@@ -415,12 +415,12 @@ fn overlaps_live(live: &[(u64, u64, u64)], vn: &Varnode) -> bool {
         .any(|&(s, lo, hi)| s == vn.space_id && vn.offset < hi && end > lo)
 }
 fn add_inputs(live: &mut Vec<(u64, u64, u64)>, ops: &[PcodeOp]) {
-    for op in ops {
-        for input in &op.inputs {
-            if !input.is_constant {
-                push_range(live, input.space_id, input.offset, input.size);
-            }
-        }
+    for input in ops
+        .iter()
+        .flat_map(|op| &op.inputs)
+        .filter(|vn| !vn.is_constant)
+    {
+        push_range(live, input.space_id, input.offset, input.size);
     }
 }
 
@@ -3055,27 +3055,30 @@ mod return_thunk_tests {
 
 fn register_spaces(pcode: &PcodeFunction) -> Vec<u64> {
     let mut reg_spaces: Vec<u64> = Vec::new();
-    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
-        for vn in op.output.iter().chain(&op.inputs) {
-            if !vn.is_constant
-                && fission_pcode_ir::space::is_register_space_id(vn.space_id)
-                && !reg_spaces.contains(&vn.space_id)
-            {
-                reg_spaces.push(vn.space_id);
-            }
+    let registers = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .flat_map(|op| op.output.iter().chain(&op.inputs))
+        .filter(|vn| !vn.is_constant && fission_pcode_ir::space::is_register_space_id(vn.space_id));
+    for vn in registers {
+        if !reg_spaces.contains(&vn.space_id) {
+            reg_spaces.push(vn.space_id);
         }
     }
     reg_spaces
 }
 fn add_return_registers(options: &MlilPreviewOptions, mut add: impl FnMut(u64, u32)) {
     let namer = crate::midend::cspec::RegisterNamer::from_options(options);
-    if let Some(outputs) = options.cspec_return_live_outs.as_deref() {
-        for &(offset, size) in outputs {
-            if !options.cspec_unaffected_offsets.contains(&offset)
-                && options.cspec_stack_pointer_offset != Some(offset)
-            {
-                add(offset, size);
-            }
+    let outputs = options
+        .cspec_return_live_outs
+        .as_deref()
+        .unwrap_or_default();
+    for &(offset, size) in outputs {
+        if !options.cspec_unaffected_offsets.contains(&offset)
+            && options.cspec_stack_pointer_offset != Some(offset)
+        {
+            add(offset, size);
         }
     }
     for ret in namer.return_registers() {
