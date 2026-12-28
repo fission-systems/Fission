@@ -186,7 +186,18 @@ fn a_repair_does_not_run_the_prelude_again() {
 #[test]
 fn resuming_charges_the_work_the_prelude_charged() {
     use fission_core::work_budget::{StageWorkLimits, WorkMeter, with_work_scope};
-    let pcode = merges_a_call_result();
+    // The prelude looks at every load for a stack slot, which is work.
+    let pcode = function(vec![(
+        0x1000,
+        vec![],
+        vec![
+            save_param(),
+            load(rsi()),
+            call(),
+            add(rax(), rax(), 1),
+            ret(),
+        ],
+    )]);
     let options = test_options();
     let meter = || WorkMeter::new(StageWorkLimits::UNLIMITED);
 
