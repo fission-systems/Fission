@@ -2177,6 +2177,10 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
         );
     }
 
+    // Reading what is beside the program and checking it can hang or die like
+    // loading it, so a host hears of this stage too.
+    let preparing = hooks.as_ref().map(|hooks| hooks.phase(Phase::Load));
+
     // Decisions someone made about this binary, put back onto it before
     // anything reads it. Everything downstream -- listing, decompiling,
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
@@ -2191,8 +2195,13 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
         binary.hash = rust_decomp::hooks::tagged_hash(&binary.hash, &tag);
     }
 
+    if let Some(hooks) = &hooks {
+        hooks.loaded(&binary);
+    }
+
     let cached_detection =
         command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary, &hooks));
+    drop(preparing);
 
     if cli.info {
         return Ok(print_binary_info(

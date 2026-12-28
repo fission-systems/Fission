@@ -796,16 +796,169 @@ fn suspects_of_one_file_are_probed_in_one_load() {
         .into_iter()
         .filter(|record| record["record"] == "start" && record["solo"] == true)
         .collect();
-    let loads = solo
+    let runs = solo
         .iter()
-        .filter(|record| record["unit"]["phase"] == "load")
+        .filter(|record| record["unit"]["phase"] == "discover")
         .count();
     let rendered = solo
         .iter()
         .filter(|record| record["unit"]["function"].is_u64())
         .count();
-    assert_eq!((loads, rendered), (1, 2), "{solo:?}");
+    assert_eq!((runs, rendered), (1, 2), "{solo:?}");
     assert_eq!(row(out.path(), "typedb.so")["status"], "ok");
+}
+
+#[test]
+fn a_folder_named_files_is_not_overwritten() {
+    let base = tempdir().unwrap();
+    write(base.path(), "files/foo", &typedb());
+    write(
+        base.path(),
+        "files/foo.c",
+        b"int main(void) { return 0; }\n",
+    );
+    let output = cli()
+        .args(["decomp-dir", "files", "-o", "."])
+        .current_dir(base.path())
+        .output()
+        .expect("run fission_cli");
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read(base.path().join("files/foo.c")).unwrap(),
+        b"int main(void) { return 0; }\n"
+    );
+}
+
+/// `a` wants `files/a.c`, where the folder `a.c` needs a directory.
+#[test]
+fn a_file_whose_output_cannot_be_written_fails_alone() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(folder.path(), "a", &typedb());
+    write(
+        folder.path(),
+        "a.c/b",
+        &fixture("tests/fixtures/fkb_windows_x86_64.exe"),
+    );
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let mut failed: Vec<bool> = rows(out.path())
+        .iter()
+        .map(|row| row["status"] == "failed")
+        .collect();
+    failed.sort_unstable();
+    assert_eq!(failed, [false, true], "{}", summary(out.path()));
+}
+
+#[test]
+fn jobs_also_bounds_the_files_in_flight() {
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    ok(&decomp_dir(folder.path(), out.path(), &["--jobs", "1"]));
+    let mut order: Vec<String> = journal(out.path())
+        .iter()
+        .filter_map(|record| record["file"].as_str().or(record["path"].as_str()))
+        .map(str::to_string)
+        .collect();
+    order.dedup();
+    let mut distinct = order.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(order.len(), distinct.len(), "interleaved: {order:?}");
+}
+
+#[test]
+fn a_suspect_still_running_is_not_reported_as_cleared() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(folder.path(), "typedb.so", &typedb());
+    let address = first_address(&folder.path().join("typedb.so"));
+    let fault = format!("typedb.so:{address}");
+    let died = decomp_dir_with(
+        folder.path(),
+        out.path(),
+        "FISSION_DECOMP_DIR_TEST_ABORT",
+        &fault,
+    );
+    assert!(!died.status.success());
+
+    let hung = cli()
+        .args(["decomp-dir", str(folder.path()), "-o", str(out.path())])
+        .args(["--timeout-ms", "1000"])
+        .env("FISSION_DECOMP_DIR_TEST_HANG", &fault)
+        .output()
+        .expect("run fission_cli");
+    ok(&hung);
+    // Others that were in flight with it may well have been cleared.
+    let told = summary(out.path())["not_reproduced"].clone();
+    assert!(
+        told.as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["unit"] != address.as_str()),
+        "{told}"
+    );
+    let stderr = text(&hung.stderr);
+    assert!(
+        !stderr.contains(&format!("ran alone without dying: typedb.so {address}")),
+        "{stderr}"
+    );
+    assert_eq!(
+        summary(out.path())["still_running"],
+        serde_json::json!([{ "path": "typedb.so", "address": address }])
+    );
+}
+
+/// The journal of a run killed while `typedb.so` was in `stage`, appended to
+/// that of a run that succeeded.
+fn kill_in_stage(out: &Path, stage: &str) -> usize {
+    let records = journal(out);
+    let mut start = records
+        .iter()
+        .find(|record| record["record"] == "start" && record["unit"]["phase"] == "load")
+        .cloned()
+        .expect("a load");
+    start["unit"]["phase"] = stage.into();
+    let mut text = std::fs::read_to_string(out.join("journal.jsonl")).unwrap();
+    text.push_str(&format!("{}\n{start}\n", records[0]));
+    std::fs::write(out.join("journal.jsonl"), text).unwrap();
+    journal(out).len()
+}
+
+#[test]
+fn a_suspect_stage_runs_the_file_alone_and_renders_as_usual() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(folder.path(), "typedb.so", &typedb());
+    ok(&decomp_dir(folder.path(), out.path(), &["--jobs", "4"]));
+    let before = kill_in_stage(out.path(), "facts");
+
+    ok(&decomp_dir(folder.path(), out.path(), &["--jobs", "4"]));
+    let starts: Vec<Value> = journal(out.path())
+        .split_off(before)
+        .into_iter()
+        .filter(|record| record["record"] == "start")
+        .collect();
+    assert!(!starts.is_empty(), "the file has to be run again");
+    for start in &starts {
+        let is_stage = start["unit"]["phase"].is_string();
+        assert_eq!(start["solo"], is_stage, "{start}");
+    }
+}
+
+#[test]
+fn a_debug_companion_added_later_redoes_the_file() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(
+        folder.path(),
+        "program",
+        &fixture("tests/fixtures/forwarded_arity_x86_64.elf"),
+    );
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let plain = text(&std::fs::read(output_of(out.path(), "program")).unwrap());
+    write(
+        folder.path(),
+        "forwarded_arity_x86_64.debug",
+        &fixture("tests/fixtures/forwarded_arity_x86_64.debug"),
+    );
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let described = text(&std::fs::read(output_of(out.path(), "program")).unwrap());
+    assert_ne!(plain, described);
 }
 
 #[test]

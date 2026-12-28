@@ -26,6 +26,7 @@
           "output",
           "output_sha256",
           "database",
+          "beside",
           "hash",
           "build",
           "elapsed_ms",
@@ -82,6 +83,35 @@
               "null"
             ],
             "description": "SHA-256 of the saved decisions applied to this file, or null when there were none."
+          },
+          "beside": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "The other files loading this one reads (PDB, split DWARF, split parts), found or not; a row is reused only while each still holds the same. Null when that could not be noted, and then the row is never reused.",
+            "items": {
+              "type": "object",
+              "description": "One file beside the input.",
+              "required": [
+                "path",
+                "sha256"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "The file's path."
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "SHA-256 of its bytes, or null when there was no such file."
+                }
+              },
+              "additionalProperties": false
+            }
           },
           "hash": {
             "type": "string",

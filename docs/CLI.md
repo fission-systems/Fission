@@ -1849,14 +1849,17 @@ attempted file failed; under `--contract v1` some failures are
 `all_items_failed`.
 
 A second run over the same `OUT` reuses `ok` results while the input, its saved
-decisions, this `fission_cli` build and the output options are unchanged, and
-the output file is as it was written. `--force` redoes everything. Two runs
-cannot share an `OUT` at once.
+decisions, the debug files loading it reads (PDB, split DWARF, split parts),
+this `fission_cli` build and the output options are unchanged, and the output
+file is as it was written. `--force` redoes everything; use it after changing
+libraries, signature files or the configuration. Two runs cannot share an `OUT`
+at once.
 
 Options:
 
 - `--jobs <N>`: functions rendered at once across all binaries (default: all
-  cores);
+  cores). At most four binaries are held in memory at once, and never more than
+  `N`;
 - `--skip <PATH>`: leave out a file or a folder, relative to `DIR`
   (repeatable);
 - `--timeout-ms`, `--work-limit`, `--no-warnings`,
@@ -1864,7 +1867,8 @@ Options:
 
 Symbolic links are not followed, containers (zip, ar, gzip, universal
 archives, ...) are not expanded, files that are not programs are listed as
-skipped, and `OUT` must be outside `DIR`. `--library-path`, `--no-db`,
+skipped, `OUT` must be outside `DIR`, and `OUT/files`, where outputs go, must
+not overlap it. `--library-path`, `--no-db`,
 `--no-unpack` and `--resource-root` apply to every file. `--language`,
 `--arch`, `--member`, `--base`, `--entry` and `--db` describe one program and
 are ignored with a warning.
@@ -1884,6 +1888,8 @@ unless the configuration says otherwise) is abandoned, counted as timed out and
 listed in `still_running` if it never ends. A stage has no deadline: press
 Ctrl+C. That (and SIGTERM) prints everything in flight, records that the run
 was interrupted so that nothing is blamed for it, and exits with status 130.
+SIGHUP (a closed terminal) does the same unless the process ignores it, as under
+`nohup`.
 Each unit comes with the `decomp` command that runs it alone; `--skip` the file
 to go on without it.
 
@@ -1900,7 +1906,8 @@ to go on without it.
    not die.
 
 Proven crashes are kept in `journal.jsonl` until `--force`, a new
-`fission_cli` build or different output options. A death that takes several
+`fission_cli` build or different output options. `kill -9` and the system's
+out-of-memory killer cannot be told from a crash. A death that takes several
 things in flight at once, such as running out of memory, does not happen alone:
 the next run clears the suspects and goes on as before, so lower `--jobs` or
 `--skip` the largest files.

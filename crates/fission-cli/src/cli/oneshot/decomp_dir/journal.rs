@@ -29,6 +29,14 @@ pub(crate) enum Status {
     Crashed,
 }
 
+/// One file loading an input would read beside it, and what it held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Beside {
+    pub(crate) path: String,
+    /// SHA-256 of its bytes; none when there was no such file.
+    pub(crate) sha256: Option<String>,
+}
+
 /// One attempted file, as `summary.json` reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileRow {
@@ -43,6 +51,9 @@ pub(crate) struct FileRow {
     pub(crate) output_sha256: Option<String>,
     /// SHA-256 of the saved decisions applied, when there were any.
     pub(crate) database: Option<String>,
+    /// The other files loading reads; none when that could not be noted, and
+    /// then the result is never reused.
+    pub(crate) beside: Option<Vec<Beside>>,
     pub(crate) hash: String,
     pub(crate) build: String,
     pub(crate) elapsed_ms: u64,
@@ -221,7 +232,16 @@ pub(crate) fn replay(records: &[Record], build: &str, options: &str) -> History 
                     history.ok.remove(&key);
                 }
             }
-            Record::RunEnd { .. } => open.clear(),
+            Record::RunEnd { reason } => {
+                // What a run finished with still running did not end it. An
+                // interrupted run proves nothing either way.
+                if *reason == RunEndReason::Done {
+                    history
+                        .suspects
+                        .retain(|suspect| !open.iter().any(|(unit, _)| unit == suspect));
+                }
+                open.clear();
+            }
         }
     }
     condemn(&mut history, &mut open);
@@ -296,6 +316,7 @@ mod tests {
             output: Some("files/a.c".into()),
             output_sha256: Some("s".into()),
             database: None,
+            beside: Some(Vec::new()),
             hash: "h".into(),
             build: "b".into(),
             elapsed_ms: 5,
@@ -378,6 +399,21 @@ mod tests {
         for (build, options) in [("other", "o"), ("b", "other")] {
             let history = replay(&records, build, options);
             assert!(history.ok.is_empty() && history.suspects.is_empty());
+        }
+    }
+
+    /// A suspect still running (abandoned at its deadline) when a run
+    /// completed did not end that run.
+    #[test]
+    fn a_completed_run_clears_what_was_open_in_it() {
+        let killed = [run(), start(F, false)];
+        for (reason, left) in [
+            (RunEndReason::Done, (0, 0)),
+            (RunEndReason::Interrupted, (1, 0)),
+        ] {
+            let mut records = killed.to_vec();
+            records.extend([run(), start(F, true), ended(reason)]);
+            assert_eq!(counts(&records), left, "{reason:?}");
         }
     }
 

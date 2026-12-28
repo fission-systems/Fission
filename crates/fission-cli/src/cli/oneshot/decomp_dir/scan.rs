@@ -118,6 +118,11 @@ fn walk(
             // A FIFO or a device: reading it could block forever.
             FileClass::Skipped("not a regular file".to_string())
         } else {
+            // It is read whole, so say which before that stalls or runs out of
+            // memory.
+            if let Some(note) = large_file_note(&rel, size) {
+                eprintln!("{note}");
+            }
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     let class = classify(&bytes);
@@ -139,6 +144,13 @@ fn walk(
     }
 }
 
+/// Above this many bytes, a file is named before it is read.
+const LARGE_FILE: u64 = 256 << 20;
+
+fn large_file_note(rel: &Path, size: u64) -> Option<String> {
+    (size > LARGE_FILE).then(|| format!("reading {} ({} MB)", rel.display(), size >> 20))
+}
+
 /// SHA-256 of `bytes`, in hex.
 pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
     sha256(bytes)
@@ -157,19 +169,52 @@ fn unread(rel: PathBuf, path: PathBuf, error: &std::io::Error) -> ScanEntry {
     }
 }
 
-/// Refuse an output folder that is the input folder or lies inside it.
+/// Refuse an output folder whose files could land among the inputs: `out`
+/// inside `dir`, or `out/files`, where the outputs go, overlapping it either
+/// way.
 pub(crate) fn check_output_location(dir: &Path, out: &Path) -> Result<()> {
     let input = dir
         .canonicalize()
         .with_context(|| format!("cannot read the input directory {}", dir.display()))?;
-    if resolve_existing_prefix(out)?.starts_with(&input) {
+    if within(&resolve_existing_prefix(out)?, &input) {
         bail!(
             "the output directory {} is inside the input directory {}; choose one outside it",
             out.display(),
             dir.display()
         );
     }
+    let files = resolve_existing_prefix(&out.join("files"))?;
+    if within(&files, &input) || within(&input, &files) {
+        bail!(
+            "outputs would be written to {}, which overlaps the input directory {}; choose \
+             another output directory",
+            out.join("files").display(),
+            dir.display()
+        );
+    }
     Ok(())
+}
+
+/// Whether `path` is `folder` or lies under it. Folders that exist are also
+/// matched by identity, so another spelling of one does not slip through.
+fn within(path: &Path, folder: &Path) -> bool {
+    path.ancestors()
+        .any(|ancestor| ancestor == folder || same_folder(ancestor, folder))
+}
+
+#[cfg(unix)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Elsewhere `canonicalize` already gives the name as it is on disk.
+#[cfg(not(unix))]
+fn same_folder(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 /// `path`, which may not exist yet, with its longest existing prefix
@@ -311,6 +356,42 @@ mod tests {
         }
         check_output_location(&dir, &root.path().join("out")).unwrap();
         check_output_location(&dir, &dir.join("../in-results")).unwrap();
+    }
+
+    /// Outputs go under `OUT/files`, so that is what must stay clear of DIR.
+    #[test]
+    fn a_files_folder_that_overlaps_the_input_is_refused() {
+        let root = tempdir().unwrap();
+        let out = root.path().join("out");
+        std::fs::create_dir_all(out.join("files/sub")).unwrap();
+        for dir in [out.join("files"), out.join("files/sub")] {
+            assert!(check_output_location(&dir, &out).is_err(), "{dir:?}");
+        }
+        // On a file system that ignores case the other spelling is the same
+        // folder.
+        if out.join("FILES").exists() {
+            assert!(check_output_location(&out.join("FILES"), &out).is_err());
+        }
+        // Holding DIR is fine while `files` is not part of it.
+        let input = root.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        check_output_location(&input, root.path()).unwrap();
+        #[cfg(unix)]
+        {
+            let linked = root.path().join("linked");
+            std::fs::create_dir(&linked).unwrap();
+            std::os::unix::fs::symlink(&input, linked.join("files")).unwrap();
+            assert!(check_output_location(&input, &linked).is_err());
+        }
+    }
+
+    #[test]
+    fn only_a_large_file_is_announced_before_it_is_read() {
+        assert_eq!(large_file_note(Path::new("a"), LARGE_FILE), None);
+        assert_eq!(
+            large_file_note(Path::new("lib/disk.img"), LARGE_FILE + 1).as_deref(),
+            Some("reading lib/disk.img (256 MB)")
+        );
     }
 
     #[cfg(unix)]

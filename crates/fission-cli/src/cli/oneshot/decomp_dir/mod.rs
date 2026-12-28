@@ -20,10 +20,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use fission_loader::loader::{LoadedBinary, companions};
 use serde::Serialize;
 
 use self::journal::{
-    FileRow, History, Journal, Record, RunEndReason, Status, Unit, UnitRef, replay,
+    Beside, FileRow, History, Journal, Record, RunEndReason, Status, Unit, UnitRef, replay,
 };
 use self::progress::{InFlight, phase_name};
 use self::scan::{FileClass, ScanEntry, check_output_location, hex_sha256, output_path, scan};
@@ -44,6 +45,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// What every file of a run shares.
 struct Run {
     journal: Journal,
+    jobs: usize,
     gate: Arc<RenderGate>,
     /// One render at a time, so a death is that render's.
     probe_gate: Arc<RenderGate>,
@@ -58,6 +60,7 @@ impl Run {
     fn new(journal: Journal, jobs: usize) -> Self {
         Self {
             journal,
+            jobs,
             gate: RenderGate::new(jobs),
             probe_gate: RenderGate::new(1),
             stopped: OnceLock::new(),
@@ -145,13 +148,15 @@ struct FileHooks {
     run: Arc<Run>,
     file: String,
     hash: String,
-    /// Nothing else is run beside it.
-    solo: bool,
+    /// No other file is run beside it, so a death in one of its stages is
+    /// that stage's.
+    alone: bool,
     /// Functions to leave out.
     excluded: BTreeSet<u64>,
     /// A probe renders these functions and no other.
     only: Option<BTreeSet<u64>>,
     counts: Mutex<FunctionCounts>,
+    beside: Mutex<Option<Vec<Beside>>>,
 }
 
 impl FileHooks {
@@ -160,18 +165,23 @@ impl FileHooks {
             run: Arc::clone(run),
             file,
             hash: hash.to_string(),
-            solo: false,
+            alone: false,
             excluded: BTreeSet::new(),
             only: None,
             counts: Mutex::default(),
+            beside: Mutex::default(),
         }
     }
 
     fn unit(&self, unit: Unit, name: &str) -> UnitGuard {
         let (run, file, hash) = (Arc::clone(&self.run), self.file.clone(), self.hash.clone());
-        // A render abandoned at its deadline may still be running, and could
-        // be what dies.
-        let solo = self.solo && run.in_flight.is_idle();
+        // Functions render one at a time only in a probe. A render abandoned
+        // at its deadline may still be running, and could be what dies.
+        let one_at_a_time = match unit {
+            Unit::Phase(_) => self.alone,
+            Unit::Function(_) => self.only.is_some(),
+        };
+        let solo = one_at_a_time && run.in_flight.is_idle();
         run.record(&Record::Start {
             file: file.clone(),
             hash: hash.clone(),
@@ -189,6 +199,13 @@ impl FileHooks {
 
     fn counted(&self) -> FunctionCounts {
         *self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read_beside(&self) -> Option<Vec<Beside>> {
+        self.beside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 
@@ -218,7 +235,7 @@ fn test_fault(file: &str, unit: Unit) {
 
 impl DecompHooks for FileHooks {
     fn acquire(&self) -> Option<RenderPermit> {
-        if self.solo {
+        if self.only.is_some() {
             self.run.probe_gate.acquire()
         } else {
             self.run.gate.acquire()
@@ -247,6 +264,19 @@ impl DecompHooks for FileHooks {
 
     fn counts(&self, counts: FunctionCounts) {
         *self.counts.lock().unwrap_or_else(PoisonError::into_inner) = counts;
+    }
+
+    fn loaded(&self, binary: &LoadedBinary) {
+        let beside: Option<Vec<Beside>> = companions::candidates(binary)
+            .into_iter()
+            .map(|path| {
+                Some(Beside {
+                    sha256: file_sha256(&path),
+                    path: path.into_os_string().into_string().ok()?,
+                })
+            })
+            .collect();
+        *self.beside.lock().unwrap_or_else(PoisonError::into_inner) = beside;
     }
 
     fn cache_tag(&self) -> Option<String> {
@@ -460,14 +490,14 @@ fn decompile_all(
         forget(work.entry);
         (work.at, row.ok())
     };
-    let suspects = suspects(&work);
+    let mut suspects = suspects(&work);
     let (alone, together): (Vec<Work>, Vec<Work>) = work
         .into_iter()
         .partition(|work| !work.suspicion.suspect_stages.is_empty());
     let same_content = |work: &Work| work.entry.hash.clone();
     let mut done = schedule(
         alone,
-        &run.probe_gate,
+        &run.gate,
         1,
         same_content,
         stack_bytes,
@@ -475,13 +505,27 @@ fn decompile_all(
         &mut tick,
     );
     run.check()?;
+    // One abandoned and still running has not been cleared.
+    suspects.retain(|(path, unit)| !run.in_flight.is_running(path, *unit));
+    let mut survived: Vec<NotReproduced> = suspects
+        .into_iter()
+        .map(|(path, unit)| NotReproduced {
+            path,
+            unit: match unit {
+                Unit::Function(address) => format!("{address:#x}"),
+                Unit::Phase(phase) => phase_name(phase).to_string(),
+            },
+        })
+        .collect();
+    survived.sort();
     // Said before the rest is run: what takes several things at once to die
     // may die again.
-    tell(&suspects, history.crashed.is_empty());
+    tell(&survived, history.crashed.is_empty());
     done.extend(schedule(
         together,
         &run.gate,
-        MAX_FILES_IN_FLIGHT,
+        // `--jobs` also bounds how many programs are held in memory.
+        MAX_FILES_IN_FLIGHT.min(run.jobs),
         same_content,
         stack_bytes,
         &each,
@@ -490,11 +534,11 @@ fn decompile_all(
     run.check()?;
     done.sort_by_key(|(at, _)| *at);
     let rows = done.into_iter().filter_map(|(_, row)| row).collect();
-    Ok((rows, suspects))
+    Ok((rows, survived))
 }
 
 /// Everything this run runs alone to see whether it kills the process.
-fn suspects(work: &[Work]) -> Vec<NotReproduced> {
+fn suspects(work: &[Work]) -> Vec<(String, Unit)> {
     let mut found = Vec::new();
     for work in work {
         if work.suspicion.crashed_stage.is_some() {
@@ -505,15 +549,11 @@ fn suspects(work: &[Work]) -> Vec<NotReproduced> {
         let stages = work.suspicion.suspect_stages.iter();
         found.extend(
             functions
-                .map(|address| format!("{address:#x}"))
-                .chain(stages.map(|&phase| phase_name(phase).to_string()))
-                .map(|unit| NotReproduced {
-                    path: path.clone(),
-                    unit,
-                }),
+                .map(|&address| Unit::Function(address))
+                .chain(stages.map(|&phase| Unit::Phase(phase)))
+                .map(|unit| (path.clone(), unit)),
         );
     }
-    found.sort();
     found
 }
 
@@ -569,6 +609,7 @@ fn interrupt(run: &Run, args: &DecompDirArgs, entries: &[&ScanEntry]) -> ! {
         let output = output_path(&args.output, &entry.rel, args.json);
         let _ = std::fs::remove_file(temporary_path(&output));
     }
+    let _ = std::fs::remove_file(probe_output(args));
     std::process::exit(130)
 }
 
@@ -608,10 +649,9 @@ fn probe(
 ) -> Result<()> {
     run.check()?;
     let file = label(&entry.rel);
-    let temporary = temporary_path(&output_path(&args.output, &entry.rel, args.json));
-    create_parent(&temporary)?;
+    let temporary = probe_output(args);
     let hooks = Arc::new(FileHooks {
-        solo: true,
+        alone: true,
         only: Some(functions.clone()),
         ..FileHooks::new(run, file.clone(), &entry.hash)
     });
@@ -621,15 +661,25 @@ fn probe(
     let _ = std::fs::remove_file(&temporary);
     forget(entry);
     run.check()?;
-    // Also those the run never reached.
+    // Also those the run never reached, but not one abandoned at its deadline
+    // and still running: that one may yet end the process.
     for &address in functions {
-        run.record(&Record::End {
-            file: file.clone(),
-            hash: entry.hash.clone(),
-            unit: Unit::Function(address),
-        });
+        let unit = Unit::Function(address);
+        if !run.in_flight.is_running(&file, unit) {
+            run.record(&Record::End {
+                file: file.clone(),
+                hash: entry.hash.clone(),
+                unit,
+            });
+        }
     }
     run.check()
+}
+
+/// Where a probe's output goes before it is thrown away: beside nothing that
+/// could stand in its way.
+fn probe_output(args: &DecompDirArgs) -> PathBuf {
+    temporary_path(&args.output.join("probe"))
 }
 
 fn create_parent(path: &Path) -> Result<()> {
@@ -659,7 +709,13 @@ fn one_file(
         && suspicion.suspect_stages.is_empty()
         && let Some(known) = history.ok.get(&(file.clone(), entry.hash.clone()))
         && known.database == database
-        && std::fs::read(&output).is_ok_and(|bytes| known.output_sha256 == Some(hex_sha256(&bytes)))
+        && known.beside.as_ref().is_some_and(|files| {
+            files
+                .iter()
+                .all(|file| file_sha256(Path::new(&file.path)) == file.sha256)
+        })
+        && known.output_sha256.is_some()
+        && known.output_sha256 == file_sha256(&output)
     {
         return Ok(known.clone());
     }
@@ -674,6 +730,7 @@ fn one_file(
         output: None,
         output_sha256: None,
         database,
+        beside: None,
         hash: entry.hash.clone(),
         build: build.to_string(),
         elapsed_ms: 0,
@@ -691,35 +748,38 @@ fn one_file(
         ));
         row.reproduce = vec![reproduce_command(args, &entry.path, None)];
     } else {
-        create_parent(&output)?;
         let temporary = temporary_path(&output);
         let hooks = Arc::new(FileHooks {
-            solo: !suspicion.suspect_stages.is_empty(),
+            alone: !suspicion.suspect_stages.is_empty(),
             excluded: suspicion.crashed_functions.clone(),
             ..FileHooks::new(run, file, &entry.hash)
         });
         let cli = file_args(args, &entry.path, &temporary);
-        let outcome = guard_panic(|| execute_command_with(&cli, Some(Arc::clone(&hooks) as _)));
+        let outcome = create_parent(&output).and_then(|()| {
+            guard_panic(|| execute_command_with(&cli, Some(Arc::clone(&hooks) as _)))
+        });
         if let Err(stopped) = run.check() {
             let _ = std::fs::remove_file(&temporary);
             return Err(stopped);
         }
         let counts = hooks.counted();
+        row.beside = hooks.read_beside();
         row.functions_total = counts.total;
         row.functions_failed = counts.failed;
         row.functions_timed_out = counts.timed_out;
         let failing = counts.failed + counts.timed_out;
-        match outcome {
+        let published = match outcome {
             // `decomp` calls this a failure too, but says so only outside a
             // contract.
             Ok(()) if counts.total > 0 && failing == counts.total => {
                 row.error = Some("every function failed to decompile".to_string());
+                Ok(None)
             }
-            Ok(()) => {
-                let bytes = std::fs::read(&temporary)
-                    .with_context(|| format!("cannot read {}", temporary.display()))?;
-                std::fs::rename(&temporary, &output)
-                    .with_context(|| format!("cannot write {}", output.display()))?;
+            Ok(()) => publish(&temporary, &output).map(Some),
+            Err(error) => Err(error),
+        };
+        match published {
+            Ok(Some(sha256)) => {
                 row.status = if failing > 0 || !suspicion.crashed_functions.is_empty() {
                     Status::Partial
                 } else {
@@ -730,12 +790,14 @@ fn one_file(
                     row.path,
                     if args.json { "json" } else { "c" }
                 ));
-                row.output_sha256 = Some(hex_sha256(&bytes));
+                row.output_sha256 = Some(sha256);
             }
+            Ok(None) => {}
             Err(error) if disk_full(&error) => {
                 let _ = std::fs::remove_file(&temporary);
                 return Err(error.context("the output disk is full; stopping"));
             }
+            // Anything else is this file's failure and no other's.
             Err(error) => row.error = Some(format!("{error:#}")),
         }
         let _ = std::fs::remove_file(&temporary);
@@ -749,6 +811,23 @@ fn one_file(
     run.record(&Record::Result(row.clone()));
     run.check()?;
     Ok(row)
+}
+
+/// Move what was written to `temporary` into place; its SHA-256.
+fn publish(temporary: &Path, output: &Path) -> Result<String> {
+    let bytes =
+        std::fs::read(temporary).with_context(|| format!("cannot read {}", temporary.display()))?;
+    std::fs::rename(temporary, output)
+        .with_context(|| format!("cannot write {}", output.display()))?;
+    Ok(hex_sha256(&bytes))
+}
+
+/// The SHA-256 of a regular file; none when there is no such file to read.
+fn file_sha256(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    std::fs::read(path).ok().map(|bytes| hex_sha256(&bytes))
 }
 
 /// Say in `row` which functions were left out, and how to see each die.

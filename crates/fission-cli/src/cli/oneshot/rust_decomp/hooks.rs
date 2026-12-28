@@ -165,6 +165,9 @@ pub(crate) trait DecompHooks: Send + Sync {
 
     fn counts(&self, _counts: FunctionCounts) {}
 
+    /// The program as loaded, before anything reads it.
+    fn loaded(&self, _binary: &fission_loader::loader::LoadedBinary) {}
+
     /// Keeps this file's cache entries apart from those of another file with
     /// the same bytes.
     fn cache_tag(&self) -> Option<String> {
@@ -294,11 +297,18 @@ mod tests {
 
         let all = Watching::new(None);
         assert_eq!(decomp_all(Some(Arc::clone(&all))), alone);
-        let expected: Vec<(Phase, bool)> =
-            [Phase::Load, Phase::Discover, Phase::Facts, Phase::Assemble]
-                .into_iter()
-                .flat_map(|phase| [(phase, true), (phase, false)])
-                .collect();
+        // The second `load` covers what is read beside the program and the
+        // checks made on it, after discovery.
+        let expected: Vec<(Phase, bool)> = [
+            Phase::Load,
+            Phase::Discover,
+            Phase::Load,
+            Phase::Facts,
+            Phase::Assemble,
+        ]
+        .into_iter()
+        .flat_map(|phase| [(phase, true), (phase, false)])
+        .collect();
         assert_eq!(*all.stages.lock().unwrap(), expected);
         assert_eq!(all.rendered.lock().unwrap().len(), alone.len());
         assert_eq!(all.counts.lock().unwrap()[0].total, alone.len() as u64);

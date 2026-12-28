@@ -55,6 +55,12 @@ impl InFlight {
         }
     }
 
+    pub(crate) fn is_running(&self, file: &str, unit: Unit) -> bool {
+        self.running()
+            .iter()
+            .any(|running| running.unit == unit && running.file == file)
+    }
+
     pub(crate) fn is_idle(&self) -> bool {
         self.running().is_empty()
     }

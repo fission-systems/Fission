@@ -33,12 +33,28 @@ pub fn set_flag_on_interrupt(flag: &'static AtomicBool) -> io::Result<()> {
     install()
 }
 
-/// Route SIGTERM to the flag given to [`set_flag_on_interrupt`] as well.
-/// Does nothing off Unix.
+/// Route SIGTERM to the flag given to [`set_flag_on_interrupt`] as well, and
+/// SIGHUP unless the process ignores it, as under `nohup`. Does nothing off
+/// Unix.
 pub fn also_flag_on_terminate() -> io::Result<()> {
     #[cfg(unix)]
-    handle(libc::SIGTERM)?;
+    {
+        handle(libc::SIGTERM)?;
+        if !ignored(libc::SIGHUP) {
+            handle(libc::SIGHUP)?;
+        }
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn ignored(signal: libc::c_int) -> bool {
+    // SAFETY: a zeroed sigaction is a valid value to be written over.
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: the new-action pointer is null, so this only reads the current
+    // action into `current`.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) };
+    read == 0 && current.sa_sigaction == libc::SIG_IGN
 }
 
 #[cfg(unix)]
@@ -149,6 +165,29 @@ mod tests {
         FLAG_UNDER_TEST.store(false, Ordering::SeqCst);
         // SAFETY: As above, with the same handler installed for SIGTERM.
         assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
+
+        // A closed terminal is an interrupt too, unless the process was told to
+        // outlive it (`nohup`).
+        let hangup = || {
+            // SAFETY: as for SIGINT above, a query into a zeroed local.
+            let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: the new-action pointer is null, so nothing changes.
+            let read = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut current) };
+            assert_eq!(read, 0);
+            current.sa_sigaction
+        };
+        // SAFETY: ignoring a signal installs no code.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        also_flag_on_terminate().expect("install handler");
+        assert_eq!(hangup(), libc::SIG_IGN);
+        // SAFETY: the default action is restored before the handler is asked for.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+        also_flag_on_terminate().expect("install handler");
+        assert_ne!(hangup(), libc::SIG_DFL);
+        FLAG_UNDER_TEST.store(false, Ordering::SeqCst);
+        // SAFETY: the handler installed just above only stores to an atomic.
+        assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
         assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
     }
 }
