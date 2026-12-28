@@ -2,21 +2,30 @@
 //!
 //! Each binary goes through the `execute_command` path `decomp` uses. What
 //! this adds is a scheduler that keeps a few binaries in flight under one
-//! limit on renders, a journal of what is in flight, and a summary.
+//! limit on renders, a journal of what is in flight, and a summary. The
+//! journal is also how a hang or a crash is located: what was in flight when a
+//! run died is rendered alone by the next one, and left out once it has died
+//! alone.
 
 pub(crate) mod journal;
+mod progress;
 pub(crate) mod scan;
 mod scheduler;
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 
-use self::journal::{FileRow, History, Journal, Record, RunEndReason, Status, Unit, replay};
+use self::journal::{
+    FileRow, History, Journal, Record, RunEndReason, Status, Unit, UnitRef, replay,
+};
+use self::progress::{InFlight, phase_name};
 use self::scan::{FileClass, ScanEntry, check_output_location, hex_sha256, output_path, scan};
 use self::scheduler::{MAX_FILES_IN_FLIGHT, schedule};
 use super::execute_command_with;
@@ -26,16 +35,52 @@ use super::rust_decomp::hooks::{
 use super::rust_decomp::{resolve_decomp_stack_size_bytes, resolve_resource_limits};
 use crate::cli::args::{DecompDirArgs, OneShotArgs};
 
+/// How often the progress line is printed.
+const PROGRESS_EVERY: Duration = Duration::from_secs(10);
+
+/// Set by Ctrl+C and SIGTERM.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
 /// What every file of a run shares.
 struct Run {
     journal: Journal,
     gate: Arc<RenderGate>,
+    /// One render at a time, so a death is that render's.
+    probe_gate: Arc<RenderGate>,
     /// Why the run is stopping. Set once; every file in flight reads it.
     stopped: OnceLock<String>,
+    in_flight: InFlight,
+    /// Set with the run's last record; nothing may follow it.
+    ended: Mutex<bool>,
 }
 
 impl Run {
+    fn new(journal: Journal, jobs: usize) -> Self {
+        Self {
+            journal,
+            gate: RenderGate::new(jobs),
+            probe_gate: RenderGate::new(1),
+            stopped: OnceLock::new(),
+            in_flight: InFlight::default(),
+            ended: Mutex::new(false),
+        }
+    }
+
     fn record(&self, record: &Record) {
+        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*ended {
+            self.append(record);
+        }
+    }
+
+    /// Write the run's last record.
+    fn end(&self, reason: RunEndReason) {
+        let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        self.append(&Record::RunEnd { reason });
+        *ended = true;
+    }
+
+    fn append(&self, record: &Record) {
         // Without the journal a crash could not be located.
         if let Err(error) = self.journal.append(record) {
             self.stop(format!("cannot write the journal; stopping: {error}"));
@@ -47,6 +92,7 @@ impl Run {
     fn stop(&self, why: String) {
         let _ = self.stopped.set(why);
         self.gate.close();
+        self.probe_gate.close();
     }
 
     fn check(&self) -> Result<()> {
@@ -57,24 +103,88 @@ impl Run {
     }
 }
 
+/// What earlier runs say about one file.
+#[derive(Default)]
+struct Suspicion {
+    /// The process died in this stage, alone: the file is not run.
+    crashed_stage: Option<Phase>,
+    /// The process died rendering these, alone: they are left out.
+    crashed_functions: BTreeSet<u64>,
+    /// In flight with other work when a run died: rendered alone first.
+    suspect_functions: BTreeSet<u64>,
+    /// A stage was in flight when a run died: the whole file runs alone.
+    suspect_stage: bool,
+}
+
+impl Suspicion {
+    fn of(history: &History, file: &str, hash: &str) -> Self {
+        let mut suspicion = Suspicion::default();
+        let mine = |unit: &&UnitRef| unit.file == file && unit.hash == hash;
+        for unit in history.crashed.iter().filter(mine) {
+            match unit.unit {
+                Unit::Phase(phase) => suspicion.crashed_stage = Some(phase),
+                Unit::Function(address) => {
+                    suspicion.crashed_functions.insert(address);
+                }
+            }
+        }
+        for unit in history.suspects.iter().filter(mine) {
+            match unit.unit {
+                Unit::Phase(_) => suspicion.suspect_stage = true,
+                Unit::Function(address) => {
+                    suspicion.suspect_functions.insert(address);
+                }
+            }
+        }
+        suspicion
+    }
+}
+
 /// The hooks of one file's `decomp`.
 struct FileHooks {
     run: Arc<Run>,
     file: String,
     hash: String,
+    /// Nothing else is run beside it.
+    solo: bool,
+    /// Functions to leave out.
+    excluded: BTreeSet<u64>,
+    /// A probe renders these functions and no other.
+    only: Option<BTreeSet<u64>>,
     counts: Mutex<FunctionCounts>,
 }
 
 impl FileHooks {
-    fn unit(&self, unit: Unit) -> UnitGuard {
+    fn new(run: &Arc<Run>, file: String, hash: &str) -> Self {
+        Self {
+            run: Arc::clone(run),
+            file,
+            hash: hash.to_string(),
+            solo: false,
+            excluded: BTreeSet::new(),
+            only: None,
+            counts: Mutex::default(),
+        }
+    }
+
+    fn unit(&self, unit: Unit, name: &str) -> UnitGuard {
         let (run, file, hash) = (Arc::clone(&self.run), self.file.clone(), self.hash.clone());
+        // A render abandoned at its deadline may still be running, and could
+        // be what dies.
+        let solo = self.solo && run.in_flight.is_idle();
         run.record(&Record::Start {
             file: file.clone(),
             hash: hash.clone(),
             unit,
-            solo: false,
+            solo,
         });
-        UnitGuard::new(move || run.record(&Record::End { file, hash, unit }))
+        run.in_flight.start(&file, unit, name);
+        #[cfg(debug_assertions)]
+        test_fault(&file, unit);
+        UnitGuard::new(move || {
+            run.in_flight.end(&file, unit);
+            run.record(&Record::End { file, hash, unit });
+        })
     }
 
     fn counted(&self) -> FunctionCounts {
@@ -82,17 +192,57 @@ impl FileHooks {
     }
 }
 
+/// The fault the crash and hang tests ask a debug build for: the unit named by
+/// `FISSION_DECOMP_DIR_TEST_ABORT` or `_HANG` (`<file>:<0xaddress or stage>`)
+/// dies, or never ends, once its start is journaled.
+#[cfg(debug_assertions)]
+fn test_fault(file: &str, unit: Unit) {
+    let named = |variable: &str| {
+        std::env::var(variable).is_ok_and(|value| {
+            value.rsplit_once(':').is_some_and(|(of, what)| {
+                of == file
+                    && match unit {
+                        Unit::Function(address) => what == format!("{address:#x}"),
+                        Unit::Phase(phase) => what == phase_name(phase),
+                    }
+            })
+        })
+    };
+    if named("FISSION_DECOMP_DIR_TEST_ABORT") {
+        std::process::abort();
+    }
+    while named("FISSION_DECOMP_DIR_TEST_HANG") {
+        std::thread::park();
+    }
+}
+
 impl DecompHooks for FileHooks {
     fn acquire(&self) -> Option<RenderPermit> {
-        self.run.gate.acquire()
+        if self.solo {
+            self.run.probe_gate.acquire()
+        } else {
+            self.run.gate.acquire()
+        }
     }
 
     fn phase(&self, phase: Phase) -> UnitGuard {
-        self.unit(Unit::Phase(phase))
+        self.unit(Unit::Phase(phase), "")
     }
 
-    fn function(&self, address: u64, _name: &str) -> UnitGuard {
-        self.unit(Unit::Function(address))
+    fn function(&self, address: u64, name: &str) -> UnitGuard {
+        self.unit(Unit::Function(address), name)
+    }
+
+    fn includes(&self, address: u64) -> bool {
+        match &self.only {
+            Some(only) => only.contains(&address),
+            None => !self.excluded.contains(&address),
+        }
+    }
+
+    /// A probe has to render, not print a kept row.
+    fn keeps_rows(&self) -> bool {
+        self.only.is_none()
     }
 
     fn counts(&self, counts: FunctionCounts) {
@@ -121,7 +271,8 @@ struct SkippedFile {
     reason: String,
 }
 
-#[derive(Serialize)]
+/// A render abandoned at its deadline that had not ended when the run did.
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
 struct StillRunning {
     path: String,
     address: String,
@@ -159,11 +310,7 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1)
     });
-    let run = Arc::new(Run {
-        journal,
-        gate: RenderGate::new(jobs),
-        stopped: OnceLock::new(),
-    });
+    let run = Arc::new(Run::new(journal, jobs));
     run.record(&Record::RunStart {
         build: build.clone(),
         options,
@@ -189,16 +336,20 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
         .build_global();
+    // Where there is no signal to catch, the default ends the process, which
+    // a later run reads as a crash and clears by running the work alone.
+    if crate::cli::interrupt::set_flag_on_interrupt(&INTERRUPTED).is_ok() {
+        let _ = crate::cli::interrupt::also_flag_on_terminate();
+    }
     let results = decompile_all(&run, &args, &attempted, &history, &build)?;
-    run.record(&Record::RunEnd {
-        reason: RunEndReason::Done,
-    });
+    let still_running = still_running(&run);
+    run.end(RunEndReason::Done);
     run.check()?;
 
     let summary = Summary {
         results: &results,
         skipped: &skipped,
-        still_running: &[],
+        still_running: &still_running,
     };
     let text = serde_json::to_string_pretty(&summary)? + "\n";
     let path = args.output.join("summary.json");
@@ -219,7 +370,16 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
     Ok(())
 }
 
-/// One row per entry, in the order of `entries`.
+/// An attempted file and what is suspected of it.
+struct Work<'a> {
+    /// Its place in the summary.
+    at: usize,
+    entry: &'a ScanEntry,
+    suspicion: Suspicion,
+}
+
+/// One row per entry, in the order of `entries`. What was in flight when an
+/// earlier run died goes first, one thing at a time.
 fn decompile_all(
     run: &Arc<Run>,
     args: &DecompDirArgs,
@@ -227,36 +387,179 @@ fn decompile_all(
     history: &History,
     build: &str,
 ) -> Result<Vec<FileRow>> {
+    let stack_bytes = resolve_decomp_stack_size_bytes();
+    let mut printed = Instant::now();
+    let mut tick = || {
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            interrupt(run, args, entries);
+        }
+        if printed.elapsed() >= PROGRESS_EVERY {
+            complain(&run.in_flight.line(entries.len()));
+            printed = Instant::now();
+        }
+    };
+
     // Largest first: what takes longest should not start last.
-    let mut work: Vec<(usize, &ScanEntry)> = entries.iter().copied().enumerate().collect();
-    work.sort_by_key(|(at, entry)| (std::cmp::Reverse(entry.size), *at));
+    let mut work: Vec<Work> = entries
+        .iter()
+        .enumerate()
+        .map(|(at, &entry)| Work {
+            at,
+            entry,
+            suspicion: Suspicion::of(history, &label(&entry.rel), &entry.hash),
+        })
+        .collect();
+    work.sort_by_key(|work| (std::cmp::Reverse(work.entry.size), work.at));
     #[cfg(debug_assertions)]
     if std::env::var_os("FISSION_DECOMP_DIR_TEST_ORDER").is_some_and(|order| order == "reverse") {
         work.reverse();
     }
-    let mut done = schedule(
-        work,
-        &run.gate,
-        MAX_FILES_IN_FLIGHT,
-        |(_, entry)| entry.hash.clone(),
-        resolve_decomp_stack_size_bytes(),
-        |(at, entry)| {
-            let row = one_file(run, args, entry, history, build);
-            match &row {
-                Ok(row) => report(args, &status_line(row)),
-                Err(error) => run.stop(format!("{error:#}")),
+
+    // One run per file: the gate already renders one function at a time, and
+    // loading a large program again for each would make recovery slow.
+    let probes: Vec<(&ScanEntry, &BTreeSet<u64>)> = work
+        .iter()
+        .filter(|work| work.suspicion.crashed_stage.is_none())
+        .filter(|work| !work.suspicion.suspect_functions.is_empty())
+        .map(|work| (work.entry, &work.suspicion.suspect_functions))
+        .collect();
+    schedule(
+        probes,
+        &run.probe_gate,
+        1,
+        |(entry, _)| entry.hash.clone(),
+        stack_bytes,
+        |&(entry, functions)| {
+            if let Err(error) = probe(run, args, entry, functions) {
+                run.stop(format!("{error:#}"));
             }
-            fission_decompiler::forget_thumb_call_targets(&tagged_hash(
-                &entry.hash,
-                &label(&entry.rel),
-            ));
-            (*at, row.ok())
         },
-        || {},
+        &mut tick,
     );
     run.check()?;
+
+    let each = |work: &Work| {
+        let row = one_file(run, args, work.entry, &work.suspicion, history, build);
+        match &row {
+            Ok(row) => report(args, &status_line(row)),
+            Err(error) => run.stop(format!("{error:#}")),
+        }
+        run.in_flight.file_done();
+        forget(work.entry);
+        (work.at, row.ok())
+    };
+    let (alone, together): (Vec<Work>, Vec<Work>) = work
+        .into_iter()
+        .partition(|work| work.suspicion.suspect_stage);
+    let mut done = Vec::new();
+    for (work, gate, cap) in [
+        (alone, &run.probe_gate, 1),
+        (together, &run.gate, MAX_FILES_IN_FLIGHT),
+    ] {
+        done.extend(schedule(
+            work,
+            gate,
+            cap,
+            |work| work.entry.hash.clone(),
+            stack_bytes,
+            &each,
+            &mut tick,
+        ));
+        run.check()?;
+    }
     done.sort_by_key(|(at, _)| *at);
     Ok(done.into_iter().filter_map(|(_, row)| row).collect())
+}
+
+/// Drop what a finished file left in process-wide state.
+fn forget(entry: &ScanEntry) {
+    fission_decompiler::forget_thumb_call_targets(&tagged_hash(&entry.hash, &label(&entry.rel)));
+}
+
+/// Ctrl+C or SIGTERM: say what was in flight, end the journal so that none of
+/// it is condemned, and leave.
+fn interrupt(run: &Run, args: &DecompDirArgs, entries: &[&ScanEntry]) -> ! {
+    run.stop("interrupted".to_string());
+    complain("interrupted");
+    for unit in run.in_flight.snapshot() {
+        complain(&format!(
+            "still in flight: {} {} {}s",
+            unit.file,
+            unit.what,
+            unit.age.as_secs()
+        ));
+    }
+    run.end(RunEndReason::Interrupted);
+    for entry in entries {
+        let output = output_path(&args.output, &entry.rel, args.json);
+        let _ = std::fs::remove_file(temporary_path(&output));
+    }
+    std::process::exit(130)
+}
+
+/// A line on stderr that, unlike `eprintln!`, a closed pipe does not turn into
+/// a panic.
+fn complain(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// Renders abandoned at their deadline and not ended since.
+fn still_running(run: &Run) -> Vec<StillRunning> {
+    let mut found: Vec<StillRunning> = run
+        .in_flight
+        .snapshot()
+        .into_iter()
+        .filter_map(|unit| match unit.unit {
+            Unit::Function(address) => Some(StillRunning {
+                path: unit.file,
+                address: format!("{address:#x}"),
+            }),
+            Unit::Phase(_) => None,
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Render the functions of one file that were in flight when a run died, one
+/// at a time and with nothing else rendering. Surviving clears them; what is
+/// printed is thrown away.
+fn probe(
+    run: &Arc<Run>,
+    args: &DecompDirArgs,
+    entry: &ScanEntry,
+    functions: &BTreeSet<u64>,
+) -> Result<()> {
+    run.check()?;
+    let file = label(&entry.rel);
+    let temporary = temporary_path(&output_path(&args.output, &entry.rel, args.json));
+    create_parent(&temporary)?;
+    let hooks = Arc::new(FileHooks {
+        solo: true,
+        only: Some(functions.clone()),
+        ..FileHooks::new(run, file.clone(), &entry.hash)
+    });
+    let cli = file_args(args, &entry.path, &temporary);
+    // A failure it reports is the file's to report when it is run.
+    let _ = guard_panic(|| execute_command_with(&cli, Some(hooks as _)));
+    let _ = std::fs::remove_file(&temporary);
+    forget(entry);
+    run.check()?;
+    // Also those the run never reached.
+    for &address in functions {
+        run.record(&Record::End {
+            file: file.clone(),
+            hash: entry.hash.clone(),
+            unit: Unit::Function(address),
+        });
+    }
+    run.check()
+}
+
+fn create_parent(path: &Path) -> Result<()> {
+    let parent = path.parent().context("an output has a folder")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))
 }
 
 /// Decompile one program, or reuse what an earlier run wrote for it.
@@ -264,6 +567,7 @@ fn one_file(
     run: &Arc<Run>,
     args: &DecompDirArgs,
     entry: &ScanEntry,
+    suspicion: &Suspicion,
     history: &History,
     build: &str,
 ) -> Result<FileRow> {
@@ -272,8 +576,11 @@ fn one_file(
     let output = output_path(&args.output, &entry.rel, args.json);
     let database = database_digest(args, &entry.path);
     // The file on disk must still be the one this row describes: a later run
-    // over other content or options writes to the same path.
-    if let Some(known) = history.ok.get(&(file.clone(), entry.hash.clone()))
+    // over other content or options writes to the same path. A file the
+    // process has died in gets a row that says so.
+    if suspicion.crashed_stage.is_none()
+        && suspicion.crashed_functions.is_empty()
+        && let Some(known) = history.ok.get(&(file.clone(), entry.hash.clone()))
         && known.database == database
         && std::fs::read(&output).is_ok_and(|bytes| known.output_sha256 == Some(hex_sha256(&bytes)))
     {
@@ -299,16 +606,20 @@ fn one_file(
     };
     if let FileClass::Unloadable(reason) = &entry.class {
         row.error = Some(reason.clone());
+    } else if let Some(phase) = suspicion.crashed_stage {
+        row.status = Status::Crashed;
+        row.error = Some(format!(
+            "the process died in its {} stage in an earlier run",
+            phase_name(phase)
+        ));
+        row.reproduce = vec![reproduce_command(args, &entry.path, None)];
     } else {
-        let parent = output.parent().context("an output has a folder")?;
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
+        create_parent(&output)?;
         let temporary = temporary_path(&output);
         let hooks = Arc::new(FileHooks {
-            run: Arc::clone(run),
-            file,
-            hash: entry.hash.clone(),
-            counts: Mutex::default(),
+            solo: suspicion.suspect_stage,
+            excluded: suspicion.crashed_functions.clone(),
+            ..FileHooks::new(run, file, &entry.hash)
         });
         let cli = file_args(args, &entry.path, &temporary);
         let outcome = guard_panic(|| execute_command_with(&cli, Some(Arc::clone(&hooks) as _)));
@@ -332,7 +643,7 @@ fn one_file(
                     .with_context(|| format!("cannot read {}", temporary.display()))?;
                 std::fs::rename(&temporary, &output)
                     .with_context(|| format!("cannot write {}", output.display()))?;
-                row.status = if failing > 0 {
+                row.status = if failing > 0 || !suspicion.crashed_functions.is_empty() {
                     Status::Partial
                 } else {
                     Status::Ok
@@ -351,6 +662,7 @@ fn one_file(
             Err(error) => row.error = Some(format!("{error:#}")),
         }
         let _ = std::fs::remove_file(&temporary);
+        leave_out(args, entry, &suspicion.crashed_functions, &mut row);
     }
     if row.output.is_none() {
         // What an earlier run wrote no longer describes this input.
@@ -360,6 +672,67 @@ fn one_file(
     run.record(&Record::Result(row.clone()));
     run.check()?;
     Ok(row)
+}
+
+/// Say in `row` which functions were left out, and how to see each die.
+fn leave_out(
+    args: &DecompDirArgs,
+    entry: &ScanEntry,
+    functions: &BTreeSet<u64>,
+    row: &mut FileRow,
+) {
+    if functions.is_empty() {
+        return;
+    }
+    row.crashed_functions = functions.iter().map(|at| format!("{at:#x}")).collect();
+    row.error.get_or_insert_with(|| {
+        format!(
+            "left out {} function(s) the process died rendering in an earlier run",
+            functions.len()
+        )
+    });
+    row.reproduce = std::iter::once(None)
+        .chain(functions.iter().copied().map(Some))
+        .map(|address| reproduce_command(args, &entry.path, address))
+        .collect();
+}
+
+/// The `decomp` that does to `binary`, or to one function of it, what this run
+/// did.
+fn reproduce_command(args: &DecompDirArgs, binary: &Path, address: Option<u64>) -> String {
+    let mut command = vec!["fission_cli".to_string()];
+    if args.load.no_analysis_db {
+        command.push("--no-db".to_string());
+    }
+    for path in &args.load.library_paths {
+        command.push(format!("--library-path {}", quoted(path)));
+    }
+    if args.no_unpack {
+        command.push("--no-unpack".to_string());
+    }
+    command.push("decomp".to_string());
+    command.push(quoted(binary));
+    command.push(match address {
+        Some(address) => format!("--addr {address:#x}"),
+        None if args.json => "--all --json".to_string(),
+        None => "--project".to_string(),
+    });
+    command.join(" ")
+}
+
+/// `path` as one word of a command line.
+fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = |c: char| {
+        c.is_ascii_alphanumeric() || "_-./+=,@:".contains(c) || (cfg!(windows) && c == '\\')
+    };
+    if !text.is_empty() && text.chars().all(plain) {
+        text
+    } else if cfg!(windows) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// The `decomp <file> --project` (or `--all --json`) that `run` asks for.
@@ -525,15 +898,22 @@ mod tests {
     fn a_stopped_run_stays_stopped() {
         let out = fission_util::tempdir::tempdir().unwrap();
         let (journal, _) = Journal::open(&out.path().join("journal.jsonl")).unwrap();
-        let run = Run {
-            journal,
-            gate: RenderGate::new(1),
-            stopped: OnceLock::new(),
-        };
+        let run = Run::new(journal, 1);
         run.stop("disk gone".to_string());
         assert!(run.check().is_err());
         // Every file in flight has to see it, not only the first to ask.
         assert!(run.check().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reproduce_command_keeps_a_path_in_one_word() {
+        assert_eq!(
+            quoted(Path::new("/a/lib-1.0/libx.so")),
+            "/a/lib-1.0/libx.so"
+        );
+        assert_eq!(quoted(Path::new("/a b/c")), "'/a b/c'");
+        assert_eq!(quoted(Path::new("it's")), r"'it'\''s'");
     }
 
     #[test]

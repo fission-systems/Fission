@@ -541,3 +541,261 @@ fn a_failing_journal_write_stops_the_run() {
         "{stdout}"
     );
 }
+
+fn first_address(binary: &Path) -> String {
+    let output = run(&[
+        "--no-db",
+        "decomp",
+        str(binary),
+        "--all",
+        "--json",
+        "--no-stats",
+    ]);
+    ok(&output);
+    let rows: Value = serde_json::from_slice(&output.stdout).expect("JSON rows");
+    rows[0]["address"].as_str().expect("address").to_string()
+}
+
+/// A run over `folder` with one of the debug build's test variables set.
+fn decomp_dir_with(folder: &Path, out: &Path, variable: &str, value: &str) -> Output {
+    cli()
+        .args(["decomp-dir", str(folder), "-o", str(out)])
+        .env(variable, value)
+        .output()
+        .expect("run fission_cli")
+}
+
+#[test]
+fn a_proven_crash_is_left_out_on_the_third_run() {
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    let address = first_address(&folder.path().join("x86/typedb.so"));
+    let go = || {
+        decomp_dir_with(
+            folder.path(),
+            out.path(),
+            "FISSION_DECOMP_DIR_TEST_ABORT",
+            &format!("x86/typedb.so:{address}"),
+        )
+    };
+    assert!(!go().status.success(), "the run dies");
+    assert!(!go().status.success(), "it dies again, alone");
+    ok(&go());
+
+    let crashed = row(out.path(), "x86/typedb.so");
+    assert_eq!(crashed["status"], "partial", "{crashed}");
+    assert_eq!(crashed["crashed_functions"], serde_json::json!([address]));
+    assert!(crashed["error"].is_string(), "{crashed}");
+    let reproduce = crashed["reproduce"].as_array().unwrap();
+    assert!(
+        reproduce[0]
+            .as_str()
+            .unwrap()
+            .contains("fission_cli decomp"),
+        "{crashed}"
+    );
+    assert!(
+        reproduce[1]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("--addr {address}")),
+        "{crashed}"
+    );
+    let written = text(&std::fs::read(output_of(out.path(), "x86/typedb.so")).unwrap());
+    let address = address.trim_start_matches("0x");
+    assert!(!written.contains(address), "{written}");
+    for rel in ["arm64/csel.so", "win/fkb.exe"] {
+        assert_eq!(row(out.path(), rel)["status"], "ok");
+    }
+}
+
+#[test]
+fn a_crashed_stage_marks_the_file_crashed() {
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    let go = || {
+        decomp_dir_with(
+            folder.path(),
+            out.path(),
+            "FISSION_DECOMP_DIR_TEST_ABORT",
+            "x86/typedb.so:discover",
+        )
+    };
+    assert!(!go().status.success());
+    assert!(!go().status.success());
+    ok(&go());
+    let crashed = row(out.path(), "x86/typedb.so");
+    assert_eq!(crashed["status"], "crashed", "{crashed}");
+    assert_eq!(crashed["output"], Value::Null);
+    assert!(
+        crashed["error"].as_str().unwrap().contains("discover"),
+        "{crashed}"
+    );
+    assert_eq!(crashed["reproduce"].as_array().unwrap().len(), 1);
+    assert_eq!(row(out.path(), "win/fkb.exe")["status"], "ok");
+}
+
+#[test]
+fn a_suspect_that_survives_alone_is_cleared() {
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    let address = first_address(&folder.path().join("x86/typedb.so"));
+    let died = decomp_dir_with(
+        folder.path(),
+        out.path(),
+        "FISSION_DECOMP_DIR_TEST_ABORT",
+        &format!("x86/typedb.so:{address}"),
+    );
+    assert!(!died.status.success());
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let cleared = row(out.path(), "x86/typedb.so");
+    assert_eq!(cleared["status"], "ok", "{cleared}");
+    assert_eq!(cleared["crashed_functions"], serde_json::json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_condemns_nothing() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    let address = first_address(&folder.path().join("x86/typedb.so"));
+    let child = cli()
+        .args(["decomp-dir", str(folder.path()), "-o", str(out.path())])
+        .env(
+            "FISSION_DECOMP_DIR_TEST_HANG",
+            format!("x86/typedb.so:{address}"),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run fission_cli");
+    let wanted = u64::from_str_radix(address.trim_start_matches("0x"), 16).unwrap();
+    let started = || {
+        std::fs::read_to_string(out.path().join("journal.jsonl")).is_ok_and(|journal| {
+            journal.lines().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|record| {
+                    record["record"] == "start"
+                        && record["file"] == "x86/typedb.so"
+                        && record["unit"]["function"] == wanted
+                })
+            })
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started() {
+        assert!(Instant::now() < deadline, "the function never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ok(&Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .output()
+        .expect("run kill"));
+    let output = child.wait_with_output().expect("wait for fission_cli");
+    assert_eq!(output.status.code(), Some(130));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("x86/typedb.so") && stderr.contains(&address),
+        "{stderr}"
+    );
+
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let row = row(out.path(), "x86/typedb.so");
+    assert_eq!(row["status"], "ok", "{row}");
+    assert_eq!(row["crashed_functions"], serde_json::json!([]));
+}
+
+#[test]
+fn an_abandoned_render_is_listed_as_still_running() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(folder.path(), "typedb.so", &typedb());
+    let address = first_address(&folder.path().join("typedb.so"));
+    let output = cli()
+        .args([
+            "decomp-dir",
+            str(folder.path()),
+            "-o",
+            str(out.path()),
+            "--timeout-ms",
+            "1000",
+        ])
+        .env(
+            "FISSION_DECOMP_DIR_TEST_HANG",
+            format!("typedb.so:{address}"),
+        )
+        .output()
+        .expect("run fission_cli");
+    ok(&output);
+    let row = row(out.path(), "typedb.so");
+    assert_eq!(row["status"], "partial", "{row}");
+    assert_eq!(row["functions_timed_out"], 1);
+    assert_eq!(
+        summary(out.path())["still_running"],
+        serde_json::json!([{ "path": "typedb.so", "address": address }])
+    );
+}
+
+fn journal(out: &Path) -> Vec<Value> {
+    std::fs::read_to_string(out.join("journal.jsonl"))
+        .expect("journal")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("record"))
+        .collect()
+}
+
+#[test]
+fn suspects_of_one_file_are_probed_in_one_load() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    write(folder.path(), "typedb.so", &typedb());
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    // What a run killed with two renders in flight leaves behind.
+    let records = journal(out.path());
+    let functions: Vec<Value> = records
+        .iter()
+        .filter(|record| record["record"] == "start" && record["unit"]["function"].is_u64())
+        .take(2)
+        .cloned()
+        .collect();
+    assert_eq!(functions.len(), 2);
+    let mut killed = vec![records[0].clone()];
+    killed.extend(functions);
+    let mut text = std::fs::read_to_string(out.path().join("journal.jsonl")).unwrap();
+    for record in &killed {
+        text.push_str(&format!("{record}\n"));
+    }
+    std::fs::write(out.path().join("journal.jsonl"), text).unwrap();
+    let before = journal(out.path()).len();
+
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let solo: Vec<Value> = journal(out.path())
+        .split_off(before)
+        .into_iter()
+        .filter(|record| record["record"] == "start" && record["solo"] == true)
+        .collect();
+    let loads = solo
+        .iter()
+        .filter(|record| record["unit"]["phase"] == "load")
+        .count();
+    let rendered = solo
+        .iter()
+        .filter(|record| record["unit"]["function"].is_u64())
+        .count();
+    assert_eq!((loads, rendered), (1, 2), "{solo:?}");
+    assert_eq!(row(out.path(), "typedb.so")["status"], "ok");
+}
+
+#[test]
+fn skip_leaves_a_file_out() {
+    let (folder, out) = (corpus(), tempdir().unwrap());
+    ok(&decomp_dir(
+        folder.path(),
+        out.path(),
+        &["--skip", "x86/typedb.so"],
+    ));
+    assert!(
+        summary(out.path())["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "x86/typedb.so" && entry["reason"] == "--skip")
+    );
+    assert!(!output_of(out.path(), "x86/typedb.so").exists());
+}

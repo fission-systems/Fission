@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::oneshot::rust_decomp::hooks::Phase;
@@ -147,7 +147,7 @@ fn lock(file: &File, path: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: the descriptor stays open for as long as `file` is borrowed.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        bail!(
+        anyhow::bail!(
             "another run is using {} ({})",
             path.display(),
             std::io::Error::last_os_error()
@@ -379,6 +379,14 @@ mod tests {
             let history = replay(&records, build, options);
             assert!(history.ok.is_empty() && history.suspects.is_empty());
         }
+    }
+
+    /// A crash proven against one executable says nothing about the next.
+    #[test]
+    fn a_rebuilt_binary_forgets_crashes() {
+        let records = [run(), start(F, true)];
+        assert_eq!(replay(&records, "b", "o").crashed.len(), 1);
+        assert!(replay(&records, "rebuilt", "o").crashed.is_empty());
     }
 
     #[test]

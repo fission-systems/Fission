@@ -1866,6 +1866,38 @@ skipped, and `OUT` must be outside `DIR`. `--library-path`, `--no-db`,
 `--arch`, `--member`, `--base`, `--entry` and `--db` describe one program and
 are ignored with a warning.
 
+### Finding what stopped a run
+
+While it runs, a line on stderr every ten seconds names the unit that has been
+running longest, a function or a stage (`load`, `discover`, `facts`,
+`assemble`):
+
+```text
+[files 3/214] [functions 1840] longest: lib/libx.so 0x4012a0 parse_header 94s
+```
+
+**A hang.** A function that passes its deadline (`--timeout-ms`, five minutes
+unless the configuration says otherwise) is abandoned, counted as timed out and
+listed in `still_running` if it never ends. A stage has no deadline: press
+Ctrl+C. That (and SIGTERM) prints everything in flight, records that the run
+was interrupted so that nothing is blamed for it, and exits with status 130.
+`--skip` the file to go on without it.
+
+**A crash** ends the whole process. Run the same command again:
+
+1. What was in flight is run alone first: each suspect function by itself, and
+   a file whose stage was in flight by itself. What survives is cleared.
+2. What the process dies in while alone is proven. The run after that leaves a
+   proven function out (the row is `partial` and lists `crashed_functions`), or
+   does not run a file whose stage crashed (the row is `crashed`).
+3. The row's `reproduce` commands show the same death with `decomp` alone.
+
+Proven crashes are kept in `journal.jsonl` until `--force`, a new
+`fission_cli` build or different output options. A death that takes several
+things in flight at once, such as running out of memory, does not happen alone:
+the next run clears the suspects and goes on as before, so lower `--jobs` or
+`--skip` the largest files.
+
 ---
 
 ## Runtime Command

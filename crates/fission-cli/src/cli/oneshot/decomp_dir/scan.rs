@@ -27,8 +27,6 @@ pub(crate) struct ScanEntry {
     pub(crate) class: FileClass,
     /// SHA-256 hex of the bytes; empty for a skipped entry.
     pub(crate) hash: String,
-    // Read by the scheduler.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) size: u64,
 }
 

@@ -33,19 +33,32 @@ pub fn set_flag_on_interrupt(flag: &'static AtomicBool) -> io::Result<()> {
     install()
 }
 
+/// Route SIGTERM to the flag given to [`set_flag_on_interrupt`] as well.
+/// Does nothing off Unix.
+pub fn also_flag_on_terminate() -> io::Result<()> {
+    #[cfg(unix)]
+    handle(libc::SIGTERM)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn install() -> io::Result<()> {
-    extern "C" fn on_sigint(_signal: libc::c_int) {
+    handle(libc::SIGINT)
+}
+
+#[cfg(unix)]
+fn handle(signal: libc::c_int) -> io::Result<()> {
+    extern "C" fn on_signal(_signal: libc::c_int) {
         raise_flag();
     }
     // SAFETY: a zeroed sigaction is a valid starting value; every field the
     // kernel reads is set below.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
-        if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
+        if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -130,6 +143,12 @@ mod tests {
         // SAFETY: As above: the handler is still installed, so the signal is handled and the
         // process lives on.
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
+        // SIGTERM, once asked for, sets it too.
+        also_flag_on_terminate().expect("install handler");
+        FLAG_UNDER_TEST.store(false, Ordering::SeqCst);
+        // SAFETY: As above, with the same handler installed for SIGTERM.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
         assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
     }
 }
