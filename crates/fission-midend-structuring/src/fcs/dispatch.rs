@@ -1923,6 +1923,52 @@ mod tests {
         assert!(WALKED.get() <= count, "{} blocks walked", WALKED.get());
     }
 
+    /// Many blocks write one name, each going on to the next or leaving for a
+    /// long run of blocks that do not write it, at the end of which it is read.
+    /// Walking back anew for each writer goes up the run once for each.
+    #[test]
+    fn the_walk_for_a_name_is_kept_between_questions() {
+        let (writers, run) = (300, 300);
+        let writer = |b: usize| match b + 1 < writers {
+            true => Term::Cond(b + 1, writers),
+            false => Term::Br(writers),
+        };
+        let long = (writers..writers + run).map(|b| Term::Br(b + 1));
+        let terms = (0..writers).map(writer).chain(long).chain([Term::Ret]);
+        let cfg = Cfg::whole(terms.collect(), vec![0]).expect("admitted");
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let one = PreHirExpr::Const(1, u32_ty());
+        let mut bodies = vec![vec![assign("v", one)]; writers];
+        bodies.resize(writers + run, Vec::new());
+        bodies.push(vec![assign("seen", PreHirExpr::Var("v".into()))]);
+        let n = bodies.len();
+        let tables = HostTables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
+            bodies,
+            terms: vec![None; n],
+            cases: vec![None; n],
+        };
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; n],
+            widths: &declared(),
+        };
+        WALKED.set(0);
+        let view = ReadAfter::new(from);
+        assert!((0..writers).all(|b| !view.is_droppable(b)));
+        assert!(
+            WALKED.get() <= writers + run,
+            "{} blocks walked",
+            WALKED.get()
+        );
+    }
+
     /// A walk that recursed per block would not fit the thread.
     #[test]
     fn a_name_is_followed_down_a_long_function() {
