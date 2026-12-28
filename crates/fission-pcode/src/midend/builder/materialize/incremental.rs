@@ -156,11 +156,11 @@ impl<'a> PreviewBuilder<'a> {
         if !needs_backing && !has_loop_pointer {
             return;
         }
-        if let Ok(size) = u32::try_from(self.stack_frame_size)
+        if let Ok(size) = u32::try_from(self.frame.stack_frame_size)
             && size > 0
         {
             self.register_stack_frame_backing(0, size);
-        } else if has_loop_pointer && self.stack_frame_size == 0 {
+        } else if has_loop_pointer && self.frame.stack_frame_size == 0 {
             let start = accesses
                 .iter()
                 .fold(min_pointer, |min, &(offset, _)| min.min(offset));

@@ -40,8 +40,7 @@ this crate without the PreHIR types.
   indirect-jump markers).
 - **`wave_stats`**: per-thread counters for midend quality-wave passes,
   merged into `NirBuildStats`.
-- **`abi_param`** (`AbiState`, `float_param_bits_for_name`),
-  **`operand_metatypes`** (per-thread metatype binding names), **`vector`**
+- **`abi_param`** (`AbiState`, `float_param_bits_for_name`), **`vector`**
   (`VectorType`, `LaneType`) and **`fast_hash`** (`FastMap`).
 
 Among workspace crates it depends on `fission-core` and `fission-loader`

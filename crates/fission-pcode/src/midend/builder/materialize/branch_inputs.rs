@@ -276,10 +276,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let mut probe = self.clone();
         let site = LoweringSite { block_idx, op_idx };
-        let asked = with_discarded_register_origins(|| {
-            Ok::<_, std::convert::Infallible>(probe.names_a_loop_variable(block, site))
-        });
-        let answer = matches!(asked, Ok(true));
+        let answer = probe.names_a_loop_variable(block, site);
         self.ssa_emission
             .loop_variable_writes
             .insert((block_idx, op_idx), answer);
