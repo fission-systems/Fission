@@ -65,7 +65,7 @@ fn static_irelative_slots(emu: &Emulator) -> Vec<(u64, u64)> {
         name if name.starts_with("AARCH64") => R_AARCH64_IRELATIVE,
         _ => return Vec::new(),
     };
-    let bias = super::image_info::elf_load_bias(emu.binary.inner());
+    let bias = super::image_info::elf_load_bias(emu.binary.inner(), emu.state.pie_placement);
     emu.binary
         .inner()
         .relocations

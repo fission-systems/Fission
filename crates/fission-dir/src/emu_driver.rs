@@ -14,6 +14,7 @@
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
 use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
+use fission_emulator::os::linux::image_info::PiePlacement;
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -649,7 +650,8 @@ pub struct EmulatorHarness {
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
-    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`).
+    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`): zero
+    /// unless it was built with [`PiePlacement::Process`].
     image_bias: u64,
     /// Extent of the mapped image relative to `image_bias` (for translating
     /// observed image-range addresses back to loader coordinates).
@@ -983,7 +985,23 @@ impl EmulatorHarness {
     /// [`EmulatorHarness::build`] for a binary already in memory: an
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
+    ///
+    /// A position-independent image is mapped at its link-time addresses
+    /// ([`PiePlacement::LinkTime`]): a decompiled tree names those, so what
+    /// the machine computes from an address is what the tree computes (#3172).
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
+        Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)
+    }
+
+    /// [`EmulatorHarness::from_binary`] with a position-independent image
+    /// mapped as `placement` says. [`PiePlacement::Process`] is for a caller
+    /// that only runs the machine, such as `call`: page 0 stays unmapped, so a
+    /// null dereference faults (#2952). Do not compare such a run with a tree.
+    pub fn from_binary_with_placement(
+        binary: LoadedBinary,
+        max_inst: Option<u64>,
+        placement: PiePlacement,
+    ) -> Result<Self> {
         let (zero_init, zero_init_unseeded) = zero_init_ranges(&binary);
         let ppc64_toc = binary
             .inner()
@@ -991,6 +1009,7 @@ impl EmulatorHarness {
             .iter()
             .find_map(|(&addr, name)| (name == ".TOC.").then_some(addr));
         let mut state = MachineState::new();
+        state.pie_placement = placement;
         let mut linux_image = None;
         let mut pe_image = None;
         match binary.format.as_str() {
@@ -2024,7 +2043,10 @@ impl EmulatorHarness {
                     Vec::new()
                 },
                 unseeded: if self.seeded.is_some() {
-                    self.zero_init_unseeded.clone()
+                    self.zero_init_unseeded
+                        .iter()
+                        .map(|r| self.guest_addr(r.start)..self.guest_addr(r.end))
+                        .collect()
                 } else {
                     Vec::new()
                 },
