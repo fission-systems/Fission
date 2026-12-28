@@ -2182,10 +2182,11 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
-    // Caches that outlive one binary are keyed by its content hash. In a
-    // process that loads several, a program with decisions applied to it must
-    // not share entries with the same bytes without them. Set only now: the
-    // database is matched against the unchanged hash.
+    // Caches that outlive one binary are keyed by its content hash, but what
+    // is beside a file (saved decisions, a debug companion) also changes what
+    // is recovered. A process that loads several gives each file entries of
+    // its own. Set only now: the database is matched against the unchanged
+    // hash.
     if let Some(tag) = hooks.as_ref().and_then(|hooks| hooks.cache_tag()) {
         binary.hash = format!("{}+{tag}", binary.hash);
     }

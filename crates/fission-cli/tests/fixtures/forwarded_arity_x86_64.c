@@ -1,9 +1,19 @@
 /* `front` reaches `sink` through tail calls, so the arguments recovered for
  * `front` follow from how many `sink` is declared to take.
  *
- * Built with clang 22.1.8:
+ * Built with clang and LLD 22.1.8. The object:
  *   clang --target=x86_64-linux-gnu -O2 -c -ffreestanding \
  *     -fno-asynchronous-unwind-tables forwarded_arity_x86_64.c
+ *
+ * The stripped executable and the debug companion that declares `sink`:
+ *   clang --target=x86_64-linux-gnu -g -gdwarf-4 -O2 -c -ffreestanding \
+ *     -fno-asynchronous-unwind-tables -fdebug-compilation-dir=. \
+ *     forwarded_arity_x86_64.c -o g.o
+ *   ld.lld -e caller --build-id=none g.o -o g.elf
+ *   llvm-objcopy --only-keep-debug g.elf forwarded_arity_x86_64.debug
+ *   llvm-objcopy --strip-all \
+ *     --add-gnu-debuglink=forwarded_arity_x86_64.debug \
+ *     g.elf forwarded_arity_x86_64.elf
  */
 extern volatile long cell;
 

@@ -57,7 +57,6 @@ struct FileHooks {
     run: Arc<Run>,
     file: String,
     hash: String,
-    database: Option<String>,
     counts: Mutex<FunctionCounts>,
 }
 
@@ -96,7 +95,7 @@ impl DecompHooks for FileHooks {
     }
 
     fn cache_tag(&self) -> Option<String> {
-        self.database.clone()
+        Some(self.file.clone())
     }
 
     fn diagnostic(&self, line: &str) {
@@ -240,7 +239,7 @@ fn one_file(
         functions_timed_out: 0,
         output: None,
         output_sha256: None,
-        database: database.clone(),
+        database,
         hash: entry.hash.clone(),
         build: build.to_string(),
         elapsed_ms: 0,
@@ -259,7 +258,6 @@ fn one_file(
             run: Arc::clone(run),
             file,
             hash: entry.hash.clone(),
-            database,
             counts: Mutex::default(),
         });
         let cli = file_args(args, &entry.path, &temporary);

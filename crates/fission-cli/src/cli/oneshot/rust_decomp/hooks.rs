@@ -162,8 +162,8 @@ pub(crate) trait DecompHooks: Send + Sync {
 
     fn counts(&self, _counts: FunctionCounts) {}
 
-    /// Keeps this program's cache entries apart from those of the same bytes
-    /// with other decisions applied.
+    /// Keeps this file's cache entries apart from those of another file with
+    /// the same bytes.
     fn cache_tag(&self) -> Option<String> {
         None
     }

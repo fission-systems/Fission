@@ -365,6 +365,42 @@ fn identical_files_with_different_decisions_do_not_share_facts() {
     assert_ne!(plain, decided, "the declaration must reach the output");
 }
 
+/// The same holds for whatever else lies beside a file: here a debug
+/// companion that declares `sink`, next to one of two identical programs.
+#[test]
+fn identical_files_beside_different_debug_companions_do_not_share_facts() {
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    let files = ["a/program", "b/program"];
+    for rel in files {
+        let program = fixture("tests/fixtures/forwarded_arity_x86_64.elf");
+        write(folder.path(), rel, &program);
+    }
+    write(
+        folder.path(),
+        "b/forwarded_arity_x86_64.debug",
+        &fixture("tests/fixtures/forwarded_arity_x86_64.debug"),
+    );
+    ok(&decomp_dir(folder.path(), out.path(), &[]));
+    let [plain, described] = files.map(|rel| {
+        let alone = out.path().join("alone.c");
+        ok(&run(&[
+            "--no-db",
+            "decomp",
+            str(&folder.path().join(rel)),
+            "--project",
+            "-o",
+            str(&alone),
+        ]));
+        let batched = text(&std::fs::read(output_of(out.path(), rel)).unwrap());
+        assert_eq!(batched, text(&std::fs::read(&alone).unwrap()), "{rel}");
+        batched
+    });
+    assert_ne!(
+        plain, described,
+        "the debug companion must reach the output"
+    );
+}
+
 #[test]
 fn a_skip_that_matches_nothing_warns() {
     let (folder, out) = (corpus(), tempdir().unwrap());
