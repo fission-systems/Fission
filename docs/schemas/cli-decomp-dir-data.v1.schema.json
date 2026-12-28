@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-decomp-dir-data.v1.schema.json",
+  "title": "fission_cli decomp-dir data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli decomp-dir <DIR> -o <OUT> --json`; the same object is written to `<OUT>/summary.json`.",
+  "type": "object",
+  "required": [
+    "results",
+    "skipped",
+    "still_running"
+  ],
+  "properties": {
+    "results": {
+      "type": "array",
+      "description": "One row per attempted file, ordered by path bytes.",
+      "items": {
+        "type": "object",
+        "description": "One program.",
+        "required": [
+          "path",
+          "status",
+          "functions_total",
+          "functions_failed",
+          "functions_timed_out",
+          "output",
+          "output_sha256",
+          "database",
+          "hash",
+          "build",
+          "elapsed_ms",
+          "error",
+          "crashed_functions",
+          "reproduce"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to DIR, `/`-separated. Bytes that are not UTF-8 are written as escapes."
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial",
+              "failed",
+              "crashed"
+            ],
+            "description": "`ok`: every function decompiled. `partial`: there is output, and some functions failed, timed out or were left out. `failed`: no output; see `error`. `crashed`: the process died in a stage of this file in an earlier run."
+          },
+          "functions_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Functions the output has a row for."
+          },
+          "functions_failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rows that report a failure other than a timeout."
+          },
+          "functions_timed_out": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Functions stopped by the `--timeout-ms` watchdog."
+          },
+          "output": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The output file, relative to OUT, or null when there is none."
+          },
+          "output_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the output as written."
+          },
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the saved decisions applied to this file, or null when there were none."
+          },
+          "hash": {
+            "type": "string",
+            "description": "SHA-256 of the input file."
+          },
+          "build": {
+            "type": "string",
+            "description": "SHA-256 of the `fission_cli` executable that produced the row."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall time spent on this file, in milliseconds."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why there is no output, or what was left out."
+          },
+          "crashed_functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses of functions left out because an earlier run died inside them."
+          },
+          "reproduce": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Commands that run the crashing work on its own."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "description": "Files that were not attempted.",
+      "items": {
+        "type": "object",
+        "description": "One skipped file.",
+        "required": [
+          "path",
+          "reason"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to DIR."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it was skipped."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "still_running": {
+      "type": "array",
+      "description": "Functions that were in flight when the run was interrupted.",
+      "items": {
+        "type": "object",
+        "description": "One unfinished function.",
+        "required": [
+          "path",
+          "address"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to DIR."
+          },
+          "address": {
+            "type": "string",
+            "description": "The function's address."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

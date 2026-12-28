@@ -38,6 +38,11 @@ pub(crate) struct FileRow {
     pub(crate) functions_failed: u64,
     pub(crate) functions_timed_out: u64,
     pub(crate) output: Option<String>,
+    /// SHA-256 of the output as written; a result is reused only while the
+    /// file still holds it.
+    pub(crate) output_sha256: Option<String>,
+    /// SHA-256 of the saved decisions applied, when there were any.
+    pub(crate) database: Option<String>,
     pub(crate) hash: String,
     pub(crate) build: String,
     pub(crate) elapsed_ms: u64,
@@ -289,6 +294,8 @@ mod tests {
             functions_failed: 0,
             functions_timed_out: 0,
             output: Some("files/a.c".into()),
+            output_sha256: Some("s".into()),
+            database: None,
             hash: "h".into(),
             build: "b".into(),
             elapsed_ms: 5,

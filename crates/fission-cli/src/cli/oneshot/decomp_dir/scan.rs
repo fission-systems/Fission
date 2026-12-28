@@ -27,6 +27,8 @@ pub(crate) struct ScanEntry {
     pub(crate) class: FileClass,
     /// SHA-256 hex of the bytes; empty for a skipped entry.
     pub(crate) hash: String,
+    // Read by the scheduler.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) size: u64,
 }
 
@@ -122,10 +124,7 @@ fn walk(
                 Ok(bytes) => {
                     let class = classify(&bytes);
                     if !matches!(class, FileClass::Skipped(_)) {
-                        hash = sha256(&bytes)
-                            .iter()
-                            .map(|byte| format!("{byte:02x}"))
-                            .collect();
+                        hash = hex_sha256(&bytes);
                     }
                     class
                 }
@@ -140,6 +139,14 @@ fn walk(
             size,
         });
     }
+}
+
+/// SHA-256 of `bytes`, in hex.
+pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
+    sha256(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn unread(rel: PathBuf, path: PathBuf, error: &std::io::Error) -> ScanEntry {

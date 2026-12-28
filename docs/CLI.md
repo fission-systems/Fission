@@ -12,7 +12,7 @@ Run `fission_cli --help` for the installed command list and
 | Task | Commands |
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
-| Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Decompile and examine IR | `decomp`, `decomp-dir`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
 | Compile a strict C subset to P-code, LLVM IR, or a RV64I/AArch64 object | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
@@ -1812,6 +1812,59 @@ recovered variables/mappings. Conflicts with `--benchmark`.
 Adds timing metadata in JSON output.
 
 This is useful for benchmark/reporting workflows, but it does not turn `decomp` into the corpus benchmark runner.
+
+---
+
+## Decomp-dir Command
+
+`decomp-dir` decompiles every program under a folder, recursively, in one
+process.
+
+```bash
+fission_cli decomp-dir rootfs -o out
+fission_cli decomp-dir rootfs -o out --jobs 8 --skip lib/huge.so
+fission_cli decomp-dir rootfs -o out --json --no-stats
+```
+
+Each program gets the output `decomp <file> --project` would print, or with
+`--json` the output of `decomp <file> --all --json`. Saved decisions beside a
+file are applied as `decomp` applies them.
+
+`OUT` holds:
+
+- `files/<relative path>.c` (`.json` with `--json`), one per program that
+  produced output;
+- `summary.json`: `results`, one row per attempted file, and `skipped`, the
+  files left out with the reason. `--json` prints the same object to stdout;
+- `journal.jsonl`: what was started and finished. Keep it to resume.
+
+A row's `status` is `ok`, `partial` (there is output; some functions failed or
+timed out), `failed` (no output; see `error`) or `crashed`. A binary that
+fails does not stop the others. The exit status is non-zero only when every
+attempted file failed; under `--contract v1` some failures are
+`partial_failure` with `--fail-on-partial`, and all of them is
+`all_items_failed`.
+
+A second run over the same `OUT` reuses `ok` results while the input, its saved
+decisions, this `fission_cli` build and the output options are unchanged, and
+the output file is as it was written. `--force` redoes everything. Two runs
+cannot share an `OUT` at once.
+
+Options:
+
+- `--jobs <N>`: functions rendered at once across all binaries (default: all
+  cores);
+- `--skip <PATH>`: leave out a file or a folder, relative to `DIR`
+  (repeatable);
+- `--timeout-ms`, `--work-limit`, `--no-warnings`,
+  `--include-nonuser-functions`, `--no-stats`: as for `decomp`.
+
+Symbolic links are not followed, containers (zip, ar, gzip, universal
+archives, ...) are not expanded, files that are not programs are listed as
+skipped, and `OUT` must be outside `DIR`. `--library-path`, `--no-db`,
+`--no-unpack` and `--resource-root` apply to every file. `--language`,
+`--arch`, `--member`, `--base`, `--entry` and `--db` describe one program and
+are ignored with a warning.
 
 ---
 

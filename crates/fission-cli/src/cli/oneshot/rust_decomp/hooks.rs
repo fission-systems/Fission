@@ -65,6 +65,8 @@ pub(crate) struct RenderGate {
 /// One render's place in the gate, given back on drop.
 pub(crate) struct RenderPermit(Arc<RenderGate>);
 
+// Read by the scheduler.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GateSnapshot {
     pub(crate) idle: usize,
@@ -113,6 +115,7 @@ impl RenderGate {
         self.changed.notify_all();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn snapshot(&self) -> GateSnapshot {
         let state = self.lock();
         GateSnapshot {
@@ -158,6 +161,12 @@ pub(crate) trait DecompHooks: Send + Sync {
     }
 
     fn counts(&self, _counts: FunctionCounts) {}
+
+    /// Keeps this program's cache entries apart from those of the same bytes
+    /// with other decisions applied.
+    fn cache_tag(&self) -> Option<String> {
+        None
+    }
 
     /// A line `decomp` would print on stderr.
     fn diagnostic(&self, line: &str) {

@@ -12,12 +12,10 @@ mod compile;
 mod debug;
 mod debug_bundle_extra;
 mod debug_decomp;
-// Wired into the dispatch by the `decomp-dir` command.
 #[cfg(feature = "debugger")]
 mod debug_provider;
 #[cfg(feature = "debugger")]
 mod debug_session;
-#[allow(dead_code)]
 mod decomp_dir;
 mod disasm;
 pub mod embed;
@@ -292,6 +290,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         }
         ParsedInvocation::Sandbox(args) => run_sandbox(args),
         ParsedInvocation::Verify(args) => run_verify(args),
+        ParsedInvocation::DecompDir(args) => decomp_dir::run_decomp_dir(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
@@ -2183,6 +2182,13 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
+    // Caches that outlive one binary are keyed by its content hash. In a
+    // process that loads several, a program with decisions applied to it must
+    // not share entries with the same bytes without them. Set only now: the
+    // database is matched against the unchanged hash.
+    if let Some(tag) = hooks.as_ref().and_then(|hooks| hooks.cache_tag()) {
+        binary.hash = format!("{}+{tag}", binary.hash);
+    }
 
     let cached_detection =
         command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary, &hooks));

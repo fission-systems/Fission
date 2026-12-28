@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod decomp_dir;
 mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
@@ -9,6 +10,7 @@ mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use decomp_dir::DecompDirArgs;
 pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
@@ -94,6 +96,8 @@ pub enum ParsedInvocation {
     Sandbox(SandboxArgs),
     /// Solver- and emulator-backed DIR/HIR correctness verification
     Verify(VerifyArgs),
+    /// Every program under a folder, decompiled in one process
+    DecompDir(DecompDirArgs),
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
@@ -628,6 +632,8 @@ enum CliCommand {
     PcodeTopology(PcodeTopologyArgs),
     /// Decompile one function or all discovered functions
     Decomp(DecompArgs),
+    /// Decompile every program under a folder in one process
+    DecompDir(DecompDirArgs),
     /// Extract binary strings
     Strings(StringsArgs),
     /// Hex dump of the bytes at an address
@@ -1923,6 +1929,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "nir-stats",
     "pcode-topology",
     "decomp",
+    "decomp-dir",
     "strings",
     "hex",
     "search",
@@ -2054,6 +2061,16 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             verify.load = load_flags;
             ParsedInvocation::Verify(verify)
         }
+        // Only what can apply to every file under the folder.
+        ParsedInvocation::DecompDir(mut run) => {
+            run.load = GlobalLoadFlags {
+                library_paths,
+                no_analysis_db,
+                ..GlobalLoadFlags::default()
+            };
+            run.no_unpack = no_unpack;
+            ParsedInvocation::DecompDir(run)
+        }
         ParsedInvocation::Sandbox(mut sandbox) => {
             sandbox.load = load_flags;
             ParsedInvocation::Sandbox(sandbox)
@@ -2102,6 +2119,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Script(_) => ("script", "script"),
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
+        ParsedInvocation::DecompDir(_) => ("decomp-dir", "decomp-dir"),
         ParsedInvocation::Db(_) => ("db", "db"),
         ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
             ("resources", "resources")
@@ -2164,6 +2182,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
         &["strlen"],
         &["capabilities"],
         &["python"],
+        &["dir", "-o", "out"],
     ];
     for tail in TAILS {
         let argv: Vec<&str> = ["fission_cli"]
@@ -2220,6 +2239,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
             ParsedInvocation::Script(invocation)
         }
         CliCommand::Db(db) => ParsedInvocation::Db(db),
+        CliCommand::DecompDir(run) => ParsedInvocation::DecompDir(run),
         CliCommand::Resources(resources) => normalize_resources(resources),
         cmd => {
             let args = match cmd {
@@ -2517,6 +2537,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
+                CliCommand::DecompDir(_) => unreachable!("decomp-dir branch handled above"),
             };
             ParsedInvocation::OneShot(args)
         }
@@ -2579,6 +2600,7 @@ mod tests {
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Compile(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::DecompDir(_) => panic!("expected one-shot canonical parse"),
         }
     }
 

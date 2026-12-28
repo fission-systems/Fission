@@ -2,8 +2,6 @@
 
 mod debug_bundle;
 mod fallback;
-// Passed in by `decomp-dir`.
-#[allow(dead_code)]
 pub(crate) mod hooks;
 mod output;
 mod record;
@@ -15,6 +13,7 @@ mod unit;
 mod workers;
 
 pub(crate) use selection::collect_target_functions;
+pub(super) use workers::resolve_resource_limits;
 
 use crate::cli::args::OneShotArgs;
 use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutableAddress};
