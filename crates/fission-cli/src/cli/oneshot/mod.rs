@@ -12,10 +12,13 @@ mod compile;
 mod debug;
 mod debug_bundle_extra;
 mod debug_decomp;
+// Wired into the dispatch by the `decomp-dir` command.
 #[cfg(feature = "debugger")]
 mod debug_provider;
 #[cfg(feature = "debugger")]
 mod debug_session;
+#[allow(dead_code)]
+mod decomp_dir;
 mod disasm;
 pub mod embed;
 mod evidence;
