@@ -3691,7 +3691,7 @@ process's stdin. The two options are mutually exclusive:</p>
 </span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>cat<span class="w"> </span>request.bin<span class="w"> </span><span class="p">|</span><span class="w"> </span>fission_cli<span class="w"> </span>sandbox<span class="w"> </span>./protocol.elf<span class="w"> </span>--stdin-file<span class="w"> </span>-<span class="w"> </span>--json
 </span></code></pre></div>
 <p>A successful CLI process means the sandbox/report command completed. Inspect
-<code>halt_requested</code>, the guest <code>exit_code</code>, output and quality budgets to determine
+<code>halt_requested</code>, the guest <code>exit_code</code> or <code>exit_signal</code>, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
 input. An instruction-bound run without a guest exit is incomplete.</p>
 <h3 id="symbolic-exploration">Symbolic exploration<a class="headerlink" href="#symbolic-exploration" title="Permanent link">&para;</a></h3>
