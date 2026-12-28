@@ -181,6 +181,42 @@ fn a_repair_does_not_run_the_prelude_again() {
     assert_body_matches_pcode(&pcode, &hir.body);
 }
 
+/// A rebuild that takes over a join web or a split join's copies runs a prelude
+/// of its own: a prelude's trial lowering names the web and appends the copies,
+/// and so may decline the SSA plan that the first lowering's prelude took.
+#[test]
+fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    use crate::midend::builder::split_joins::SplitJoinCopy;
+    let pcode = merges_a_call_result();
+    let options = test_options();
+    let preludes_of_a_rebuild = |take_over: fn(&mut PreviewBuilder<'_>)| {
+        let mut builder = repairing(&pcode, &options, None);
+        let mut resume = None;
+        builder
+            .build_hir_pass_with_checkpoint("fixture", 0x1000, &mut None, &mut resume)
+            .expect("first lowering");
+        take_over(&mut builder);
+        PRELUDE_RUNS.with(|runs| runs.set(0));
+        drop(builder.rebuild_with_stale_read_repairs(0x1000, resume));
+        PRELUDE_RUNS.with(|runs| runs.get())
+    };
+
+    assert_eq!(preludes_of_a_rebuild(|_| ()), 0, "no join to take over");
+    let with_copies = preludes_of_a_rebuild(|builder| {
+        builder.join_web.edge_copies = std::rc::Rc::new(vec![SplitJoinCopy {
+            block: 0,
+            join: "joined".to_string(),
+            value: PreHirExpr::Const(0, NirType::Unknown),
+        }]);
+    });
+    assert_eq!(with_copies, 1, "split-join copies");
+    let with_web = preludes_of_a_rebuild(|builder| {
+        builder.join_web.seed = Some(Default::default());
+    });
+    assert_eq!(with_web, 1, "a join web");
+}
+
 /// The rebuild's work budget pays for the prelude it did not run: what a budget
 /// lets through does not depend on the shortcut.
 #[test]

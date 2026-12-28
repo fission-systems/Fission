@@ -135,9 +135,10 @@ pub(super) struct StaleReadRepairs {
     reads: BTreeMap<NamedRead, StaleName>,
 }
 
-/// The builder as the first lowering's prelude left it: the repair resumes
-/// there instead of running the same prelude again. Preludes are a third of
-/// what a second lowering costs; a copy of the builder costs under 1% of one.
+/// The builder as the first lowering's prelude left it: a repair that takes over
+/// no join resumes there instead of running the same prelude again. Preludes
+/// are a third of what a second lowering costs; a copy of the builder costs
+/// under 1% of one.
 pub(super) struct PreludeResume<'a> {
     builder: PreviewBuilder<'a>,
     /// The `nir_build` work the prelude charged.
@@ -326,11 +327,14 @@ impl<'a> PreviewBuilder<'a> {
         if join_web_diag_enabled() {
             eprintln!("[JOINWEB] stale-read fn=0x{address:x} plan={repairs:?}");
         }
-        // The first lowering's prelude does not read the seed or the edge
-        // copies that a rebuild of it took.
-        let mut fresh = resume?.resume();
-        fresh.join_web.seed = self.join_web.seed.clone();
-        fresh.join_web.edge_copies = Rc::clone(&self.join_web.edge_copies);
+        // A prelude tries its SSA plan by lowering the blocks, which names a
+        // join web and appends a split join's copies. So the first lowering's
+        // prelude stands for this one only when there is neither to take over.
+        let takes_over = self.join_web.seed.is_some() || !self.join_web.edge_copies.is_empty();
+        let mut fresh = match resume {
+            Some(resume) if !takes_over => resume.resume(),
+            _ => self.taking_over_joins(name, address)?,
+        };
         for (stale, carrier) in &repairs.carriers {
             let binding = carrier.binding.clone();
             fresh.record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
@@ -345,6 +349,22 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         Some((fresh, second))
+    }
+
+    /// A builder that takes over this one's join web and split-join copies,
+    /// after a prelude of its own.
+    fn taking_over_joins(&self, name: &str, address: u64) -> Option<PreviewBuilder<'a>> {
+        let mut fresh = PreviewBuilder::new_with_binary(
+            self.pcode,
+            self.options,
+            self.binary,
+            self.type_context,
+        );
+        fresh.join_web.follows_reads = true;
+        fresh.join_web.seed = self.join_web.seed.clone();
+        fresh.join_web.edge_copies = Rc::clone(&self.join_web.edge_copies);
+        fresh.run_prelude(name, address).ok()?;
+        Some(fresh)
     }
 
     /// A variable for every read whose name may not have its value.

@@ -173,6 +173,7 @@ pub(super) struct JoinWebSeedWeb {
 
 /// The first lowering's facts, handed to the rebuild.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct JoinWebSeed {
     webs: Vec<JoinWebSeedWeb>,
     /// Hardware names taken by a write in the first lowering, with the write.
