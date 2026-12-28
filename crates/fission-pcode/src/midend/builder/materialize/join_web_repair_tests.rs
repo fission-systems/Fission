@@ -1940,7 +1940,8 @@ fn must_assigned_follows_do_while_for_switch_break_and_continue() {
     };
     assert!(!check(vec![for_loop(Some(set("m")), None)]));
     assert!(check(vec![for_loop(None, Some(set("m")))]));
-    // switch: a jump to the second case does not run the first case.
+    // switch: a jump to the second case skips the first case's assignment
+    // even though the first falls through into it.
     let switch = |first: Vec<PreHirStmt>, second: Vec<PreHirStmt>| PreHirStmt::Switch {
         expr: var("c"),
         cases: vec![
@@ -1980,30 +1981,35 @@ fn must_assigned_follows_do_while_for_switch_break_and_continue() {
     ]));
 }
 
-/// What follows a `switch` is reached by the arms that break or run off their
-/// end, and by no other way: with a `default`, some arm always runs.
-#[test]
-fn a_switch_is_left_only_the_ways_its_arms_leave_it() {
-    use crate::midend::builder::join_web::reads_before_assignment;
+/// `switch (c) { case 1: first; case 2: second; default: default } m`.
+fn switch_then_read_m(
+    [first, second, default]: [Vec<PreHirStmt>; 3],
+) -> crate::midend::PreHirFunction {
     use std::rc::Rc;
     let mut function = runs(&two_nested_movw_movt_arms()).first;
-    let names = vec!["m".to_string()];
-    // `switch (c) { case 1: first; case 2: second; default: default } m`.
-    let mut unassigned_after = |arms: [Vec<PreHirStmt>; 3]| {
-        let [first, second, default] = arms;
-        let case = |value, body| PreHirSwitchCase {
-            values: vec![value],
-            body: Rc::new(body),
-        };
-        let switch = PreHirStmt::Switch {
-            expr: var("c"),
-            cases: vec![case(1, first), case(2, second)],
-            default: Rc::new(default),
-            origin: Default::default(),
-        };
-        function.body = vec![switch, read("m")];
-        reads_before_assignment(&function, &names)
+    let case = |value, body| PreHirSwitchCase {
+        values: vec![value],
+        body: Rc::new(body),
     };
+    let switch = PreHirStmt::Switch {
+        expr: var("c"),
+        cases: vec![case(1, first), case(2, second)],
+        default: Rc::new(default),
+        origin: Default::default(),
+    };
+    function.body = vec![switch, read("m")];
+    function
+}
+
+/// In an FCS run what follows a `switch` is reached by the arms that break or
+/// run off their end, and by no other way: with a `default`, some arm always
+/// runs.
+#[test]
+fn a_switch_is_left_only_the_ways_its_arms_leave_it() {
+    use crate::midend::builder::join_web::reads_before_assignment_past;
+    let names = vec!["m".to_string()];
+    let unassigned_after =
+        |arms| reads_before_assignment_past(&switch_then_read_m(arms), &names, &[], true);
     let sets = || vec![set("m")];
     let breaks = || vec![set("m"), PreHirStmt::Break];
     let returns = || vec![PreHirStmt::Return(None, Default::default())];
@@ -2032,6 +2038,20 @@ fn a_switch_is_left_only_the_ways_its_arms_leave_it() {
     );
     assert!(unassigned_after([breaks_early(), sets(), sets()]));
     assert!(unassigned_after([sets(), sets(), breaks_early()]));
+}
+
+/// A default run also goes from a `switch` straight to the statement after it,
+/// `default` or not, so what only the arms assign is not assigned there.
+/// Default output is decided with that edge.
+#[test]
+fn a_default_run_goes_from_a_switch_straight_past_its_arms() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    let names = vec!["m".to_string()];
+    let sets = || vec![set("m")];
+    let returns = || vec![PreHirStmt::Return(None, Default::default())];
+    for arms in [[sets(), sets(), sets()], [returns(), sets(), sets()]] {
+        assert!(reads_before_assignment(&switch_then_read_m(arms), &names));
+    }
 }
 
 #[test]

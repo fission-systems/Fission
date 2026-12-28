@@ -1429,7 +1429,8 @@ impl<'a> PreviewBuilder<'a> {
 /// some path reaches unassigned counts. The web names are fresh, so nothing
 /// but an assignment initializes them.
 pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String]) -> bool {
-    reads_before_assignment_past(function, names, &[])
+    let by_arms = super::stale_reads::is_enabled();
+    reads_before_assignment_past(function, names, &[], by_arms)
 }
 
 /// The statement of the instruction at `address` that assigns `receiver` leaves
@@ -1442,10 +1443,16 @@ pub(super) struct AnyValueAfter {
 
 /// [`reads_before_assignment`], where the statements of `any_value` count as
 /// assignments too.
+///
+/// `by_arms`, for FCS runs, leaves a `switch` only by the arms that break or run
+/// off their end, and past an empty `default`. Without it a case also runs into
+/// the next one and the statement after the `switch` is always reached: default
+/// output is decided with those edges.
 pub(super) fn reads_before_assignment_past(
     function: &PreHirFunction,
     names: &[String],
     any_value: &[AnyValueAfter],
+    by_arms: bool,
 ) -> bool {
     if names.is_empty() {
         return false;
@@ -1463,6 +1470,7 @@ pub(super) fn reads_before_assignment_past(
         labels: HashMap<String, usize>,
         names: &'n [String],
         any_value: &'n [AnyValueAfter],
+        by_arms: bool,
     }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
@@ -1589,14 +1597,25 @@ pub(super) fn reads_before_assignment_past(
                     default,
                     ..
                 } => {
-                    // One arm runs, and only one that breaks or runs off its
-                    // end goes on after the `switch`: no case falls into the
-                    // next (the printer ends such an arm with `break`), and
-                    // an empty `default` is the way past every case.
-                    let arms = cases.iter().map(|case| &case.body).chain([default]);
-                    let entries = arms
-                        .map(|arm| self.seq(arm, next, Some(next), cont))
-                        .collect();
+                    let entries = if self.by_arms {
+                        // One arm runs, and only one that breaks or runs off
+                        // its end goes on after the `switch`: no case falls
+                        // into the next (the printer ends such an arm with
+                        // `break`), and an empty `default` is the way past
+                        // every case.
+                        let arms = cases.iter().map(|case| &case.body).chain([default]);
+                        arms.map(|arm| self.seq(arm, next, Some(next), cont))
+                            .collect()
+                    } else {
+                        let mut entry = self.seq(default, next, Some(next), cont);
+                        let mut entries = vec![entry];
+                        for case in cases.iter().rev() {
+                            entry = self.seq(&case.body, entry, Some(next), cont);
+                            entries.push(entry);
+                        }
+                        entries.push(next);
+                        entries
+                    };
                     let reads = self.mask(&[expr]);
                     self.add(reads, 0, entries)
                 }
@@ -1651,6 +1670,7 @@ pub(super) fn reads_before_assignment_past(
         labels: HashMap::default(),
         names,
         any_value,
+        by_arms,
     };
     let mut label_names = Vec::new();
     labels(&function.body, &mut label_names);

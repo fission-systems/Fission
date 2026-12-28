@@ -778,7 +778,8 @@ impl<'a> PreviewBuilder<'a> {
             })
             .collect();
         let mut chunks = new_names.chunks(64);
-        if chunks.any(|names| reads_before_assignment_past(second, names, &any_value)) {
+        // Only an FCS run repairs, so its `switch` edges are the ones.
+        if chunks.any(|names| reads_before_assignment_past(second, names, &any_value, true)) {
             return false;
         }
         let (Some(bodies), Some(leaving), Some(mut first_leaving)) = (
