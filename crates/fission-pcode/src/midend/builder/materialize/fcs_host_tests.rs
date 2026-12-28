@@ -415,7 +415,12 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             Flow::Done
         }
         PreHirStmt::Block(inner) => exec(inner, vars, fuel),
-        PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => exec(taken(stmt, vars), vars, fuel),
+        PreHirStmt::If { .. } => exec(taken(stmt, vars), vars, fuel),
+        // A `break` in a case leaves the `switch` only.
+        PreHirStmt::Switch { .. } => match exec(taken(stmt, vars), vars, fuel) {
+            Flow::Break => Flow::Done,
+            flow => flow,
+        },
         PreHirStmt::While { cond, body, .. } => match eval(cond, vars) {
             0 => Flow::Done,
             _ => repeat(cond, body, (vars, fuel)),
