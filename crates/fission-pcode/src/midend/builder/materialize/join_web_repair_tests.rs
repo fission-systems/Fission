@@ -2054,32 +2054,39 @@ fn a_default_run_goes_from_a_switch_straight_past_its_arms() {
     }
 }
 
-/// `while (1)`, `do .. while (1)`, `for (;;)` and `for (; 1;)` around `body`.
-fn endless_loops(body: Vec<PreHirStmt>) -> [PreHirStmt; 4] {
-    use std::rc::Rc;
-    let one = || PreHirExpr::Const(1, NirType::Bool);
-    let body = Rc::new(body);
-    let for_loop = |cond| PreHirStmt::For {
+/// `for (; cond;) body`, without its test when `cond` is `None`.
+fn for_testing(cond: Option<PreHirExpr>, body: Vec<PreHirStmt>) -> PreHirStmt {
+    PreHirStmt::For {
         init: None,
         cond,
         update: None,
-        body: Rc::clone(&body),
+        body: std::rc::Rc::new(body),
         origin: Default::default(),
-    };
+    }
+}
+
+/// `while`, `do .. while` and `for` loops around `body` that test `value`.
+fn loops_testing(value: i64, body: Vec<PreHirStmt>) -> [PreHirStmt; 3] {
+    let cond = || PreHirExpr::Const(value, NirType::Bool);
     [
         PreHirStmt::While {
-            cond: one(),
-            body: Rc::clone(&body),
+            cond: cond(),
+            body: std::rc::Rc::new(body.clone()),
             origin: Default::default(),
         },
         PreHirStmt::DoWhile {
-            body: Rc::clone(&body),
-            cond: one(),
+            body: std::rc::Rc::new(body.clone()),
+            cond: cond(),
             origin: Default::default(),
         },
-        for_loop(None),
-        for_loop(Some(one())),
+        for_testing(Some(cond()), body),
     ]
+}
+
+/// `while (1)`, `do .. while (1)`, `for (;;)` and `for (; 1;)` around `body`.
+fn endless_loops(body: Vec<PreHirStmt>) -> [PreHirStmt; 4] {
+    let [pre_tested, post_tested, counted] = loops_testing(1, body.clone());
+    [pre_tested, post_tested, for_testing(None, body), counted]
 }
 
 /// `first; m`.
@@ -2115,6 +2122,12 @@ fn an_endless_loop_is_left_only_by_its_breaks_in_an_fcs_run() {
         assert!(
             !unassigned_after(stmt),
             "nothing comes past a loop without a `break`"
+        );
+    }
+    for stmt in loops_testing(0, vec![set("x")]) {
+        assert!(
+            unassigned_after(stmt),
+            "a test that is false leaves the loop"
         );
     }
     let tested = PreHirStmt::While {

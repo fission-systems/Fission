@@ -427,9 +427,10 @@ fn a_merge_written_only_by_calls_that_return_nothing_gets_no_variable() {
 }
 
 /// `ebp = 3; esi = 0; for (;;) { eax = 5; if (param != 0) eax = call(); if
-/// (--ebp == 0) break; esi += 1; } return eax + 1`. FCS writes the loop as
-/// `while (1)`, and the variable for the value read after it is assigned on
-/// every way to its `break`.
+/// (--ebp == 0) break; esi += 1; } return eax + 1`. An FCS run writes the loop
+/// as `while (1)` (FCS itself declines a function with a loop, so another driver
+/// writes this body), and the variable for the value read after it is assigned
+/// on every way to its `break`.
 #[test]
 fn a_repair_read_past_a_loop_left_by_a_break_is_kept() {
     if !in_forced_fcs_run(concat!(
