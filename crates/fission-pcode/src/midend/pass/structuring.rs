@@ -375,6 +375,16 @@ fn try_alternative_structurings(
         return baseline;
     }
 
+    if !ir.builder.irreducible_edges.is_empty() {
+        if diag {
+            eprintln!(
+                "[DIAG] alternatives not asked: {} irreducible edge(s) pruned from successors",
+                ir.builder.irreducible_edges.len()
+            );
+        }
+        return baseline;
+    }
+
     let baseline_quality = measure(&baseline);
     // Nothing to win: the existing path already left no jumps.
     //
@@ -851,7 +861,8 @@ fn try_alternative_structurings(
             if diag {
                 eprintln!("[DIAG] {name} committed after admission");
             }
-            ir.builder.block_layout = winner.map_or_else(Default::default, |by| by.block_layout());
+            ir.builder.structuring.block_layout =
+                winner.map_or_else(Default::default, |by| by.block_layout());
             body
         }
         Ok(None) => {
@@ -931,7 +942,7 @@ impl NirPass for SeseStructuringPass {
             );
         }
 
-        if force_linear {
+        if force_linear || !ir.builder.irreducible_edges.is_empty() {
             return Ok(PassResult::NoChange);
         }
 
@@ -971,7 +982,8 @@ impl NirPass for SeseStructuringPass {
                 );
                 let elapsed = ir
                     .builder
-                    .structuring_start
+                    .structuring
+                    .start
                     .map(|t| t.elapsed().as_secs_f64())
                     .unwrap_or(0.0);
                 if diag {
@@ -1083,7 +1095,8 @@ impl NirPass for OrphanGotoRepairPass {
 
                 let elapsed = ir
                     .builder
-                    .structuring_start
+                    .structuring
+                    .start
                     .map(|t| t.elapsed().as_secs_f64())
                     .unwrap_or(0.0);
                 if diag {
@@ -1094,7 +1107,7 @@ impl NirPass for OrphanGotoRepairPass {
                 }
 
                 ir.set_structured_body(fallback_result);
-                ir.builder.block_layout = BlockLayout::Open;
+                ir.builder.structuring.block_layout = BlockLayout::Open;
                 return Ok(PassResult::Changed);
             } else {
                 return Ok(PassResult::NoChange);
@@ -1153,7 +1166,8 @@ impl NirPass for OrphanGotoRepairPass {
 
             let elapsed = ir
                 .builder
-                .structuring_start
+                .structuring
+                .start
                 .map(|t| t.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
             if diag {

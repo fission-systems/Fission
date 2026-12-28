@@ -123,12 +123,12 @@ durable artifact retention and xtask orchestration remain separate work.
 
 ### Rechecking the FVI-12 comparison base
 
-The dependency updates following #2713 changed the workspace lockfile
+The CLI dependency profile change in #3031 changed the workspace manifest
 and invalidated its source digest. Candidate CI retains that failed audit
 in `base-revalidation/stale.json`. For this one reviewed transition,
 [base-revalidation.json](base-revalidation.json) pins the original review
 file by its byte digest and the newly inspected source digest. The anchor
-must be an ancestor and only `Cargo.lock` may differ among formal inputs.
+must be an ancestor and only `Cargo.toml` may differ among formal inputs.
 A fresh proposal must match the original review in every other field.
 
 The [base checker](../../scripts/ci/formal_base.py) uses a clean detached

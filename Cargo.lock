@@ -584,6 +584,7 @@ dependencies = [
  "fission-analysis-db",
  "fission-analysis-kernel",
  "fission-analysis-protocol",
+ "fission-compiler",
  "fission-core",
  "fission-crypto",
  "fission-debug-native",
@@ -616,6 +617,16 @@ dependencies = [
  "tracing",
  "unicode-width 0.2.0",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "fission-compiler"
+version = "1.2.0"
+dependencies = [
+ "fission-pcode-ir",
+ "fission-solver",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -839,6 +850,7 @@ version = "1.2.0"
 dependencies = [
  "fission-core",
  "fission-loader",
+ "fission-pcode-ir",
  "indexmap",
  "rustc-hash",
  "serde",

@@ -16,7 +16,6 @@ The midend shared substrate (ADR 0012, Phase D): the structured `Hir*` IR types,
 | `wave_stats` | `src/wave_stats.rs` | Counters for midend quality-wave passes (merged into `NirBuildStats`) |
 | `labels` | `src/labels.rs` | Shared label / sentinel strings used across structuring and print surfaces |
 | `abi_param` | `src/abi_param.rs` | Parameter-slot naming helpers used by normalize entry-param promotion |
-| `operand_metatypes` | `src/operand_metatypes.rs` | Per-thread operand-metatype binding names shared between builder and type flow |
 | `vector` | `src/vector.rs` | Shared, explicitly shaped vector metadata for HIR/PreHIR |
 
 ## Key Invariants

@@ -13,6 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Compile strict C subset (COMP-01/02) | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
@@ -774,12 +775,12 @@ Windows), or the path of a manifest (a value with `/` or `\`, or ending in
 }
 ```
 
-Set `limits.request_timeout_ms` above the longest wait the provider makes on its
-own. A request that runs past it is cancelled, and a provider that does not
+A request that runs past its deadline is cancelled, and a provider that does not
 answer the cancel is killed, with every process it started. **Killing a
 debugger can end the process it is debugging** (Windows does). The default is
-10 seconds; the WinDbg provider waits up to 30 seconds in `attach`, `step` and
-`detach`, hence 40 above.
+40 seconds for a `debug/1` request, above the 30 seconds the WinDbg provider
+waits in `attach`, `step` and `detach`. `limits.request_timeout_ms` overrides it;
+keep it above the longest wait the provider makes on its own.
 
 The provider is not sandboxed: its environment is cleared except for the names
 in `permissions.env`, and network, filesystem and child processes are reported
@@ -1670,6 +1671,10 @@ bounded separately by the lift's instruction and byte budgets.
 
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
+Config files are discovered only from `FISSION_CONFIG` and then
+`<config_dir>/fission/fission.toml` (otherwise built-in defaults apply); a
+`fission.toml` in the current directory or its parent directories is ignored so
+untrusted working directories cannot change analysis output or create log files.
 An unknown name, a missing `=`, or a value that is not a non-negative integer is
 rejected when the command line is parsed.
 
@@ -2462,6 +2467,25 @@ These JSON fields went with it, without a deprecation period
 
 The `die_dir` setting under `[paths]` in `fission.toml` is gone too. A file
 that still sets it loads as before and the key is ignored.
+
+---
+
+### `compile`
+
+Compiles a strict minimal-C scalar subset through Fission's L2 `SemanticModule`
+(`fission-compiler`) into validated L1 P-code JSON, opaque-pointer LLVM IR text,
+or an object file via optional external `clang`:
+
+```bash
+fission_cli compile clamp.c --emit pcode --run clamp_add --arg 12 --arg 15 --json
+fission_cli compile mul5.c --emit llvm-ir -O2
+fission_cli compile mul5.c --emit object -O2 -o mul5.o
+fission_cli compile mul5.c --verify-against mul5_lea.c --json
+```
+
+`--verify-against OTHER.c` runs V3 bit-vector equivalence checks through
+`fission-solver` (distinct from `fission_cli verify`, which verifies decompiler
+output per ADR 0021). Output under `--json` conforms to `fission.compile.v1`.
 
 ---
 
