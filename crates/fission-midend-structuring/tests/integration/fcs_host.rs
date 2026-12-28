@@ -877,6 +877,22 @@ fn a_value_that_cannot_replace_the_join_is_declined() {
     }
 }
 
+/// A random subset of the edges into the returns of `terms` with several ways
+/// in.
+fn some_edges_into_shared_returns(terms: &[T], rng: &mut u64) -> Vec<(usize, usize)> {
+    let edges = terms.iter().enumerate().flat_map(|(b, t)| match *t {
+        T::Br(x) => vec![(b, x)],
+        T::Cond(x, y) => vec![(b, x), (b, y)],
+        T::Ret => vec![],
+    });
+    let edges: Vec<(usize, usize)> = edges.collect();
+    let shared =
+        |j: usize| matches!(terms[j], T::Ret) && edges.iter().filter(|(_, x)| *x == j).count() >= 2;
+    let mut own = edges.clone();
+    own.retain(|&(_, j)| shared(j) && next(rng) % 3 != 0);
+    own
+}
+
 /// Random CFGs, random subsets of the edges into shared returns.
 #[test]
 fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
@@ -884,23 +900,70 @@ fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
     let (mut split, mut with_goto) = (0, 0);
     for _ in 0..300 {
         let terms = random_terms(&mut rng, 6);
-        let edges = terms.iter().enumerate().flat_map(|(b, t)| match *t {
-            T::Br(x) => vec![(b, x)],
-            T::Cond(x, y) => vec![(b, x), (b, y)],
-            T::Ret => vec![],
-        });
-        let edges: Vec<(usize, usize)> = edges.collect();
-        let shared = |j: usize| {
-            matches!(terms[j], T::Ret) && edges.iter().filter(|(_, x)| *x == j).count() >= 2
-        };
-        let mut own = edges.clone();
-        own.retain(|&(_, j)| shared(j) && next(&mut rng) % 3 != 0);
+        let own = some_edges_into_shared_returns(&terms, &mut rng);
         let body = assert_follows_with_values(&terms, &own);
         split += !own.is_empty() as usize;
         with_goto += has_goto(&body) as usize;
     }
     eprintln!("300 CFGs, {split} with values on edges, {with_goto} with goto");
     assert!(split >= 100 && with_goto >= 1);
+}
+
+/// Whether some way from `b` comes back to it.
+fn is_on_a_cycle(terms: &[T], b: usize) -> bool {
+    let targets = |b: usize| match terms[b] {
+        T::Br(x) => vec![x],
+        T::Cond(x, y) => vec![x, y],
+        T::Ret => vec![],
+    };
+    let mut seen = vec![false; terms.len()];
+    let mut work = targets(b);
+    while let Some(x) = work.pop() {
+        if !std::mem::replace(&mut seen[x], true) {
+            work.extend(targets(x));
+        }
+    }
+    seen[b]
+}
+
+/// The same with loops, under both plans. A value on an edge out of a loop, or
+/// into a return behind it, makes a `return` that the view gives no label.
+#[test]
+fn values_on_edges_of_loops_reach_the_reader_on_those_edges_only() {
+    // `for (..) { if (c2) return v2_5; } return v4_5;`
+    let early_return = vec![
+        T::Br(1),
+        T::Cond(2, 4),
+        T::Cond(5, 3),
+        T::Br(1),
+        T::Br(5),
+        T::Ret,
+    ];
+    let mut graphs = vec![(early_return, vec![(2, 5), (4, 5)])];
+    let mut rng = 0x6c62_272e_07bb_0142u64;
+    for terms in random_loopy_graphs(0x2b99_2ddf_a232_49d6, 600) {
+        let own = some_edges_into_shared_returns(&terms, &mut rng);
+        graphs.push((terms, own));
+    }
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    let mut from_loops = 0;
+    for (terms, own) in &graphs {
+        from_loops += usize::from(own.iter().any(|&(b, _)| is_on_a_cycle(terms, b)));
+        for config in [config(), seed] {
+            assert_plan_follows(terms, own, &config);
+        }
+    }
+    eprintln!(
+        "{} CFGs, {from_loops} with values on edges from a loop",
+        graphs.len()
+    );
+    assert!(
+        from_loops > 50,
+        "too few values on the edges of loops: {from_loops}"
+    );
 }
 
 fn returning(v: &str) -> HostTerm {

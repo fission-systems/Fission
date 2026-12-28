@@ -32,14 +32,18 @@ fn add(to: Varnode, more: Varnode) -> Vec<PcodeOp> {
     vec![op(0, PcodeOpcode::IntAdd, Some(to), terms)]
 }
 
-/// `if (left == right) goto target`.
-fn jump_on(left: Varnode, right: i64, target: i64) -> Vec<PcodeOp> {
+/// `if (left <test> right) goto target`.
+fn jump_if(test: PcodeOpcode, left: Varnode, right: Varnode, target: i64) -> Vec<PcodeOp> {
     let flag = varnode(0x900);
-    let sides = vec![left, number(right)];
     vec![
-        op(0, PcodeOpcode::IntEqual, Some(flag.clone()), sides),
+        op(0, test, Some(flag.clone()), vec![left, right]),
         op(0, PcodeOpcode::CBranch, None, vec![constant(target), flag]),
     ]
+}
+
+/// `if (left == right) goto target`.
+fn jump_on(left: Varnode, right: i64, target: i64) -> Vec<PcodeOp> {
+    jump_if(PcodeOpcode::IntEqual, left, number(right), target)
 }
 
 /// `rax = 1; rdx = 2; count = param & 7`.
@@ -88,9 +92,10 @@ fn tested_first() -> Vec<Block> {
     ]
 }
 
-/// `do { exchange; count -= 1; } while (count != 0)`, one block; a count of 0
-/// starts at 8.
+/// `do { exchange; count -= 1; } while (count != 0)`: the block that does the
+/// round tests at its end and jumps back to itself. A count of 0 starts at 8.
 fn tested_last() -> Vec<Block> {
+    let again = jump_if(PcodeOpcode::IntNotEqual, count(), number(0), 0x4000);
     vec![
         (
             0x1000,
@@ -101,14 +106,9 @@ fn tested_last() -> Vec<Block> {
         (0x3000, vec![3], vec![set(count(), number(8))]),
         (
             0x4000,
-            vec![4, 5],
-            vec![
-                exchange(),
-                add(count(), number(-1)),
-                jump_on(count(), 0, 0x6000),
-            ],
+            vec![3, 4],
+            vec![exchange(), add(count(), number(-1)), again],
         ),
-        (0x5000, vec![3], vec![goto(0x4000)]),
         (0x6000, vec![], vec![end()]),
     ]
 }
@@ -166,6 +166,39 @@ fn one_in_another() -> Vec<Block> {
     ]
 }
 
+/// Each round chooses by `count & 3`: one case exchanges, one leaves the loop
+/// with another value for `rdx`, and the rest add.
+fn chooses_in_a_round() -> Vec<Block> {
+    let low_half = |of: Varnode| Varnode { size: 4, ..of };
+    let (kind, low) = (low_half(register(0x38)), low_half(count()));
+    let three = Varnode::constant(3, 4);
+    let pick = vec![op(
+        0,
+        PcodeOpcode::IntAnd,
+        Some(kind.clone()),
+        vec![low, three],
+    )];
+    let is = |value, target| {
+        let value = Varnode::constant(value, 4);
+        jump_if(PcodeOpcode::IntEqual, kind.clone(), value, target)
+    };
+    vec![
+        (0x1000, vec![1], vec![start()]),
+        (0x2000, vec![2, 8], vec![jump_on(count(), 0, 0x9000)]),
+        (0x3000, vec![3, 5], vec![pick, is(1, 0x6000)]),
+        (0x4000, vec![4, 6], vec![is(2, 0x7000)]),
+        (0x5000, vec![7], vec![add(rax(), rdx()), goto(0x8000)]),
+        (0x6000, vec![7], vec![exchange(), goto(0x8000)]),
+        (0x7000, vec![8], vec![set(rdx(), number(100)), goto(0x9000)]),
+        (
+            0x8000,
+            vec![1],
+            vec![add(count(), number(-1)), goto(0x2000)],
+        ),
+        (0x9000, vec![], vec![end()]),
+    ]
+}
+
 /// A cycle entered at two blocks: at its exchange, or behind it when the count
 /// starts at 3.
 fn entered_twice() -> Vec<Block> {
@@ -207,24 +240,61 @@ fn emitted(pcode: &PcodeFunction, order: CaptureOrder) -> Vec<PreHirStmt> {
     }
 }
 
-/// How many loops there are, and whether anything is a `goto`.
-fn count_in(list: &[PreHirStmt], loops: &mut usize, gotos: &mut usize) {
-    for stmt in list {
-        match stmt {
-            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                *loops += 1;
-                count_in(body, loops, gotos);
+/// The form of a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// `while (1)`.
+    Forever,
+    While,
+    DoWhile,
+}
+
+/// What a body is made of.
+#[derive(Debug, Default)]
+struct Shape {
+    /// The form of every loop, an outer one before what it holds.
+    loops: Vec<Form>,
+    /// How many `switch`es stand in a loop.
+    switches_in_loops: usize,
+    gotos: usize,
+}
+
+impl Shape {
+    fn of(list: &[PreHirStmt]) -> Shape {
+        let mut shape = Shape::default();
+        shape.add(list, false);
+        shape
+    }
+
+    fn add(&mut self, list: &[PreHirStmt], in_loop: bool) {
+        for stmt in list {
+            match stmt {
+                PreHirStmt::While { cond, body, .. } => {
+                    let tested = !matches!(cond, PreHirExpr::Const(..));
+                    self.loops
+                        .push(if tested { Form::While } else { Form::Forever });
+                    self.add(body, true);
+                }
+                PreHirStmt::DoWhile { body, .. } => {
+                    self.loops.push(Form::DoWhile);
+                    self.add(body, true);
+                }
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.add(then_body, in_loop);
+                    self.add(else_body, in_loop);
+                }
+                PreHirStmt::Switch { cases, default, .. } => {
+                    self.switches_in_loops += usize::from(in_loop);
+                    cases.iter().for_each(|case| self.add(&case.body, in_loop));
+                    self.add(default, in_loop);
+                }
+                PreHirStmt::Goto(_) => self.gotos += 1,
+                _ => {}
             }
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                count_in(then_body, loops, gotos);
-                count_in(else_body, loops, gotos);
-            }
-            PreHirStmt::Goto(_) => *gotos += 1,
-            _ => {}
         }
     }
 }
@@ -253,10 +323,18 @@ fn unnamed(body: &[PreHirStmt]) -> String {
 #[test]
 fn a_loop_that_exchanges_two_values_returns_what_the_pcode_does() {
     let fixtures = [
-        ("tested first", tested_first(), 1),
-        ("tested last", tested_last(), 1),
-        ("left in the middle", left_in_the_middle(), 1),
-        ("one in another", one_in_another(), 2),
+        ("tested first", tested_first(), vec![Form::While]),
+        ("tested last", tested_last(), vec![Form::DoWhile]),
+        (
+            "left in the middle",
+            left_in_the_middle(),
+            vec![Form::While],
+        ),
+        (
+            "one in another",
+            one_in_another(),
+            vec![Form::While, Form::While],
+        ),
     ];
     for (name, blocks, want) in fixtures {
         let pcode = function(blocks);
@@ -267,16 +345,35 @@ fn a_loop_that_exchanges_two_values_returns_what_the_pcode_does() {
         let bodies = orders.map(|order| emitted(&pcode, order));
         for body in &bodies {
             assert_body_matches_pcode(&pcode, body);
-            let (mut loops, mut gotos) = (0, 0);
-            count_in(body, &mut loops, &mut gotos);
-            assert_eq!((loops, gotos), (want, 0), "{name}: {body:#?}");
+            let shape = Shape::of(body);
+            assert_eq!((&shape.loops, shape.gotos), (&want, 0), "{name}: {body:#?}");
         }
         let [first, second] = bodies.map(|body| unnamed(&body));
         assert_eq!(first, second, "{name}: the orders disagree");
     }
 }
 
-/// The copies are what the test above rests on: without those a round ends
+/// A `break` in a `switch` leaves the `switch` only, so the case that leaves
+/// the loop cannot be one.
+#[test]
+fn a_switch_inside_a_loop_returns_what_the_pcode_does() {
+    let pcode = function(chooses_in_a_round());
+    for order in [
+        CaptureOrder::Topological,
+        CaptureOrder::TopologicalLargestFirst,
+    ] {
+        let body = emitted(&pcode, order);
+        assert_body_matches_pcode(&pcode, &body);
+        let shape = Shape::of(&body);
+        assert_eq!(
+            (shape.loops.len(), shape.switches_in_loops),
+            (1, 1),
+            "{body:#?}"
+        );
+    }
+}
+
+/// The copies are what the exchange test rests on: without those a round ends
 /// with, the body returns something else.
 #[test]
 fn the_values_a_round_ends_with_matter() {
