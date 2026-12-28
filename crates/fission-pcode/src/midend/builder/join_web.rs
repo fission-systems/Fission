@@ -1429,6 +1429,24 @@ impl<'a> PreviewBuilder<'a> {
 /// some path reaches unassigned counts. The web names are fresh, so nothing
 /// but an assignment initializes them.
 pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String]) -> bool {
+    reads_before_assignment_past(function, names, &[])
+}
+
+/// The statement of the instruction at `address` that assigns `receiver` leaves
+/// `holder` with any value, so a read of `holder` past it needs no assignment.
+pub(super) struct AnyValueAfter {
+    pub(super) address: u64,
+    pub(super) receiver: String,
+    pub(super) holder: String,
+}
+
+/// [`reads_before_assignment`], where the statements of `any_value` count as
+/// assignments too.
+pub(super) fn reads_before_assignment_past(
+    function: &PreHirFunction,
+    names: &[String],
+    any_value: &[AnyValueAfter],
+) -> bool {
     if names.is_empty() {
         return false;
     }
@@ -1444,6 +1462,7 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         nodes: Vec<Node>,
         labels: HashMap<String, usize>,
         names: &'n [String],
+        any_value: &'n [AnyValueAfter],
     }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
@@ -1486,12 +1505,17 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
             cont: Option<usize>,
         ) -> usize {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs, .. } => {
+                PreHirStmt::Assign { lhs, rhs, origin } => {
                     let (mut reads, mut assigns) = (self.mask(&[rhs]), 0);
                     match lhs {
                         PreHirLValue::Var(name) => {
-                            if let Some(bit) = self.names.iter().position(|n| n == name) {
-                                assigns = 1 << bit;
+                            let holders = (self.any_value.iter()).filter(|after| {
+                                after.receiver == *name && Some(after.address) == origin.address()
+                            });
+                            for target in holders.map(|after| &after.holder).chain([name]) {
+                                if let Some(bit) = self.names.iter().position(|n| n == target) {
+                                    assigns |= 1 << bit;
+                                }
                             }
                         }
                         PreHirLValue::Deref { ptr, .. } => reads |= self.mask(&[ptr]),
@@ -1626,6 +1650,7 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         nodes: Vec::new(),
         labels: HashMap::default(),
         names,
+        any_value,
     };
     let mut label_names = Vec::new();
     labels(&function.body, &mut label_names);

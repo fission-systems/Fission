@@ -4,7 +4,7 @@
 //! Like `split_join_tests`, every fixture merges a register in a function with
 //! a call, which the scalar-SSA emission plan declines, and runs the emitted
 //! body against the original p-code.
-use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, register};
+use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, free_vars, register};
 use super::split_join_tests::{
     Block, call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
 };
@@ -166,11 +166,8 @@ fn call_callee() -> Vec<PcodeOp> {
     vec![op(0, PcodeOpcode::Call, None, target)]
 }
 
-/// The copies the repair makes in `pcode` where the function at `CALLEE` is
-/// `name`, and whether a variable is read unset once the receivers of calls
-/// that return nothing are dropped.
-fn repaired_calling(pcode: &PcodeFunction, name: &str) -> (usize, bool, Vec<PreHirStmt>) {
-    let options = test_options();
+/// A context in which the function at `CALLEE` is `name`.
+fn calling(name: &str) -> PreviewTypeContext {
     let mut context = PreviewTypeContext::default();
     let callee = CallTargetRef {
         address: Some(CALLEE),
@@ -180,6 +177,15 @@ fn repaired_calling(pcode: &PcodeFunction, name: &str) -> (usize, bool, Vec<PreH
         confidence: 100,
     };
     context.call_target_refs.insert(CALLEE, callee);
+    context
+}
+
+/// The copies the repair makes in `pcode` where the function at `CALLEE` is
+/// `name`, and whether a variable is read unset once the receivers of calls
+/// that return nothing are dropped.
+fn repaired_calling(pcode: &PcodeFunction, name: &str) -> (usize, bool, Vec<PreHirStmt>) {
+    let options = test_options();
+    let context = calling(name);
     let mut builder = repairing(pcode, &options, Some(&context));
     let mut hir = builder.build_hir("fixture", 0x1000).expect("body");
     let planned = planned_copies(&builder).len();
@@ -220,13 +226,92 @@ fn a_variable_takes_no_value_from_a_call_that_returns_nothing() {
     assert!(planned == 1 && !unset, "{body:#?}");
 }
 
-/// `eax = call(); if (param != 0) eax = call(); ebp = eax + 1; if (param != 0)
-/// eax = call(); else free(); return eax + 1`. The variable of the second merge
-/// would have no value on the way through `free`, so it gets none, and the
-/// first merge keeps its own.
-#[test]
-fn a_merge_reached_past_only_a_call_that_returns_nothing_gets_no_variable() {
-    let pcode = function(vec![
+/// `body` with the statements of its blocks and `if`s in line.
+fn in_line(body: &[PreHirStmt]) -> Vec<&PreHirStmt> {
+    let mut stmts = Vec::new();
+    for stmt in body {
+        match stmt {
+            PreHirStmt::Block(inner) => stmts.extend(in_line(inner)),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                stmts.extend(in_line(then_body));
+                stmts.extend(in_line(else_body));
+            }
+            _ => stmts.push(stmt),
+        }
+    }
+    stmts
+}
+
+fn read_by(stmt: &PreHirStmt) -> Vec<String> {
+    let (mut assigned, mut read) = (Vec::new(), Vec::new());
+    free_vars(std::slice::from_ref(stmt), &mut assigned, &mut read);
+    read
+}
+
+/// The names the value `body` returns is computed from, through every
+/// assignment.
+fn returned_from(body: &[PreHirStmt]) -> Vec<String> {
+    let stmts = in_line(body);
+    let returns = stmts.iter().filter(|s| matches!(s, PreHirStmt::Return(..)));
+    let mut from: Vec<String> = returns.flat_map(|stmt| read_by(stmt)).collect();
+    let mut next = 0;
+    while let Some(name) = from.get(next).cloned() {
+        for stmt in &stmts {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if *lhs == name {
+                let new: Vec<String> = read_by(stmt);
+                from.extend(
+                    new.into_iter()
+                        .filter(|n| !from.contains(n))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        next += 1;
+    }
+    from
+}
+
+/// The name `body` receives the result of a call of `target` under.
+fn receiver_of<'a>(body: &'a [PreHirStmt], target: &str) -> Option<&'a String> {
+    in_line(body).into_iter().find_map(|stmt| match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs: PreHirExpr::Call { target: called, .. },
+            ..
+        } if called == target => Some(name),
+        _ => None,
+    })
+}
+
+/// Whether every variable `body` reads is assigned somewhere in it, or is the
+/// parameter.
+fn reads_only_what_is_set(body: &[PreHirStmt]) -> bool {
+    let (mut assigned, mut read) = (Vec::new(), Vec::new());
+    free_vars(body, &mut assigned, &mut read);
+    read.iter().all(|n| assigned.contains(n) || n == "param_1")
+}
+
+/// A call of a function of its own, to tell its result from that of `call()`.
+fn call_other() -> Vec<PcodeOp> {
+    vec![op(0, PcodeOpcode::Call, None, vec![constant(0x9200)])]
+}
+
+/// `eax = call(); if (param != 0) eax = call(); ebp = eax + 1;
+/// if (param != 0) <taken> else free(); return eax + 1`: a second merge of
+/// `eax`, behind one that leaves it a name set on every way.
+fn behind_a_merge(taken: Vec<Vec<PcodeOp>>) -> PcodeFunction {
+    function(vec![
         (
             0x1000,
             vec![1, 2],
@@ -245,19 +330,41 @@ fn a_merge_reached_past_only_a_call_that_returns_nothing_gets_no_variable() {
                 goto_if_zero(low_half(saved()), 0x5000),
             ],
         ),
-        (0x4000, vec![5], vec![call(), goto(0x6000)]),
+        (0x4000, vec![5], taken),
         (0x5000, vec![5], vec![call_callee()]),
         (0x6000, vec![], vec![add(rax(), rax(), 1), ret()]),
-    ]);
+    ])
+}
 
-    let (planned, unset, body) = repaired_calling(&pcode, "strlen");
+/// Only `other` states the register at the second merge; the way through `free`
+/// leaves it undefined. The `return` reads the result of `other`, not the name
+/// the first merge left, and no local is read that nothing sets.
+#[test]
+fn a_merge_reached_past_a_call_that_returns_nothing_reads_the_other_write() {
+    let pcode = behind_a_merge(vec![call_other(), goto(0x6000)]);
+    let (_, _, body) = repaired_calling(&pcode, "free");
+    let result = receiver_of(&body, "sub_9200").expect("the result of `other`");
     assert!(
-        planned == 4 && !unset,
-        "the fixture does not have two stale merges: {body:#?}"
+        returned_from(&body).contains(result),
+        "{result} is not returned: {body:#?}"
     );
+    assert!(reads_only_what_is_set(&body), "{body:#?}");
+}
 
-    let (planned, unset, body) = repaired_calling(&pcode, "free");
-    assert!(planned == 2 && !unset, "{body:#?}");
+/// With `free` on both ways no write states the register at the second merge,
+/// so it gets no variable: nothing would set one. The first keeps its own.
+#[test]
+fn a_merge_written_only_by_calls_that_return_nothing_gets_no_variable() {
+    let pcode = behind_a_merge(vec![call_callee(), goto(0x6000)]);
+    let options = test_options();
+    let context = calling("free");
+    let mut builder = repairing(&pcode, &options, Some(&context));
+    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    let repairs = builder.join_web.stale_reads.iter();
+    let copies: Vec<usize> = (repairs.flat_map(|repairs| repairs.carriers()))
+        .map(|carrier| carrier.copies.len())
+        .collect();
+    assert_eq!(copies, [2], "{:#?}", hir.body);
 }
 
 /// `test edx, edx`, as far as `je` reads it.

@@ -33,7 +33,9 @@
 //! only if it is the first lowering but for the new names and assignments.
 //!
 //! Only FCS runs do this ([`is_enabled`]); in others nothing is recorded.
-use super::join_web::{JoinReadKey, join_web_diag_enabled, reads_before_assignment};
+use super::join_web::{
+    AnyValueAfter, JoinReadKey, join_web_diag_enabled, reads_before_assignment_past,
+};
 use super::split_joins::LoweredBodies;
 use super::*;
 use fission_midend_prehir::util::var_rename::{rename_vars_in_expr, rename_vars_in_stmts};
@@ -121,6 +123,9 @@ pub(super) struct CarrierCopy {
 pub(super) struct Carrier {
     pub(super) binding: PreHirBinding,
     pub(super) copies: Vec<CarrierCopy>,
+    /// The writes that state nothing, by instruction address and the name the
+    /// statement assigns.
+    unstated: Vec<(u64, String)>,
 }
 
 /// What stale reads are given in a rebuild.
@@ -595,13 +600,16 @@ impl<'a> PreviewBuilder<'a> {
             place: CopyPlace::Start,
             value,
         };
-        let copies = match stale.origin {
+        let (copies, unstated) = match stale.origin {
             Origin::Entry => {
                 // Only what the register read holds: the rest of a wider
                 // parameter is not part of the value.
                 let (width, size) = (self.param_width(&stale.name)?, stale.storage.2);
                 let value = low_bytes(&stale.name, width, size);
-                vec![(width >= size).then(|| at_start(0, value))?]
+                (
+                    vec![(width >= size).then(|| at_start(0, value))?],
+                    Vec::new(),
+                )
             }
             Origin::Latch(block) => {
                 let followed = StaleName {
@@ -609,7 +617,7 @@ impl<'a> PreviewBuilder<'a> {
                     ..stale.clone()
                 };
                 let value = self.add_carrier(&followed, (&mut *repairs, &mut *next_id), first)?;
-                vec![at_start(block, value)]
+                (vec![at_start(block, value)], Vec::new())
             }
             Origin::Merge(_) | Origin::Write(..) => self.copies_of_writes(stale, first)?,
         };
@@ -627,58 +635,51 @@ impl<'a> PreviewBuilder<'a> {
             origin: Some(NirBindingOrigin::Temp),
             initializer: None,
         };
-        let carrier = Carrier { binding, copies };
+        let carrier = Carrier {
+            binding,
+            copies,
+            unstated,
+        };
         let read = carrier.read();
         repairs.carriers.insert(stale.clone(), carrier);
         Some(read)
     }
 
-    /// The value of every write `stale` chooses from, right after it. A call
-    /// that returns nothing states none: the variable keeps the value it had,
-    /// and so must have one on every way to the merge.
+    /// The value of every write `stale` chooses from, right after it, and the
+    /// writes that state none. A call that returns nothing leaves the register
+    /// undefined: the variable takes nothing from it and may hold anything
+    /// past it. Where no write gives a value, nothing would set the variable.
     fn copies_of_writes(
         &self,
         stale: &StaleName,
         first: &FirstLowering<'_>,
-    ) -> Option<Vec<CarrierCopy>> {
+    ) -> Option<(Vec<CarrierCopy>, Vec<(u64, String)>)> {
         let storage = register_varnode(stale.storage);
         let mut copies = Vec::new();
-        let mut states_nothing = false;
+        let mut unstated = Vec::new();
         for (block_idx, op_idx) in self.writes_of(stale.origin, &storage)? {
             let site = LoweringSite { block_idx, op_idx };
-            if self.writes_nothing(site, first) {
-                states_nothing = true;
+            let address = self.pcode.blocks[block_idx].ops[op_idx].address;
+            if let Some(receiver) = self.void_receiver(site, first) {
+                unstated.push((address, receiver.clone()));
                 continue;
             }
             let (name, width) = self.stated_write(site, &storage, first)?;
-            let address = self.pcode.blocks[block_idx].ops[op_idx].address;
             copies.push(CarrierCopy {
                 block: block_idx,
                 value: low_bytes(name, width, storage.size),
                 place: CopyPlace::AfterWrite(address, name.clone()),
             });
         }
-        if states_nothing {
-            // The variable of a single write has no other value to keep.
-            let Origin::Merge(merge) = stale.origin else {
-                return None;
-            };
-            let assigned = copies.iter().map(|copy| copy.block).collect();
-            if self.is_reached_without(merge, &assigned) {
-                return None;
-            }
-        }
-        Some(copies)
+        (!copies.is_empty() || unstated.is_empty()).then_some((copies, unstated))
     }
 
-    /// Whether the write at `site` is the receiver of a call that returns
-    /// nothing. The receiver only stands for the clobbered register, and is
-    /// dropped later (`callsite_type_prop`), so it holds nothing to carry.
-    fn writes_nothing(&self, site: LoweringSite, first: &FirstLowering<'_>) -> bool {
+    /// The name the write at `site` came out under, if it is the receiver of a
+    /// call that returns nothing. It only stands for the clobbered register,
+    /// and is dropped later (`callsite_type_prop`), so it holds nothing.
+    fn void_receiver(&self, site: LoweringSite, first: &FirstLowering<'_>) -> Option<&String> {
         let address = self.pcode.blocks[site.block_idx].ops[site.op_idx].address;
-        let Some(name) = self.name_of_write(site) else {
-            return false;
-        };
+        let name = self.name_of_write(site)?;
         let receiver = (first.statements_at(site.block_idx, Some(address)))
             .rfind(|stmt| stmt_defines_var(stmt, name));
         let Some(PreHirStmt::Assign {
@@ -686,28 +687,13 @@ impl<'a> PreviewBuilder<'a> {
             ..
         }) = receiver
         else {
-            return false;
+            return None;
         };
-        fission_signatures::callee_leaves_no_result(target)
+        let returns_nothing = fission_signatures::callee_leaves_no_result(target)
             || (self.type_context)
                 .and_then(|context| context.call_prototype_summaries.get(target))
-                .is_some_and(|summary| summary.returns_void)
-    }
-
-    /// Whether control can come from the entry to `merge` through none of
-    /// `blocks`.
-    fn is_reached_without(&self, merge: usize, blocks: &BTreeSet<usize>) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![0];
-        while let Some(block) = pending.pop() {
-            if block == merge {
-                return true;
-            }
-            if !blocks.contains(&block) && seen.insert(block) {
-                pending.extend(&self.heritage_successors[block]);
-            }
-        }
-        false
+                .is_some_and(|summary| summary.returns_void);
+        returns_nothing.then_some(name)
     }
 
     /// The variable the write at `site` was emitted under, and its bytes, if a
@@ -773,14 +759,26 @@ impl<'a> PreviewBuilder<'a> {
         let Some(repairs) = &fresh.join_web.stale_reads else {
             return false;
         };
+        let renamed = |name: &String| {
+            let renamed = fresh.join_web.renamed_temps.get(name);
+            renamed.unwrap_or(name).clone()
+        };
         let new_names: Vec<String> = (repairs.carriers())
-            .map(|carrier| {
-                let name = &carrier.binding.name;
-                let renamed = fresh.join_web.renamed_temps.get(name);
-                renamed.unwrap_or(name).clone()
+            .map(|carrier| renamed(&carrier.binding.name))
+            .collect();
+        // Past a write that states nothing, a variable may hold anything: a
+        // way through only such writes reads what the register left undefined.
+        let any_value: Vec<AnyValueAfter> = (repairs.carriers())
+            .flat_map(|carrier| {
+                (carrier.unstated.iter()).map(|(address, receiver)| AnyValueAfter {
+                    address: *address,
+                    receiver: renamed(receiver),
+                    holder: renamed(&carrier.binding.name),
+                })
             })
             .collect();
-        if (new_names.chunks(64)).any(|names| reads_before_assignment(second, names)) {
+        let mut chunks = new_names.chunks(64);
+        if chunks.any(|names| reads_before_assignment_past(second, names, &any_value)) {
             return false;
         }
         let (Some(bodies), Some(leaving), Some(mut first_leaving)) = (
