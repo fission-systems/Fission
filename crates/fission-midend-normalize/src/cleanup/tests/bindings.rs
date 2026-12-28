@@ -1,4 +1,5 @@
 use super::*;
+mod frame_reach;
 
 #[test]
 fn constant_ptr_recovery_recovers_symbolic_addresses() {
