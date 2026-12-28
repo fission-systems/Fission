@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BinOp, BlockId, DataLayout, ScalarType, SemanticBlock, SemanticOp, SemanticTerminator, ValueId,
+    AggregateKind, BinOp, BlockId, DataLayout, GlobalVar, ScalarType, SemanticBlock, SemanticOp,
+    SemanticTerminator, StructLayout, ValueId,
 };
 
 #[derive(Clone)]
@@ -21,13 +22,17 @@ pub(super) enum VarStorage {
     StackScalar,
     /// Fixed-size array backed by an `N`-element `StackAlloc` (decays to `ty.pointer_to()`).
     Array { len: u64 },
+    /// Local `struct` instance backed by a 1-element `StructAlloc`.
+    Struct { struct_id: u32 },
+    /// Local `struct` array backed by an `N`-element `StructAlloc`.
+    StructArray { struct_id: u32, len: u64 },
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct VarBinding {
-    /// Value slot ID (for `Slot`) or `StackAlloc` address pointer ID (for `StackScalar`/`Array`).
+    /// Value slot ID (for `Slot`) or `StackAlloc`/`StructAlloc` address pointer ID.
     pub(super) id: ValueId,
-    /// Value type (scalar/pointer type for `Slot`/`StackScalar`, element type for `Array`).
+    /// Value type (scalar/pointer type for `Slot`/`StackScalar`/`Array`, struct ptr for `Struct*`).
     pub(super) ty: ScalarType,
     pub(super) storage: VarStorage,
 }
@@ -42,6 +47,8 @@ pub(super) struct FuncBuilder {
     pub(super) loops: Vec<(BlockId, BlockId)>,
     pub(super) return_type: ScalarType,
     pub(super) layout: DataLayout,
+    pub(super) structs: Vec<StructLayout>,
+    pub(super) globals: BTreeMap<String, GlobalVar>,
     address_taken: BTreeSet<String>,
     zero_literals: BTreeSet<ValueId>,
 }
@@ -50,6 +57,8 @@ impl FuncBuilder {
     pub(super) fn new(
         return_type: ScalarType,
         layout: DataLayout,
+        structs: Vec<StructLayout>,
+        globals: BTreeMap<String, GlobalVar>,
         address_taken: BTreeSet<String>,
     ) -> Self {
         Self {
@@ -62,6 +71,8 @@ impl FuncBuilder {
             loops: Vec::new(),
             return_type,
             layout,
+            structs,
+            globals,
             address_taken,
             zero_literals: BTreeSet::new(),
         }
@@ -177,6 +188,91 @@ impl FuncBuilder {
         Ok((dest, ptr_ty))
     }
 
+    pub(super) fn emit_struct_alloc(
+        &mut self,
+        struct_id: u32,
+        count: u64,
+    ) -> (ValueId, ScalarType) {
+        let ptr_ty = ScalarType::struct_ptr(struct_id);
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::StructAlloc {
+            dest,
+            ptr_ty,
+            struct_id,
+            count,
+        });
+        (dest, ptr_ty)
+    }
+
+    pub(super) fn emit_global_addr(
+        &mut self,
+        name: &str,
+        span: &Span,
+    ) -> Result<(ValueId, GlobalVar, ScalarType), CompilerError> {
+        let Some(g) = self.globals.get(name).cloned() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_UNKNOWN_VAR",
+                format!("use of undefined variable `{name}`"),
+                span.clone(),
+            )));
+        };
+        let ptr_ty = g.base_ptr_type().ok_or_else(|| {
+            CompilerError::single(Diagnostic::error(
+                "C_BAD_PTR_DEPTH",
+                "pointer indirection depth overflow",
+                span.clone(),
+            ))
+        })?;
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::GlobalAddr {
+            dest,
+            ptr_ty,
+            name: g.name.clone(),
+        });
+        Ok((dest, g, ptr_ty))
+    }
+
+    pub(super) fn emit_field_addr(
+        &mut self,
+        base: ValueId,
+        base_struct_id: u32,
+        field_name: &str,
+        span: &Span,
+    ) -> Result<(ValueId, AggregateKind, Option<u64>, ScalarType), CompilerError> {
+        let Some(layout) = self.structs.get(base_struct_id as usize) else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_BAD_STRUCT_ID",
+                format!("unknown struct id {base_struct_id}"),
+                span.clone(),
+            )));
+        };
+        let Some(field) = layout.field_by_name(field_name).cloned() else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_UNKNOWN_FIELD",
+                format!("struct `{}` has no field `{field_name}`", layout.name),
+                span.clone(),
+            )));
+        };
+        let ptr_ty = match field.kind {
+            AggregateKind::Scalar { ty } => ty.pointer_to().ok_or_else(|| {
+                CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_DEPTH",
+                    "pointer indirection depth overflow",
+                    span.clone(),
+                ))
+            })?,
+            AggregateKind::Struct { struct_id } => ScalarType::struct_ptr(struct_id),
+        };
+        let dest = self.fresh_val();
+        self.ops.push(SemanticOp::FieldAddr {
+            dest,
+            ptr_ty,
+            base,
+            byte_offset: field.byte_offset,
+        });
+        Ok((dest, field.kind, field.array_len, ptr_ty))
+    }
+
     pub(super) fn emit_ptr_add(
         &mut self,
         base: ValueId,
@@ -185,20 +281,39 @@ impl FuncBuilder {
         index_ty: ScalarType,
         span: &Span,
     ) -> Result<(ValueId, ScalarType), CompilerError> {
-        let Some(elem_ty) = ptr_ty.deref_type() else {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_NOT_POINTER",
-                format!("expected pointer type for arithmetic, got {ptr_ty:?}"),
-                span.clone(),
-            )));
+        let stride_bytes = if let Some(struct_id) = ptr_ty.deref_struct_id() {
+            let layout = self.structs.get(struct_id as usize).ok_or_else(|| {
+                CompilerError::single(Diagnostic::error(
+                    "C_BAD_STRUCT_ID",
+                    format!("unknown struct id {struct_id}"),
+                    span.clone(),
+                ))
+            })?;
+            if layout.total_bytes == 0 {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_INCOMPLETE_STRUCT",
+                    format!("pointer arithmetic on incomplete struct `{}`", layout.name),
+                    span.clone(),
+                )));
+            }
+            u64::from(layout.total_bytes)
+        } else {
+            let Some(elem_ty) = ptr_ty.deref_type() else {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_NOT_POINTER",
+                    format!("expected pointer type for arithmetic, got {ptr_ty:?}"),
+                    span.clone(),
+                )));
+            };
+            if elem_ty == ScalarType::Void {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_VOID_PTR_ARITH",
+                    "pointer arithmetic on `void *` is not supported",
+                    span.clone(),
+                )));
+            }
+            u64::from(elem_ty.byte_size_with_layout(self.layout))
         };
-        if elem_ty == ScalarType::Void {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_VOID_PTR_ARITH",
-                "pointer arithmetic on `void *` is not supported",
-                span.clone(),
-            )));
-        }
         if !index_ty.is_integer() {
             return Err(CompilerError::single(Diagnostic::error(
                 "C_TYPE_MISMATCH",
@@ -206,7 +321,6 @@ impl FuncBuilder {
                 span.clone(),
             )));
         }
-        let stride_bytes = u64::from(elem_ty.byte_size_with_layout(self.layout));
         let dest = self.fresh_val();
         self.ops.push(SemanticOp::PtrAdd {
             dest,

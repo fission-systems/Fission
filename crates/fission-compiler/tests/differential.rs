@@ -635,3 +635,171 @@ fn llvm_ir_traps_on_null_dereference() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!status.success(), "deref(NULL) must trap, got {status:?}");
 }
+
+const STRUCT_GLOBAL_CORPUS: &str = r#"
+struct Pair {
+    int8_t a;
+    int32_t b;
+    int8_t c;
+    int64_t d;
+};
+
+struct Node {
+    int value;
+    struct Node *next;
+};
+
+int g_sum = 100;
+int g_zero;
+int g_weights[4] = {1, 3, 5};
+struct Pair g_pair = {-2, 42, 7, 1000};
+
+void add_to_global(int x) {
+    g_sum += x;
+    g_zero += 1;
+}
+
+int test_struct_global_layout(int delta) {
+    add_to_global(delta);
+    int w = 0;
+    for (int i = 0; i < 4; i += 1) {
+        w += g_weights[i];
+    }
+    g_pair.b += delta;
+    return g_sum + g_zero * 10 + w + (int)g_pair.a + g_pair.b + (int)g_pair.c + (int)g_pair.d;
+}
+
+int test_padded_struct_array(int k) {
+    struct Pair arr[3] = {
+        {1, k, 2, 10},
+        {3, k * 2, 4, 20},
+        {5, k * 3, 6, 30}
+    };
+    struct Pair *p = arr + 1;
+    p->d += 7;
+    int span = (int)((arr + 3) - p);
+    return (int)arr[0].a + arr[1].b + (int)arr[1].d + arr[2].b + (int)arr[2].d + span;
+}
+
+int test_list_walk(int a, int b, int c) {
+    struct Node n3 = {c, NULL};
+    struct Node n2 = {b, &n3};
+    struct Node n1 = {a, &n2};
+    struct Node *cur = &n1;
+    int total = 0;
+    while (cur != NULL) {
+        total = total * 10 + cur->value;
+        cur = cur->next;
+    }
+    return total;
+}
+"#;
+
+#[test]
+fn struct_and_global_corpus_matches_pcode_llvm_and_clang_oracle() {
+    let Some(clang) = find_clang() else {
+        eprintln!("skipping external clang struct/global differential test: clang not found");
+        return;
+    };
+
+    let ir_out = Compiler::new()
+        .emit(ArtifactKind::LlvmIr)
+        .optimization(OptLevel::O2)
+        .compile_c("sg.c", STRUCT_GLOBAL_CORPUS, &LlvmIrBackend)
+        .expect("emit struct/global llvm ir");
+    let pcode_out = Compiler::new()
+        .compile_c("sg.c", STRUCT_GLOBAL_CORPUS, &InterpreterBackend)
+        .expect("compile struct/global pcode");
+
+    let harness = r#"
+#include <stdint.h>
+#include <stdio.h>
+int test_struct_global_layout(int);
+int test_padded_struct_array(int);
+int test_list_walk(int, int, int);
+int main(void) {
+    printf("%d\n", test_struct_global_layout(5));
+    printf("%d\n", test_padded_struct_array(11));
+    printf("%d\n", test_list_walk(3, 7, 9));
+    return 0;
+}
+"#;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "fission-comp-sgdiff-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let ll_path = dir.join("sg.ll");
+    let c_path = dir.join("ref.c");
+    let main_path = dir.join("main.c");
+    let llvm_bin = dir.join("from_llvm");
+    let ref_bin = dir.join("from_ref");
+
+    std::fs::write(&ll_path, &ir_out.artifact.bytes).expect("write ll");
+    std::fs::write(
+        &c_path,
+        format!("#include <stdint.h>\n#include <stddef.h>\n{STRUCT_GLOBAL_CORPUS}\n"),
+    )
+    .expect("write ref.c");
+    std::fs::write(&main_path, harness).expect("write main.c");
+
+    let build_llvm = Command::new(&clang)
+        .args(["-O2", "-Wno-override-module"])
+        .arg(&ll_path)
+        .arg(&main_path)
+        .arg("-o")
+        .arg(&llvm_bin)
+        .output()
+        .expect("clang sg llvm build");
+    assert!(
+        build_llvm.status.success(),
+        "clang sg llvm build failed: {}",
+        String::from_utf8_lossy(&build_llvm.stderr)
+    );
+
+    let build_ref = Command::new(&clang)
+        .args(["-O2"])
+        .arg(&c_path)
+        .arg(&main_path)
+        .arg("-o")
+        .arg(&ref_bin)
+        .output()
+        .expect("clang sg ref build");
+    assert!(
+        build_ref.status.success(),
+        "clang sg ref build failed: {}",
+        String::from_utf8_lossy(&build_ref.stderr)
+    );
+
+    let llvm_stdout = String::from_utf8(
+        Command::new(&llvm_bin)
+            .output()
+            .expect("run llvm_bin")
+            .stdout,
+    )
+    .expect("utf8");
+    let ref_stdout =
+        String::from_utf8(Command::new(&ref_bin).output().expect("run ref_bin").stdout)
+            .expect("utf8");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        llvm_stdout, ref_stdout,
+        "LLVM IR struct/global backend diverged from clang C oracle"
+    );
+
+    let expected = [
+        i32_val(&pcode_out.pcode, "test_struct_global_layout", &[5]),
+        i32_val(&pcode_out.pcode, "test_padded_struct_array", &[11]),
+        i32_val(&pcode_out.pcode, "test_list_walk", &[3, 7, 9]),
+    ];
+    let pcode_stdout = format!("{}\n", expected.join("\n"));
+    assert_eq!(
+        pcode_stdout, ref_stdout,
+        "P-code interpreter struct/global backend diverged from clang C oracle"
+    );
+}

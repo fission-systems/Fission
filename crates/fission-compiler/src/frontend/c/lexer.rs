@@ -8,6 +8,7 @@ use super::token::{KEYWORDS, TokKind, Token};
 const THREE_CHAR_PUNCT: &[&str] = &["<<=", ">>="];
 const TWO_CHAR_PUNCT: &[&str] = &[
     "==", "!=", "<=", ">=", "<<", ">>", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+    "->",
 ];
 
 pub(super) fn tokenize(file: &str, src: &str) -> Result<Vec<Token>, CompilerError> {
@@ -269,6 +270,7 @@ fn single_char_punct(b: u8) -> Option<&'static str> {
         b']' => Some("]"),
         b';' => Some(";"),
         b',' => Some(","),
+        b'.' => Some("."),
         b'=' => Some("="),
         b'+' => Some("+"),
         b'-' => Some("-"),

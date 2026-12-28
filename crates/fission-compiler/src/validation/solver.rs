@@ -371,6 +371,9 @@ fn eval_block(
                 );
             }
             SemanticOp::StackAlloc { .. }
+            | SemanticOp::StructAlloc { .. }
+            | SemanticOp::GlobalAddr { .. }
+            | SemanticOp::FieldAddr { .. }
             | SemanticOp::PtrAdd { .. }
             | SemanticOp::Load { .. }
             | SemanticOp::Store { .. } => return Err("unsupported_memory_op".to_string()),

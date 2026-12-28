@@ -30,9 +30,10 @@ pub use driver::{CompilationOutput, Compiler};
 pub use frontend::compile_c_to_ir;
 pub use lowering::{LoweredFunction, LoweredModule, lower_module_to_pcode};
 pub use semantic_ir::{
-    BinOp, BlockId, DataLayout, FloatPolicy, IntegerModel, MemoryModel, PointeeKind, ScalarType,
-    SemanticBlock, SemanticContract, SemanticFunction, SemanticModule, SemanticOp, SemanticParam,
-    SemanticTerminator, UbPolicy, UnOp, ValueId, validate_module,
+    AggregateKind, BinOp, BlockId, DataLayout, FloatPolicy, GlobalVar, IntegerModel, MemoryModel,
+    PointeeKind, ScalarType, SemanticBlock, SemanticContract, SemanticFunction, SemanticModule,
+    SemanticOp, SemanticParam, SemanticTerminator, StructField, StructLayout, UbPolicy, UnOp,
+    ValueId, align_up_u32, encode_scalar_bytes, validate_module,
 };
 pub use validation::{
     EquivalenceVerdict, SolverCheckReport, SymbolicOutcome, prove_equivalent_functions,

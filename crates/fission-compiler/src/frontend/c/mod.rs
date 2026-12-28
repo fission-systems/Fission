@@ -7,6 +7,7 @@
 
 mod builder;
 mod expression;
+mod global;
 mod lexer;
 mod statement;
 mod token;
@@ -16,13 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::{
-    BlockId, DataLayout, ScalarType, SemanticContract, SemanticFunction, SemanticModule,
-    SemanticParam, SemanticTerminator, validate_module,
+    BlockId, DataLayout, GlobalVar, ScalarType, SemanticContract, SemanticFunction, SemanticModule,
+    SemanticParam, SemanticTerminator, StructLayout, validate_module,
 };
 
 use self::builder::{FnSig, FuncBuilder, VarBinding, VarStorage};
 use self::lexer::tokenize;
 use self::token::{TokKind, Token};
+use self::types::ParsedType;
 
 /// Compile strict minimal-C source text into a validated [`SemanticModule`].
 pub fn compile_c_to_ir(
@@ -35,12 +37,17 @@ pub fn compile_c_to_ir(
         tokens,
         pos: 0,
         sigs: BTreeMap::new(),
+        structs: Vec::new(),
+        struct_ids: BTreeMap::new(),
+        globals: BTreeMap::new(),
         layout: contract.target_layout,
     };
     let functions = parser.parse_program()?;
     let module = SemanticModule {
         name: file.to_string(),
         contract,
+        structs: parser.structs,
+        globals: parser.globals.into_values().collect(),
         functions,
     };
     if let Err(diagnostics) = validate_module(&module) {
@@ -53,6 +60,9 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     sigs: BTreeMap<String, FnSig>,
+    structs: Vec<StructLayout>,
+    struct_ids: BTreeMap<String, u32>,
+    globals: BTreeMap<String, GlobalVar>,
     layout: DataLayout,
 }
 
@@ -98,23 +108,61 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Vec<SemanticFunction>, CompilerError> {
         let mut functions = Vec::new();
         while !matches!(self.peek().kind, TokKind::Eof) {
-            if let Some(func) = self.parse_function_or_proto()? {
+            if let Some(func) = self.parse_top_level_item()? {
                 functions.push(func);
             }
         }
         Ok(functions)
     }
 
-    fn parse_function_or_proto(&mut self) -> Result<Option<SemanticFunction>, CompilerError> {
-        let (ret_ty, fn_span) = self.parse_type()?;
+    fn parse_top_level_item(&mut self) -> Result<Option<SemanticFunction>, CompilerError> {
+        let is_extern = matches!(self.peek().kind, TokKind::Kw("extern"));
+        if is_extern {
+            self.bump();
+        }
+        let (parsed_ty, item_span) = self.parse_full_type()?;
+        // Standalone `struct Foo { ... };` or forward `struct Foo;`.
+        if matches!(parsed_ty, ParsedType::Struct(_)) && self.eat_punct(";") {
+            return Ok(None);
+        }
         let name_tok = self.bump();
         let TokKind::Ident(name) = name_tok.kind else {
             return Err(CompilerError::single(Diagnostic::error(
                 "C_EXPECTED_IDENT",
-                format!("expected function name, got {:?}", name_tok.kind),
+                format!("expected identifier, got {:?}", name_tok.kind),
                 name_tok.span,
             )));
         };
+        if matches!(self.peek().kind, TokKind::Punct("(")) {
+            if is_extern {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_UNSUPPORTED_EXTERN_FN",
+                    "extern function declarations are not needed; omit `extern` on prototypes",
+                    item_span,
+                )));
+            }
+            let ret_ty = match parsed_ty {
+                ParsedType::Scalar(ty) => ty,
+                ParsedType::Struct(_) => {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_UNSUPPORTED_STRUCT_VALUE",
+                        "by-value struct return is not supported; return a pointer",
+                        item_span,
+                    )));
+                }
+            };
+            return self.parse_function_after_name(name, ret_ty, item_span);
+        }
+        self.parse_global_var(parsed_ty, name, item_span, is_extern)?;
+        Ok(None)
+    }
+
+    fn parse_function_after_name(
+        &mut self,
+        name: String,
+        ret_ty: ScalarType,
+        fn_span: Span,
+    ) -> Result<Option<SemanticFunction>, CompilerError> {
         let params = self.parse_param_list()?;
         let sig = FnSig {
             params: params.iter().map(|(_, ty)| *ty).collect(),
@@ -137,7 +185,13 @@ impl Parser {
         fn_span: Span,
     ) -> Result<SemanticFunction, CompilerError> {
         let address_taken = self.collect_address_taken_in_body();
-        let mut fb = FuncBuilder::new(ret_ty, self.layout, address_taken);
+        let mut fb = FuncBuilder::new(
+            ret_ty,
+            self.layout,
+            self.structs.clone(),
+            self.globals.clone(),
+            address_taken,
+        );
         let sem_params = bind_function_params(&mut fb, params, &fn_span)?;
         let terminated = self.parse_block(&mut fb)?;
         if !terminated {
@@ -242,33 +296,41 @@ impl Parser {
     /// address is taken via unary `&ident` (or `&(ident)`).
     fn collect_address_taken_in_body(&self) -> BTreeSet<String> {
         let mut set = BTreeSet::new();
-        let mut p = self.pos;
+        let Some(end) = self.find_matching_brace(self.pos) else {
+            return set;
+        };
+        for p in self.pos..end {
+            if matches!(self.tokens[p].kind, TokKind::Punct("&"))
+                && self.is_unary_amp(p)
+                && let Some(name) = self.extract_address_taken_ident(p + 1)
+            {
+                set.insert(name);
+            }
+        }
+        set
+    }
+
+    fn find_matching_brace(&self, start: usize) -> Option<usize> {
         if !matches!(
-            self.tokens.get(p).map(|t| &t.kind),
+            self.tokens.get(start).map(|t| &t.kind),
             Some(TokKind::Punct("{"))
         ) {
-            return set;
+            return None;
         }
         let mut depth = 0usize;
-        while p < self.tokens.len() {
-            match &self.tokens[p].kind {
+        for (idx, tok) in self.tokens.iter().enumerate().skip(start) {
+            match tok.kind {
                 TokKind::Punct("{") => depth += 1,
                 TokKind::Punct("}") => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        break;
-                    }
-                }
-                TokKind::Punct("&") if self.is_unary_amp(p) => {
-                    if let Some(name) = self.extract_address_taken_ident(p + 1) {
-                        set.insert(name);
+                        return Some(idx);
                     }
                 }
                 _ => {}
             }
-            p += 1;
         }
-        set
+        None
     }
 
     fn is_unary_amp(&self, amp_idx: usize) -> bool {

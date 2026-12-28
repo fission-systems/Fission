@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{CompilerError, Diagnostic};
 use crate::semantic_ir::{
-    BinOp, ScalarType, SemanticBlock, SemanticOp, SemanticTerminator, UnOp, ValueId,
+    AggregateKind, BinOp, ScalarType, SemanticBlock, SemanticOp, SemanticTerminator, UnOp, ValueId,
 };
 
 use super::Parser;
@@ -20,6 +20,13 @@ enum LValue {
         addr: ValueId,
         ptr_ty: ScalarType,
         elem_ty: ScalarType,
+    },
+    /// Non-assignable aggregate lvalue (struct or fixed-size array field/var)
+    /// that can be indexed (`[i]`), selected (`.field`), or address-taken (`&`).
+    Aggregate {
+        addr: ValueId,
+        ptr_ty: ScalarType,
+        is_array: bool,
     },
 }
 
@@ -63,34 +70,46 @@ impl Parser {
 
     fn parse_lvalue(&mut self, fb: &mut FuncBuilder) -> Result<LValue, CompilerError> {
         let tok = self.peek().clone();
-        if self.eat_punct("*") {
+        let base = if self.eat_punct("*") {
             let (addr, ptr_ty) = self.parse_unary(fb)?;
-            let Some(elem_ty) = ptr_ty.deref_type() else {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_NOT_POINTER",
-                    format!("cannot dereference non-pointer type {ptr_ty:?}"),
-                    tok.span,
-                )));
-            };
-            if elem_ty == ScalarType::Void {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_DEREF_VOID_PTR",
-                    "cannot dereference `void *`",
-                    tok.span,
-                )));
+            if ptr_ty.deref_struct_id().is_some() {
+                LValue::Aggregate {
+                    addr,
+                    ptr_ty,
+                    is_array: false,
+                }
+            } else {
+                let Some(elem_ty) = ptr_ty.deref_type() else {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NOT_POINTER",
+                        format!("cannot dereference non-pointer type {ptr_ty:?}"),
+                        tok.span,
+                    )));
+                };
+                if elem_ty == ScalarType::Void {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_DEREF_VOID_PTR",
+                        "cannot dereference `void *`",
+                        tok.span,
+                    )));
+                }
+                LValue::Mem {
+                    addr,
+                    ptr_ty,
+                    elem_ty,
+                }
             }
-            let base = LValue::Mem {
-                addr,
-                ptr_ty,
-                elem_ty,
-            };
-            return self.parse_lvalue_postfix(fb, base, &tok.span);
-        }
-        if self.eat_punct("(") {
+        } else if self.eat_punct("(") {
             let inner = self.parse_lvalue(fb)?;
             self.expect_punct(")")?;
-            return self.parse_lvalue_postfix(fb, inner, &tok.span);
-        }
+            inner
+        } else {
+            self.parse_ident_lvalue(fb)?
+        };
+        self.parse_lvalue_postfix(fb, base, &tok.span)
+    }
+
+    fn parse_ident_lvalue(&mut self, fb: &mut FuncBuilder) -> Result<LValue, CompilerError> {
         let name_tok = self.bump();
         let TokKind::Ident(name) = name_tok.kind else {
             return Err(CompilerError::single(Diagnostic::error(
@@ -102,81 +121,21 @@ impl Parser {
                 name_tok.span,
             )));
         };
-        let Some(binding) = fb.lookup(&name) else {
-            return Err(CompilerError::single(Diagnostic::error(
-                "C_UNKNOWN_VAR",
-                format!("use of undefined variable `{name}`"),
-                name_tok.span,
-            )));
-        };
-        if matches!(self.peek().kind, TokKind::Punct("[")) {
-            let (base_addr, base_ptr_ty) = match binding.storage {
-                VarStorage::Array { .. } => {
-                    let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
-                        CompilerError::single(Diagnostic::error(
-                            "C_BAD_PTR_DEPTH",
-                            "pointer indirection depth overflow",
-                            name_tok.span.clone(),
-                        ))
-                    })?;
-                    (binding.id, ptr_ty)
-                }
-                VarStorage::Slot => {
-                    if !binding.ty.is_pointer() {
-                        return Err(CompilerError::single(Diagnostic::error(
-                            "C_NOT_INDEXABLE",
-                            format!("cannot index non-pointer variable `{name}`"),
-                            name_tok.span,
-                        )));
-                    }
-                    (binding.id, binding.ty)
-                }
-                VarStorage::StackScalar => {
-                    let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
-                        CompilerError::single(Diagnostic::error(
-                            "C_BAD_PTR_DEPTH",
-                            "pointer indirection depth overflow",
-                            name_tok.span.clone(),
-                        ))
-                    })?;
-                    let (val, ty) = fb.emit_load(binding.id, ptr_ty, &name_tok.span)?;
-                    if !ty.is_pointer() {
-                        return Err(CompilerError::single(Diagnostic::error(
-                            "C_NOT_INDEXABLE",
-                            format!("cannot index non-pointer variable `{name}`"),
-                            name_tok.span,
-                        )));
-                    }
-                    (val, ty)
-                }
-            };
-            let lv = self.parse_index_lvalue(fb, base_addr, base_ptr_ty, &name_tok.span)?;
-            return self.parse_lvalue_postfix(fb, lv, &name_tok.span);
+        if let Some(binding) = fb.lookup(&name) {
+            return binding_to_lvalue(binding, &name, &name_tok.span);
         }
-        match binding.storage {
-            VarStorage::Slot => Ok(LValue::Slot {
-                id: binding.id,
-                ty: binding.ty,
+        let (addr, g, ptr_ty) = fb.emit_global_addr(&name, &name_tok.span)?;
+        match g.kind {
+            AggregateKind::Scalar { ty } if g.count == 1 => Ok(LValue::Mem {
+                addr,
+                ptr_ty,
+                elem_ty: ty,
             }),
-            VarStorage::StackScalar => {
-                let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
-                    CompilerError::single(Diagnostic::error(
-                        "C_BAD_PTR_DEPTH",
-                        "pointer indirection depth overflow",
-                        name_tok.span.clone(),
-                    ))
-                })?;
-                Ok(LValue::Mem {
-                    addr: binding.id,
-                    ptr_ty,
-                    elem_ty: binding.ty,
-                })
-            }
-            VarStorage::Array { .. } => Err(CompilerError::single(Diagnostic::error(
-                "C_INVALID_LVALUE",
-                format!("array `{name}` is not directly assignable"),
-                name_tok.span,
-            ))),
+            _ => Ok(LValue::Aggregate {
+                addr,
+                ptr_ty,
+                is_array: g.count > 1,
+            }),
         }
     }
 
@@ -186,28 +145,116 @@ impl Parser {
         mut lv: LValue,
         span: &crate::diagnostic::Span,
     ) -> Result<LValue, CompilerError> {
-        while matches!(self.peek().kind, TokKind::Punct("[")) {
-            let (base_addr, base_ptr_ty) = match lv {
-                LValue::Slot { id, ty } if ty.is_pointer() => (id, ty),
-                LValue::Mem {
-                    addr,
-                    ptr_ty,
-                    elem_ty,
-                } if elem_ty.is_pointer() => {
-                    let (loaded, lty) = fb.emit_load(addr, ptr_ty, span)?;
-                    (loaded, lty)
-                }
-                _ => {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_NOT_INDEXABLE",
-                        "cannot index non-pointer expression",
-                        span.clone(),
-                    )));
-                }
-            };
-            lv = self.parse_index_lvalue(fb, base_addr, base_ptr_ty, span)?;
+        loop {
+            if matches!(self.peek().kind, TokKind::Punct("[")) {
+                let (base_addr, base_ptr_ty) = self.lvalue_as_index_base(fb, lv, span)?;
+                lv = self.parse_index_lvalue(fb, base_addr, base_ptr_ty, span)?;
+            } else if self.eat_punct(".") {
+                let (base_addr, struct_id) = match lv {
+                    LValue::Aggregate {
+                        addr,
+                        ptr_ty,
+                        is_array: false,
+                    } if ptr_ty.deref_struct_id().is_some() => {
+                        (addr, ptr_ty.deref_struct_id().unwrap())
+                    }
+                    _ => {
+                        return Err(CompilerError::single(Diagnostic::error(
+                            "C_NOT_STRUCT",
+                            "`.` operator requires a struct lvalue",
+                            span.clone(),
+                        )));
+                    }
+                };
+                lv = self.parse_field_lvalue(fb, base_addr, struct_id)?;
+            } else if self.eat_punct("->") {
+                let (base_addr, struct_id) = self.lvalue_as_struct_ptr(fb, lv, span)?;
+                lv = self.parse_field_lvalue(fb, base_addr, struct_id)?;
+            } else {
+                break;
+            }
         }
         Ok(lv)
+    }
+
+    fn lvalue_as_index_base(
+        &self,
+        fb: &mut FuncBuilder,
+        lv: LValue,
+        span: &crate::diagnostic::Span,
+    ) -> Result<(ValueId, ScalarType), CompilerError> {
+        match lv {
+            LValue::Slot { id, ty } if ty.is_pointer() => Ok((id, ty)),
+            LValue::Mem {
+                addr,
+                ptr_ty,
+                elem_ty,
+            } if elem_ty.is_pointer() => fb.emit_load(addr, ptr_ty, span),
+            LValue::Aggregate {
+                addr,
+                ptr_ty,
+                is_array: true,
+            } => Ok((addr, ptr_ty)),
+            _ => Err(CompilerError::single(Diagnostic::error(
+                "C_NOT_INDEXABLE",
+                "cannot index non-pointer expression",
+                span.clone(),
+            ))),
+        }
+    }
+
+    fn lvalue_as_struct_ptr(
+        &self,
+        fb: &mut FuncBuilder,
+        lv: LValue,
+        span: &crate::diagnostic::Span,
+    ) -> Result<(ValueId, u32), CompilerError> {
+        let (addr, ptr_ty) = match lv {
+            LValue::Slot { id, ty } if ty.deref_struct_id().is_some() => (id, ty),
+            LValue::Mem {
+                addr,
+                ptr_ty,
+                elem_ty,
+            } if elem_ty.deref_struct_id().is_some() => fb.emit_load(addr, ptr_ty, span)?,
+            _ => {
+                return Err(CompilerError::single(Diagnostic::error(
+                    "C_NOT_STRUCT_PTR",
+                    "`->` operator requires a pointer to struct",
+                    span.clone(),
+                )));
+            }
+        };
+        Ok((addr, ptr_ty.deref_struct_id().unwrap()))
+    }
+
+    fn parse_field_lvalue(
+        &mut self,
+        fb: &mut FuncBuilder,
+        base_addr: ValueId,
+        struct_id: u32,
+    ) -> Result<LValue, CompilerError> {
+        let ftok = self.bump();
+        let TokKind::Ident(fname) = ftok.kind else {
+            return Err(CompilerError::single(Diagnostic::error(
+                "C_EXPECTED_IDENT",
+                format!("expected field name, got {:?}", ftok.kind),
+                ftok.span,
+            )));
+        };
+        let (faddr, fkind, farr, fptr_ty) =
+            fb.emit_field_addr(base_addr, struct_id, &fname, &ftok.span)?;
+        match (fkind, farr) {
+            (AggregateKind::Scalar { ty }, None) => Ok(LValue::Mem {
+                addr: faddr,
+                ptr_ty: fptr_ty,
+                elem_ty: ty,
+            }),
+            _ => Ok(LValue::Aggregate {
+                addr: faddr,
+                ptr_ty: fptr_ty,
+                is_array: farr.is_some(),
+            }),
+        }
     }
 
     fn parse_index_lvalue(
@@ -221,6 +268,13 @@ impl Parser {
         let (idx, idx_ty) = self.parse_expr(fb)?;
         self.expect_punct("]")?;
         let (elem_ptr, _) = fb.emit_ptr_add(base_addr, base_ptr_ty, idx, idx_ty, span)?;
+        if base_ptr_ty.deref_struct_id().is_some() {
+            return Ok(LValue::Aggregate {
+                addr: elem_ptr,
+                ptr_ty: base_ptr_ty,
+                is_array: false,
+            });
+        }
         let elem_ty = base_ptr_ty.deref_type().ok_or_else(|| {
             CompilerError::single(Diagnostic::error(
                 "C_NOT_POINTER",
@@ -274,6 +328,11 @@ impl Parser {
                 fb.emit_store(addr, ptr_ty, new_val, elem_ty, &span)?;
                 Ok((new_val, elem_ty))
             }
+            LValue::Aggregate { .. } => Err(CompilerError::single(Diagnostic::error(
+                "C_INVALID_LVALUE",
+                "cannot assign directly to a struct or array",
+                span,
+            ))),
         }
     }
 
@@ -636,7 +695,9 @@ impl Parser {
         if self.eat_punct("&") {
             let span = self.peek().span.clone();
             return match self.parse_lvalue(fb)? {
-                LValue::Mem { addr, ptr_ty, .. } => Ok((addr, ptr_ty)),
+                LValue::Mem { addr, ptr_ty, .. } | LValue::Aggregate { addr, ptr_ty, .. } => {
+                    Ok((addr, ptr_ty))
+                }
                 LValue::Slot { .. } => Err(CompilerError::single(Diagnostic::error(
                     "C_INVALID_LVALUE",
                     "cannot take address of non-stack-backed value",
@@ -691,24 +752,103 @@ impl Parser {
     }
 
     fn parse_postfix(&mut self, fb: &mut FuncBuilder) -> ExprRes {
-        let (mut val, mut ty) = self.parse_primary(fb)?;
-        while self.eat_punct("[") {
+        // Handle rvalue chains starting from a local/global struct or `(*pp).x`
+        // cleanly by reusing `parse_lvalue_postfix`.
+        if self.looks_like_struct_or_arrow_rvalue(fb) {
             let span = self.peek().span.clone();
-            if !ty.is_pointer() {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_NOT_INDEXABLE",
-                    format!("cannot index non-pointer type {ty:?}"),
-                    span,
-                )));
+            let lv = self.parse_lvalue(fb)?;
+            return self.read_lvalue(fb, lv, &span);
+        }
+        let (mut val, mut ty) = self.parse_primary(fb)?;
+        loop {
+            if self.eat_punct("[") {
+                let span = self.peek().span.clone();
+                if !ty.is_pointer() {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NOT_INDEXABLE",
+                        format!("cannot index non-pointer type {ty:?}"),
+                        span,
+                    )));
+                }
+                let (idx, idx_ty) = self.parse_expr(fb)?;
+                self.expect_punct("]")?;
+                let (elem_ptr, ptr_ty) = fb.emit_ptr_add(val, ty, idx, idx_ty, &span)?;
+                if ptr_ty.deref_struct_id().is_some() {
+                    let lv = self.parse_lvalue_postfix(
+                        fb,
+                        LValue::Aggregate {
+                            addr: elem_ptr,
+                            ptr_ty,
+                            is_array: false,
+                        },
+                        &span,
+                    )?;
+                    return self.read_lvalue(fb, lv, &span);
+                }
+                let (loaded, elem_ty) = fb.emit_load(elem_ptr, ptr_ty, &span)?;
+                val = loaded;
+                ty = elem_ty;
+            } else if self.eat_punct("->") {
+                let span = self.peek().span.clone();
+                let Some(struct_id) = ty.deref_struct_id() else {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NOT_STRUCT_PTR",
+                        format!("`->` operator requires a struct pointer, got {ty:?}"),
+                        span,
+                    )));
+                };
+                let lv = self.parse_field_lvalue(fb, val, struct_id)?;
+                let lv = self.parse_lvalue_postfix(fb, lv, &span)?;
+                return self.read_lvalue(fb, lv, &span);
+            } else {
+                break;
             }
-            let (idx, idx_ty) = self.parse_expr(fb)?;
-            self.expect_punct("]")?;
-            let (elem_ptr, ptr_ty) = fb.emit_ptr_add(val, ty, idx, idx_ty, &span)?;
-            let (loaded, elem_ty) = fb.emit_load(elem_ptr, ptr_ty, &span)?;
-            val = loaded;
-            ty = elem_ty;
         }
         Ok((val, ty))
+    }
+
+    fn looks_like_struct_or_arrow_rvalue(&self, fb: &FuncBuilder) -> bool {
+        if let TokKind::Ident(name) = &self.peek().kind
+            && let Some(binding) = fb.lookup(name)
+        {
+            return matches!(
+                binding.storage,
+                VarStorage::Struct { .. } | VarStorage::StructArray { .. }
+            );
+        }
+        if let TokKind::Ident(name) = &self.peek().kind
+            && let Some(g) = fb.globals.get(name)
+        {
+            return matches!(g.kind, AggregateKind::Struct { .. });
+        }
+        matches!(self.peek().kind, TokKind::Punct("("))
+            && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokKind::Punct("*")))
+            && matches!(
+                self.peek_at(2).map(|t| &t.kind),
+                Some(TokKind::Ident(_) | TokKind::Punct("("))
+            )
+    }
+
+    fn read_lvalue(
+        &self,
+        fb: &mut FuncBuilder,
+        lv: LValue,
+        span: &crate::diagnostic::Span,
+    ) -> ExprRes {
+        match lv {
+            LValue::Slot { id, ty } => Ok((id, ty)),
+            LValue::Mem { addr, ptr_ty, .. } => fb.emit_load(addr, ptr_ty, span),
+            LValue::Aggregate {
+                addr,
+                ptr_ty,
+                is_array: true,
+            } => Ok((addr, ptr_ty)),
+            LValue::Aggregate { .. } => Err(CompilerError::single(Diagnostic::error(
+                "C_UNSUPPORTED_STRUCT_VALUE",
+                "by-value struct expression is not supported; access a field or use `&`",
+                span.clone(),
+            ))),
+        }
     }
 
     fn parse_primary(&mut self, fb: &mut FuncBuilder) -> ExprRes {
@@ -730,36 +870,40 @@ impl Parser {
             }
             TokKind::Ident(name) if self.eat_punct("(") => self.parse_call(fb, name, tok.span),
             TokKind::Ident(name) => {
-                let Some(binding) = fb.lookup(&name) else {
-                    return Err(CompilerError::single(Diagnostic::error(
-                        "C_UNKNOWN_VAR",
-                        format!("use of undefined variable `{name}`"),
-                        tok.span,
-                    )));
-                };
-                match binding.storage {
-                    VarStorage::Slot => Ok((binding.id, binding.ty)),
-                    VarStorage::StackScalar => {
-                        let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
-                            CompilerError::single(Diagnostic::error(
-                                "C_BAD_PTR_DEPTH",
-                                "pointer indirection depth overflow",
-                                tok.span.clone(),
-                            ))
-                        })?;
-                        fb.emit_load(binding.id, ptr_ty, &tok.span)
+                if let Some(binding) = fb.lookup(&name) {
+                    return match binding.storage {
+                        VarStorage::Slot => Ok((binding.id, binding.ty)),
+                        VarStorage::StackScalar => {
+                            let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                                CompilerError::single(Diagnostic::error(
+                                    "C_BAD_PTR_DEPTH",
+                                    "pointer indirection depth overflow",
+                                    tok.span.clone(),
+                                ))
+                            })?;
+                            fb.emit_load(binding.id, ptr_ty, &tok.span)
+                        }
+                        VarStorage::Array { .. } => {
+                            let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                                CompilerError::single(Diagnostic::error(
+                                    "C_BAD_PTR_DEPTH",
+                                    "pointer indirection depth overflow",
+                                    tok.span.clone(),
+                                ))
+                            })?;
+                            Ok((binding.id, ptr_ty))
+                        }
+                        VarStorage::Struct { .. } | VarStorage::StructArray { .. } => {
+                            Ok((binding.id, binding.ty))
+                        }
+                    };
+                }
+                let (addr, g, ptr_ty) = fb.emit_global_addr(&name, &tok.span)?;
+                match g.kind {
+                    AggregateKind::Scalar { .. } if g.count == 1 => {
+                        fb.emit_load(addr, ptr_ty, &tok.span)
                     }
-                    VarStorage::Array { .. } => {
-                        // Array-to-pointer decay.
-                        let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
-                            CompilerError::single(Diagnostic::error(
-                                "C_BAD_PTR_DEPTH",
-                                "pointer indirection depth overflow",
-                                tok.span.clone(),
-                            ))
-                        })?;
-                        Ok((binding.id, ptr_ty))
-                    }
+                    _ => Ok((addr, ptr_ty)),
                 }
             }
             other => Err(CompilerError::single(Diagnostic::error(
@@ -919,21 +1063,25 @@ fn emit_add_sub(
                     span.clone(),
                 )));
             }
-            let Some(elem_ty) = lty.deref_type() else {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_NOT_POINTER",
-                    "invalid pointer subtraction",
-                    span.clone(),
-                )));
+            let stride = if let Some(struct_id) = lty.deref_struct_id() {
+                u64::from(fb.structs[struct_id as usize].total_bytes)
+            } else {
+                let Some(elem_ty) = lty.deref_type() else {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_NOT_POINTER",
+                        "invalid pointer subtraction",
+                        span.clone(),
+                    )));
+                };
+                if elem_ty == ScalarType::Void {
+                    return Err(CompilerError::single(Diagnostic::error(
+                        "C_VOID_PTR_ARITH",
+                        "cannot subtract `void *` pointers",
+                        span.clone(),
+                    )));
+                }
+                u64::from(elem_ty.byte_size_with_layout(fb.layout))
             };
-            if elem_ty == ScalarType::Void {
-                return Err(CompilerError::single(Diagnostic::error(
-                    "C_VOID_PTR_ARITH",
-                    "cannot subtract `void *` pointers",
-                    span.clone(),
-                )));
-            }
-            let stride = u64::from(elem_ty.byte_size_with_layout(fb.layout));
             let li = fb.emit_cast(lhs, lty, ScalarType::I64, span)?;
             let ri = fb.emit_cast(rhs, rty, ScalarType::I64, span)?;
             let diff = fb.fresh_val();
@@ -1003,6 +1151,60 @@ fn compute_assign_rhs(
         rhs: rhs_cast,
     });
     Ok(dest)
+}
+
+fn binding_to_lvalue(
+    binding: super::builder::VarBinding,
+    name: &str,
+    span: &crate::diagnostic::Span,
+) -> Result<LValue, CompilerError> {
+    match binding.storage {
+        VarStorage::Slot => Ok(LValue::Slot {
+            id: binding.id,
+            ty: binding.ty,
+        }),
+        VarStorage::StackScalar => {
+            let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_DEPTH",
+                    "pointer indirection depth overflow",
+                    span.clone(),
+                ))
+            })?;
+            Ok(LValue::Mem {
+                addr: binding.id,
+                ptr_ty,
+                elem_ty: binding.ty,
+            })
+        }
+        VarStorage::Array { .. } => {
+            let ptr_ty = binding.ty.pointer_to().ok_or_else(|| {
+                CompilerError::single(Diagnostic::error(
+                    "C_BAD_PTR_DEPTH",
+                    "pointer indirection depth overflow",
+                    span.clone(),
+                ))
+            })?;
+            Ok(LValue::Aggregate {
+                addr: binding.id,
+                ptr_ty,
+                is_array: true,
+            })
+        }
+        VarStorage::Struct { .. } => Ok(LValue::Aggregate {
+            addr: binding.id,
+            ptr_ty: binding.ty,
+            is_array: false,
+        }),
+        VarStorage::StructArray { .. } => {
+            let _ = name;
+            Ok(LValue::Aggregate {
+                addr: binding.id,
+                ptr_ty: binding.ty,
+                is_array: true,
+            })
+        }
+    }
 }
 
 fn compound_assign_op(op_str: &str, signed: bool) -> BinOp {
