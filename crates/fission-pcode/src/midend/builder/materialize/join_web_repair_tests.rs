@@ -2102,11 +2102,7 @@ fn an_endless_loop_is_left_only_by_its_breaks_in_an_fcs_run() {
     for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
         assert!(!unassigned_after(stmt), "assigned before the only `break`");
     }
-    for stmt in endless_loops(vec![
-        when_c(PreHirStmt::Continue),
-        set("m"),
-        PreHirStmt::Break,
-    ]) {
+    for stmt in endless_loops(assigns_m_then_breaks()) {
         assert!(
             !unassigned_after(stmt),
             "`continue` does not leave the loop"
@@ -2132,13 +2128,23 @@ fn an_endless_loop_is_left_only_by_its_breaks_in_an_fcs_run() {
     );
 }
 
+/// `if (c) continue; m = ..; break;`, the body of a loop that is left with `m`
+/// assigned. Its `continue` reaches the test without `m`, in all four forms.
+fn assigns_m_then_breaks() -> Vec<PreHirStmt> {
+    vec![
+        branch_on_c(vec![PreHirStmt::Continue], vec![]),
+        set("m"),
+        PreHirStmt::Break,
+    ]
+}
+
 /// A default run also passes over a loop whose test is never false: default
 /// output is decided with that edge.
 #[test]
 fn a_default_run_goes_past_an_endless_loop() {
     use crate::midend::builder::join_web::reads_before_assignment;
     let names = vec!["m".to_string()];
-    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+    for stmt in endless_loops(assigns_m_then_breaks()) {
         assert!(reads_before_assignment(&then_read_m(stmt), &names));
     }
 }
@@ -2156,7 +2162,7 @@ fn an_fcs_run_follows_the_edges_the_statements_take() {
     let names = vec!["m".to_string()];
     let arms = [vec![set("m")], vec![set("m")], vec![set("m")]];
     assert!(!reads_before_assignment(&switch_then_read_m(arms), &names));
-    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+    for stmt in endless_loops(assigns_m_then_breaks()) {
         assert!(!reads_before_assignment(&then_read_m(stmt), &names));
     }
 }

@@ -369,10 +369,10 @@ fn a_merge_written_only_by_calls_that_return_nothing_gets_no_variable() {
     assert_eq!(copies, [2], "{:#?}", hir.body);
 }
 
-/// `ebp = 3; for (;;) { eax = 5; if (param != 0) eax = call(); if (--ebp == 0)
-/// break; esi += 1; } return eax + 1`. FCS writes the loop as `while (1)`, and
-/// the variable for the value read after it is assigned on every way to its
-/// `break`.
+/// `ebp = 3; esi = 0; for (;;) { eax = 5; if (param != 0) eax = call(); if
+/// (--ebp == 0) break; esi += 1; } return eax + 1`. FCS writes the loop as
+/// `while (1)`, and the variable for the value read after it is assigned on
+/// every way to its `break`.
 #[test]
 fn a_repair_read_past_a_loop_left_by_a_break_is_kept() {
     if !in_forced_fcs_run(concat!(
@@ -385,7 +385,13 @@ fn a_repair_read_past_a_loop_left_by_a_break_is_kept() {
         (
             0x1000,
             vec![1],
-            vec![save_param(), call(), mov(rbp(), 3), goto(0x2000)],
+            vec![
+                save_param(),
+                call(),
+                mov(rbp(), 3),
+                mov(rsi(), 0),
+                goto(0x2000),
+            ],
         ),
         (
             0x2000,
