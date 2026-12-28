@@ -954,16 +954,15 @@ fn call_result_use_in_caller_pcode_with(
     userop_classes: &UseropClasses,
     no_float_arg_read: &dyn Fn(&fission_pcode::PcodeBasicBlock, usize, &PcodeOp) -> bool,
 ) -> CallResultUse {
-    let mut found = None;
-    for block in &pcode.blocks {
-        for (op_idx, op) in block.ops.iter().enumerate() {
-            if op.opcode == PcodeOpcode::Call && op.address == call_site {
-                if found.is_some() {
-                    return CallResultUse::Unknown;
-                }
-                found = Some((block.index, op_idx));
-            }
-        }
+    let mut calls = pcode.blocks.iter().flat_map(|block| {
+        block.ops.iter().enumerate().filter_map(move |(idx, op)| {
+            (op.opcode == PcodeOpcode::Call && op.address == call_site)
+                .then_some((block.index, idx))
+        })
+    });
+    let found = calls.next();
+    if calls.next().is_some() {
+        return CallResultUse::Unknown;
     }
     let Some((block_id, op_idx)) = found else {
         return CallResultUse::Unknown;

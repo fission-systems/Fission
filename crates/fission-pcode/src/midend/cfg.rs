@@ -320,6 +320,37 @@ pub(super) fn prune_dead_return_tail_instructions(
         return None;
     }
 
+    let abi_live = return_live_ranges(pcode, options)?;
+    let numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
+    // Any instruction address targeted by a Branch/CBranch from another block
+    // (or from a non-adjacent op) must not be deleted.
+    let mut external_targets: HashSet<u64> = HashSet::default();
+    for block in &pcode.blocks {
+        for op in &block.ops {
+            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && let Some(target) = op.inputs.first()
+                && let Some(addr) = branch_target_address(target, numbering)
+                && addr != op.address
+            {
+                external_targets.insert(addr);
+            }
+        }
+    }
+
+    let mut modified = false;
+    let mut out = pcode.clone();
+    for block in &mut out.blocks {
+        if prune_return_block(block, &abi_live, &external_targets, numbering) {
+            modified = true;
+        }
+    }
+    modified.then_some(out)
+}
+
+fn return_live_ranges(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<Vec<(u64, u64, u64)>> {
     // Collect register spaces used in this function so ABI live-out ranges
     // match the exact numbering this lift uses.
     let mut reg_spaces: Vec<u64> = Vec::new();
@@ -340,13 +371,6 @@ pub(super) fn prune_dead_return_tail_instructions(
     // Build conservative ABI live-out byte ranges: `(space_id, start, end)`.
     let namer = crate::midend::cspec::RegisterNamer::from_options(options);
     let mut abi_live: Vec<(u64, u64, u64)> = Vec::new();
-    let push_range = |live: &mut Vec<(u64, u64, u64)>, space_id: u64, offset: u64, size: u32| {
-        let end = offset.saturating_add(u64::from(size.max(1)));
-        let entry = (space_id, offset, end);
-        if !live.contains(&entry) {
-            live.push(entry);
-        }
-    };
     let push_reg_all_spaces = |live: &mut Vec<(u64, u64, u64)>, offset: u64, size: u32| {
         for &space_id in &reg_spaces {
             push_range(live, space_id, offset, size);
@@ -393,155 +417,155 @@ pub(super) fn prune_dead_return_tail_instructions(
         }
     }
 
-    let numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
-    // Any instruction address targeted by a Branch/CBranch from another block
-    // (or from a non-adjacent op) must not be deleted.
-    let mut external_targets: HashSet<u64> = HashSet::default();
-    for block in &pcode.blocks {
-        for op in &block.ops {
-            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
-                && let Some(target) = op.inputs.first()
-                && let Some(addr) = branch_target_address(target, numbering)
-                && addr != op.address
-            {
-                external_targets.insert(addr);
+    Some(abi_live)
+}
+fn push_range(live: &mut Vec<(u64, u64, u64)>, space_id: u64, offset: u64, size: u32) {
+    let end = offset.saturating_add(u64::from(size.max(1)));
+    let entry = (space_id, offset, end);
+    if !live.contains(&entry) {
+        live.push(entry);
+    }
+}
+fn overlaps_live(live: &[(u64, u64, u64)], vn: &Varnode) -> bool {
+    if vn.is_constant {
+        return false;
+    }
+    let end = vn.offset.saturating_add(u64::from(vn.size.max(1)));
+    live.iter()
+        .any(|&(s, lo, hi)| s == vn.space_id && vn.offset < hi && end > lo)
+}
+fn add_inputs(live: &mut Vec<(u64, u64, u64)>, ops: &[PcodeOp]) {
+    for op in ops {
+        for input in &op.inputs {
+            if !input.is_constant {
+                push_range(live, input.space_id, input.offset, input.size);
             }
         }
     }
+}
 
-    let overlaps_live = |live: &[(u64, u64, u64)], vn: &Varnode| -> bool {
-        if vn.is_constant {
+fn prune_return_block(
+    block: &mut crate::pcode::PcodeBasicBlock,
+    abi_live: &[(u64, u64, u64)],
+    external_targets: &HashSet<u64>,
+    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
+) -> bool {
+    let Some(ret_idx) = block
+        .ops
+        .iter()
+        .rposition(|op| op.opcode == PcodeOpcode::Return)
+    else {
+        return false;
+    };
+    let ret_addr = block.ops[ret_idx].address;
+    // Skip only when there are no ops after the Return instruction itself.
+    if block.ops[ret_idx + 1..]
+        .iter()
+        .any(|op| op.address != ret_addr)
+    {
+        return false;
+    }
+    let mut cursor = ret_idx;
+    while cursor > 0 && block.ops[cursor - 1].address == ret_addr {
+        cursor -= 1;
+    }
+
+    let mut live = abi_live.to_vec();
+    add_inputs(&mut live, &block.ops[cursor..]);
+
+    let mut remove_flags = vec![false; block.ops.len()];
+    let mut removed_seqs: HashSet<u32> = HashSet::default();
+    let mut end = cursor;
+    while end > 0 {
+        let instr_addr = block.ops[end - 1].address;
+        let mut start = end - 1;
+        while start > 0 && block.ops[start - 1].address == instr_addr {
+            start -= 1;
+        }
+        if instr_addr == block.start_address || external_targets.contains(&instr_addr) {
+            break;
+        }
+        let slice = &block.ops[start..end];
+        if !removable_tail_effects(slice, block.ops.get(end), numbering) {
+            break;
+        }
+        let has_branch = slice
+            .iter()
+            .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
+        let writes_live = slice.iter().any(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|vn| overlaps_live(&live, vn))
+        });
+        if !writes_live {
+            for idx in start..end {
+                remove_flags[idx] = true;
+                removed_seqs.insert(block.ops[idx].seq_num);
+            }
+        } else if !has_branch {
+            add_inputs(&mut live, slice);
+        } else {
+            break;
+        }
+        end = start;
+    }
+
+    if !removed_seqs.is_empty() {
+        let mut idx = 0;
+        block.ops.retain(|_| {
+            let keep = !remove_flags[idx];
+            idx += 1;
+            keep
+        });
+        retarget_branches_past_removed_ops(block, &removed_seqs);
+    }
+    !removed_seqs.is_empty()
+}
+fn removable_tail_effects(
+    slice: &[PcodeOp],
+    next: Option<&PcodeOp>,
+    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
+) -> bool {
+    let has_hard_effect = slice.iter().any(|op| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Store
+                | PcodeOpcode::Load
+                | PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::CallOther
+                | PcodeOpcode::ValueUserOp
+                | PcodeOpcode::Return
+                | PcodeOpcode::BranchInd
+        ) || op.output.as_ref().is_some_and(|out| {
+            !out.is_constant
+                && !numbering.is_register_space(out.space_id)
+                && !numbering.is_temporary_space(out.space_id)
+        })
+    });
+    if has_hard_effect {
+        return false;
+    }
+    let next_op_seq = next.map(|op| op.seq_num);
+    let next_op_addr = next.map(|op| op.address);
+    let last_seq = slice.last().map(|op| op.seq_num).unwrap_or(0);
+    let branches_all_forward_local = slice.iter().all(|op| {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            return true;
+        }
+        let Some(target) = op.inputs.first() else {
             return false;
-        }
-        let end = vn.offset.saturating_add(u64::from(vn.size.max(1)));
-        live.iter()
-            .any(|&(s, lo, hi)| s == vn.space_id && vn.offset < hi && end > lo)
-    };
-    let add_inputs = |live: &mut Vec<(u64, u64, u64)>, ops: &[PcodeOp]| {
-        for op in ops {
-            for input in &op.inputs {
-                if !input.is_constant {
-                    push_range(live, input.space_id, input.offset, input.size);
-                }
-            }
-        }
-    };
-
-    let mut modified = false;
-    let mut out = pcode.clone();
-    for block in &mut out.blocks {
-        let Some(ret_idx) = block
-            .ops
-            .iter()
-            .rposition(|op| op.opcode == PcodeOpcode::Return)
-        else {
-            continue;
         };
-        let ret_addr = block.ops[ret_idx].address;
-        // Skip only when there are no ops after the Return instruction itself.
-        if block.ops[ret_idx + 1..]
-            .iter()
-            .any(|op| op.address != ret_addr)
-        {
-            continue;
+        if let Some(target_seq) = instruction_local_branch_target_seq(op, target) {
+            return target_seq > op.seq_num
+                && (target_seq <= last_seq || next_op_seq == Some(target_seq));
         }
-        let mut cursor = ret_idx;
-        while cursor > 0 && block.ops[cursor - 1].address == ret_addr {
-            cursor -= 1;
+        if let Some(addr) = branch_target_address(target, numbering) {
+            return next_op_addr == Some(addr);
         }
-
-        let mut live = abi_live.clone();
-        add_inputs(&mut live, &block.ops[cursor..]);
-
-        let mut remove_flags = vec![false; block.ops.len()];
-        let mut removed_seqs: HashSet<u32> = HashSet::default();
-        let mut end = cursor;
-        while end > 0 {
-            let instr_addr = block.ops[end - 1].address;
-            let mut start = end - 1;
-            while start > 0 && block.ops[start - 1].address == instr_addr {
-                start -= 1;
-            }
-            if instr_addr == block.start_address || external_targets.contains(&instr_addr) {
-                break;
-            }
-            let slice = &block.ops[start..end];
-            let has_hard_effect = slice.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Store
-                        | PcodeOpcode::Load
-                        | PcodeOpcode::Call
-                        | PcodeOpcode::CallInd
-                        | PcodeOpcode::CallOther
-                        | PcodeOpcode::ValueUserOp
-                        | PcodeOpcode::Return
-                        | PcodeOpcode::BranchInd
-                ) || op.output.as_ref().is_some_and(|out| {
-                    !out.is_constant
-                        && !numbering.is_register_space(out.space_id)
-                        && !numbering.is_temporary_space(out.space_id)
-                })
-            });
-            if has_hard_effect {
-                break;
-            }
-            let has_branch = slice
-                .iter()
-                .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
-            let next_op_seq = block.ops.get(end).map(|op| op.seq_num);
-            let next_op_addr = block.ops.get(end).map(|op| op.address);
-            let last_seq = slice.last().map(|op| op.seq_num).unwrap_or(0);
-            let branches_all_forward_local = slice.iter().all(|op| {
-                if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-                    return true;
-                }
-                let Some(target) = op.inputs.first() else {
-                    return false;
-                };
-                if let Some(target_seq) = instruction_local_branch_target_seq(op, target) {
-                    return target_seq > op.seq_num
-                        && (target_seq <= last_seq || next_op_seq == Some(target_seq));
-                }
-                if let Some(addr) = branch_target_address(target, numbering) {
-                    return next_op_addr == Some(addr);
-                }
-                false
-            });
-            if !branches_all_forward_local {
-                break;
-            }
-            let writes_live = slice.iter().any(|op| {
-                op.output
-                    .as_ref()
-                    .is_some_and(|vn| overlaps_live(&live, vn))
-            });
-            if !writes_live {
-                for idx in start..end {
-                    remove_flags[idx] = true;
-                    removed_seqs.insert(block.ops[idx].seq_num);
-                }
-            } else if !has_branch {
-                add_inputs(&mut live, slice);
-            } else {
-                break;
-            }
-            end = start;
-        }
-
-        if !removed_seqs.is_empty() {
-            modified = true;
-            let mut idx = 0;
-            block.ops.retain(|_| {
-                let keep = !remove_flags[idx];
-                idx += 1;
-                keep
-            });
-            retarget_branches_past_removed_ops(block, &removed_seqs);
-        }
-    }
-
-    modified.then_some(out)
+        false
+    });
+    branches_all_forward_local
 }
 
 /// Give each C++ landing pad of `pcode` its entry state.

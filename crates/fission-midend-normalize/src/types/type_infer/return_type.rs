@@ -87,22 +87,19 @@ pub(super) fn rederive_return_type(
     // do not let a pointer candidate win over status returns such as `1` or `-1`.
     let has_scalar_literal = literals.iter().copied().any(contradicts_pointer_return);
     let every: Vec<NirType> = all.iter().map(|c| c.ty.clone()).collect();
-    let chosen = {
-        let candidate = consensus(&every);
-        if has_scalar_literal && matches!(candidate, NirType::Ptr(_)) {
-            let non_ptr: Vec<NirType> = every
-                .iter()
-                .filter(|t| !matches!(t, NirType::Ptr(_)))
-                .cloned()
-                .collect();
-            if non_ptr.is_empty() {
-                candidate
-            } else {
-                consensus(&non_ptr)
-            }
-        } else {
+    let candidate = consensus(&every);
+    let chosen = if has_scalar_literal && matches!(candidate, NirType::Ptr(_)) {
+        let scalar: Vec<_> = every
+            .into_iter()
+            .filter(|t| !matches!(t, NirType::Ptr(_)))
+            .collect();
+        if scalar.is_empty() {
             candidate
+        } else {
+            consensus(&scalar)
         }
+    } else {
+        candidate
     };
     if others.is_empty() {
         *return_type = chosen;

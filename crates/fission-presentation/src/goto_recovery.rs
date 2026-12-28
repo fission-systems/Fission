@@ -433,51 +433,7 @@ fn expand_loop_exit_goto_to_known_branch_inner(
 
     let mut i = 0;
     while i + 2 < stmts.len() {
-        let unwrapped_if = match &stmts[i + 2] {
-            HirStmt::If { .. } => Some(&stmts[i + 2]),
-            HirStmt::Block(inner) => match inner.as_slice() {
-                [single @ HirStmt::If { .. }] => Some(single),
-                _ => None,
-            },
-            _ => None,
-        };
-        let candidate = match (&stmts[i], &stmts[i + 1], unwrapped_if) {
-            (
-                HirStmt::While {
-                    cond: HirExpr::Const(1, _),
-                    body,
-                    ..
-                },
-                HirStmt::Label(label),
-                Some(HirStmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                    ..
-                }),
-            ) => {
-                let arms = if let Some(var) = zero_check_var(cond) {
-                    Some((label.clone(), var, else_body.clone(), then_body.clone()))
-                } else if let HirExpr::Var(var) = cond {
-                    Some((
-                        label.clone(),
-                        var.clone(),
-                        then_body.clone(),
-                        else_body.clone(),
-                    ))
-                } else {
-                    None
-                };
-                arms.filter(|(_, _, branch, _)| {
-                    !branch.is_empty()
-                        && branch.len() <= 4
-                        && !stmts_have_any_label_or_goto(branch)
-                        && stmt_seq_always_returns(branch)
-                        && !body.iter().any(|s| matches!(s, HirStmt::Label(_)))
-                })
-            }
-            _ => None,
-        };
+        let candidate = loop_exit_candidate(stmts, i);
         let Some((label, guard_var, replacement, fallthrough)) = candidate else {
             i += 1;
             continue;
@@ -1318,4 +1274,54 @@ fn remove_labels_not_in(stmts: &mut Vec<HirStmt>, keep: &HashSet<String>) -> boo
         }
     }
     changed
+}
+fn loop_exit_candidate(
+    stmts: &[HirStmt],
+    i: usize,
+) -> Option<(String, String, Vec<HirStmt>, Vec<HirStmt>)> {
+    let unwrapped_if = match &stmts[i + 2] {
+        HirStmt::If { .. } => Some(&stmts[i + 2]),
+        HirStmt::Block(inner) => match inner.as_slice() {
+            [single @ HirStmt::If { .. }] => Some(single),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (&stmts[i], &stmts[i + 1], unwrapped_if) {
+        (
+            HirStmt::While {
+                cond: HirExpr::Const(1, _),
+                body,
+                ..
+            },
+            HirStmt::Label(label),
+            Some(HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            }),
+        ) => {
+            let arms = if let Some(var) = zero_check_var(cond) {
+                Some((label.clone(), var, else_body.clone(), then_body.clone()))
+            } else if let HirExpr::Var(var) = cond {
+                Some((
+                    label.clone(),
+                    var.clone(),
+                    then_body.clone(),
+                    else_body.clone(),
+                ))
+            } else {
+                None
+            };
+            arms.filter(|(_, _, branch, _)| {
+                !branch.is_empty()
+                    && branch.len() <= 4
+                    && !stmts_have_any_label_or_goto(branch)
+                    && stmt_seq_always_returns(branch)
+                    && !body.iter().any(|s| matches!(s, HirStmt::Label(_)))
+            })
+        }
+        _ => None,
+    }
 }

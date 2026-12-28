@@ -363,33 +363,11 @@ fn try_lower_short_circuit_or_with_first(
                 if host.find_block_index_by_address(*true_target) == Some(body_idx)
         );
         if !is_conditional_chain {
-            let mut false_entry_idx = next_idx;
-            // The final test of an `if (c0 || c1) { body }` chain often jumps
-            // *over* `body` on its taken edge and falls through into `body`
-            // (`cmp a, k1; beq body; cmp a, k2; bne join; body:`).
-            if let LoweredTerminator::Cond {
-                cond,
-                true_target,
-                false_target,
-                ..
-            } = next_term
-                && false_target == Some(host.block_target_key(body_idx))
-                && let Some(alt_idx) = host
-                    .find_block_index_by_address(true_target)
-                    .filter(|&alt_idx| alt_idx > next_idx)
-            {
-                let next_prefix = host.lower_block_stmts(next_idx)?;
-                if !next_prefix.is_empty() && !next_prefix.iter().all(is_trivial_structuring_stmt) {
-                    host.bump_condition_fold_rejected_side_effect();
-                    return Ok(None);
-                }
-                let Some(cond) = fold_checked_condition_prefix(host, next_idx, &next_prefix, cond)?
-                else {
-                    return Ok(None);
-                };
-                conds.push(negate_expr(cond));
-                false_entry_idx = alt_idx;
-            }
+            let Some(false_entry_idx) =
+                finish_or_test(host, next_term, body_idx, next_idx, &mut conds)?
+            else {
+                return Ok(None);
+            };
             if conds.len() == 1
                 && let Some(LinearExit::Join(join_idx)) = host.linear_exit(body_idx)?
                 && join_idx > idx
@@ -1472,4 +1450,40 @@ mod tests {
             "must bail out before lowering an unsupported indirect-branch block"
         );
     }
+}
+
+fn finish_or_test(
+    host: &mut impl StructuringHost,
+    next_term: LoweredTerminator,
+    body_idx: usize,
+    next_idx: usize,
+    conds: &mut Vec<PreHirExpr>,
+) -> Result<Option<usize>, MlilPreviewError> {
+    let mut false_entry_idx = next_idx;
+    // The final test of an `if (c0 || c1) { body }` chain often jumps
+    // *over* `body` on its taken edge and falls through into `body`
+    // (`cmp a, k1; beq body; cmp a, k2; bne join; body:`).
+    if let LoweredTerminator::Cond {
+        cond,
+        true_target,
+        false_target,
+        ..
+    } = next_term
+        && false_target == Some(host.block_target_key(body_idx))
+        && let Some(alt_idx) = host
+            .find_block_index_by_address(true_target)
+            .filter(|&alt_idx| alt_idx > next_idx)
+    {
+        let next_prefix = host.lower_block_stmts(next_idx)?;
+        if !next_prefix.is_empty() && !next_prefix.iter().all(is_trivial_structuring_stmt) {
+            host.bump_condition_fold_rejected_side_effect();
+            return Ok(None);
+        }
+        let Some(cond) = fold_checked_condition_prefix(host, next_idx, &next_prefix, cond)? else {
+            return Ok(None);
+        };
+        conds.push(negate_expr(cond));
+        false_entry_idx = alt_idx;
+    }
+    Ok(Some(false_entry_idx))
 }

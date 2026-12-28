@@ -131,22 +131,8 @@ fn collect_pointer_copy_alias_sources<'a>(
                 rhs,
                 ..
             } => {
-                let mut source = rhs;
-                while let PreHirExpr::Cast {
-                    ty: NirType::Ptr(_),
-                    expr,
-                } = source
-                {
-                    source = expr.as_ref();
-                }
-                if let PreHirExpr::Var(source_name) = source {
-                    if let Some(set) = out.get_mut(name.as_str()) {
-                        set.insert(source_name.as_str());
-                    } else {
-                        let mut set = HashSet::default();
-                        set.insert(source_name.as_str());
-                        out.insert(name.as_str(), set);
-                    }
+                if let Some(source) = pointer_copy_source(rhs) {
+                    out.entry(name.as_str()).or_default().insert(source);
                 }
             }
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
@@ -253,5 +239,19 @@ pub(super) fn propagate_signed_byte_ptr_constraints_through_aliases(
             }
             work.push(source.to_owned());
         }
+    }
+}
+
+fn pointer_copy_source(mut source: &PreHirExpr) -> Option<&str> {
+    while let PreHirExpr::Cast {
+        ty: NirType::Ptr(_),
+        expr,
+    } = source
+    {
+        source = expr;
+    }
+    match source {
+        PreHirExpr::Var(name) => Some(name.as_str()),
+        _ => None,
     }
 }

@@ -1586,8 +1586,9 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(name) = self.stack_pointer_static_name(vn) {
                 return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
-            if let Some(expr) = self.name_emitted_for_definition(vn, site, op)
-                && self.merged_read_may_use_dominating_def_name(vn, site, &expr)
+            if let Some(expr) = self
+                .name_emitted_for_definition(vn, site, op)
+                .filter(|expr| self.merged_read_may_use_dominating_def_name(vn, site, expr))
             {
                 return Ok(expr);
             }
