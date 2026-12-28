@@ -1283,7 +1283,7 @@ fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
         let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
         let mut checkpoint = None;
         first
-            .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint)
+            .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint, &mut None)
             .expect("first pass");
         let seed = first.join_web.repair.take().expect("repairable web");
         let checkpoint = checkpoint.expect("prelude checkpoint");

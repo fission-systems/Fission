@@ -144,7 +144,12 @@ fn assert_built_right(pcode: &PcodeFunction) {
 /// graph has no write for a call's result, and so no phi for this merge.
 #[test]
 fn a_merge_with_the_result_of_a_call_is_read_as_one() {
-    assert_built_right(&function(vec![
+    assert_built_right(&merges_a_call_result());
+}
+
+/// `eax = call() + 2; if (param != 0) eax = call(); return eax + 1`.
+fn merges_a_call_result() -> PcodeFunction {
+    function(vec![
         (
             0x1000,
             vec![1, 2],
@@ -158,7 +163,48 @@ fn a_merge_with_the_result_of_a_call_is_read_as_one() {
         (0x2000, vec![2], vec![call()]),
         (0x3000, vec![3], vec![]),
         (0x4000, vec![], vec![add(rax(), rax(), 1), ret()]),
-    ]));
+    ])
+}
+
+/// The repair lowers the function again from where the first lowering's prelude
+/// left it.
+#[test]
+fn a_repair_does_not_run_the_prelude_again() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    let pcode = merges_a_call_result();
+    let options = test_options();
+    let mut builder = repairing(&pcode, &options, None);
+    PRELUDE_RUNS.with(|runs| runs.set(0));
+    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    assert!(builder.join_web.stale_reads.is_some(), "no repair was kept");
+    assert_eq!(PRELUDE_RUNS.with(|runs| runs.get()), 1);
+    assert_body_matches_pcode(&pcode, &hir.body);
+}
+
+/// The rebuild's work budget pays for the prelude it did not run: what a budget
+/// lets through does not depend on the shortcut.
+#[test]
+fn resuming_charges_the_work_the_prelude_charged() {
+    use fission_core::work_budget::{StageWorkLimits, WorkMeter, with_work_scope};
+    let pcode = merges_a_call_result();
+    let options = test_options();
+    let meter = || WorkMeter::new(StageWorkLimits::UNLIMITED);
+
+    let prelude = meter();
+    let mut alone = repairing(&pcode, &options, None);
+    with_work_scope(prelude.clone(), || alone.run_prelude("fixture", 0x1000)).expect("prelude");
+    let mut first = repairing(&pcode, &options, None);
+    let mut resume = None;
+    with_work_scope(meter(), || {
+        first.build_hir_pass_with_checkpoint("fixture", 0x1000, &mut None, &mut resume)
+    })
+    .expect("first lowering");
+    let again = meter();
+    let resume = resume.expect("resume point");
+    with_work_scope(again.clone(), || drop(resume.resume()));
+
+    assert!(prelude.usage().nir_build > 0);
+    assert_eq!(again.usage().nir_build, prelude.usage().nir_build);
 }
 
 const CALLEE: u64 = 0x9100;

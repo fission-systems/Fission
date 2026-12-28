@@ -2047,6 +2047,7 @@ thread_local! {
 thread_local! {
     pub(super) static FIRST_PASS_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
+    pub(super) static PRELUDE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The builder as it stood after the first lowering's prelude (heritage,
@@ -2160,12 +2161,13 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<PreHirFunction, MlilPreviewError> {
         use fission_midend_core::wave_stats;
         if !self.join_web.follows_reads {
-            return self.build_hir_with_join_webs(name, address);
+            return self.build_hir_with_join_webs(name, address, &mut None);
         }
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = wave_stats::snapshot_normalize_wave_stats();
-        let first = self.build_hir_with_join_webs(name, address)?;
+        let mut resume = None;
+        let first = self.build_hir_with_join_webs(name, address, &mut resume)?;
         if self.join_web.named_reads.is_empty() {
             return Ok(first);
         }
@@ -2176,7 +2178,7 @@ impl<'a> PreviewBuilder<'a> {
         // first lowering's again if the rebuild is discarded.
         let wave = wave_stats::snapshot_normalize_wave_stats();
         wave_stats::set_normalize_wave_stats(wave_before);
-        let rebuild = || self.rebuild_with_stale_read_repairs(address);
+        let rebuild = || self.rebuild_with_stale_read_repairs(address, resume);
         let rebuilt = match &scratch {
             Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
                 .filter(|_| scratch.exhausted().is_none()),
@@ -2208,6 +2210,7 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         name: &str,
         address: u64,
+        stale_reads: &mut Option<super::stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         if self.join_web.repair_disabled {
             return self.build_hir_pass(name, address);
@@ -2216,7 +2219,8 @@ impl<'a> PreviewBuilder<'a> {
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let mut checkpoint = None;
-        let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint);
+        let first =
+            self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint, stale_reads);
         #[cfg(test)]
         FIRST_PASS_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {

@@ -135,6 +135,31 @@ pub(super) struct StaleReadRepairs {
     reads: BTreeMap<NamedRead, StaleName>,
 }
 
+/// The builder as the first lowering's prelude left it: the repair resumes
+/// there instead of running the same prelude again. Preludes are a third of
+/// what a second lowering costs; a copy of the builder costs under 1% of one.
+pub(super) struct PreludeResume<'a> {
+    builder: PreviewBuilder<'a>,
+    /// The `nir_build` work the prelude charged.
+    charged: u64,
+}
+
+impl<'a> PreludeResume<'a> {
+    pub(super) fn new(builder: &PreviewBuilder<'a>, charged: u64) -> Self {
+        let mut builder = builder.resume_point();
+        builder.join_web.aborted = Default::default();
+        Self { builder, charged }
+    }
+
+    /// The builder, with the prelude's work charged to the meter bound now as
+    /// if it had run again.
+    pub(super) fn resume(self) -> PreviewBuilder<'a> {
+        let stage = fission_core::work_budget::WorkStage::NirBuild;
+        fission_core::work_budget::charge(stage, self.charged);
+        self.builder
+    }
+}
+
 /// Whether this run repairs stale reads: only one that may take FCS's layout.
 /// About one function in ten has such a read and is lowered twice, which is
 /// more than a default run can pay.
@@ -290,6 +315,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn rebuild_with_stale_read_repairs(
         &self,
         address: u64,
+        resume: Option<PreludeResume<'a>>,
     ) -> Option<(PreviewBuilder<'a>, PreHirFunction)> {
         let name = self.current_function_name.as_deref()?;
         let bodies = self.lowered_bodies()?;
@@ -300,18 +326,11 @@ impl<'a> PreviewBuilder<'a> {
         if join_web_diag_enabled() {
             eprintln!("[JOINWEB] stale-read fn=0x{address:x} plan={repairs:?}");
         }
-        // Few functions have a read to repair, so only those pay for a second
-        // prelude, and none for a checkpoint.
-        let mut fresh = PreviewBuilder::new_with_binary(
-            self.pcode,
-            self.options,
-            self.binary,
-            self.type_context,
-        );
-        fresh.join_web.follows_reads = true;
+        // The first lowering's prelude does not read the seed or the edge
+        // copies that a rebuild of it took.
+        let mut fresh = resume?.resume();
         fresh.join_web.seed = self.join_web.seed.clone();
         fresh.join_web.edge_copies = Rc::clone(&self.join_web.edge_copies);
-        fresh.run_prelude(name, address).ok()?;
         for (stale, carrier) in &repairs.carriers {
             let binding = carrier.binding.clone();
             fresh.record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
