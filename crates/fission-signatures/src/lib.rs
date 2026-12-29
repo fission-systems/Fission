@@ -62,5 +62,5 @@ pub use flirt::{FlirtDatabase, FlirtDatabaseSet, FlirtError, FlirtMatch, FlirtNa
 pub use ghidra_patterns::{GhidraFuncPattern, load_ghidra_patterns, parse_ghidra_pattern_xml};
 pub use import_flat::symbol_for_win_api_database_lookup;
 pub use ordinals::{OrdinalDatabase, OrdinalError};
-pub use provider::{SIGNATURE_RESOURCES, SignatureResourceProvider};
+pub use provider::{SIGNATURE_RESOURCES, SignatureResourceProvider, callee_leaves_no_result};
 pub use win_constants::WIN_CONSTANTS_DB;

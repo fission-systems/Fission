@@ -777,12 +777,10 @@ fn try_alternative_structurings(
     // the oracle on) its body is the one taken whenever it emits; otherwise it
     // must strictly win on quality like any other driver, with the post-layout
     // check SAILR uses.
-    let mut fcs_plans = fission_midend_structuring::fcs::LastPlan::default();
     if fission_midend_structuring::fcs::host::fcs_driver_enabled() {
         let c = fission_midend_structuring::fcs::host::preview_by_fcs(
             ir.builder,
-            &fission_midend_structuring::fcs::host::HostConfig::default(),
-            &mut fcs_plans,
+            &fission_midend_structuring::fcs::host::host_config(),
         )
         .map(|candidate| {
             candidate.map(|body| OfferedCandidate {
@@ -850,8 +848,7 @@ fn try_alternative_structurings(
             "FCS",
             fission_midend_structuring::fcs::host::commit_by_fcs(
                 ir.builder,
-                &fission_midend_structuring::fcs::host::HostConfig::default(),
-                &mut fcs_plans,
+                &fission_midend_structuring::fcs::host::host_config(),
             ),
         ),
         None => return baseline,

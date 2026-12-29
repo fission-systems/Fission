@@ -19,11 +19,11 @@
 //! graph edge by edge.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::rc::Rc;
 
 use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFamily};
 use fission_midend_prehir::util::expr_has_side_effecting_call;
-use fission_midend_prehir::{PreHirExpr, PreHirStmt, negate_expr};
+use fission_midend_prehir::{PreHirExpr, PreHirStmt};
+use rustc_hash::FxHashSet;
 
 use super::cert::Edge;
 use super::cfg::{Cfg, Term};
@@ -63,7 +63,8 @@ pub type HostTables = Tables<HostBody, HostTerm>;
 pub type EdgeReturns = BTreeMap<(usize, usize), HostTerm>;
 
 /// The graph to plan. Its first nodes stand for the host blocks in `blocks`;
-/// each further one is a `return` that an arm of a `switch` has of its own.
+/// each further one is a `return` that an arm of a `Cond` or a `switch` has of
+/// its own: an empty body, one way in, and no label.
 #[derive(Clone, Debug)]
 pub struct View {
     pub blocks: Vec<usize>,
@@ -75,22 +76,6 @@ pub struct View {
 /// `return` of its own.
 fn is_entered(cfg: &Cfg, own: &EdgeReturns, b: usize) -> bool {
     b == 0 || cfg.pred(b).iter().any(|&p| !own.contains_key(&(p, b)))
-}
-
-/// `if (cond) <leaf>`, the test negated for the false arm.
-fn guard(cond: &HostTerm, negated: bool, leaf: &HostTerm) -> Option<PreHirStmt> {
-    let (HostTerm::Cond(cond, origin), HostTerm::Ret(value, at)) = (cond, leaf) else {
-        return None;
-    };
-    Some(PreHirStmt::If {
-        cond: match negated {
-            true => negate_expr(cond.clone()),
-            false => cond.clone(),
-        },
-        then_body: Rc::new(vec![PreHirStmt::Return(value.clone(), *at)]),
-        else_body: Rc::new(Vec::new()),
-        origin: *origin,
-    })
 }
 
 /// A node: its body, how it ends, and what that needs.
@@ -115,48 +100,46 @@ impl Piece {
 /// The nodes of a view while they are made.
 struct Rewrite<'a> {
     from: Original<'a>,
+    /// How many blocks stay. The nodes of `leaves` come after theirs.
+    named: usize,
     /// The node of each block that stays.
     at: Vec<Option<usize>>,
     dispatches: BTreeMap<usize, Dispatch<'a>>,
-    /// The `return`s of their own that arms of a `switch` lead to.
+    /// The `return`s of their own that arms lead to.
     leaves: Vec<HostTerm>,
 }
 
 impl Rewrite<'_> {
+    /// The node an arm to block `to` leads to: one that is its own `return`, or
+    /// the block's.
+    fn arm(&mut self, to: usize, own: Option<&HostTerm>) -> Option<usize> {
+        match own {
+            Some(leaf) => {
+                self.leaves.push(leaf.clone());
+                Some(self.named + self.leaves.len() - 1)
+            }
+            None => self.at[to],
+        }
+    }
+
     /// Block `b` with every edge that leaves by a `return` of its own stated in
     /// place, and its way out if it dispatches.
     fn piece(&mut self, b: usize) -> Option<Piece> {
         if let Some(dispatch) = self.dispatches.get(&b).cloned() {
             return self.dispatching(b, &dispatch);
         }
-        let mut body = self.from.tables.bodies[b].clone();
-        let leaf = self.from.tables.terms[b].clone();
-        let own = |x: usize| self.from.own.get(&(b, x));
-        Some(match self.from.cfg.term(b) {
+        let from = self.from;
+        let body = from.tables.bodies[b].clone();
+        let leaf = from.tables.terms[b].clone();
+        let own = |x: usize| from.own.get(&(b, x));
+        Some(match from.cfg.term(b) {
             Term::Br(x) => match own(x) {
                 Some(value) => Piece::new(body, Term::Ret, Some(value.clone())),
                 None => Piece::new(body, Term::Br(self.at[x]?), leaf),
             },
             Term::Cond(t, f) => {
-                let mut leave = |negated, value| {
-                    body.push(guard(leaf.as_ref()?, negated, value)?);
-                    Some(())
-                };
-                match (own(t), own(f)) {
-                    (None, None) => Piece::new(body, Term::Cond(self.at[t]?, self.at[f]?), leaf),
-                    (Some(value), None) => {
-                        leave(false, value)?;
-                        Piece::new(body, Term::Br(self.at[f]?), None)
-                    }
-                    (None, Some(value)) => {
-                        leave(true, value)?;
-                        Piece::new(body, Term::Br(self.at[t]?), None)
-                    }
-                    (Some(value), Some(last)) => {
-                        leave(false, value)?;
-                        Piece::new(body, Term::Ret, Some(last.clone()))
-                    }
-                }
+                let (t, f) = (self.arm(t, own(t))?, self.arm(f, own(f))?);
+                Piece::new(body, Term::Cond(t, f), leaf)
             }
             Term::Switch(_) => return None,
             Term::Ret => Piece::new(body, Term::Ret, leaf),
@@ -169,13 +152,7 @@ impl Rewrite<'_> {
         let mut values = Vec::new();
         let mut default = None;
         for (i, choice) in dispatch.choices.iter().enumerate() {
-            let node = match choice.way.leaf {
-                Some(leaf) => {
-                    self.leaves.push(leaf.clone());
-                    self.at.iter().flatten().count() + self.leaves.len() - 1
-                }
-                None => self.at[choice.way.block]?,
-            };
+            let node = self.arm(choice.way.block, choice.way.leaf)?;
             values.extend(choice.values.iter().map(|&value| (value, node)));
             if dispatch.default == Some(i) {
                 default = Some(node);
@@ -195,11 +172,9 @@ impl Rewrite<'_> {
 /// given where the edges leave.
 ///
 /// A block that only jumps to the join ends in the `return` itself; an arm of a
-/// conditional becomes `if (c) return v;` at the end of the block, which then
-/// has one way on; an arm of a `switch` gets a node that is that `return`. That
-/// costs the planner nothing: a leaf with one way in can always stand in the arm
-/// that enters it without adding a `goto`, and leaving it out makes the graph
-/// smaller instead of larger. A join nobody enters any more is gone.
+/// conditional or a `switch` gets a node that is that `return`. That costs the
+/// planner nothing: a leaf with one way in always stands in the arm that enters
+/// it, without a `goto`. A join nobody enters any more is gone.
 ///
 /// The graph may have cycles; its one entry is block 0.
 pub fn rewrite(from: Original) -> Result<View, HostDecline> {
@@ -214,6 +189,7 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     }
     let mut nodes = Rewrite {
         from,
+        named: blocks.len(),
         at,
         dispatches: found.into_iter().collect(),
         leaves: Vec::new(),
@@ -520,10 +496,6 @@ fn is_shared_return(cfg: &Cfg, b: usize) -> bool {
     cfg.term(b) == Term::Ret && cfg.pred(b).len() >= 2
 }
 
-pub(super) fn shared_returns(cfg: &Cfg) -> usize {
-    (0..cfg.n()).filter(|&b| is_shared_return(cfg, b)).count()
-}
-
 /// One lowering of every block.
 pub(super) struct Capture {
     pub tables: HostTables,
@@ -562,7 +534,7 @@ pub(super) fn capture<H: StructuringHost>(
     }
     let bodies: Vec<HostBody> = bodies.into_iter().flatten().collect();
     Ok(Capture {
-        widths: declared_widths(host, &bodies, &terms),
+        widths: declared_widths(host, cfg, &bodies, &terms),
         tables: Tables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
             bodies,
@@ -575,28 +547,33 @@ pub(super) fn capture<H: StructuringHost>(
     })
 }
 
-/// How wide the host declares every variable that a comparison, a table or an
-/// assignment reads or writes.
+/// How wide the host declares every variable that a block which decides tests,
+/// or computes with: a dispatch is made of such blocks only, so [`find`] and
+/// [`check_view`](super::check_view::check_view) look up no other name.
 fn declared_widths<H: StructuringHost>(
     host: &H,
+    cfg: &Cfg,
     bodies: &[HostBody],
     terms: &[Option<HostTerm>],
 ) -> Widths {
-    let mut names = HashSet::new();
-    for (name, value) in bodies.iter().flatten().filter_map(computed) {
-        names.insert(name);
-        for_each_expr_var_name(value, &mut |name| {
+    let mut names = FxHashSet::default();
+    for b in (0..cfg.n()).filter(|&b| cfg.term(b).is_decision()) {
+        for (name, value) in bodies[b].iter().filter_map(computed) {
             names.insert(name);
-        });
-    }
-    for term in terms.iter().flatten() {
-        if let HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) = term {
+            for_each_expr_var_name(value, &mut |name| {
+                names.insert(name);
+            });
+        }
+        if let Some(HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _)) = &terms[b] {
             for_each_expr_var_name(expr, &mut |name| {
                 names.insert(name);
             });
         }
     }
-    let known = |name: &str| Some((name.to_string(), host.variable_bits(name)?));
+    let known = |name: &str| {
+        let bits = host.variable_bits(name)?;
+        Some((name.to_string(), bits))
+    };
     names.into_iter().filter_map(known).collect()
 }
 
