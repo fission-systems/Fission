@@ -21,7 +21,7 @@ use crate::runtime::{
 
 use self::assemble::{operand_of_table, Assembly, Candidate, Leaves, Rejection};
 use self::parse::{Goal, Node, Parser};
-use self::syntax::{normalized, Tokens};
+use self::syntax::{normalized, Reading, Tokens};
 use super::{decode_forced, decode_rendered, leaf_patterns};
 
 /// SLEIGH's root table.
@@ -55,6 +55,10 @@ pub struct InstructionRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded {
     pub bytes: Vec<u8>,
+    /// A mask over `bytes` of the bits neither the tables' patterns nor the
+    /// request decided. They are zero. The decoder ignores them, and hardware
+    /// may not: AArch64 has fields that should be one.
+    pub unspecified: Vec<u8>,
     pub decoded: DecodedInstruction,
 }
 
@@ -244,6 +248,9 @@ impl Encoder {
         let spelled = self.roots.get(&normalized(request.mnemonic));
         let mut known = spelled.is_some();
         let mut failure = EncodeError::NoMatchingSyntax;
+        // Bytes that read as the request with a number in another form, in
+        // case no bytes read as it was written.
+        let mut respelled = None;
         let candidates = self.orders.get(ROOT).into_iter().flatten().filter(|index| {
             self.computed.contains(index) || spelled.is_some_and(|set| set.contains(index))
         });
@@ -251,11 +258,14 @@ impl Encoder {
             let (nodes, mnemonic_matched) = parser.root(ROOT, index);
             known |= mnemonic_matched;
             for node in &nodes {
-                match self.realize(node, &tokens, request, address) {
+                match self.realize(node, &tokens, request, address, &mut respelled) {
                     Ok(encoded) => return Ok(encoded),
                     Err(error) => failure.keep(error),
                 }
             }
+        }
+        if let Some(encoded) = respelled {
+            return Ok(encoded);
         }
         if !known {
             return Err(EncodeError::UnknownMnemonic(request.mnemonic.to_string()));
@@ -270,13 +280,14 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
+        respelled: &mut Option<Encoded>,
     ) -> Result<Encoded, EncodeError> {
-        let mut failure = match self.write(node, tokens, request, address) {
+        let mut failure = match self.write(node, tokens, request, address, respelled) {
             Ok(encoded) => return Ok(encoded),
             Err(error) => error,
         };
         for wrapper in &self.wrappers {
-            match self.write(&wrapper.wrap(node), tokens, request, address) {
+            match self.write(&wrapper.wrap(node), tokens, request, address, respelled) {
                 Ok(encoded) => return Ok(encoded),
                 Err(error) => failure.keep(error),
             }
@@ -291,6 +302,7 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
+        respelled: &mut Option<Encoded>,
     ) -> Result<Encoded, EncodeError> {
         let reject = |rejection| match rejection {
             Rejection::NotRepresentable { operand } => EncodeError::NotRepresentable {
@@ -307,7 +319,10 @@ impl Encoder {
                 .map_err(reject)
                 .and_then(|candidate| self.read_back(candidate, tokens, request, address));
             match read {
-                Ok(encoded) => return Ok(encoded),
+                Ok((Reading::Exact, encoded)) => return Ok(encoded),
+                Ok((Reading::Respelled, encoded)) => {
+                    respelled.get_or_insert(encoded);
+                }
                 Err(error) => failure.keep(error),
             }
         }
@@ -320,7 +335,7 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
-    ) -> Result<Encoded, EncodeError> {
+    ) -> Result<(Reading, Encoded), EncodeError> {
         let compiled = self.tracer.compiled();
         let length = candidate.bytes.len();
         let mut window = candidate.bytes.clone();
@@ -336,9 +351,10 @@ impl Encoder {
         ) else {
             return Err(EncodeError::NoMatchingSyntax);
         };
-        if forced.length != length || !tokens.matches(&forced.mnemonic, &forced.operands_text) {
+        let reading = tokens.reading(&forced.mnemonic, &forced.operands_text);
+        let Some(reading) = reading.filter(|_| forced.length == length) else {
             return Err(EncodeError::NoMatchingSyntax);
-        }
+        };
 
         // What the processor's decoder makes of them.
         let Ok(decoded) = decode_rendered(compiled, &window, address) else {
@@ -358,10 +374,12 @@ impl Encoder {
             .iter()
             .any(|alias| alias.eq_ignore_ascii_case(&decoded.mnemonic));
         if decoded.length == length && (same_constructors || listed) {
-            Ok(Encoded {
+            let encoded = Encoded {
                 bytes: candidate.bytes,
+                unspecified: candidate.unspecified,
                 decoded,
-            })
+            };
+            Ok((reading, encoded))
         } else {
             Err(EncodeError::Shadowed {
                 decoded_as: decoded.mnemonic,

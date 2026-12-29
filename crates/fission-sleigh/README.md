@@ -65,8 +65,25 @@ let request = InstructionRequest {
 let bytes = encoder.encode(&request, 0x1000)?.bytes;
 ```
 
+Operands are matched as the decoder prints them: case and a printed `^` tell
+instructions apart. Only the mnemonic is case-insensitive. A `{}` number is a
+value, compared modulo 2^64. A written number keeps its sign (`-0xd` can be a
+negation, which `0xfffffffffffffff3` is not); it may be read back in another
+form (`16` as `0x10`) when no bytes read back as it was written.
+
+Limits:
+
+- `Encoded::unspecified` marks the bits that neither the tables nor the request
+  decided. They are zero; some hardware wants ones there (AArch64 `ldar`).
+- Only the language's default context is encoded, so a mode selected by context,
+  such as Thumb, is out of reach, as are prefixes that consume bytes.
+- A mnemonic listed in `accept_aliases` is trusted to mean the same.
+- The search is bounded, so a form can be missed, or found longer than it has
+  to be.
+
 `cargo run -p fission-sleigh --profile quick-release --example encode_sweep`
-reports, for each language, how much of the decoder's output encodes back.
+reports, for each language, how much of the decoder's output encodes back, and
+counts any bytes that read as something else.
 
 ## Current structure
 

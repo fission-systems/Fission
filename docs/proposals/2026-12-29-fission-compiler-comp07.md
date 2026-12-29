@@ -106,9 +106,17 @@ pub fn encode(&self, request: &InstructionRequest, address: u64)
 ```
 
 An operand may also be written out in `syntax` instead of left as `{}`, so the
-decoder's own text is a request.
+decoder's own text is a request. Operands compare as the decoder prints them:
+case and a printed `^` tell instructions apart. The decoder folds both away in
+mnemonics, so the mnemonic compares without them.
 
-`Encoded` carries the bytes and the decoder's reading of them. `EncodeError`
+A `{}` number is a value, compared modulo 2^64. A written number keeps its sign,
+because a display's own `-` can be a negation: AMDGCN's `-0xd` is not its
+`0xfffffffffffffff3`. Bytes that print a written number in another form (`16`
+as `0x10`) are returned only when no bytes print it as written.
+
+`Encoded` carries the bytes, a mask of the bits neither a pattern nor an operand
+decided, and the decoder's reading of the bytes. `EncodeError`
 distinguishes unknown mnemonic, no matching operand shape, value not
 representable (out of range or misaligned), shadowed by another constructor, and
 unsupported.

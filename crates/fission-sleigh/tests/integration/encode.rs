@@ -321,3 +321,135 @@ fn a_table_that_prints_the_root_table_again_is_encoded_in_bounded_time() {
         .expect("the encoder did not finish")
         .ok();
 }
+
+/// The decoder's own text for `bytes`, asked for again, gives `bytes`.
+#[track_caller]
+fn round_trip(language: &str, bytes: &[u8]) {
+    let frontend = RuntimeSleighFrontend::new_for_language(language).unwrap();
+    let mut window = bytes.to_vec();
+    window.resize(32, 0);
+    let decoded = frontend
+        .decode_instruction_with_context_override(&window, 0x1000, None)
+        .unwrap();
+    let request = InstructionRequest {
+        mnemonic: &decoded.mnemonic,
+        syntax: &decoded.operands_text,
+        operands: &[],
+        accept_aliases: &[],
+    };
+    let got = Encoder::new(&frontend)
+        .unwrap()
+        .encode(&request, 0x1000)
+        .map(|encoded| encoded.bytes);
+    assert_eq!(
+        got,
+        Ok(bytes.to_vec()),
+        "{language}: `{} {}`",
+        decoded.mnemonic,
+        decoded.operands_text
+    );
+}
+
+/// The bytes found for the decoder's own text of `bytes` read as that text,
+/// though they need not be `bytes`.
+#[track_caller]
+fn reads_back(language: &str, bytes: &[u8]) {
+    let frontend = RuntimeSleighFrontend::new_for_language(language).unwrap();
+    let text = |bytes: &[u8]| {
+        let mut window = bytes.to_vec();
+        window.resize(32, 0);
+        let decoded = frontend
+            .decode_instruction_with_context_override(&window, 0x1000, None)
+            .unwrap();
+        (decoded.mnemonic, decoded.operands_text)
+    };
+    let (mnemonic, operands_text) = text(bytes);
+    let request = InstructionRequest {
+        mnemonic: &mnemonic,
+        syntax: &operands_text,
+        operands: &[],
+        accept_aliases: &[],
+    };
+    let encoded = Encoder::new(&frontend)
+        .unwrap()
+        .encode(&request, 0x1000)
+        .unwrap();
+    assert_eq!(
+        text(&encoded.bytes),
+        (mnemonic, operands_text),
+        "{language}"
+    );
+}
+
+#[test]
+fn a_caret_the_display_prints_is_part_of_the_request() {
+    // unSP `r1 = r2`, not `r1 ^= r2`.
+    reads_back("unsp:LE:16:default", &[0x02, 0x93]);
+    // ARM `ldmia sp!,{pc}^` returns from an exception, without `^` it does not.
+    round_trip("ARM:LE:32:v7", &[0x00, 0x80, 0xfd, 0xe8]);
+}
+
+#[test]
+fn a_negation_the_display_prints_is_not_a_negative_number() {
+    // `v_cmpx_nlg_f16_e64 v37.h, -0xd` negates the constant 13.
+    reads_back(
+        "amdgcn_gfx11",
+        &[0x7e, 0x4c, 0x8a, 0xd4, 0x25, 0x1b, 0x11, 0x5c],
+    );
+}
+
+#[test]
+fn a_number_is_encoded_the_way_it_is_written_when_the_tables_print_it_so() {
+    // `li s1, 0` is a move from `zero`; `li s1, 0x0` adds an immediate to it.
+    reads_back("allegrex", &[0x21, 0x88, 0x00, 0x00]);
+    reads_back("allegrex", &[0x00, 0x00, 0x11, 0x24]);
+}
+
+#[test]
+fn registers_that_differ_only_in_case_are_different() {
+    // ST9 `ld R14,#0x5` writes register file 0x14, `ld r14` a working register.
+    round_trip("ST9:BE:16:default", &[0xf5, 0x14, 0x05]);
+}
+
+#[test]
+fn an_arm_register_list_reaching_the_low_registers_is_encoded() {
+    // stmdb sp!,{r4,lr} and ldmia sp!,{r4,pc}
+    round_trip("ARM:LE:32:v7", &[0x10, 0x40, 0x2d, 0xe9]);
+    round_trip("ARM:LE:32:v7", &[0x10, 0x80, 0xbd, 0xe8]);
+}
+
+#[test]
+fn a_written_number_wider_than_64_bits_is_not_truncated() {
+    let encoder = riscv();
+    for syntax in ["t0, t1, 0x10000000000000001", "t0, t1, -0xffffffffffffffff"] {
+        let request = InstructionRequest {
+            mnemonic: "addi",
+            syntax,
+            operands: &[],
+            accept_aliases: &[],
+        };
+        let got = encoder
+            .encode(&request, 0x1000)
+            .map(|encoded| encoded.bytes);
+        assert!(got.is_err(), "{syntax}: {got:?}");
+    }
+}
+
+#[test]
+fn bits_the_request_does_not_decide_are_reported() {
+    let encoder = encoder("AARCH64:LE:64:v8A");
+    let unspecified = |register: &str| {
+        let operands = [reg(register), reg("x1")];
+        let request = InstructionRequest {
+            mnemonic: "ldar",
+            syntax: "{}, [{}]",
+            operands: &operands,
+            accept_aliases: &[],
+        };
+        encoder.encode(&request, 0x1000).unwrap().unspecified
+    };
+    // The tables leave the should-be-one fields Rs and Rt2 of the Xt form
+    // unconstrained, and fix those of the Wt form.
+    assert_eq!(unspecified("x0"), [0x00, 0x7c, 0x1f, 0x00]);
+    assert_eq!(unspecified("w0"), [0x00; 4]);
+}

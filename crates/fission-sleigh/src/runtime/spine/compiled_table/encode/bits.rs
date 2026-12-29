@@ -64,6 +64,13 @@ impl Bits {
     pub(super) fn bytes(&self, len: usize) -> Vec<u8> {
         (0..len).map(|offset| self.get(offset)).collect()
     }
+
+    /// A mask of the bits nothing has decided.
+    pub(super) fn undecided(&self, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|offset| !self.fixed.get(offset).copied().unwrap_or(0))
+            .collect()
+    }
 }
 
 /// A token field as the `.sla` describes it. Bit `i` of its value is bit

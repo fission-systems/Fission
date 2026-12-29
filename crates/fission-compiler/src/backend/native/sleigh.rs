@@ -89,6 +89,13 @@ impl Sleigh {
             .encoder
             .encode(&request, address)
             .map_err(|error| failed(error.to_string()))?;
+        if encoded.unspecified.iter().any(|&mask| mask != 0) {
+            // Zero may not be what the processor expects there.
+            return Err(failed(format!(
+                "the tables leave bits {:02x?} undecided",
+                encoded.unspecified
+            )));
+        }
         let length = encoded.bytes.len();
         let bytes = encoded
             .bytes
@@ -117,5 +124,19 @@ mod tests {
         assert_eq!(addi(2047), Ok(0x7ff3_0293));
         let error = addi(2048).expect_err("2048 does not fit 12 signed bits");
         assert!(error.contains("addi") && error.contains("0x40"), "{error}");
+    }
+
+    #[test]
+    fn a_word_with_bits_nothing_decided_is_refused() {
+        let sleigh = Sleigh::new("AARCH64:LE:64:v8A").expect("encoder");
+        let register = |name: &str| Operand::Register(name.to_string());
+        // The tables leave the should-be-one fields of LDAR's Xt form open.
+        let word = sleigh.word(
+            Insn::new("ldar"),
+            "{}, [{}]",
+            &[register("x0"), register("x1")],
+            0,
+        );
+        assert!(word.is_err(), "{word:x?}");
     }
 }

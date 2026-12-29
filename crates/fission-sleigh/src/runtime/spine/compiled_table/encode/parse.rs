@@ -12,10 +12,12 @@ use crate::compiler::{
 };
 use crate::runtime::ConstructorKey;
 
+use super::super::walker::MAX_PARSE_DEPTH;
 use super::syntax::Tokens;
 
-/// The deepest subtable nesting followed.
-const MAX_DEPTH: usize = 8;
+/// The deepest subtable nesting followed: the decoder's own limit. ARM's
+/// register lists alone nest sixteen tables.
+const MAX_DEPTH: usize = MAX_PARSE_DEPTH;
 /// Alternatives kept for one constructor or operand.
 const MAX_PARTIALS: usize = 64;
 /// Constructors tried for a subtable the display does not print.

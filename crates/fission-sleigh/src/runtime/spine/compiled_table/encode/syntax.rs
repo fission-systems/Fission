@@ -5,6 +5,8 @@
 //! written out, so decoded text can be used as a request. This reads the
 //! decoder's format only, not assembly in general.
 
+use std::ops::Range;
+
 use super::Operand;
 
 #[derive(Debug, Clone, Copy)]
@@ -15,21 +17,35 @@ enum Token<'a> {
     Boundary,
 }
 
+/// How the decoder's text agrees with a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// Every number written in the request is printed as written.
+    Exact,
+    /// A number written in the request is printed as the same value in another
+    /// form, such as `16` as `0x10`.
+    Respelled,
+}
+
 #[derive(Debug)]
 pub(super) struct Tokens<'a> {
     tokens: Vec<Token<'a>>,
+    /// How many of `tokens` are the mnemonic.
+    mnemonic: usize,
 }
 
-/// `text` as the tokens compare it.
+/// `text` as mnemonics compare. The decoder removes `^` and folds case there
+/// and nowhere else: in the operands `^` and case tell instructions apart.
 pub(super) fn normalized(text: &str) -> String {
-    significant(text).collect()
+    significant(text)
+        .filter(|c| *c != '^')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
-/// The characters that carry meaning: no spaces, no `^`, ASCII case folded.
+/// The characters that carry meaning: all but spaces.
 fn significant(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars()
-        .filter(|c| !c.is_whitespace() && *c != '^')
-        .map(|c| c.to_ascii_lowercase())
+    text.chars().filter(|c| !c.is_whitespace())
 }
 
 fn continues_a_name(c: char) -> bool {
@@ -39,7 +55,8 @@ fn continues_a_name(c: char) -> bool {
 impl<'a> Tokens<'a> {
     /// `None` when `{}` and `operands` do not pair up.
     pub(super) fn new(mnemonic: &str, syntax: &str, operands: &'a [Operand]) -> Option<Self> {
-        let mut tokens: Vec<Token<'a>> = significant(mnemonic).map(Token::Char).collect();
+        let mut tokens: Vec<Token<'a>> = normalized(mnemonic).chars().map(Token::Char).collect();
+        let mnemonic = tokens.len();
         if significant(syntax).next().is_some() {
             tokens.push(Token::Boundary);
         }
@@ -50,7 +67,10 @@ impl<'a> Tokens<'a> {
             }
             tokens.extend(significant(part).map(Token::Char));
         }
-        operands.next().is_none().then_some(Self { tokens })
+        operands
+            .next()
+            .is_none()
+            .then_some(Self { tokens, mnemonic })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -73,7 +93,11 @@ impl<'a> Tokens<'a> {
     /// Past the display's literal `text`. A register the display writes out may
     /// be a hole of the caller's.
     pub(super) fn literal(&self, mut pos: usize, text: &str) -> Option<usize> {
-        let text: Vec<char> = significant(text).collect();
+        let text: Vec<char> = if pos <= self.mnemonic {
+            normalized(text).chars().collect()
+        } else {
+            significant(text).collect()
+        };
         let mut index = 0;
         while index < text.len() {
             match self.tokens.get(pos)? {
@@ -109,7 +133,7 @@ impl<'a> Tokens<'a> {
     /// Past the register `name`, as a hole or written out in full.
     pub(super) fn register(&self, pos: usize, name: &str) -> Option<usize> {
         if let Some(Token::Hole(operand)) = self.tokens.get(pos) {
-            let same = matches!(operand, Operand::Register(r) if r.eq_ignore_ascii_case(name));
+            let same = matches!(operand, Operand::Register(r) if r == name);
             return same.then_some(pos + 1);
         }
         let end = self.literal(pos, name)?;
@@ -136,7 +160,7 @@ impl<'a> Tokens<'a> {
         let negative = char_at(pos) == Some('-');
         let mut end = pos + usize::from(negative);
         let mut radix = 10;
-        if char_at(end) == Some('0') && char_at(end + 1) == Some('x') {
+        if char_at(end) == Some('0') && matches!(char_at(end + 1), Some('x' | 'X')) {
             end += 2;
             radix = 16;
         }
@@ -151,25 +175,43 @@ impl<'a> Tokens<'a> {
         if end == start || self.name_continues_at(end) {
             return None;
         }
-        Some((end, if negative { -value } else { value }))
+        let value = if negative { -value } else { value };
+        // A number wider than the decoder's 64 bits would be truncated.
+        let fits = (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&value);
+        fits.then_some((end, value))
     }
 
-    /// Whether the decoder's text says the same thing. Numbers are compared by
-    /// value modulo 2^64.
-    pub(super) fn matches(&self, mnemonic: &str, operands_text: &str) -> bool {
-        let mut printed: Vec<Token<'_>> = significant(mnemonic).map(Token::Char).collect();
+    /// Whether the decoder's text says the same thing, and how closely. A
+    /// `{}` number is a value, compared modulo 2^64. A written one keeps its
+    /// sign: `-0xd` can be a negation, which `0xfffffffffffffff3` is not.
+    pub(super) fn reading(&self, mnemonic: &str, operands_text: &str) -> Option<Reading> {
+        let mut printed: Vec<Token<'_>> = normalized(mnemonic).chars().map(Token::Char).collect();
+        let mnemonic = printed.len();
         if significant(operands_text).next().is_some() {
             printed.push(Token::Boundary);
             printed.extend(significant(operands_text).map(Token::Char));
         }
-        let printed = Tokens { tokens: printed };
+        let printed = Tokens {
+            tokens: printed,
+            mnemonic,
+        };
+        let mut reading = Reading::Exact;
         let (mut at, mut in_text) = (0, 0);
         while at < self.len() && in_text < printed.len() {
             if let (Some((next, wanted)), Some((after, found))) =
                 (self.number(at), printed.number(in_text))
             {
-                if wanted as u64 != found as u64 {
-                    return false;
+                if matches!(self.tokens[at], Token::Hole(_)) {
+                    if wanted as u64 != found as u64 {
+                        return None;
+                    }
+                } else {
+                    if wanted != found || self.signed(at) != printed.signed(in_text) {
+                        return None;
+                    }
+                    if !self.same_chars(at..next, &printed, in_text..after) {
+                        reading = Reading::Respelled;
+                    }
                 }
                 (at, in_text) = (next, after);
                 continue;
@@ -178,23 +220,40 @@ impl<'a> Tokens<'a> {
                 (Token::Boundary, Token::Boundary) => {}
                 (Token::Char(a), Token::Char(b)) if a == b => {}
                 (Token::Hole(Operand::Register(name)), Token::Char(_)) => {
-                    let Some(after) = printed.register(in_text, name) else {
-                        return false;
-                    };
+                    let after = printed.register(in_text, name)?;
                     (at, in_text) = (at + 1, after);
                     continue;
                 }
-                _ => return false,
+                _ => return None,
             }
             (at, in_text) = (at + 1, in_text + 1);
         }
-        at == self.len() && in_text == printed.len()
+        (at == self.len() && in_text == printed.len()).then_some(reading)
+    }
+
+    fn signed(&self, pos: usize) -> bool {
+        matches!(self.tokens.get(pos), Some(Token::Char('-')))
+    }
+
+    fn same_chars(&self, range: Range<usize>, other: &Self, in_other: Range<usize>) -> bool {
+        let (left, right) = (&self.tokens[range], &other.tokens[in_other]);
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|pair| matches!(pair, (Token::Char(a), Token::Char(b)) if a == b))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Tokens<'_> {
+        fn matches(&self, mnemonic: &str, operands_text: &str) -> bool {
+            self.reading(mnemonic, operands_text).is_some()
+        }
+    }
 
     fn reg(name: &str) -> Operand {
         Operand::Register(name.into())
@@ -237,8 +296,37 @@ mod tests {
     }
 
     #[test]
+    fn only_the_mnemonic_is_folded_as_the_decoder_folds_it() {
+        let tokens = Tokens::new("LD^", "R14, {}^", &[Operand::Immediate(1)]).unwrap();
+        assert!(tokens.matches("ld", "R14,0X1^"));
+        assert!(!tokens.matches("ld", "r14,0x1^"));
+        assert!(!tokens.matches("ld", "R14,0x1"));
+    }
+
+    #[test]
+    fn a_written_sign_is_not_a_twos_complement() {
+        // AMDGCN prints a negated 13 as `-0xd`, and the constant -13 as the
+        // 64-bit number: different instructions.
+        let tokens = Tokens::new("x", "-0xd", &[]).unwrap();
+        assert!(tokens.matches("x", "-0xd"));
+        assert!(tokens.matches("x", "-13"));
+        assert!(!tokens.matches("x", "0xfffffffffffffff3"));
+        assert!(!Tokens::new("x", "-0x0", &[]).unwrap().matches("x", "0x0"));
+    }
+
+    #[test]
+    fn a_number_printed_in_another_form_is_told_apart() {
+        let written = Tokens::new("li", "s1, 0", &[]).unwrap();
+        assert_eq!(written.reading("li", "s1,0"), Some(Reading::Exact));
+        assert_eq!(written.reading("li", "s1,0x0"), Some(Reading::Respelled));
+        let ops = [Operand::Immediate(0)];
+        let holes = Tokens::new("li", "s1, {}", &ops).unwrap();
+        assert_eq!(holes.reading("li", "s1,0x0"), Some(Reading::Exact));
+    }
+
+    #[test]
     fn a_register_hole_matches_a_register_the_display_writes_out() {
-        let ops = [reg("al"), Operand::Immediate(5)];
+        let ops = [reg("AL"), Operand::Immediate(5)];
         let tokens = Tokens::new("add", "{}, {}", &ops).unwrap();
         let start = tokens.boundary(3).unwrap();
         let comma = tokens.literal(start, "AL").unwrap();

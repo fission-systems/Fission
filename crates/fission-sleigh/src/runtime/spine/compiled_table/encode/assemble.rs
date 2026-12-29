@@ -37,6 +37,8 @@ pub(super) enum Rejection {
 /// Bytes for a tree, and what the decoder must find in them.
 pub(super) struct Candidate {
     pub(super) bytes: Vec<u8>,
+    /// The bits of `bytes` that no pattern or operand decided.
+    pub(super) unspecified: Vec<u8>,
     pub(super) root: ForcedChoice,
     pub(super) forced: ForcedChoices,
     /// Every constructor of the tree with its offset, the root first.
@@ -399,6 +401,7 @@ impl<'a> Assembly<'a> {
         };
         Ok(Candidate {
             bytes: bits.bytes(self.length),
+            unspecified: bits.undecided(self.length),
             root: ForcedChoice {
                 index: root.node.key.index,
                 pattern: Arc::clone(leaf),

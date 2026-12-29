@@ -30,6 +30,8 @@ struct Counts {
     shadowed: usize,
     unsupported: usize,
     undecoded: usize,
+    /// Encoded as bytes that read as other text than was asked: always a bug.
+    mismatch: usize,
 }
 
 fn sweep(language: &str) -> Result<Counts> {
@@ -57,7 +59,32 @@ fn sweep(language: &str) -> Result<Counts> {
             accept_aliases: &[],
         };
         let count = match encoder.encode(&request, ADDRESS) {
-            Ok(_) => &mut counts.ok,
+            // Read the bytes again rather than trust the encoder's read-back.
+            Ok(encoded) => {
+                let mut window = encoded.bytes;
+                window.resize(WINDOW, 0);
+                let again = frontend
+                    .decode_instruction_with_context_override(&window, ADDRESS, None)
+                    .map(|again| (again.mnemonic, again.operands_text, again.length));
+                let same = again.as_ref().is_ok_and(|(mnemonic, operands, _)| {
+                    *mnemonic == decoded.mnemonic && *operands == decoded.operands_text
+                });
+                if same {
+                    &mut counts.ok
+                } else {
+                    if std::env::var_os("SWEEP_SHOW_MISMATCH").is_some() {
+                        let length = again.as_ref().map_or(window.len(), |again| again.2);
+                        eprintln!(
+                            "{language}: asked `{} {}` of {:02x?}, got {:02x?} reading {again:?}",
+                            decoded.mnemonic,
+                            decoded.operands_text,
+                            &bytes[..decoded.length.min(bytes.len())],
+                            &window[..length.min(window.len())],
+                        );
+                    }
+                    &mut counts.mismatch
+                }
+            }
             Err(EncodeError::UnknownMnemonic(_)) => &mut counts.unknown_mnemonic,
             Err(EncodeError::NoMatchingSyntax) => &mut counts.no_syntax,
             Err(EncodeError::NotRepresentable { .. }) => &mut counts.not_representable,
@@ -73,7 +100,7 @@ fn sweep(language: &str) -> Result<Counts> {
 fn line(language: &str) -> String {
     match panic::catch_unwind(AssertUnwindSafe(|| sweep(language))) {
         Ok(Ok(c)) => format!(
-            "{language}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{language}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             c.total,
             c.ok,
             c.unknown_mnemonic,
@@ -82,6 +109,7 @@ fn line(language: &str) -> String {
             c.shadowed,
             c.unsupported,
             c.undecoded,
+            c.mismatch,
         ),
         Ok(Err(error)) => format!("{language}\tERROR\t{error:#}"),
         Err(_) => format!("{language}\tERROR\tpanic"),
@@ -99,7 +127,7 @@ fn main() -> Result<()> {
     let mut out = std::io::stdout().lock();
     writeln!(
         out,
-        "language\ttotal\tok\tunknown_mnemonic\tno_syntax\tnot_representable\tshadowed\tunsupported\tundecoded"
+        "language\ttotal\tok\tunknown_mnemonic\tno_syntax\tnot_representable\tshadowed\tunsupported\tundecoded\tmismatch"
     )?;
     for language in &languages {
         writeln!(out, "{}", line(language))?;
