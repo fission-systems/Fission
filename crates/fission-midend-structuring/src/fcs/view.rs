@@ -20,7 +20,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use fission_midend_core::ir::{MlilPreviewError, StmtOrigin, UnsupportedControlFamily};
+use fission_midend_core::ir::{
+    IndirectControlSurface, MlilPreviewError, StmtOrigin, UnsupportedControlEvidence,
+    UnsupportedControlFamily,
+};
 use fission_midend_prehir::util::expr_has_side_effecting_call;
 use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 use rustc_hash::FxHashSet;
@@ -53,6 +56,16 @@ pub enum HostTerm {
     /// `return`). Every path through it ends in a `Return`
     /// ([`ends_in_return`]).
     Leave(PreHirStmt),
+    /// A jump table the host does not have whole (design section 2.7): the
+    /// value the jump goes to, each successor under its address, and the
+    /// host's statement for a jump elsewhere. [`rewrite`] makes it a `switch`
+    /// whose `default` is that statement.
+    Open {
+        target: PreHirExpr,
+        origin: StmtOrigin,
+        cases: Vec<(i64, usize)>,
+        otherwise: Box<PreHirStmt>,
+    },
 }
 
 /// A block body exactly as `lower_block_stmts` returned it.
@@ -115,12 +128,15 @@ impl Rewrite<'_> {
     /// the block's.
     fn arm(&mut self, to: usize, own: Option<&HostTerm>) -> Option<usize> {
         match own {
-            Some(leaf) => {
-                self.leaves.push(leaf.clone());
-                Some(self.named + self.leaves.len() - 1)
-            }
+            Some(leaf) => Some(self.leaf(leaf.clone())),
             None => self.at[to],
         }
+    }
+
+    /// A further node, which is `leaf`.
+    fn leaf(&mut self, leaf: HostTerm) -> usize {
+        self.leaves.push(leaf);
+        self.named + self.leaves.len() - 1
     }
 
     /// Block `b` with every edge that leaves by a `return` of its own stated in
@@ -133,6 +149,26 @@ impl Rewrite<'_> {
         let body = from.tables.bodies[b].clone();
         let leaf = from.tables.terms[b].clone();
         let own = |x: usize| from.own.get(&(b, x));
+        if let Some(HostTerm::Open {
+            target,
+            origin,
+            cases,
+            otherwise,
+        }) = &leaf
+        {
+            let mut values = Vec::with_capacity(cases.len());
+            for &(value, to) in cases {
+                values.push((value, self.arm(to, own(to))?));
+            }
+            let default = self.leaf(HostTerm::Leave((**otherwise).clone()));
+            let table = CaseTable::new(values, Some(default));
+            let term = Term::switch(table.targets());
+            let leaf = HostTerm::Switch(target.clone(), *origin);
+            return Some(Piece {
+                cases: Some(table),
+                ..Piece::new(body, term, Some(leaf))
+            });
+        }
         Some(match from.cfg.term(b) {
             Term::Br(x) => match own(x) {
                 Some(value) => Piece::new(body, Term::Ret, Some(value.clone())),
@@ -409,7 +445,7 @@ pub(super) fn falls_off_end(
 }
 
 /// Whether running `stmt` always ends the function by a `Return` in it.
-fn ends_in_return(stmt: &PreHirStmt) -> bool {
+pub(super) fn ends_in_return(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::Return(..) => true,
         PreHirStmt::Block(body) => body.last().is_some_and(ends_in_return),
@@ -478,6 +514,78 @@ fn pointless_test<'a>(
     (t == f).then_some(cond)
 }
 
+/// The cases of a jump table the host does not have whole: each successor under
+/// its address. `None` unless what the host dispatches on is the jump's target
+/// itself (it recovered no index) and every target it names is a successor,
+/// none a landing pad.
+pub(super) fn open_cases(
+    host: &impl StructuringHost,
+    pads: &[usize],
+    b: usize,
+    t: &LoweredTerminator,
+) -> Option<Vec<(i64, usize)>> {
+    let LoweredTerminator::Switch {
+        expr,
+        targets,
+        proof: Some(proof),
+        ..
+    } = t
+    else {
+        return None;
+    };
+    if proof.normalization.is_some()
+        || EmitReadyDecision::from_dispatcher_proof(Some(proof)).emit_ready
+        || expr_has_side_effecting_call(expr)
+    {
+        return None;
+    }
+    let mut cases = BTreeMap::new();
+    for &target in targets {
+        let block = host.find_block_index_by_address(target)?;
+        let address = host.block_start_address(block) as i64;
+        if pads.contains(&block) || *cases.entry(address).or_insert(block) != block {
+            return None;
+        }
+    }
+    let mut named: Vec<usize> = cases.values().copied().collect();
+    named.sort_unstable();
+    let successors = host.successors()[b].iter().copied();
+    let mut have: Vec<usize> = successors.filter(|s| !pads.contains(s)).collect();
+    have.sort_unstable();
+    have.dedup();
+    (!named.is_empty() && named == have).then(|| cases.into_iter().collect())
+}
+
+/// The host's statement for the jump of block `b` to an address that is none of
+/// its cases. Control that takes it leaves the function, so it ends in a
+/// `return`, as the host ends a jump that has no successor.
+fn jump_elsewhere(
+    host: &mut impl StructuringHost,
+    b: usize,
+    targets: Vec<u64>,
+    target: PreHirExpr,
+) -> PreHirStmt {
+    let evidence = UnsupportedControlEvidence {
+        opcode: "BranchInd".into(),
+        source_block: Some(host.block_start_address(b)),
+        target_expr: None,
+        successor_targets: targets,
+        failure_family: UnsupportedControlFamily::MissingTargets,
+        surface: IndirectControlSurface::BranchInd,
+        confidence: 0,
+    };
+    match host.emit_unsupported_control_surface(evidence, Some(target)) {
+        stmt if ends_in_return(&stmt) => stmt,
+        PreHirStmt::Expr(call @ PreHirExpr::Call { .. }, origin) => {
+            PreHirStmt::Return(Some(call), origin)
+        }
+        stmt => {
+            let end = PreHirStmt::Return(None, Default::default());
+            PreHirStmt::Block(vec![stmt, end].into())
+        }
+    }
+}
+
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
 pub(super) fn terms_of(
     host: &impl StructuringHost,
@@ -516,10 +624,17 @@ pub(super) fn terms_of(
             }
             LoweredTerminator::Return(..) => Term::Ret,
             t if leaves_function(host, pads, b, t) || falls_off_end(host, pads, b, t) => Term::Ret,
-            LoweredTerminator::Switch { .. } => {
-                let table = case_table(host, b, t).ok_or(HostDecline::UnsupportedTerminator(b))?;
-                Term::switch(table.targets())
-            }
+            LoweredTerminator::Switch { .. } => match case_table(host, b, t) {
+                Some(table) => Term::switch(table.targets()),
+                None => {
+                    let cases = open_cases(host, pads, b, t)
+                        .ok_or(HostDecline::UnsupportedTerminator(b))?;
+                    match cases[..] {
+                        [(_, only)] => Term::Br(only),
+                        _ => Term::switch(cases.iter().map(|&(_, block)| block)),
+                    }
+                }
+            },
             LoweredTerminator::Fallthrough(None) | LoweredTerminator::Unsupported { .. } => {
                 return Err(HostDecline::UnsupportedTerminator(b));
             }
@@ -554,9 +669,20 @@ pub(super) fn host_term<H: StructuringHost>(
 ) -> Option<HostTerm> {
     match t {
         LoweredTerminator::Cond { cond, origin, .. } => Some(HostTerm::Cond(cond.clone(), *origin)),
-        LoweredTerminator::Switch { expr, origin, .. } => {
-            Some(HostTerm::Switch(expr.clone(), *origin))
-        }
+        LoweredTerminator::Switch {
+            expr,
+            origin,
+            targets,
+            ..
+        } => match case_table(host, b, t).map_or_else(|| open_cases(host, pads, b, t), |_| None) {
+            Some(cases) => Some(HostTerm::Open {
+                target: expr.clone(),
+                origin: *origin,
+                cases,
+                otherwise: Box::new(jump_elsewhere(host, b, targets.clone(), expr.clone())),
+            }),
+            None => Some(HostTerm::Switch(expr.clone(), *origin)),
+        },
         LoweredTerminator::Return(e, origin) => Some(HostTerm::Ret(e.clone(), *origin)),
         LoweredTerminator::Fallthrough(None) if falls_off_end(host, pads, b, t) => {
             Some(HostTerm::Ret(None, StmtOrigin::NONE))

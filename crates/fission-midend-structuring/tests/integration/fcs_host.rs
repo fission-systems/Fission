@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 
 use fission_midend_core::ir::{
-    IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
+    DispatcherCaseMapSource, DispatcherProofScope, DispatcherProofUnit, IndirectControlSurface,
+    ProofFailureFamily, SelectorNormalization, StmtOrigin, UnsupportedControlEvidence,
+    UnsupportedControlFamily,
 };
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::fcs::census::decline_reasons;
@@ -1309,5 +1311,129 @@ fn a_test_with_one_target_is_a_jump() {
             .filter(|s| matches!(s, PreHirStmt::Expr(e, _) if *e == call))
             .count();
         assert_eq!(calls, usize::from(stays), "{body:?}");
+    }
+}
+
+/// The jump of a table the host did not decode whole: it dispatches on the
+/// jump's target (no index recovered) and its proof is incomplete.
+fn open_table(target: PreHirExpr, to: &[usize]) -> LoweredTerminator {
+    let targets: Vec<u64> = to.iter().map(|&b| addr(b)).collect();
+    let proof = DispatcherProofUnit {
+        selector_expr: "t".into(),
+        rendered_selector_expr: None,
+        candidate_targets: targets.clone(),
+        recovered_cases: vec![(0, targets[0])],
+        selector_cardinality: 1,
+        target_cardinality: 1,
+        case_map_source: DispatcherCaseMapSource::SuccessorOnly,
+        default_target: None,
+        guard_set: vec![],
+        follow_block: None,
+        normalization: None,
+        legality_witness: None,
+        proof_scope: DispatcherProofScope::TerminatorLocal,
+        proof_complete: false,
+        failure_family: Some(ProofFailureFamily::MissingOrdinalCoverage),
+    };
+    LoweredTerminator::Switch {
+        expr: target,
+        targets,
+        default_target: None,
+        min_val: 0,
+        proof: Some(proof),
+        origin: StmtOrigin::NONE,
+    }
+}
+
+/// A `switch` on the jump's target: each successor under its address, and the
+/// host's jump, ended by a `return`, for any other value.
+#[test]
+fn an_incomplete_jump_table_dispatches_on_the_jump_target() {
+    let target = PreHirExpr::Var("t".into());
+    let single = [T::Br(1), T::Ret];
+    let double = [T::Cond(1, 2), T::Ret, T::Ret];
+    for (terms, to) in [(&single[..], &[1][..]), (&double[..], &[1, 2][..])] {
+        for bare_surface in [false, true] {
+            let mut host = host_of(terms);
+            host.bare_surface = bare_surface;
+            host.replace_terminator(0, open_table(target.clone(), to));
+            let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+            let HostOutcome::Emitted { body, .. } = outcome else {
+                panic!("expected a body, got {outcome:?}");
+            };
+            let switch = body.iter().find_map(|s| match s {
+                PreHirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => Some((expr, cases, default)),
+                _ => None,
+            });
+            let Some((expr, cases, default)) = switch else {
+                panic!("no switch in {body:?}");
+            };
+            assert_eq!(expr, &target);
+            let labels: Vec<_> = cases.iter().map(|case| case.values.clone()).collect();
+            let addresses: Vec<_> = to.iter().map(|&b| vec![addr(b) as i64]).collect();
+            assert_eq!(labels, addresses);
+            for (case, &b) in cases.iter().zip(to) {
+                let mark = assign_const(&format!("b{b}"), b as i64);
+                assert_eq!(case.body.first(), Some(&mark), "{body:?}");
+            }
+            let returned = match &default[..] {
+                [PreHirStmt::Return(Some(value), _)] => value,
+                other => panic!("the default does not end the function: {other:?}"),
+            };
+            match returned {
+                PreHirExpr::Call { args, .. } if bare_surface => {
+                    assert_eq!(args[..], [target.clone()]);
+                }
+                value => assert_eq!(value, &target),
+            }
+        }
+    }
+}
+
+/// What the representation cannot state: an index rather than the target, a
+/// selector that calls, a successor the table does not name, and a landing pad
+/// among the targets.
+#[test]
+fn an_incomplete_table_that_cannot_be_stated_is_declined() {
+    let target = PreHirExpr::Var("t".into());
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "next".into(),
+        args: Vec::new(),
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    let mut indexed = open_table(target.clone(), &[1, 2]);
+    if let LoweredTerminator::Switch {
+        proof: Some(proof), ..
+    } = &mut indexed
+    {
+        proof.normalization = Some(SelectorNormalization {
+            base_subtract: None,
+            mask: None,
+            stride: None,
+            width: None,
+            address_space: None,
+            guard_bounds: Vec::new(),
+        });
+    }
+    let terms = [T::Cond(1, 2), T::Ret, T::Ret];
+    for (table, pad) in [
+        (indexed, None),
+        (open_table(call, &[1, 2]), None),
+        (open_table(target.clone(), &[1]), None),
+        (open_table(target, &[1, 2]), Some(2)),
+    ] {
+        let mut host = host_of(&terms);
+        host.replace_terminator(0, table);
+        host.landing_pads.extend(pad.map(|b| block_label(addr(b))));
+        match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(0)) => {}
+            other => panic!("expected a decline, got {other:?}"),
+        }
     }
 }

@@ -58,6 +58,9 @@ fn term_reads(term: Option<&HostTerm>, name: &str) -> bool {
             .as_ref()
             .is_some_and(|value| count_var_reads_expr(value, name) > 0),
         Some(HostTerm::Leave(stmt)) => stmt_reads_var(stmt, name),
+        Some(HostTerm::Open {
+            target, otherwise, ..
+        }) => count_var_reads_expr(target, name) > 0 || stmt_reads_var(otherwise, name),
         None => false,
     }
 }
@@ -163,6 +166,15 @@ fn names_read<'a>(stmt: &'a PreHirStmt, visit: &mut impl FnMut(&'a str)) -> Opti
     Some(())
 }
 
+/// [`names_read`] of a statement that leaves the function, which may be a
+/// block of them.
+fn names_read_on_leaving<'a>(stmt: &'a PreHirStmt, visit: &mut impl FnMut(&'a str)) -> Option<()> {
+    match stmt {
+        PreHirStmt::Block(list) => list.iter().try_for_each(|stmt| names_read(stmt, visit)),
+        stmt => names_read(stmt, visit),
+    }
+}
+
 /// The same for a terminator and [`term_reads`].
 fn names_read_by<'a>(term: &'a HostTerm, visit: &mut impl FnMut(&'a str)) -> Option<()> {
     match term {
@@ -170,10 +182,13 @@ fn names_read_by<'a>(term: &'a HostTerm, visit: &mut impl FnMut(&'a str)) -> Opt
             for_each_expr_var_name(expr, visit);
         }
         HostTerm::Ret(None, _) => {}
-        HostTerm::Leave(PreHirStmt::Block(list)) => {
-            list.iter().try_for_each(|stmt| names_read(stmt, visit))?;
+        HostTerm::Leave(stmt) => names_read_on_leaving(stmt, visit)?,
+        HostTerm::Open {
+            target, otherwise, ..
+        } => {
+            for_each_expr_var_name(target, visit);
+            names_read_on_leaving(otherwise, visit)?;
         }
-        HostTerm::Leave(stmt) => names_read(stmt, visit)?,
     }
     Some(())
 }
@@ -308,6 +323,12 @@ fn term_read_names<'a>(term: &'a HostTerm, visit: &mut impl FnMut(&'a str)) {
         }
         HostTerm::Ret(None, _) => {}
         HostTerm::Leave(stmt) => for_each_stmt_read_name(stmt, visit),
+        HostTerm::Open {
+            target, otherwise, ..
+        } => {
+            for_each_expr_var_name(target, visit);
+            for_each_stmt_read_name(otherwise, visit);
+        }
     }
 }
 

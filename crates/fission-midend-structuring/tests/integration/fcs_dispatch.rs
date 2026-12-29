@@ -1587,3 +1587,47 @@ fn with_a_landing_pad_no_comparison_is_folded() {
     assert!(with.contains(&written), "{with}");
     assert!(!without.contains(&written), "{without}");
 }
+
+/// The view's `switch` for a table the host does not have whole states every
+/// case under its address, and the host's jump as `default`.
+#[test]
+fn a_view_that_misstates_an_open_table_is_rejected() {
+    let cfg = Cfg::whole(vec![Term::switch([1, 2]), Term::Ret, Term::Ret], vec![0]).unwrap();
+    let end = |value: Option<PreHirExpr>| Box::new(PreHirStmt::Return(value, StmtOrigin::NONE));
+    let open = HostTerm::Open {
+        target: var("x"),
+        origin: StmtOrigin::NONE,
+        cases: vec![(0x1010, 1), (0x1020, 2)],
+        otherwise: end(None),
+    };
+    let ret = HostTerm::Ret(None, StmtOrigin::NONE);
+    let tables: HostTables = Tables {
+        bodies: vec![vec![]; 3],
+        terms: vec![Some(open), Some(ret.clone()), Some(ret)],
+        cases: vec![None; 3],
+        empty: vec![true; 3],
+    };
+    let (own, widths) = (EdgeReturns::new(), Widths::default());
+    let from = Original {
+        cfg: &cfg,
+        tables: &tables,
+        own: &own,
+        computes_only: &[false; 3],
+        widths: &widths,
+    };
+    let good = rewrite(from).unwrap();
+    assert_eq!(check_view(from, &good), Ok(()));
+    let table = good.tables.cases[0].clone().unwrap();
+    let default = table.default.unwrap();
+
+    let mut swapped = good.clone();
+    let crossed = vec![(0x1010, 2), (0x1020, 1)];
+    swapped.tables.cases[0] = Some(CaseTable::new(crossed, Some(default)));
+    let e = check_view(from, &swapped).expect_err("swapped cases");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+
+    let mut other = good.clone();
+    other.tables.terms[default] = Some(HostTerm::Leave(*end(Some(var("x")))));
+    let e = check_view(from, &other).expect_err("another default");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+}

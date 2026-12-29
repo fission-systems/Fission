@@ -297,7 +297,7 @@ fn to_pre_hir(
                 out.push(PreHirStmt::Return(expr.clone(), *origin))
             }
             Stmt::Return(HostTerm::Leave(stmt)) => out.push(stmt.clone()),
-            Stmt::Return(HostTerm::Cond(..) | HostTerm::Switch(..)) => {
+            Stmt::Return(HostTerm::Cond(..) | HostTerm::Switch(..) | HostTerm::Open { .. }) => {
                 unreachable!("a Return statement carries a Ret or Leave terminator")
             }
             Stmt::If {
