@@ -473,7 +473,7 @@ fn required_const_tpl_u32(value: Option<u64>, role: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| anyhow!("{role} value {value} exceeds u32"))
 }
 
-mod checks;
+pub(super) mod checks;
 mod context_pattern;
 mod drive;
 mod export_handle;

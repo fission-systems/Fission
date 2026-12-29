@@ -2,3 +2,4 @@
 //! uses (COMP-07).
 
 mod bits;
+mod solve;
