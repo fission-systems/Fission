@@ -39,7 +39,7 @@ tracing-core = { version = "0.1", default-features = false, features = ["default
 [target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
 proc-macro2 = { version = "1", default-features = false, features = ["default"] }
 quote = { version = "1", default-features = false, features = ["default"] }
-syn = { version = "2", default-features = false, features = ["default", "derive", "extra-traits", "full", "visit-mut"] }
+syn = { version = "3", default-features = false, features = ["default", "derive", "extra-traits", "full", "visit-mut"] }
 syn3 = { package = "syn", version = "3", default-features = false, features = ["default", "full"] }
 
 [lints]
