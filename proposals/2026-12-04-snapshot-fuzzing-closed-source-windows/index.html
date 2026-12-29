@@ -2340,8 +2340,7 @@ the exact native fault. Both can start from the same capture moment.</p>
 <li><strong>What delivery needs, x86-32</strong> (<strong>ESTIMATED</strong>, by reading the Linux path:
   <code>deliver_memory_fault</code> plus <code>signal.rs</code>, 543 lines): walk the <code>FS:[0]</code>
   chain; build an <code>EXCEPTION_RECORD</code> and an x86 <code>CONTEXT</code> (0x2CC bytes) on the
-  guest stack; call each handler as <code>cdecl(record, frame, context,
-  dispatcher)</code>; honour <code>ExceptionContinueExecution</code> (reload the context),
+  guest stack; call each handler as <code>cdecl(record, frame, context, dispatcher)</code>; honour <code>ExceptionContinueExecution</code> (reload the context),
   <code>ExceptionContinueSearch</code> (next frame) and an unwind, which is <code>RtlUnwind</code>
   calling the frames' handlers again with the unwinding flag; end the run
   second-chance when nobody handles it. Plus <code>RaiseException</code> and the

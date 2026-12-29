@@ -3207,8 +3207,7 @@ supported, so there are two):</p>
   - <code>cmpb $0, 0x8b(%rbx); jne</code>.</p>
 <p>The step never writes either field, so from the zeroed context no call is
   ever reached. The step only stores <code>in</code> to <code>0x40</code> (<code>bufs_len</code>) and returns
-  0. The quotient is exactly that: one state, <code>if true / returns 0;
-  ctx[0x40:8] := in</code>. <strong>Correct, but degenerate.</strong> Modelling calls is what
+  0. The quotient is exactly that: one state, <code>if true / returns 0; ctx[0x40:8] := in</code>. <strong>Correct, but degenerate.</strong> Modelling calls is what
   let the summary run at all. The machine itself never exercises a call,
   because the boundary's initial context (zeroed) cannot reach one.</p>
 <p>Both new machines are single-state, like all 8 earlier ones.</p>
@@ -3772,8 +3771,7 @@ supported, so the other two checks are new region refusals.</p>
   <code>sshbuf_put_u64(ssh-&gt;state-&gt;outgoing_packet, val)</code> as a tail call.</li>
 <li>The field at 0 is discovered as a region because the step dereferences
     it.</li>
-<li>The quotient is one state: <code>0 -&gt; 0 if true / calls 0x5d340(0, in);
-    returns ret0</code>.</li>
+<li>The quotient is one state: <code>0 -&gt; 0 if true / calls 0x5d340(0, in); returns ret0</code>.</li>
 <li>The first argument is 0 because the discovered region starts zeroed.</li>
 <li><strong>Exact, and degenerate.</strong></li>
 <li><strong><code>re_string_wchar_at</code></strong> (<code>unopt_tar_tar.elf</code> 0x62911):
@@ -4321,8 +4319,7 @@ in 11.3, hit the 600 s harness timeout here.</p>
 <li><strong><code>ssh_packet_set_maxsize</code></strong> (<code>inlin_openssh-portable_sshd.elf</code> 0x80f60):</li>
 <li>If <code>state-&gt;set_maxsize_called</code> (<code>[rbp+0x1e8]</code>) is set, it logs and
     returns -1.</li>
-<li>Otherwise, if <code>s - 0x1000 &gt; 0xff000</code> (<code>lea eax,[rsi-0x1000]; cmp eax,
-    0xff000; ja</code>), it logs and returns -1.</li>
+<li>Otherwise, if <code>s - 0x1000 &gt; 0xff000</code> (<code>lea eax,[rsi-0x1000]; cmp eax, 0xff000; ja</code>), it logs and returns -1.</li>
 <li>Otherwise it sets <code>set_maxsize_called = 1</code>, logs, stores <code>s</code> to
     <code>max_packet_size</code> (<code>[rbp+0x138]</code>), and returns <code>s</code>. The <code>fldz</code> x8 /
     <code>fstp</code> x8 epilogue follows.</li>
@@ -4337,9 +4334,7 @@ in 11.3, hit the 600 s harness timeout here.</p>
     0x847, 0x843 and 0x83e are the three log sites.</li>
 <li><strong>Exact.</strong> It is a one-shot setter: the only machine in this sample whose
     state changes behaviour.</li>
-<li><strong><code>bitmap_test_bit</code></strong> (<code>unopt_openssh-portable_sshd.elf</code> 0xd537f): <code>if
-  (b-&gt;top &gt;= b-&gt;len) return 0; if (b-&gt;len == 0 || n/32 &gt; b-&gt;top) return 0;
-  return (b-&gt;d[n/32] &gt;&gt; (n &amp; 31)) &amp; 1;</code>, followed by the epilogue.</li>
+<li><strong><code>bitmap_test_bit</code></strong> (<code>unopt_openssh-portable_sshd.elf</code> 0xd537f): <code>if (b-&gt;top &gt;= b-&gt;len) return 0; if (b-&gt;len == 0 || n/32 &gt; b-&gt;top) return 0; return (b-&gt;d[n/32] &gt;&gt; (n &amp; 31)) &amp; 1;</code>, followed by the epilogue.</li>
 <li>From a zeroed bitmap <code>top &gt;= len</code>, so the quotient is one state
     returning 0.</li>
 <li>The region behind <code>b-&gt;d</code> was discovered and the indexed read was

@@ -1978,8 +1978,7 @@ harness already files an <code>Err</code> that is not a fault or a decode error 
   435 lib + 9 compatibility + 571 integration + 28 native_differential passed,
   0 failed. The 435 lib tests include the 6 new ones; the pre-change suite was
   not run separately (429 is 435 minus 6, not a measurement).</li>
-<li><code>cargo clippy -p fission-emulator --locked --all-targets -- -D warnings -A
-  clippy::style -A clippy::complexity</code> clean; <code>cargo fmt --all --check</code> clean;
+<li><code>cargo clippy -p fission-emulator --locked --all-targets -- -D warnings -A clippy::style -A clippy::complexity</code> clean; <code>cargo fmt --all --check</code> clean;
   <code>cargo check --tests -p fission-sym -p fission-dir -p fission-fuzz</code> clean.</li>
 </ul>
 <h2 id="flipping-the-default-measured">Flipping the default (measured)<a class="headerlink" href="#flipping-the-default-measured" title="Permanent link">&para;</a></h2>

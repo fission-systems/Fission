@@ -2412,8 +2412,7 @@ crates instead. This is a mechanical import change.</p>
   (before: also <code>dynamic</code>, <code>emulator</code>, <code>script</code>, <code>sleigh</code>, <code>static</code>). Replay:
   <strong>19.5 % less rebuild work</strong>, median commit 350 s → 213 s.</li>
 <li><strong>Risk: medium.</strong> Pays off only together with A and B. If a helper turns out to
-  need <code>PreviewBuilder</code> internals, S is partly blocked; <code>cargo check -p
-  fission-static</code> after the import switch is the test.</li>
+  need <code>PreviewBuilder</code> internals, S is partly blocked; <code>cargo check -p fission-static</code> after the import switch is the test.</li>
 </ul>
 <h3 id="f-remove-fission-pcodes-dev-dependencies-on-sleigh-and-static">F. Remove <code>fission-pcode</code>'s dev-dependencies on <code>sleigh</code> and <code>static</code><a class="headerlink" href="#f-remove-fission-pcodes-dev-dependencies-on-sleigh-and-static" title="Permanent link">&para;</a></h3>
 <p>Only one file uses them:

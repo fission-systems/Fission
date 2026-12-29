@@ -1905,8 +1905,7 @@ Entries about Function ID (FID) describe code that has since been removed
      heuristic itself</strong>, out of scope for this change, which is purely
      about connecting already-collected data to an already-existing
      recovery mechanism. The unit tests
-     (<code>preview_type_hints_overlay_debug_struct_field_names_onto_
-     recovered_aggregate</code>, <code>..._reject_multi_level_pointer</code>) construct
+     (<code>preview_type_hints_overlay_debug_struct_field_names_onto_ recovered_aggregate</code>, <code>..._reject_multi_level_pointer</code>) construct
      an already-aggregate-typed binding directly (as
      <code>aggregate_fields.rs</code> would have left it) and confirm the overlay
      — and its multi-pointer-level rejection — both work correctly in
@@ -1938,14 +1937,12 @@ Entries about Function ID (FID) describe code that has since been removed
      Fixed with <code>rewrite_field_access_names_in_stmts</code>
      (<code>fission-midend-core::util::var_rename</code>, mirroring the existing
      <code>rename_vars_in_stmts</code> it sits beside), which walks the body and
-     renames matching <code>FieldAccess</code> nodes directly, keyed by <code>(base
-     variable name, byte offset)</code>. A new unit test builds the actual
+     renames matching <code>FieldAccess</code> nodes directly, keyed by <code>(base variable name, byte offset)</code>. A new unit test builds the actual
      AST shape <code>ptr_arith.rs</code> would produce and asserts the <em>printed</em>
      output changes, not just the type annotation — the test that
      would have caught the original gap.</li>
 <li><strong>Root cause of the "never fires" question</strong>: traced with a real
-     <code>zig cc</code>-built <code>-O0</code> ELF (<code>struct Point { int x, y; }; int f(Point
-     *p) { return p-&gt;x + p-&gt;y; }</code>). <code>p</code>'s type lands on <code>Ptr(Int{32})</code>
+     <code>zig cc</code>-built <code>-O0</code> ELF (<code>struct Point { int x, y; }; int f(Point *p) { return p-&gt;x + p-&gt;y; }</code>). <code>p</code>'s type lands on <code>Ptr(Int{32})</code>
      from its first dereference and never advances, because
      <code>aggregate_fields.rs</code>'s own <code>can_upgrade_binding_to_aggregate</code>
      only promotes from <code>Ptr(Unknown | Int{8|16})</code> — deliberately
@@ -1985,8 +1982,7 @@ Entries about Function ID (FID) describe code that has since been removed
      whole feature would almost never fire on real compiler output.</li>
 <li><strong>Confirmed remaining, deliberate limitation</strong>: on the same test
      binary, <code>p-&gt;x</code> (offset 0, reached via the copy alias) now recovers
-     correctly; <code>p-&gt;y</code> (offset 4, reached only via <code>t = local_8 + 1; *t
-     = ...</code>, a <em>non-copy</em> pointer-arithmetic intermediate) still
+     correctly; <code>p-&gt;y</code> (offset 4, reached only via <code>t = local_8 + 1; *t = ...</code>, a <em>non-copy</em> pointer-arithmetic intermediate) still
      doesn't. Reaching that would need real cross-statement def-use /
      reaching-definitions tracking this pass deliberately doesn't have
      — documented in the function's own doc comment rather than
@@ -2038,9 +2034,7 @@ Entries about Function ID (FID) describe code that has since been removed
     shipped half-correct.</li>
 <li><strong>Update, 2026-07-20</strong>: the per-architecture DWARF-register-number
     table gap above is now closed at the <em>data</em> level. Ghidra ships
-    exactly this as checked-in XML (<code>Ghidra/Processors/&lt;Arch&gt;/data/
-    languages/*.dwarf</code>, e.g. <code>x86-64.dwarf</code>'s <code>&lt;register_mapping
-    dwarf="5" ghidra="RDI"/&gt;</code>) — found by re-auditing <code>vendor/ghidra/</code>
+    exactly this as checked-in XML (<code>Ghidra/Processors/&lt;Arch&gt;/data/ languages/*.dwarf</code>, e.g. <code>x86-64.dwarf</code>'s <code>&lt;register_mapping dwarf="5" ghidra="RDI"/&gt;</code>) — found by re-auditing <code>vendor/ghidra/</code>
     against <code>utils/</code> for anything not yet mirrored (also confirmed
     <code>.pspec</code>/<code>.cspec</code>/<code>.ldefs</code>/<code>.opinion</code>/<code>.slaspec</code> counts match
     exactly; <code>.dwarf</code> was the only gap). Copied all 19 files (~76K)
@@ -2061,8 +2055,7 @@ Entries about Function ID (FID) describe code that has since been removed
 <li><strong>Update, 2026-07-20 (later same day)</strong>: while migrating the 19
     <code>.dwarf</code> files, noticed <code>.gitattributes</code>/README/CI docs still
     described a Git LFS distribution model for <code>utils/</code> that no longer
-    applies — the last commit to touch <code>utils/</code> (<code>a854c218 "chore:
-    remove utils/ from GitHub entirely"</code>) removed it from git tracking
+    applies — the last commit to touch <code>utils/</code> (<code>a854c218 "chore: remove utils/ from GitHub entirely"</code>) removed it from git tracking
     altogether, superseded by the <code>fission-utils.tar.gz</code> GitHub Release
     asset (<code>assets-v1</code>) that <code>.github/actions/setup-utils</code> actually
     downloads. Removed the stale LFS filter rules from <code>.gitattributes</code>,
@@ -2083,8 +2076,7 @@ Entries about Function ID (FID) describe code that has since been removed
 <li><strong><code>.dwarf</code> register-mapping data</strong>: <code>fission-pcode/cspec/dwarf_regs.rs</code>
   parses <code>crates/fission-sleigh/specs/languages/&lt;Arch&gt;/*.dwarf</code> (DWARF-regnum
   → Ghidra-regname, with <code>auto_count</code> expansion). The file isn't
-  named by any convention — Ghidra resolves it via <code>&lt;external_name
-  tool="DWARF.register.mapping.file" name="..."/&gt;</code> nested inside
+  named by any convention — Ghidra resolves it via <code>&lt;external_name tool="DWARF.register.mapping.file" name="..."/&gt;</code> nested inside
   <code>&lt;language&gt;</code>, declared <em>after</em> the <code>&lt;compiler&gt;</code> children in real
   <code>.ldefs</code> files — <code>ldefs.rs</code>'s parser now buffers <code>&lt;compiler&gt;</code>
   entries per <code>&lt;language&gt;</code> block and backfills at <code>&lt;/language&gt;</code>
@@ -2177,8 +2169,7 @@ Entries about Function ID (FID) describe code that has since been removed
    parser (<code>parser.rs</code>/<code>loader.rs</code>/<code>types.rs</code>/<code>tables.rs</code>,
    <code>FidbfDatabase::identify_by_hashes</code> and hash-index lookups all
    implemented) and <code>utils/signatures</code> ships real FID databases, but
-   the only production caller is <code>fission-loader/src/loader/identity/
-   resources.rs</code>'s <code>count_fidbf</code> — which only counts <code>.fidbf</code> files
+   the only production caller is <code>fission-loader/src/loader/identity/ resources.rs</code>'s <code>count_fidbf</code> — which only counts <code>.fidbf</code> files
    for a resource-inventory health check. Nothing computes a query
    hash to look functions up by, so statically-linked library
    functions (memcpy, OpenSSL, etc.) in stripped binaries are never
@@ -2225,13 +2216,11 @@ User chose to pursue (1), FID, first.</li>
     Ghidra's <em>packaged</em> <code>.sla</code> (<code>vendor/</code> is reference-only per
     <code>THIRD_PARTY.md</code>), but does self-compile the real <code>.sla</code> <em>format</em> from
     the same open <code>.slaspec</code> sources and read that at runtime
-    (<code>compiler/sla/{native,packed}.rs</code>, <code>discovery::
-    require_packaged_sla_for_entry_spec</code> — "required for production lift
+    (<code>compiler/sla/{native,packed}.rs</code>, <code>discovery:: require_packaged_sla_for_entry_spec</code> — "required for production lift
     frontends") — so the underlying pattern/mask data is the same
     representation Ghidra itself derives its mask from, not a
     reimplementation guess.<ul>
-<li><code>instruction_pattern_mask</code> (<code>fission-sleigh/src/runtime/spine/
-  compiled_table/mod.rs</code>, commits <code>854393c2</code>/<code>96b17a3b</code>) walks the
+<li><code>instruction_pattern_mask</code> (<code>fission-sleigh/src/runtime/spine/ compiled_table/mod.rs</code>, commits <code>854393c2</code>/<code>96b17a3b</code>) walks the
   decoded <code>RuntimeConstructState</code> tree (root + every subtable-resolved
   operand) and unions each node's <em>instruction</em>-relative
   <code>CompiledPatternBlock</code> (from <code>match_trace.matched_leaf_pattern</code>,
@@ -2263,8 +2252,7 @@ User chose to pursue (1), FID, first.</li>
   "function extent" question turned out to already be answered —
   <code>DecodedPcodeFunction.instructions</code> (computed by the existing
   <code>lift_raw_pcode_function_with_context_and_memory_context</code> for every
-  normal decompile) is exactly Ghidra's <code>FunctionBodyFunctionExtent
-  Generator</code> concept, just previously discarded by every caller.
+  normal decompile) is exactly Ghidra's <code>FunctionBodyFunctionExtent Generator</code> concept, just previously discarded by every caller.
   <code>compute_fid_full_hash</code> (<code>compiled_table/fid_hash.rs</code>) ports the rest
   of <code>MessageDigestFidHasher.hash()</code>'s <em>full</em>-hash path: a byte-for-byte
   port of <code>FNV1a64MessageDigest</code> (offset basis <code>0xcbf29ce484222325</code>,
@@ -2274,10 +2262,8 @@ User chose to pursue (1), FID, first.</li>
   offset; a scalar/immediate contributes a fixed <code>0xfeeddead</code>
   placeholder — full-hash-only, doesn't need the scalar's actual
   value). Takes a caller-supplied <code>resolve_register_offset</code> callback
-  rather than depending on <code>fission_pcode::midend::cspec::
-  RegisterModel</code> directly (wrong dependency direction — <code>fission-pcode</code>
-  depends on <code>fission-sleigh</code>). Exposed via <code>RuntimeSleighFrontend::
-  fid_full_hash</code>.</li>
+  rather than depending on <code>fission_pcode::midend::cspec:: RegisterModel</code> directly (wrong dependency direction — <code>fission-pcode</code>
+  depends on <code>fission-sleigh</code>). Exposed via <code>RuntimeSleighFrontend:: fid_full_hash</code>.</li>
 <li>Validated against real Ghidra 12.0.4 (<code>FidService.hashFunction</code>,
     headless) on <code>push rbp; mov rbp,rsp; mov eax,0x2a; pop rbp; ret</code> (5
     instructions, register+immediate operands only — deliberately
@@ -2294,8 +2280,7 @@ User chose to pursue (1), FID, first.</li>
    computed address only exists in <em>this instruction's own p-code</em>
    — <code>IntAdd(RBP, 8)</code> feeding a <code>Load</code>.
    <code>trace_simple_memory_address</code> walks the instruction's p-code
-   backward from the owning handle's <code>RuntimeFixedHandle::
-   {offset_space, offset_offset, offset_size}</code> triple to the
+   backward from the owning handle's <code>RuntimeFixedHandle:: {offset_space, offset_offset, offset_size}</code> triple to the
    producing op, recognizing a bare register or a
    register+constant <code>IntAdd</code> — bails (rather than guess) on
    anything else, e.g. SIB <code>base+index*scale</code> addressing, still
@@ -2377,8 +2362,7 @@ User chose to pursue (1), FID, first.</li>
     architectures (only x86-64 validated so far).</li>
 <li><strong>Update — wired into <code>fission_cli</code> as a real, user-facing
     <code>identify</code> subcommand</strong> (commit <code>8734c19b</code>). New
-    <code>fission-decompiler::fid</code> module: <code>FidIdentifier::new(binary,
-    &amp;databases)</code> builds a per-binary lifter + <code>RegisterModel</code> once;
+    <code>fission-decompiler::fid</code> module: <code>FidIdentifier::new(binary, &amp;databases)</code> builds a per-binary lifter + <code>RegisterModel</code> once;
     <code>.identify(address)</code> decodes the function via
     <code>lift_raw_pcode_function_with_context_and_memory_context</code> (proper,
     <code>DecodedPcodeFunction.instructions</code>-based extent — not the
@@ -2427,8 +2411,7 @@ User chose to pursue (1), FID, first.</li>
 <li>Discovered via a headless Ghidra script printing raw
   <code>Instruction.getOpObjects(ii)</code> for three real SIB instructions
   (<code>[rax+rcx*4+0x10]</code>, <code>[rax+rcx*1]</code> with disp==0, <code>[rax+rcx*8+0x100]</code>):
-  a SIB memory operand's object list is <code>[Register(base),
-  Register(index), Scalar(scale), Scalar(disp)?]</code> — the scale
+  a SIB memory operand's object list is <code>[Register(base), Register(index), Scalar(scale), Scalar(disp)?]</code> — the scale
   <code>Scalar</code> is <strong>always present, even at scale == 1</strong>; the
   displacement <code>Scalar</code> is present <strong>only when disp != 0</strong>. Since
   <code>MessageDigestFidHasher.java</code>'s full-hash mixing adds the same
@@ -2440,8 +2423,7 @@ User chose to pursue (1), FID, first.</li>
 <li><code>fission_cli raw-pcode</code> against the same three instructions showed
   Fission's own SLEIGH-generated p-code resolves the address via one
   of two backward <code>IntAdd</code>/<code>IntMult</code> producer chains depending on
-  whether disp is zero: <code>IntAdd(base,disp) → IntMult(index,scale) →
-  IntAdd(combine)</code> when disp != 0, or directly
+  whether disp is zero: <code>IntAdd(base,disp) → IntMult(index,scale) → IntAdd(combine)</code> when disp != 0, or directly
   <code>IntMult(index,scale) → IntAdd(base,combine)</code> when disp == 0 (no
   intermediate base+disp op at all — order of the two source ops
   also flips). <code>trace_simple_memory_address</code> now recognizes both,
@@ -2451,8 +2433,7 @@ User chose to pursue (1), FID, first.</li>
   generic recursive expression matcher — SLEIGH only ever emits
   this fixed small set of shapes for x86 addressing, so a general
   matcher would be unused generality.</li>
-<li><code>MemoryAddressShape</code> gained a <code>BaseIndexScale{base, index,
-  has_displacement}</code> variant (scale's <em>value</em> is never tracked —
+<li><code>MemoryAddressShape</code> gained a <code>BaseIndexScale{base, index, has_displacement}</code> variant (scale's <em>value</em> is never tracked —
   only presence matters for the full hash, which never mixes in
   actual scalar values); <code>mix_memory_operand_full</code> mixes both
   register offsets plus one placeholder for the always-present
@@ -2521,8 +2502,7 @@ User chose to pursue (1), FID, first.</li>
   down to just <code>FidDatabaseSet</code>.</li>
 <li>Split <code>ingest_signature_matches</code> into a thin outer function
   (real database discovery) and
-  <code>ingest_signature_matches_with_databases(binary,
-  &amp;[FidbfDatabase])</code>, specifically so the fix could be proven
+  <code>ingest_signature_matches_with_databases(binary, &amp;[FidbfDatabase])</code>, specifically so the fix could be proven
   end-to-end without needing a real binary whose toolchain
   happens to exactly match a bundled <code>.fidbf</code>'s build — every
   attempt this session to get a <em>live</em> positive match (GCC 16 via
@@ -2606,8 +2586,7 @@ User chose to pursue (1), FID, first.</li>
   <code>_lea</code>, both matching real Ghidra 12.0.4 on the first attempt.
   Fixed stale doc comments elsewhere that still listed RIP-relative
   (and, in <code>fid.rs</code>, SIB — predating that fix) as open gaps.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run</code> 381/381 (+2) across
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run</code> 381/381 (+2) across
   fission-sleigh/fission-decompiler/fission-cli, release build,
   <code>golden_corpus_check.py</code> clean.</li>
 <li>Remaining open items, unchanged: specific hash, non-x86
@@ -2667,8 +2646,7 @@ User chose to pursue (1), FID, first.</li>
   debugging iteration needed, since the <code>getOperandType</code> inspection
   up front resolved the classification question before writing any
   mixing code.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run --workspace</code> 2092/2099 (+4 vs. the prior 2095-test
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run --workspace</code> 2092/2099 (+4 vs. the prior 2095-test
   baseline; same 7 pre-existing unrelated <code>fission-emulator</code>
   failures as every prior check this series), release build,
   <code>golden_corpus_check.py</code> clean.</li>
@@ -2694,8 +2672,7 @@ User chose to pursue (1), FID, first.</li>
     (commits <code>745576ac</code>, <code>6cf9fcf2</code>). User picked non-x86 as the last
     remaining item and confirmed "implement it properly" once the scope
     turned out much larger than a quick check.<ul>
-<li>Built a real AArch64 static binary (Docker <code>gcc:latest --platform
-  linux/arm64</code>, native — no QEMU emulation needed on this arm64
+<li>Built a real AArch64 static binary (Docker <code>gcc:latest --platform linux/arm64</code>, native — no QEMU emulation needed on this arm64
   host) and ran <code>fission_cli identify</code> against it: no crash, but a
   quick source read surfaced a real, independent bug first:
   <code>X86InstructionSkipper</code> (the alignment-NOP skip list ported
@@ -2738,15 +2715,7 @@ User chose to pursue (1), FID, first.</li>
 <li>A second, independent gap surfaced while validating the specific
   hash on the same function: the <code>isAddress</code> classification (real
   value vs. specific-hash placeholder) that worked for x86 — "does
-  <code>RuntimeFixedHandle::space == \"ram\"\"" — doesn't generalize.
-  x86's</code>CALL rel32<code>happens to *also* resolve through</code>"ram"<code>space (confirmed earlier this session), but AArch64's</code>bl<code>resolves its immediate target through</code>"const"<code>space instead
-  (confirmed via</code>decode_instruction_raw_state<code>) — the first case
-  this session where two architectures' Ghidra-matching behavior
-  for the *same semantic operand kind* required *different*
-  Fission-side signals. Replaced the ram-space-only check with an
-  OR: ram space (memory dereferences — architecture-independent)
-  or</code>flow_kind<code>is</code>Call<code>/</code>Jump<code>/</code>ConditionalJump<code>with an</code>Immediate<code>operand (branch/call targets, using</code>DecodedFlowKind<code>— already relied on elsewhere in this file for</code>call_count<code>— instead of the architecture-specific space
-  check).</code>direct_target` turned out not to be reliably populated
+  <code>RuntimeFixedHandle::space == \"ram\"\"" — doesn't generalize. x86's</code>CALL rel32<code>happens to *also* resolve through</code>"ram"<code>space (confirmed earlier this session), but AArch64's</code>bl<code>resolves its immediate target through</code>"const"<code>space instead (confirmed via</code>decode_instruction_raw_state<code>) — the first case this session where two architectures' Ghidra-matching behavior for the *same semantic operand kind* required *different* Fission-side signals. Replaced the ram-space-only check with an OR: ram space (memory dereferences — architecture-independent) or</code>flow_kind<code>is</code>Call<code>/</code>Jump<code>/</code>ConditionalJump<code>with an</code>Immediate<code>operand (branch/call targets, using</code>DecodedFlowKind<code>— already relied on elsewhere in this file for</code>call_count<code>— instead of the architecture-specific space check).</code>direct_target` turned out not to be reliably populated
   outside the full lift path, so the check is the coarser but
   still universally-true-in-practice "a Call/Jump/ConditionalJump
   instruction's Immediate operand(s) are the target," documented
@@ -2754,15 +2723,13 @@ User chose to pursue (1), FID, first.</li>
   for an edge case neither x86 nor AArch64 exhibit.</li>
 <li>Added <code>fid_hashes_match_ghidra_exactly_for_aarch64_stp_ldp_prologue_epilogue</code>
   (the real <code>atoi</code>'s full 9-instruction prologue/epilogue —
-  <code>paciasp; stp...!; mov w2,#0xa; mov x1,#0x0; mov x29,sp; bl
-  ...; ldp...,#0x10; autiasp; ret</code>), matching real Ghidra 12.0.4 on
+  <code>paciasp; stp...!; mov w2,#0xa; mov x1,#0x0; mov x29,sp; bl ...; ldp...,#0x10; autiasp; ret</code>), matching real Ghidra 12.0.4 on
   full hash, full count, specific hash, <em>and</em> specific count in one
   test. Register offsets (<code>x0=0x4000</code>, <code>x29=0x40e8</code>, <code>sp=0x8</code>, ...)
   read directly from <code>AARCH64instructions.sinc</code>'s <code>define register</code>
   blocks rather than hand-derived from decode output, to avoid
   compounding two independent sources of possible error.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run</code> 450/450 across
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run</code> 450/450 across
   fission-sleigh/fission-decompiler/fission-cli/fission-static,
   release build, <code>golden_corpus_check.py</code> clean. Live smoke test
   against the real AArch64 binary: <strong>2 real confident matches</strong>
@@ -2800,8 +2767,7 @@ User chose to pursue (1), FID, first.</li>
   itself).</li>
 <li><code>DW_AT_const_value</code> on an enumerator is commonly <code>Sdata</code>-encoded
   for negative values, which the existing <code>get_attr_u64</code> doesn't
-  handle at all (would've silently produced <code>0</code> for e.g. <code>enum {
-  NEGATIVE_ONE = -1 }</code> rather than erroring or bailing). Added
+  handle at all (would've silently produced <code>0</code> for e.g. <code>enum { NEGATIVE_ONE = -1 }</code> rather than erroring or bailing). Added
   <code>get_attr_i64</code> alongside it rather than overloading <code>get_attr_u64</code>.</li>
 <li>Added a real GCC-compiled test fixture
   (<code>testdata/x64_dyn_enum_test.elf</code>, 16KB dynamically-linked —
@@ -2812,8 +2778,7 @@ User chose to pursue (1), FID, first.</li>
   before writing the extraction code, matching this session's
   established "verify the real encoding before trusting a
   spec-level assumption" discipline from the FID work.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader</code> 100/100, release build +
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader</code> 100/100, release build +
   <code>golden_corpus_check.py</code> clean (additive — doesn't touch existing
   decompile output).</li>
 <li>Remaining metadata gaps from the original audit, unchanged: array
@@ -2844,16 +2809,14 @@ User chose to pursue (1), FID, first.</li>
   needed there, mirroring how cleanly the enum-value work slotted
   into the existing struct/class/union extraction path.</li>
 <li>Real GCC-compiled fixture (<code>testdata/x64_dyn_array_test.elf</code> —
-  <code>struct WithArrays { int arr[10]; int matrix[3][4]; char
-  name[16]; }</code>) and <code>analyze_types_resolves_array_member_type_names</code>,
+  <code>struct WithArrays { int arr[10]; int matrix[3][4]; char name[16]; }</code>) and <code>analyze_types_resolves_array_member_type_names</code>,
   matching <code>"int[10]"</code>/<code>"int[3][4]"</code>/<code>"char[16]"</code> exactly. Checked
   <code>objdump --dwarf=info</code> first (established discipline this
   session): this compiler always emits the inclusive-upper-bound
   form, never <code>DW_AT_count</code> directly, so the test exercises the
   <code>+ 1</code> fallback path specifically, and <code>matrix</code>'s 2D case exercises
   multiple subrange children under one <code>array_type</code> DIE.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader</code> 101/101, release build +
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader</code> 101/101, release build +
   <code>golden_corpus_check.py</code> clean.</li>
 <li>Remaining metadata gaps, unchanged: <code>DW_TAG_lexical_block</code> PC
   ranges, <code>.debug_line</code> parsing, PDB struct/location extraction.</li>
@@ -2877,8 +2840,7 @@ User chose to pursue (1), FID, first.</li>
   <code>S_REGREL32</code>/<code>SymbolData::RegisterRelative</code> is self-contained
   (register + offset) but has <strong>no param/local flag whatsoever</strong> —
   confirmed via <code>llvm-pdbutil dump --symbols</code> against the real,
-  locally-present <code>vendor/binaries/tests/x86_64/windows/
-  fauxware.pdb</code>, where <code>printf</code>'s wrapper has <code>_Format</code> (a real
+  locally-present <code>vendor/binaries/tests/x86_64/windows/ fauxware.pdb</code>, where <code>printf</code>'s wrapper has <code>_Format</code> (a real
   parameter) and <code>_Result</code> (a real local) as plain, indistinguishable
   <code>S_REGREL32</code> records. Presented as an <code>AskUserQuestion</code> (simple
   "treat all as locals" vs. a proper param/local classifier); user's
@@ -2890,8 +2852,7 @@ User chose to pursue (1), FID, first.</li>
   parse it at all — <code>symbol.parse()</code> returns <code>Err</code> for this kind, so
   the original loop's <code>Err(_) =&gt; continue</code> silently skipped every
   one. Manually decoded from <code>symbol.raw_bytes()</code> per LLVM's
-  <code>FrameProcSym</code>/<code>SymbolRecordMapping.cpp</code> layout (<code>TotalFrameBytes:
-  u32 @[2..6)</code>, <code>Flags:u32 @[24..28)</code>, bits 14-15/16-17 =
+  <code>FrameProcSym</code>/<code>SymbolRecordMapping.cpp</code> layout (<code>TotalFrameBytes: u32 @[2..6)</code>, <code>Flags:u32 @[24..28)</code>, bits 14-15/16-17 =
   local/param <code>EncodedFramePtrReg</code>), cross-checked against real
   bytes captured from <code>printf</code>'s own <code>S_FRAMEPROC</code> before trusting
   it (<code>total_frame_bytes=80</code>, both registers decode to <code>rsp</code>,
@@ -2905,8 +2866,7 @@ User chose to pursue (1), FID, first.</li>
 <li><code>classify_register_relative</code>: when <code>S_FRAMEPROC</code>'s param/local
   frame-pointer registers differ, classify by which register the
   symbol references; when they're the same (the common x64
-  RSP-relative, no-frame-pointer case), fall back to <code>offset &gt;=
-  total_frame_bytes + pointer_size</code> — mirrors Ghidra's own
+  RSP-relative, no-frame-pointer case), fall back to <code>offset &gt;= total_frame_bytes + pointer_size</code> — mirrors Ghidra's own
   frame-offset-based approach in
   <code>RegisterRelativeSymbolApplier.java</code> rather than replicating its
   full prologue-analysis machinery. Validated byte-for-byte against
@@ -2935,10 +2895,8 @@ User chose to pursue (1), FID, first.</li>
   location left <code>Unknown</code>, still strictly better than before.
   Per-field size for PDB struct members left at <code>0</code>, matching
   DWARF's own existing behavior for non-bitfield members.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader</code> 108/108, release build +
-  <code>golden_corpus_check.py</code> clean, <code>cargo nextest run --workspace
-  --no-fail-fast</code> 2103/2110 (7 pre-existing, unrelated
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader</code> 108/108, release build +
+  <code>golden_corpus_check.py</code> clean, <code>cargo nextest run --workspace --no-fail-fast</code> 2103/2110 (7 pre-existing, unrelated
   <code>fission-emulator</code> failures, confirmed via <code>git stash</code> earlier
   this session to fail identically on unmodified <code>main</code>).</li>
 <li>Remaining metadata gaps, unchanged: <code>DW_TAG_lexical_block</code> PC
@@ -2969,8 +2927,7 @@ User chose to pursue (1), FID, first.</li>
   <code>LoadedBinary::line_for_address(addr)</code> binary-searches it for the
   nearest preceding row, matching the DWARF convention that a row's
   line covers every address up to the next row.</li>
-<li>Validated by cross-checking byte-for-byte against <code>llvm-dwarfdump
-  --debug-line</code> (Homebrew LLVM) on the already-committed
+<li>Validated by cross-checking byte-for-byte against <code>llvm-dwarfdump --debug-line</code> (Homebrew LLVM) on the already-committed
   <code>x64_dyn_enum_test.elf</code> fixture <em>before</em> writing the permanent
   test — a throwaway scratch test dumped the extractor's rows
   side-by-side with the dwarfdump output first (<code>pick()</code>'s body,
@@ -2996,10 +2953,8 @@ User chose to pursue (1), FID, first.</li>
   (this commit) is what closes the audit gap, matching how enum
   values and array types landed as pure extraction before anything
   displayed them.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader</code> 111/111, release build +
-  <code>golden_corpus_check.py</code> clean, <code>cargo nextest run --workspace
-  --no-fail-fast</code> 2106/2113 (same 7 pre-existing, unrelated
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader</code> 111/111, release build +
+  <code>golden_corpus_check.py</code> clean, <code>cargo nextest run --workspace --no-fail-fast</code> 2106/2113 (same 7 pre-existing, unrelated
   <code>fission-emulator</code> failures as every other check this session).</li>
 <li><strong>All 5 gaps from the original audit are now closed</strong>: enum
   values, array types, PDB struct/location, and <code>.debug_line</code>
@@ -3022,8 +2977,7 @@ User chose to pursue (1), FID, first.</li>
   for a variable declared directly under the function.</li>
 <li>The existing flat-DFS depth-tracking loop already tracks
   <code>func_depth</code> (used to detect exiting the subprogram itself) — a
-  <code>scope_stack: Vec&lt;(isize, u64, u64)&gt;</code> of <code>(push_depth, low_pc,
-  high_pc)</code> reuses that exact same depth-comparison machinery:
+  <code>scope_stack: Vec&lt;(isize, u64, u64)&gt;</code> of <code>(push_depth, low_pc, high_pc)</code> reuses that exact same depth-comparison machinery:
   <code>DW_TAG_lexical_block</code> pushes its range (via a new
   <code>lexical_block_range</code> helper, reusing <code>subprogram_size</code>'s
   offset-vs-absolute <code>high_pc</code> form handling — confirmed via
@@ -3036,8 +2990,7 @@ User chose to pursue (1), FID, first.</li>
   block when blocks nest, not the outer one.</li>
 <li><strong>Empirical validation requested explicitly</strong> (실측): built a
   fresh GCC (Docker, x86-64 target) fixture
-  (<code>x64_dyn_lexblock_test.elf</code>) — <code>compute(x)</code> with three nested <code>{
-  int total = ...; }</code> blocks, each shadowing the outer <code>total</code>,
+  (<code>x64_dyn_lexblock_test.elf</code>) — <code>compute(x)</code> with three nested <code>{ int total = ...; }</code> blocks, each shadowing the outer <code>total</code>,
   compiled with <code>-Wshadow</code> first to confirm GCC really treats them
   as three distinct variables (not one reused slot silently). Ran
   <code>llvm-dwarfdump -v --debug-info</code> <em>before</em> writing any extraction
@@ -3061,11 +3014,8 @@ User chose to pursue (1), FID, first.</li>
   exercise it) — <code>lexical_block_range</code> returns <code>None</code> for that case,
   degrading the variable to unscoped rather than computing a wrong
   range.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader -p fission-decompiler -p
-  fission-static</code> 220/220 (1 skipped, pre-existing/unrelated),
-  release build + <code>golden_corpus_check.py</code> clean, <code>cargo nextest
-  run --workspace --no-fail-fast</code> 2107/2114 (same 7 pre-existing,
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader -p fission-decompiler -p fission-static</code> 220/220 (1 skipped, pre-existing/unrelated),
+  release build + <code>golden_corpus_check.py</code> clean, <code>cargo nextest run --workspace --no-fail-fast</code> 2107/2114 (same 7 pre-existing,
   unrelated <code>fission-emulator</code> failures as every check this
   session).</li>
 <li><strong>This closes the last of the original 6 audited metadata gaps</strong>
@@ -3077,8 +3027,7 @@ User chose to pursue (1), FID, first.</li>
 <li><strong>Update, 2026-07-21 (broader Ghidra-parity audit)</strong>: with the
     DWARF/PDB metadata series closed, user asked what else is missing
     vs. Ghidra, this time outside that specific area. A <code>general-purpose</code>
-    agent surveyed Ghidra's Auto-Analysis analyzer roster (<code>vendor/
-    ghidra/.../Ghidra/Features/{Base,Decompiler,FunctionID,PDB}</code>) against
+    agent surveyed Ghidra's Auto-Analysis analyzer roster (<code>vendor/ ghidra/.../Ghidra/Features/{Base,Decompiler,FunctionID,PDB}</code>) against
     the Rust workspace; findings verified by hand (file:line citations
     checked, not taken on faith), ranked most-impactful first:<ol>
 <li>Windows exception handling: <code>.pdata</code>/<code>.xdata</code>/SEH/
@@ -3129,8 +3078,7 @@ User chose to pursue (1), FID, first.</li>
   <code>.eh_frame</code>'s FDEs independently of <code>eh_frame.rs</code>'s early-pipeline
   function-boundary extraction (needs <code>LoadedBinary::get_bytes</code> for
   indirect pointers, which needs the full section table, so this
-  runs post-load) into a new <code>LoadedBinary::eh_lsda: HashMap&lt;u64,
-  LsdaInfo&gt;</code>, gated on ELF format.</li>
+  runs post-load) into a new <code>LoadedBinary::eh_lsda: HashMap&lt;u64, LsdaInfo&gt;</code>, gated on ELF format.</li>
 <li><strong>실측 (explicit empirical-validation request)</strong>: built two fresh
   <code>g++</code>-compiled fixtures via Docker (x86-64 target) from identical
   try/catch source — a static/non-PIE build and a <code>-fPIE</code> build —
@@ -3168,8 +3116,7 @@ User chose to pursue (1), FID, first.</li>
   parsing landed earlier in this series (pure extraction first);
   propagating exception edges into the CFG is a separate, larger
   slice, same conclusion the original audit reached.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-loader</code> 116/116 (4 new: 2 pure-parser unit
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-loader</code> 116/116 (4 new: 2 pure-parser unit
   tests against hand-verified byte arrays, 2 end-to-end against the
   real committed fixtures), release build + <code>golden_corpus_check.py</code>
   clean, <code>cargo nextest run --workspace --no-fail-fast</code> 2111/2118
@@ -3242,15 +3189,12 @@ User chose to pursue (1), FID, first.</li>
   keeping the actual additions — <code>git diff</code> on the final 5 files
   confirmed purely additive (zero unexpected deletions) before
   committing.</li>
-<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo
-  nextest run -p fission-pcode -p fission-sleigh -p fission-static
-  -p fission-decompiler</code> 1325/1325 (5 new tests: 4 unit tests for
+<li>Validated: <code>cargo check --workspace --all-targets</code> clean, <code>cargo nextest run -p fission-pcode -p fission-sleigh -p fission-static -p fission-decompiler</code> 1325/1325 (5 new tests: 4 unit tests for
   <code>lsda_extra_edges</code> in <code>fission-pcode</code>, 1 in <code>fission-static</code>
   confirming <code>ControlFlowFacts</code>/<code>DecodeMemoryContext</code> threading),
   release build + <code>golden_corpus_check.py</code> clean (critical given the
   blast radius — confirms zero behavioral change for the 160
-  existing golden functions), <code>cargo nextest run --workspace
-  --no-fail-fast</code> 2116/2123 (same 7 pre-existing, unrelated
+  existing golden functions), <code>cargo nextest run --workspace --no-fail-fast</code> 2116/2123 (same 7 pre-existing, unrelated
   <code>fission-emulator</code> failures as every check this session).</li>
 <li><strong>Deliberately not attempted</strong>: the final decompiled C-like text
   still doesn't render the <code>catch</code> block's code, even though it's
@@ -3270,8 +3214,7 @@ User chose to pursue (1), FID, first.</li>
     (commit <code>b98d9041</code>). User asked to continue into the fourth layer.
     Traced it precisely by diffing before/after diagnostic dumps at each
     pipeline stage rather than guessing further:<ul>
-<li><code>try_lower_if</code> (<code>fission-midend-structuring/src/conditionals/
-  plain_if.rs</code>) correctly structures the landing pad's own real
+<li><code>try_lower_if</code> (<code>fission-midend-structuring/src/conditionals/ plain_if.rs</code>) correctly structures the landing pad's own real
   conditional branch into an <code>HirStmt::If</code>, and
   <code>reconstruct_sese_final_body</code> correctly computes it needs a
   leading <code>Label</code> (a genuine multi-entry jump target) and inserts
@@ -3351,8 +3294,7 @@ User chose to pursue (1), FID, first.</li>
     referenced-set lookup.<ul>
 <li>Fix: <code>PROTECTED_LSDA_LABELS</code>, a <code>thread_local!</code> built to the exact
   shape of the pre-existing <code>GLOBAL_SYMBOL_CONTEXT</code> in the same file
-  (<code>pipeline/run.rs</code>) — set from <code>StructuringHost::
-  lsda_landing_pad_labels()</code> right before <code>normalize_hir_function</code>
+  (<code>pipeline/run.rs</code>) — set from <code>StructuringHost:: lsda_landing_pad_labels()</code> right before <code>normalize_hir_function</code>
   runs (<code>fission-pcode/src/midend/orchestrate.rs</code>), cleared right
   after. Chosen over threading a <code>protected: &amp;HashSet&lt;String&gt;</code>
   parameter through <code>normalize_function_body</code>/<code>normalize_hir_function</code>
@@ -3465,8 +3407,7 @@ User chose to pursue (1), FID, first.</li>
 <li>Validated: full workspace check clean, all pre-existing LSDA/SEH
   tests pass (1469/1469 across the 5 touched crates),
   <code>golden_corpus_check.py</code> clean (zero diff — no behavioral change
-  for any binary without this exception data), full <code>cargo nextest
-  run --workspace</code> shows only the same 7 pre-existing unrelated
+  for any binary without this exception data), full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures this session has confirmed unrelated
   at every prior checkpoint.</li>
 <li><strong>Known limitation, left for a future slice if ever needed</strong>:
@@ -3521,12 +3462,10 @@ User chose to pursue (1), FID, first.</li>
      <code>classify_stack_slot_origin</code>'s positive-offset heuristic.
      Fixed by having <code>infer_entry_stack_layout</code> track <code>rsp</code>'s
      cumulative displacement from entry (<code>rsp_delta</code>) alongside
-     <code>K</code>, threading the resulting bias (<code>rsp_delta + K +
-     pointer_size</code>) through a new <code>rbp_frame_bias</code> field into the
+     <code>K</code>, threading the resulting bias (<code>rsp_delta + K + pointer_size</code>) through a new <code>rbp_frame_bias</code> field into the
      shortcut. The <code>+ pointer_size</code> term keeps the formula
      consistent with the pre-existing hardcoded <code>bias = 0</code> for the
-     textbook <code>push rbp; mov rbp, rsp</code> case (<code>rsp_delta ==
-     -pointer_size</code> right then). Also discovered zero-displacement
+     textbook <code>push rbp; mov rbp, rsp</code> case (<code>rsp_delta == -pointer_size</code> right then). Also discovered zero-displacement
      <code>lea rbp, [rsp+0]</code> lifts as a plain register <code>Copy</code> (SLEIGH
      collapses the <code>+0</code> case) rather than through an
      <code>IntAdd</code>-into-temp step, so that path needed the same
@@ -3535,8 +3474,7 @@ User chose to pursue (1), FID, first.</li>
 <li>Caught one regression while iterating: an existing x86-32
   <code>CallInd</code> staged-args test used a synthetic <code>mov ebp, esp</code>
   prologue with no preceding push, which the new formula
-  (correctly) treats differently from the standard <code>push ebp; mov
-  ebp, esp</code> shape. The test's own doc comment says it's modeling
+  (correctly) treats differently from the standard <code>push ebp; mov ebp, esp</code> shape. The test's own doc comment says it's modeling
   real "m32-O0" codegen, which always pushes <code>ebp</code> first — so the
   fix was adding the missing <code>push ebp</code> op to the test's synthetic
   pcode sequence to match what it claims to represent, not
@@ -3572,14 +3510,10 @@ User chose to pursue (1), FID, first.</li>
     <code>parse_itanium_type_info</code> only recognized <code>__si_class_type_info</code>
     (single inheritance); anything using <code>__vmi_class_type_info</code> (more
     than one base, or any virtual base) silently got zero bases.<ul>
-<li>Built a real <code>x86_64-linux-musl-g++</code>-compiled fixture (<code>struct D
-  : public B, public C</code> for multiple inheritance, <code>struct E :
-  public virtual A</code> for virtual inheritance) and decoded the raw
+<li>Built a real <code>x86_64-linux-musl-g++</code>-compiled fixture (<code>struct D : public B, public C</code> for multiple inheritance, <code>struct E : public virtual A</code> for virtual inheritance) and decoded the raw
   type_info bytes by hand against <code>objdump -s</code> before trusting a
   parser: confirmed <code>__vmi_class_type_info</code>'s layout byte-for-byte
-  — base <code>__class_type_info</code> (vtable_ptr, name_ptr), then <code>flags:
-  u32</code>, <code>base_count: u32</code>, then <code>base_count</code> <code>__base_class_type_
-  info</code> entries (<code>{ base_type: ptr; offset_flags: long }</code>, bit 0 =
+  — base <code>__class_type_info</code> (vtable_ptr, name_ptr), then <code>flags: u32</code>, <code>base_count: u32</code>, then <code>base_count</code> <code>__base_class_type_ info</code> entries (<code>{ base_type: ptr; offset_flags: long }</code>, bit 0 =
   virtual, bit 1 = public, bits 8+ = signed byte offset — for a
   virtual base this is a vcall-offset into the vtable, confirmed
   negative in the real <code>E</code> fixture). Base addresses surface as a
@@ -3624,8 +3558,7 @@ User chose to pursue (1), FID, first.</li>
   all cross-checked against <code>nm</code>/<code>objdump -s</code>/<code>readelf -r</code>.</li>
 <li>Validated: full workspace check clean, <code>fission-loader</code> 119/119,
   <code>golden_corpus_check.py</code> clean (unaffected — none of the C-only
-  corpus binaries exercise C++ RTTI), full <code>cargo nextest run
-  --workspace</code> shows only the same 7 pre-existing unrelated
+  corpus binaries exercise C++ RTTI), full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures this session has confirmed unrelated
   at every prior checkpoint.</li>
 <li><strong>Not attempted</strong>: per-base offset/virtual-flag consumption
@@ -3655,8 +3588,7 @@ User chose to pursue (1), FID, first.</li>
     no equivalent — <code>DwarfAnalyzer</code> only ever looked at
     <code>binary.sections</code> of the file actually being analyzed, so any
     binary using this split (every Debian/Ubuntu <code>-dbgsym</code> package,
-    every Fedora/RHEL <code>debuginfo</code> package, and the local <code>objcopy
-    --only-keep-debug</code> + <code>--strip-debug</code> + <code>--add-gnu-debuglink</code>
+    every Fedora/RHEL <code>debuginfo</code> package, and the local <code>objcopy --only-keep-debug</code> + <code>--strip-debug</code> + <code>--add-gnu-debuglink</code>
     workflow — the <em>default</em> packaging for most distro system
     libraries, not an edge case) silently produced zero DWARF-derived
     types/functions/lines, even though the DIE walker itself was
@@ -3673,11 +3605,9 @@ User chose to pursue (1), FID, first.</li>
   <code>/usr/lib/debug/.build-id/xx/yyyy...debug</code>. A candidate is only
   accepted after actually loading it and confirming it has
   <code>.debug_info</code>.</li>
-<li>Wired as <code>LoadedBinary::external_debug_binary: Option&lt;Box&lt;
-  LoadedBinary&gt;&gt;</code>, populated once in <code>auto_detect_and_parse</code> right
+<li>Wired as <code>LoadedBinary::external_debug_binary: Option&lt;Box&lt; LoadedBinary&gt;&gt;</code>, populated once in <code>auto_detect_and_parse</code> right
   after <code>eh_lsda</code> (only when the binary's own sections lack
-  <code>.debug_info</code>), consulted via a new <code>DwarfAnalyzer::
-  debug_source()</code> indirection so every section/byte access in the
+  <code>.debug_info</code>), consulted via a new <code>DwarfAnalyzer:: debug_source()</code> indirection so every section/byte access in the
   <code>dwarf</code> module transparently prefers the resolved companion.
   Loading the companion goes through a new
   <code>auto_detect_and_parse_inner(..., resolve_external_debug: bool)</code>
@@ -3698,8 +3628,7 @@ User chose to pursue (1), FID, first.</li>
   (+4 new: happy-path resolution, the <code>.debug/</code> subdirectory
   convention, CRC-mismatch rejection, pre-existing no-companion
   case unaffected), <code>golden_corpus_check.py</code> clean (unaffected —
-  none of the corpus binaries are stripped), full <code>cargo nextest
-  run --workspace</code> shows only the same 7 pre-existing unrelated
+  none of the corpus binaries are stripped), full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures this session has confirmed unrelated
   at every prior checkpoint.</li>
 <li><strong>Not attempted</strong>: the build-id system path isn't independently
@@ -3743,8 +3672,7 @@ User chose to pursue (1), FID, first.</li>
   <code>x86win.cspec</code> that <em>classic</em> 32-bit MSVC <code>__chkstk</code>/
   <code>__alloca_probe</code>/<code>__alloca_probe_8</code>/<code>__alloca_probe_16</code>
   genuinely differ from mingw's <code>___chkstk_ms</code> (both x86 and
-  x86_64, already correctly handled): <code>&lt;callfixup name=
-  "alloca_probe"&gt;</code> gives the net effect as <code>ESP = ESP + 4 - EAX</code>
+  x86_64, already correctly handled): <code>&lt;callfixup name= "alloca_probe"&gt;</code> gives the net effect as <code>ESP = ESP + 4 - EAX</code>
   — the callee itself adjusts <code>esp</code> on this convention. Ported
   that formula into <code>infer_entry_stack_layout</code>'s existing
   <code>rsp_delta</code> tracker (threading <code>type_context</code> through as a new
@@ -3785,8 +3713,7 @@ User chose to pursue (1), FID, first.</li>
   regression. Worth its own dedicated investigation later.</li>
 <li>Validated: full workspace check clean,
   <code>fission-pcode</code>/<code>-decompiler</code>/<code>-static</code> 1032/1032 (+1 new test),
-  <code>golden_corpus_check.py</code> clean, full <code>cargo nextest run
-  --workspace</code> shows only the same 7 pre-existing unrelated
+  <code>golden_corpus_check.py</code> clean, full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures this session has confirmed
   unrelated at every prior checkpoint. The x64 mingw chkstk
   fixture re-verified unaffected (change is <code>is_64bit</code>-gated).</li>
@@ -3805,10 +3732,8 @@ User chose to pursue (1), FID, first.</li>
     covering the same real case (most notably the classic
     <code>PEB.BeingDebugged</code> anti-debug check) through a mechanism that
     fits Fission's own p-code/HIR pipeline.<ul>
-<li>Built a real <code>x86_64-w64-mingw32-gcc</code> fixture (<code>movq %gs:0x60,
-  %rax</code>, reading <code>TEB.ProcessEnvironmentBlock</code>) and confirmed via
-  raw p-code dump that SLEIGH lifts this as <code>IntAdd(GS_OFFSET,
-  const(0x60))</code> then <code>Load</code> — <code>GS_OFFSET</code> is a real named SLEIGH
+<li>Built a real <code>x86_64-w64-mingw32-gcc</code> fixture (<code>movq %gs:0x60, %rax</code>, reading <code>TEB.ProcessEnvironmentBlock</code>) and confirmed via
+  raw p-code dump that SLEIGH lifts this as <code>IntAdd(GS_OFFSET, const(0x60))</code> then <code>Load</code> — <code>GS_OFFSET</code> is a real named SLEIGH
   register (<code>ia.sinc</code>: <code>FS_OFFSET</code>/<code>GS_OFFSET</code> declared as a
   2-entry array starting at <code>0x110</code>; confirmed <code>GS_OFFSET</code> lands
   at <code>0x118</code> on a 64-bit build, not <code>0x110</code> as the bare
@@ -3832,15 +3757,13 @@ User chose to pursue (1), FID, first.</li>
   declared it uninitialized-looking. Settled on wrapping the name
   in an <code>HirExpr::Cast</code> to the field's real type instead: a real
   type at the use site without implying local storage that needs
-  to exist. Final rendered output: <code>return *(uchar *)
-  (teb_ProcessEnvironmentBlock + 2);</code> — the classic
+  to exist. Final rendered output: <code>return *(uchar *) (teb_ProcessEnvironmentBlock + 2);</code> — the classic
   <code>BeingDebugged</code> check, immediately recognizable, correct types
   throughout, no misleading declaration.</li>
 <li>Validated: full workspace check clean,
   <code>fission-pcode</code>/<code>-decompiler</code>/<code>-static</code> 1033/1033 (+1 new
   synthetic-pcode test matching the exact confirmed real p-code
-  shape), <code>golden_corpus_check.py</code> clean, full <code>cargo nextest run
-  --workspace</code> shows only the same 7 pre-existing unrelated
+  shape), <code>golden_corpus_check.py</code> clean, full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures this session has confirmed
   unrelated at every prior checkpoint. Manually re-verified
   end-to-end against the real mingw fixture through the actual
@@ -3870,11 +3793,9 @@ User chose to pursue (1), FID, first.</li>
     of the same fixture) — closing that previously-open gap too.<ul>
 <li>First end-to-end run against the real 64-bit fixture (not the
   synthetic unit test, which passed immediately) showed a new
-  regression: <code>longlong local_1; local_1 = (uchar)peb_BeingDebugged;
-  return local_1;</code> at the NIR layer printed fine, but a <em>different</em>
+  regression: <code>longlong local_1; local_1 = (uchar)peb_BeingDebugged; return local_1;</code> at the NIR layer printed fine, but a <em>different</em>
   local got declared with <strong>no assignment anywhere</strong> —
-  <code>uchar peb_BeingDebugged_sub8;</code> used only in <code>return
-  peb_BeingDebugged_sub8;</code>. Root cause was not in the new PEB code
+  <code>uchar peb_BeingDebugged_sub8;</code> used only in <code>return peb_BeingDebugged_sub8;</code>. Root cause was not in the new PEB code
   at all: <code>fission-midend-normalize</code>'s <code>subvar_flow.rs</code> (Global
   Subvariable Flow, general bit-width narrowing) treats <em>any</em>
   def-less variable name reached during backward tracing as a safe
@@ -3903,8 +3824,7 @@ User chose to pursue (1), FID, first.</li>
 <li>Validated: full workspace check clean,
   <code>fission-pcode</code>/<code>-decompiler</code>/<code>-static</code>/<code>-midend-normalize</code>
   1301/1301 (up from 1033 — this round's target set includes
-  <code>fission-midend-normalize</code> for the first time), <code>golden_corpus_
-  check.py</code> clean, full <code>cargo nextest run --workspace</code> shows only
+  <code>fission-midend-normalize</code> for the first time), <code>golden_corpus_ check.py</code> clean, full <code>cargo nextest run --workspace</code> shows only
   the same 7 pre-existing unrelated <code>fission-emulator</code> failures.
   Re-verified end-to-end against both the real 64-bit and (newly
   built) real 32-bit mingw fixtures: both render the single clean
@@ -3923,8 +3843,7 @@ User chose to pursue (1), FID, first.</li>
     unimplemented, since by this point in the audit most named gaps
     had turned out to be real. Result: <strong>Fission already has a direct
     analogue</strong> — <code>function_discovery</code>'s "G2" pass
-    (<code>fission-static/src/analysis/function_discovery/discover.rs:
-    299-379</code>) walks unconditional-jump edges, detects a destination
+    (<code>fission-static/src/analysis/function_discovery/discover.rs: 299-379</code>) walks unconditional-jump edges, detects a destination
     crossing into another known function's range, validates it as a
     real subroutine, and promotes it into its own <code>FunctionInfo</code>; a
     companion check in the same file's boundary tracker
@@ -3933,8 +3852,7 @@ User chose to pursue (1), FID, first.</li>
     Function-boundary correctness and call-graph edges were already
     right — no gap there.<ul>
 <li>The audit did surface one real, narrower bug on the <em>rendering</em>
-  side, unrelated to function boundaries: <code>emit_unsupported_
-  control_surface</code> (<code>fission-pcode/src/midend/builder/mod.rs</code>)
+  side, unrelated to function boundaries: <code>emit_unsupported_ control_surface</code> (<code>fission-pcode/src/midend/builder/mod.rs</code>)
   decides whether a recovered tail-call <code>Call</code> expression becomes
   <code>HirStmt::Return(call)</code> or a bare <code>HirStmt::Expr(call)</code> by
   literally comparing <code>evidence.opcode == "BranchInd"</code> — true only
@@ -3942,8 +3860,7 @@ User chose to pursue (1), FID, first.</li>
   site (<code>recover_known_external_tail_call_expr</code>,
   <code>recover_tail_call_expr_from_target_expr</code>,
   <code>recover_tail_call_expr_from_branchind_target</code>,
-  <code>terminator.rs</code>) sets <code>surface: IndirectControlSurface::
-  BranchInd</code> uniformly regardless of whether the underlying p-code
+  <code>terminator.rs</code>) sets <code>surface: IndirectControlSurface:: BranchInd</code> uniformly regardless of whether the underlying p-code
   opcode was a real <code>BranchInd</code> or a direct <code>Branch</code> to a
   statically-known address — so a direct-address tail call
   (<code>jmp known_func</code>) silently dropped the <code>return</code>, rendering
@@ -3951,9 +3868,7 @@ User chose to pursue (1), FID, first.</li>
   doesn't. Confirmed on a real, non-synthetic case already in the
   golden corpus: mingw's CRT <code>__gcc_register_frame</code> tail-jumps into
   <code>atexit</code> (<code>lea rcx,[__gcc_deregister_frame]; jmp atexit</code>) and was
-  rendering as <code>undefined __gcc_register_frame(void) {
-  atexit(); }</code> instead of <code>ulonglong __gcc_register_frame(void) {
-  return atexit(); }</code> (return-type inference also improved, since
+  rendering as <code>undefined __gcc_register_frame(void) { atexit(); }</code> instead of <code>ulonglong __gcc_register_frame(void) { return atexit(); }</code> (return-type inference also improved, since
   a <code>return</code> statement now feeds it — previously <code>undefined</code>).
   Two pre-existing tests (<code>bootstrap_x86.rs</code>) had the buggy
   no-<code>return</code> behavior baked into their assertions
@@ -3966,8 +3881,7 @@ User chose to pursue (1), FID, first.</li>
   tail call and should always render as <code>return</code>.</li>
 <li>Validated: full workspace check clean, targeted
   <code>fission-pcode</code>/<code>-decompiler</code>/<code>-static</code> 1034/1034 (both tightened
-  tests pass under the new behavior), full <code>cargo nextest run
-  --workspace</code> shows only the same 7 pre-existing unrelated
+  tests pass under the new behavior), full <code>cargo nextest run --workspace</code> shows only the same 7 pre-existing unrelated
   <code>fission-emulator</code> failures. <code>golden_corpus_check.py</code> flagged
   exactly one function changed across all 160 functions / 16
   binaries (<code>__gcc_register_frame</code>, all 16 binaries share the same
@@ -3975,8 +3889,7 @@ User chose to pursue (1), FID, first.</li>
   fix (not a regression), and accepted the new snapshot. Also
   built a second, purpose-made real fixture
   (<code>x86_64-w64-mingw32-gcc -O2</code>, a <code>caller</code> function that GCC
-  tail-jumps into a <code>helper</code> function) confirming <code>return
-  helper();</code> end-to-end outside the golden corpus too.</li>
+  tail-jumps into a <code>helper</code> function) confirming <code>return helper();</code> end-to-end outside the golden corpus too.</li>
 </ul>
 </li>
 <li><strong>Implement — <code>AggressiveInstructionFinderAnalyzer</code>, the last of
@@ -4020,9 +3933,7 @@ User chose to pursue (1), FID, first.</li>
   <code>MatchKind::LeftmostFirst</code> but called <code>find_overlapping_iter</code>,
   which only <code>MatchKind::Standard</code> supports — confirmed via a real
   binary crashing unconditionally
-  (<code>AhoCorasick::try_find_overlapping_iter ... MatchError(
-  UnsupportedOverlapping)</code>) under <code>--function-discovery-profile
-  balanced</code>/<code>aggressive</code>. Never caught before because
+  (<code>AhoCorasick::try_find_overlapping_iter ... MatchError( UnsupportedOverlapping)</code>) under <code>--function-discovery-profile balanced</code>/<code>aggressive</code>. Never caught before because
   <code>golden_corpus_check.py</code> (and every prior manual check this
   whole session) always runs at the CLI's <code>conservative</code> default,
   which skips <code>scan_ghidra_patterns</code> entirely — this bug has
@@ -4114,8 +4025,7 @@ User chose to pursue (1), FID, first.</li>
   in the same epilogue can't throw it off.</li>
 <li>Validated against a real <code>i686-w64-mingw32-gcc</code>-compiled
   <code>__stdcall</code> fixture with an unused third parameter: before,
-  <code>int example@12(int param_1, int param_2)</code>; after, <code>int
-  example@12(int param_1, int param_2, uint param_3)</code>. Also built
+  <code>int example@12(int param_1, int param_2)</code>; after, <code>int example@12(int param_1, int param_2, uint param_3)</code>. Also built
   and checked a cdecl counterpart (no <code>RET imm16</code> → correctly
   unaffected, no false parameter forced — matches Ghidra's own
   scope, since caller-cleanup conventions have no epilogue signal
@@ -4161,8 +4071,7 @@ User chose to pursue (1), FID, first.</li>
   instructions on some target) would hit the identical crash.</li>
 <li>Implementation verified against Ghidra's own <code>TypeOpFloat*</code> C++
   declarations (<code>typeop.cc</code>), not guessed from opcode names:
-  <code>FloatFloat2Float</code> → <code>Cast</code> to <code>float_type_from_size(output.
-  size)</code> (same shape as the pre-existing <code>FloatInt2Float</code>
+  <code>FloatFloat2Float</code> → <code>Cast</code> to <code>float_type_from_size(output. size)</code> (same shape as the pre-existing <code>FloatInt2Float</code>
   handler, which already handled <code>size=10 → Float{bits:80}</code> for
   x87 extended precision — the type system was already ready for
   this, just missing the opcode arm). <code>FloatNeg</code> →
@@ -4170,8 +4079,7 @@ User chose to pursue (1), FID, first.</li>
   <code>TYPE_FLOAT,TYPE_FLOAT</code>, prints as <code>-</code>). <code>FloatAbs</code>/
   <code>FloatSqrt</code>/<code>FloatCeil</code>/<code>FloatFloor</code>/<code>FloatRound</code> → intrinsic
   calls to their real <code>&lt;math.h&gt;</code> names (<code>fabs</code>/<code>sqrt</code>/<code>ceil</code>/
-  <code>floor</code>/<code>round</code>) — confirmed all five are <code>TYPE_FLOAT,
-  TYPE_FLOAT</code> in <code>typeop.cc</code>, genuine float-to-float math
+  <code>floor</code>/<code>round</code>) — confirmed all five are <code>TYPE_FLOAT, TYPE_FLOAT</code> in <code>typeop.cc</code>, genuine float-to-float math
   functions, unlike the CPU-flag intrinsics (<code>__carry</code>/
   <code>__sborrow</code>) that already use a synthetic <code>__</code>-prefixed name.
   <code>FloatTrunc</code> → <code>Cast</code> to a <strong>signed int</strong> type, NOT a call to
@@ -4191,8 +4099,7 @@ User chose to pursue (1), FID, first.</li>
   (chained <code>FloatNeg</code>/<code>FloatSqrt</code>/<code>FloatCeil</code>/<code>FloatFloor</code>/
   <code>FloatRound</code>/<code>FloatTrunc</code>), explicitly asserting <code>FloatTrunc</code>
   does NOT render as <code>trunc(</code>. <code>fission-pcode</code>/<code>-decompiler</code>/
-  <code>-static</code>/<code>-midend-normalize</code> 1305/1305 (+1), <code>golden_corpus_
-  check.py</code> clean (x64 SSE2 arithmetic already goes through the
+  <code>-static</code>/<code>-midend-normalize</code> 1305/1305 (+1), <code>golden_corpus_ check.py</code> clean (x64 SSE2 arithmetic already goes through the
   pre-existing <code>FloatAdd</code>/<code>FloatSub</code>/<code>FloatMult</code>/<code>FloatDiv</code>
   family; math-function calls in the corpus are real libm calls,
   not these opcodes, so unaffected by construction), full
@@ -4229,8 +4136,7 @@ User chose to pursue (1), FID, first.</li>
   (<code>fission-midend-core/src/ir/options.rs</code>) pre-populates
   <code>global_names</code> with every extracted <code>.rdata</code> string, already
   quoted and escaped; <code>lower_varnode_inner</code> (<code>fission-pcode</code>)
-  resolves a constant matching <code>global_names</code> to <code>HirExpr::
-  AddressOfGlobal("\"...\"")</code>; and <code>arg_var_name</code> (already used
+  resolves a constant matching <code>global_names</code> to <code>HirExpr:: AddressOfGlobal("\"...\"")</code>; and <code>arg_var_name</code> (already used
   by this file's existing per-parameter typing) already captures
   <code>AddressOfGlobal</code> names verbatim into the existing call-site
   collection. The quoted text was already sitting in <code>arg_vars</code>
@@ -4260,8 +4166,7 @@ User chose to pursue (1), FID, first.</li>
      didn't survive to the real source parameter in the final
      output — the immediate call-site temp refined correctly on
      every fixed-point iteration, but the type never reached the
-     <code>char*</code> parameter it was copied from (<code>argN = param_2;
-     printf(fmt, argN)</code>; depending on copy-propagation/renaming
+     <code>char*</code> parameter it was copied from (<code>argN = param_2; printf(fmt, argN)</code>; depending on copy-propagation/renaming
      timing elsewhere in the fixed-point loop, the refinement
      doesn't reliably survive). Fixed by having this pass trace
      the copy chain itself (<code>collect_copy_sources</code> +
@@ -4289,8 +4194,7 @@ User chose to pursue (1), FID, first.</li>
   <code>fission-pcode</code>/<code>-decompiler</code>/<code>-static</code>/<code>-midend-normalize</code>
   1306/1306, <code>golden_corpus_check.py</code> clean (no <code>printf</code> calls in
   the corpus, confirmed — unaffected by construction, not a
-  meaningful regression signal either way), full <code>cargo nextest
-  run --workspace</code> 2146/2146 minus the same 7 pre-existing
+  meaningful regression signal either way), full <code>cargo nextest run --workspace</code> 2146/2146 minus the same 7 pre-existing
   unrelated <code>fission-emulator</code> failures.</li>
 </ul>
 </li>
@@ -4391,8 +4295,7 @@ User chose to pursue (1), FID, first.</li>
     either, silently forcing every decompile onto the in-process fallback
     path. Un-gated, not deleted; confirmed they now build and run.</li>
 <li>The GDT question itself resolved as: <strong>win32's 2 archives are not
-    actually dead</strong> — <code>utils/signatures/typeinfo/win32/{structures,
-    base_types}.json</code> (13,211 structs, 32 base types) is a pre-extracted
+    actually dead</strong> — <code>utils/signatures/typeinfo/win32/{structures, base_types}.json</code> (13,211 structs, 32 base types) is a pre-extracted
     cache of both <code>windows_vs12_{32,64}.gdt</code> (confirmed via a real Ghidra
     12.0.4 headless extraction of <code>windows_vs12_64.gdt</code> alone: 5,827
     structs / 89,596 total datatypes — fewer than the merged JSON, as
@@ -4440,8 +4343,7 @@ User chose to pursue (1), FID, first.</li>
     (real Ghidra 12.0.4 headless run against <code>windows_vs12_64.gdt</code>) but
     not productized into an in-repo script, since neither follow-up is
     ready to consume its output yet.</li>
-<li>Validated: <code>cargo check</code>/<code>test --workspace</code> clean, <code>fission_cli
-    --version</code> still reports <code>0.1.6</code>, <code>golden_corpus_check.py</code> clean (160
+<li>Validated: <code>cargo check</code>/<code>test --workspace</code> clean, <code>fission_cli --version</code> still reports <code>0.1.6</code>, <code>golden_corpus_check.py</code> clean (160
     functions across 16 binaries + determinism) — this was a structural
     removal with no decompiled-output-affecting code deleted.</li>
 <li><strong>Fix — float/double return-register recognition, the x87 known-issue
@@ -4469,8 +4371,7 @@ User chose to pursue (1), FID, first.</li>
     to whatever the (wrong) <code>EAX</code>-family search last saw.</li>
 <li>Added <code>ResolvedPrototype::float_return_offset</code>, parsed the same way as
     the existing <code>return_offset</code> but selecting the float pentry instead of
-    skipping it, threaded through <code>NirRenderOptions::cspec_float_return_
-    offset</code> → <code>RegisterNamer::float_return_offset</code> → a new, independent
+    skipping it, threaded through <code>NirRenderOptions::cspec_float_return_ offset</code> → <code>RegisterNamer::float_return_offset</code> → a new, independent
     check in <code>is_primary_return_register</code>. Purely additive — only fires
     when a varnode's offset matches the float return register; the
     existing integer-register path is untouched.</li>
@@ -4577,8 +4478,7 @@ confirmed unrelated at every prior checkpoint.</li>
     live-register naming (not a real def) — confirmed by tracing each
     failure rather than reverting first and asking later.</li>
 <li>Validated: <code>cargo nextest run --workspace</code> 2142/2149, same 7
-    pre-existing unrelated <code>fission-emulator</code> failures. <code>golden_corpus_
-    check.py</code> clean with <strong>zero</strong> snapshot diff (confirms x86-64 output
+    pre-existing unrelated <code>fission-emulator</code> failures. <code>golden_corpus_ check.py</code> clean with <strong>zero</strong> snapshot diff (confirms x86-64 output
     is byte-identical, i.e. the x86 candidate-order fix truly changed
     nothing for x86). <code>fission-sleigh</code> 298/298. An earlier, broader
     version of the Bug 2 fix (reordering <em>all</em> ABIs uniformly) was caught
@@ -4591,8 +4491,7 @@ confirmed unrelated at every prior checkpoint.</li>
     renders as a single linear block (<code>return xVar5;</code>, using an unrelated
     parameter) instead of the real three-way branch — confirmed wrong via
     a real Ghidra 12.0.4 headless decompile of the identical binary,
-    which correctly renders the full <code>if (y&lt;x) 1; else if (x&lt;y) -1; else
-    0;</code> structure. This is a separate bug in how multiple predecessor
+    which correctly renders the full <code>if (y&lt;x) 1; else if (x&lt;y) -1; else 0;</code> structure. This is a separate bug in how multiple predecessor
     blocks that each set the return value before jumping to one shared
     epilogue block get structured on AArch64 (or possibly non-x86
     generally — not cross-checked against ARM32/MIPS/PowerPC) — out of

@@ -2169,8 +2169,7 @@ many functions an extension would admit.</p>
 </ul>
 <h3 id="stage-0-result-2026-12-22">Stage 0 result (2026-12-22)<a class="headerlink" href="#stage-0-result-2026-12-22" title="Permanent link">&para;</a></h3>
 <p><code>fcs::census::decline_reasons</code>, printed under <code>FISSION_PREVIEW_DIAG=1</code>, on the
-twelve binaries with every driver asked (<code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1
-FISSION_FCS=1</code>, <code>decomp --all</code>). The first-reason counts reproduce the table of
+twelve binaries with every driver asked (<code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_FCS=1</code>, <code>decomp --all</code>). The first-reason counts reproduce the table of
 section 0. Output with the diagnostics on and off is byte-identical on all
 twelve.</p>
 <p>5,067 functions get no body from FCS. The planner itself gives up on 478 of them
@@ -2281,14 +2280,12 @@ it is off: the host calls the target external; the block has no successor; the
 host's statement ends in <code>return</code> on every path. Anything else is declined as
 before, unresolved indirect jumps included, because they may land in this
 function.</p>
-<p>Forced FCS on the twelve binaries, before against after (<code>verify --tier
-ground-truth --runs 32</code>): 737 functions changed (1,070 were blocked by this
+<p>Forced FCS on the twelve binaries, before against after (<code>verify --tier ground-truth --runs 32</code>): 737 functions changed (1,070 were blocked by this
 alone); 0 <code>equivalent</code> -&gt; <code>diverged</code>, 212 <code>equivalent</code> on both sides, 0 new
 divergences. 296 of the 737 are <code>harness</code> and 119 <code>unsupported</code>, so they say
 nothing.</p>
 <p><strong>A defect it uncovered.</strong> The first run had 6 <code>inconclusive</code> -&gt; <code>diverged</code>.
-The PreHIR agreed with the machine and the HIR did not: <code>if (g) { f(); if (g)
-.. }</code> lost its second test, with <code>g</code> a global that <code>f</code> can change. The condition
+The PreHIR agreed with the machine and the HIR did not: <code>if (g) { f(); if (g) .. }</code> lost its second test, with <code>g</code> a global that <code>f</code> can change. The condition
 folding in <code>cleanup/condexe.rs</code> keeps a fact across a call unless the name is
 address-taken, and nobody told it which names are file-scope storage
 (<code>global_storage_names</code>, already used by other passes for the same reason). It
@@ -2307,8 +2304,7 @@ x86-64 only.</p>
 <p><strong>Whole M1 corpus, default output</strong> (run 50965905291 against 50925953343): the
 normalize fix changes 50 of 285,875 rows; perfect +0 / -3, distance +198. The
 score drops, so the rows were read. In i686-gcc-O2 (one build) the five changed
-rows are the same defect in the shipped output: <code>if (g) { log(..); if (g) ..
-}</code> had lost its second test, one function several times over. In the one
+rows are the same defect in the shipped output: <code>if (g) { log(..); if (g) .. }</code> had lost its second test, one function several times over. In the one
 disassembled, the machine reloads the global after the call and branches on it.
 <code>verify</code> cannot show it: all five are <code>diverged</code> before and after for another
 reason (four read a local that is never assigned, one stores a wrong byte),
@@ -2530,8 +2526,7 @@ The missing copies are planned, and the function is lowered once more with them.
 <li>No copy when a path brings the entry value, a guarded write, a write of part of
   the register, or a value no variable holds.</li>
 </ul>
-<p><strong>Result</strong>, twelve x86-64 binaries against the build before the fix, <code>verify
---tier ground-truth --runs 32</code> on every function whose output differs:</p>
+<p><strong>Result</strong>, twelve x86-64 binaries against the build before the fix, <code>verify --tier ground-truth --runs 32</code> on every function whose output differs:</p>
 <table>
 <thead>
 <tr>
@@ -2622,8 +2617,7 @@ read is replaced in the rebuild that adds the edge copies:</p>
 <li>otherwise the merge's variable is assigned at the end of each predecessor, if
   nothing but the merge can read it there.</li>
 </ul>
-<p><strong>Result</strong>, twelve x86-64 binaries against the build before this fix, <code>verify
---tier ground-truth --runs 32</code> on every function whose output differs:</p>
+<p><strong>Result</strong>, twelve x86-64 binaries against the build before this fix, <code>verify --tier ground-truth --runs 32</code> on every function whose output differs:</p>
 <table>
 <thead>
 <tr>
@@ -2715,8 +2709,7 @@ to survive a call, and a temporary renamed for its sign after the lowering
 </span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">MMC3_index</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">iVar13</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">iVar0</span><span class="w"> </span><span class="o">^</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span><span class="w"> </span><span class="n">xVar17</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">iVar13</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">xVar17</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="mi">4</span><span class="p">)</span><span class="w"> </span><span class="p">...</span>
 </span></code></pre></div>
-<p><strong>Result</strong>, twelve x86-64 binaries against the build before, <code>verify --tier
-ground-truth --runs 32</code> on every function whose output differs:</p>
+<p><strong>Result</strong>, twelve x86-64 binaries against the build before, <code>verify --tier ground-truth --runs 32</code> on every function whose output differs:</p>
 <table>
 <thead>
 <tr>
@@ -2824,8 +2817,7 @@ is written, and the body is lowered once more. Rules it needed:</p>
 return was typed wider than the 32-bit operation it returns, and a self view
 <code>x = (T)x</code> counted as a definition of its own.</p>
 <p><strong>Result</strong>, this branch against <code>main</code> (<code>59141c94e</code>) with default flags, so all of
-this branch's changes together, twelve x86-64 binaries, <code>verify --tier ground-truth
---runs 32</code> on every function whose output differs (1,593 of 13,224):</p>
+this branch's changes together, twelve x86-64 binaries, <code>verify --tier ground-truth --runs 32</code> on every function whose output differs (1,593 of 13,224):</p>
 <table>
 <thead>
 <tr>

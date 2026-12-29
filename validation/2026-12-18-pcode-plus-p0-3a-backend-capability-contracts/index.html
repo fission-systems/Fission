@@ -1940,8 +1940,7 @@ This is count-only: the run is not changed or stopped.</p>
 <li><code>cargo check --workspace --all-targets</code>: clean.</li>
 <li><code>fission-pcode-ir</code> 197 lib + 9 regression, <code>fission-sleigh</code> intrinsic integration (6),
   <code>fission-decompiler</code> render (24) pass; clippy
-  (<code>-p fission-pcode-ir -p fission-sleigh -p fission-decompiler -p fission-emulator -p fission-pcode
-  --all-targets</code>) clean; <code>fmt</code> clean; <code>scripts/check/phase_spec_anchors.py</code> ok.</li>
+  (<code>-p fission-pcode-ir -p fission-sleigh -p fission-decompiler -p fission-emulator -p fission-pcode --all-targets</code>) clean; <code>fmt</code> clean; <code>scripts/check/phase_spec_anchors.py</code> ok.</li>
 <li>New tests: verification on each of the nine backends is invisible to the other eight (exact
   language id and family fallback); mismatched capability entry rejected; registry rejects a
   declaration for another backend; Concrete claim survives Concrete evidence and is downgraded

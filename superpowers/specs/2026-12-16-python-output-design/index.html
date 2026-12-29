@@ -2143,8 +2143,7 @@ recovered from a native binary. It does not recover Python source from
   (<code>docs/schemas/cli-decomp-data.v1.schema.json</code>, both <code>code_language</code>
   enums), the MCP tool schema enum (<code>crates/fission-cli/src/cli/mcp/tools.rs</code>),
   and <code>docs/CLI.md</code>; plus the new <code>runtime</code> subcommand (§7) in
-  <code>crates/fission-cli/src/cli/args/</code> and its dispatcher, with a <code>cargo test
-  -p fission-cli</code> test that its stdout is the embedded module byte for byte.</li>
+  <code>crates/fission-cli/src/cli/args/</code> and its dispatcher, with a <code>cargo test -p fission-cli</code> test that its stdout is the embedded module byte for byte.</li>
 <li>Targeted-test CI gate: the PR touches <code>render/</code>, so it must add tests.</li>
 <li>Python target: CPython <strong>3.10+</strong> (<code>match</code> is used for switches and for the
   state-machine fallback).</li>
@@ -2249,8 +2248,7 @@ argument, each store, each return).</p>
   <code>mem.f80[p] = v</code> encodes 10 bytes (<code>types.rs</code> sizes <code>Float{80}</code> at 10). The
   Rust backend's 8-byte <code>f64</code> access is not copied.</li>
 <li>Operations Python would raise on go through helpers that return the IEEE /
-  p-code result: <code>fdiv(a, b)</code> (division by zero → ±inf / NaN), <code>ftoi(x,
-  bits, signed)</code> (NaN / out of range → the emulator's default rule,
+  p-code result: <code>fdiv(a, b)</code> (division by zero → ±inf / NaN), <code>ftoi(x, bits, signed)</code> (NaN / out of range → the emulator's default rule,
   <code>TruncOverflow::SaturateI64Mask</code>: saturate to i64, NaN → 0, keep the low
   bits; p-code leaves it undefined), <code>fmod(a, b)</code> (C's
   <code>fmod</code>, not Python's floor-mod <code>%</code>). Plain <code>/</code> is used only for <code>f64</code>
@@ -2274,16 +2272,14 @@ stack addresses must work, so not one flat <code>bytearray</code>). Pointers are
   the value contain a call or a load, the address is bound first
   (<code>_a1 = &lt;addr&gt;</code> then <code>mem.u32[_a1] = &lt;value&gt;</code>); otherwise the subscript
   form prints directly.</li>
-<li>Pointer arithmetic scales exactly as the C print does (<code>Scalar::Ptr {
-  stride }</code>): <code>p + 1</code> on an <code>int *</code> prints <code>p + 4</code>.</li>
+<li>Pointer arithmetic scales exactly as the C print does (<code>Scalar::Ptr { stride }</code>): <code>p + 1</code> on an <code>int *</code> prints <code>p + 4</code>.</li>
 <li><code>FieldAccess</code> and <code>Index</code> print as the same address arithmetic plus a
   sized access; the field name stays as a trailing comment
   (<code>mem.u32[p + 0x10]  # -&gt;len</code>) so the reader keeps it.</li>
 <li>Aggregates: an aggregate-typed value is <code>bytes</code> of its size.
   <code>AggregateCopy</code> (an expression: <code>src</code>, <code>size</code>) is <code>mem.read(src, size)</code>;
   when its destination is memory, the store is <code>mem.write(dst, &lt;bytes&gt;)</code>.</li>
-<li><strong>Locals in memory:</strong> a local lives in a frame slot (<code>local_18 =
-  frame.slot(8)</code>) and is accessed through <code>mem</code> when its address is taken
+<li><strong>Locals in memory:</strong> a local lives in a frame slot (<code>local_18 = frame.slot(8)</code>) and is accessed through <code>mem</code> when its address is taken
   (<code>AddressOfLocal</code>) <strong>or</strong> when it is a non-pointer aggregate that the body
   accesses by field or index (the case Rust also treats as address-taken,
   <code>rust.rs</code> around the <code>FieldAccess</code> / <code>Index</code> arms). Every other local is a
@@ -2318,8 +2314,7 @@ stack addresses must work, so not one flat <code>bytearray</code>). Pointers are
   Without a <code>continue</code>, the update simply ends the body.</li>
 <li><strong><code>do body while (cond)</code></strong> with the same flag, so <code>continue</code> reaches the
   condition: <code>while True:</code> / <code>if not _first1 and not cond: break</code> /
-  <code>_first1 = False</code> / body. Without a <code>continue</code>: body, then <code>if not cond:
-  break</code>.</li>
+  <code>_first1 = False</code> / body. Without a <code>continue</code>: body, then <code>if not cond: break</code>.</li>
 <li>A switch is a <code>match</code> on the wrapped scrutinee; <code>case 1 | 2:</code> for grouped
   values; <code>case _:</code> for default. A switch whose cases fall through is
   lowered with the same cascade idea as Rust: an entry index, then the
@@ -2334,8 +2329,7 @@ stack addresses must work, so not one flat <code>bytearray</code>). Pointers are
   loop uses a flag (<code>_brk1 = True; break</code> then <code>if _brk1: break</code> right after
   the inner loop). Anything more tangled goes to the state machine.</li>
 <li><strong><code>goto</code></strong>: Python has none. A function with a <code>goto</code> that does not
-  disappear in lowering prints as the <code>flatten.rs</code> state machine: <code>_state =
-  0</code> / <code>while True:</code> / <code>match _state:</code> with one <code>case</code> per basic block, each
+  disappear in lowering prints as the <code>flatten.rs</code> state machine: <code>_state = 0</code> / <code>while True:</code> / <code>match _state:</code> with one <code>case</code> per basic block, each
   block's statements in original order, each condition evaluated once. Total,
   duplicates nothing, reads worse: the cost the owner accepted with A.</li>
 <li><code>Select</code> (<code>?:</code>) prints as <code>a if c else b</code> (only the chosen arm runs, as in
@@ -2344,8 +2338,7 @@ stack addresses must work, so not one flat <code>bytearray</code>). Pointers are
   zero of its type with a <code># fission: no value in C</code> comment (the existing
   <code>SYNTHETIC_RETURN_MARKER</code> idea).</li>
 <li><strong>Variadic functions (call):</strong> a definition with <code>variadic_fixed_arity</code>
-  takes <code>*va</code> after its fixed parameters; <code>VaStart</code> prints <code>va_list =
-  va_start(va)</code> (runtime helper). Calls to variadic externs pass their extra
+  takes <code>*va</code> after its fixed parameters; <code>VaStart</code> prints <code>va_list = va_start(va)</code> (runtime helper). Calls to variadic externs pass their extra
   arguments positionally, as C does.</li>
 </ul>
 <h3 id="6-cpython-limits">6. CPython limits<a class="headerlink" href="#6-cpython-limits" title="Permanent link">&para;</a></h3>
@@ -2374,11 +2367,9 @@ its symbol table, <code>cstr</code>, <code>icall</code> / <code>register</code>,
   <code>fission_cli runtime python</code> prints it to stdout;
   <code>fission_cli runtime python --out &lt;dir-or-file&gt;</code> writes <code>fission_rt.py</code>
   (a directory gets <code>&lt;dir&gt;/fission_rt.py</code>), refusing to replace a file that
-  differs unless <code>--force</code>. The module's first line is <code># fission_rt api
-  1</code> (a runtime API number, bumped when the runtime's names or semantics
+  differs unless <code>--force</code>. The module's first line is <code># fission_rt api 1</code> (a runtime API number, bumped when the runtime's names or semantics
   change), and the printed header names the same <code>fission_rt api 1</code>, so a
-  mismatch is visible and output stays deterministic across releases. <code>docs/CLI.md</code> documents both the subcommand and the <code>--lang
-  python</code> header line that points to it.</li>
+  mismatch is visible and output stays deterministic across releases. <code>docs/CLI.md</code> documents both the subcommand and the <code>--lang python</code> header line that points to it.</li>
 </ul>
 <h3 id="8-testing">8. Testing<a class="headerlink" href="#8-testing" title="Permanent link">&para;</a></h3>
 <p>Mechanical evidence only (AGENTS.md): this adds a syntax, not a quality
@@ -2408,8 +2399,7 @@ sweep with <code>--lang c</code> (default) before/after shows zero output-hash c
   <code>fdiv(1.0, 0.0) == inf</code>, a 10-byte <code>f80</code> round trip). The first draft's
   third tier (executing printed fixtures) is dropped: ADR 0021 permits no
   external execution engine beyond its two named exceptions.</li>
-<li>Real-binary smoke (manual, reported in the PR, not a gate): <code>decomp
-  --addr</code> and <code>--all --lang python --json</code> on a couple of binaries; every
+<li>Real-binary smoke (manual, reported in the PR, not a gate): <code>decomp --addr</code> and <code>--all --lang python --json</code> on a couple of binaries; every
   row either passes <code>compile()</code> or is refused with a named reason. The
   refusal counts and the share of functions printed as a state machine are
   reported, as plain numbers.</li>
@@ -2431,8 +2421,7 @@ sweep with <code>--lang c</code> (default) before/after shows zero output-hash c
 </ul>
 <h2 id="owner-decisions">Owner decisions<a class="headerlink" href="#owner-decisions" title="Permanent link">&para;</a></h2>
 <ol>
-<li><strong>Runtime delivery:</strong> option (b), import only, plus <code>fission_cli runtime
-   python</code> (§7). Rejected: (a) inline per function (about 200 lines per
+<li><strong>Runtime delivery:</strong> option (b), import only, plus <code>fission_cli runtime python</code> (§7). Rejected: (a) inline per function (about 200 lines per
    row); (c) once per invocation (changes the JSON schema and MCP result).</li>
 <li><strong>CPython in tests:</strong> allowed for (a) <code>compile()</code> of printed fixtures,
    which executes nothing printed, and (b) unit tests of the shipped runtime

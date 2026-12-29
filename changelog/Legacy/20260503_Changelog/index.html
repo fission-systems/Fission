@@ -2021,8 +2021,7 @@
 <h2 id="sqlite3-raw-p-code-canary-parity-sib-extent-and-dynamic-copy">sqlite3 raw p-code canary parity: SIB extent and dynamic COPY<a class="headerlink" href="#sqlite3-raw-p-code-canary-parity-sib-extent-and-dynamic-copy" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Root cause:
-  sqlite3 canary rows <code>0x1800085d0</code> and <code>0x180008fd0</code> decoded <code>mov qword ptr
-  [rsp+disp8], rbx</code> through the correct <code>.sla ConstructTpl</code>, but Fission read
+  sqlite3 canary rows <code>0x1800085d0</code> and <code>0x180008fd0</code> decoded <code>mov qword ptr [rsp+disp8], rbx</code> through the correct <code>.sla ConstructTpl</code>, but Fission read
   the displacement from the SIB byte (<code>0x24</code>) instead of the following <code>disp8</code>
   byte. After fixing the displacement, the remaining difference was that
   Fission folded Ghidra's dynamic-output <code>COPY temp &lt;- RBX</code> before the backing
@@ -2121,8 +2120,7 @@
 <ul>
 <li>Ghidra 11.4.2 was used as the structure reference, but the local benchmark oracle
   run used Ghidra 12.0.4 because the existing local Ghidra project data was created
-  by a newer Ghidra and 11.4.2 failed with <code>data created with newer version and can
-  not be read</code>.</li>
+  by a newer Ghidra and 11.4.2 failed with <code>data created with newer version and can not be read</code>.</li>
 <li>Exact call-target owner counters remain <code>0</code> on this sqlite3 seed set. The next
   cycle should target indirect/import call target proof instead of broad stack-local
   promotion.</li>
@@ -2217,8 +2215,7 @@
   <code>benchmark/artifacts/full_benchmark/sqlite3_cycle_deindirect_v7_after</code></li>
 <li>Result:
   benchmark command completed, but Fission rows failed before the V7 NIR call
-  target path with <code>UnsupportedGeneratedSemantic: x86-64 runtime status is
-  executable_candidate</code>. The active local worktree contains an unrelated
+  target path with <code>UnsupportedGeneratedSemantic: x86-64 runtime status is executable_candidate</code>. The active local worktree contains an unrelated
   unstaged SLEIGH runtime gate change, so this run is not a valid decompiler
   quality regression measurement.</li>
 <li>Cross-check:
@@ -2252,14 +2249,12 @@
 <li>Result:
   vendor smoke failed before parity comparison with <code>fission_decode_error=4</code>,
   <code>missing_fission_instruction=12</code>, and Fission instruction count <code>0</code>. x86 and
-  x86-64 rows failed with <code>UnsupportedGeneratedSemantic: &lt;language&gt; runtime
-  status is executable_candidate</code>.</li>
+  x86-64 rows failed with <code>UnsupportedGeneratedSemantic: &lt;language&gt; runtime status is executable_candidate</code>.</li>
 <li>Ran sqlite3 raw p-code canary:
   <code>python3 benchmark/raw_p_code_benchmark/run_raw_pcode_parity.py --manifest benchmark/raw_p_code_benchmark/sqlite3_decompiler_canary_rows.json --ghidra-dir vendor/ghidra/ghidra_12.0.4_PUBLIC --fission-release --output-dir benchmark/artifacts/raw_p_code_benchmark/sqlite3_decompiler_canary_current</code></li>
 <li>Result:
   sqlite3 canary failed before NIR/decompiler entry with <code>fission_decode_error=3</code>
-  and all three rows reporting <code>UnsupportedGeneratedSemantic: x86-64 runtime
-  status is executable_candidate</code>.</li>
+  and all three rows reporting <code>UnsupportedGeneratedSemantic: x86-64 runtime status is executable_candidate</code>.</li>
 <li>Interpretation:
   the current local SLEIGH runtime state blocks raw p-code below NIR/HIR, so the
   sqlite3 full benchmark was intentionally not re-run as a V7 quality gate. The

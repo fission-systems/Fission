@@ -2144,8 +2144,7 @@ finer, documented, append-only registry (for example <code>input_not_found</code
 same call could succeed later (for example a timeout under load) as opposed to
 being permanently wrong.</p>
 <p>Per-function failures inside a batch (<code>decomp --all</code>, <code>--addresses-file</code>) stay
-rows in <code>data</code>, but each failed row carries the same <code>{code, kind, message,
-retryable}</code> object instead of a free-form <code>error</code> string, and the envelope
+rows in <code>data</code>, but each failed row carries the same <code>{code, kind, message, retryable}</code> object instead of a free-form <code>error</code> string, and the envelope
 exit code reflects them (next section). The ambiguous <code>fell_back</code> and <code>layer</code>
 fields keep their current meaning in <code>data</code>; a separate cleanup can rename
 them.</p>

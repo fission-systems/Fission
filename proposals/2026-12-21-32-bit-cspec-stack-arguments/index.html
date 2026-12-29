@@ -2190,8 +2190,7 @@ Left for a follow-up in #2753.</p>
 </table>
 <p><code>sample diff</code>: 0 regressed, 0 improved, 2 uncertain, 1 changed otherwise. The two
   uncertain rows (armv7 gcc <code>-O0</code>/<code>-Os</code> <code>tg_css_gen</code>, GED +6/+7, bounds overlapping) now
-  print 8 of the 9 arguments of <code>ku_draw_rounded_rect(bm, 0, 0, w, h, radius, blur, color,
-  shadow_color)</code> (4 before): more argument expressions, more nodes. The first run, before
+  print 8 of the 9 arguments of <code>ku_draw_rounded_rect(bm, 0, 0, w, h, radius, blur, color, shadow_color)</code> (4 before): more argument expressions, more nodes. The first run, before
   the callee-saved and empty-slot rules, put saved registers on four aarch64 rows and a local
   on one armv7 call (<code>g_strfreev(r0_6, (uchar)xVar285)</code>); both are gone.
 - [ ] Boundary audit: no new pass, helper or dependency.</p>

@@ -1962,8 +1962,7 @@
 <h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Binaries: four probe objects compiled for this change: <code>clang -O2 -msse4.2 -c</code>
-  of C and <code>clang -c</code> of hand-written x86-64 assembly; <code>aarch64-linux-gnu-gcc
-  -O2 -c</code> of C and <code>aarch64-linux-gnu-as -march=armv8.1-a</code> of assembly. The C
+  of C and <code>clang -c</code> of hand-written x86-64 assembly; <code>aarch64-linux-gnu-gcc -O2 -c</code> of C and <code>aarch64-linux-gnu-as -march=armv8.1-a</code> of assembly. The C
   functions each compute a value around one <code>lock</code>ed update, <code>xchg</code>, <code>crc32</code>,
   <code>pshufb</code>, <code>dmb</code>, <code>prfm</code>, <code>yield</code>, <code>tbl</code> or <code>uqsub</code>; the assembly functions
   are the same shapes without compiler help.</li>

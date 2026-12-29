@@ -1859,8 +1859,7 @@
     ret). <code>emit::x86_64</code> is a same-shaped, unimplemented stub — this
     session's own dev machine is Apple Silicon, so x86-64 host codegen
     could not be built <em>and verified</em> here the same way.</li>
-<li><code>selfjit::compiler::SelfJitCompiler</code>: translates <code>Copy</code>, <code>IntAdd/
-    Sub/And/Or/Xor</code>, <code>IntEqual/NotEqual/SLess/Less</code>, and single-exit
+<li><code>selfjit::compiler::SelfJitCompiler</code>: translates <code>Copy</code>, <code>IntAdd/ Sub/And/Or/Xor</code>, <code>IntEqual/NotEqual/SLess/Less</code>, and single-exit
     <code>Branch</code>/<code>CBranch</code> into real AArch64 machine code, reusing the
     <em>same</em> <code>jit_read_space</code>/<code>jit_write_space</code> host callbacks
     <code>crate::jit::compiler</code> (Cranelift) already uses rather than
@@ -1879,8 +1878,7 @@
    all compiled functions alive for the process's lifetime.</li>
 <li>The fixed "value is here right now" registers originally lived in
    X9-X11 — caller-saved per AAPCS64, which a <em>second</em>
-   <code>jit_read_space</code> call is explicitly permitted to clobber. <code>10 +
-   32</code> silently came out as leftover garbage from inside
+   <code>jit_read_space</code> call is explicitly permitted to clobber. <code>10 + 32</code> silently came out as leftover garbage from inside
    <code>jit_read_space</code>'s own compiled body, not 42, until moved to
    callee-saved X20-X22 (alongside the existing X19 for the emulator
    pointer) with the prologue/epilogue extended to match.</li>
@@ -1963,8 +1961,7 @@
     neither implemented in the emitter) — user confirmed leaving them for
     a later batch.</li>
 <li>Validated: <code>fission-emulator --lib</code> 42/42 (5 new opcode-coverage
-    tests + the regression test above), full workspace <code>cargo build
-    --workspace</code> clean, clippy clean on every changed file.</li>
+    tests + the regression test above), full workspace <code>cargo build --workspace</code> clean, clippy clean on every changed file.</li>
 </ul>
 
 

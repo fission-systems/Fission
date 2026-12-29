@@ -2053,8 +2053,7 @@ pools), relative to another base (GOTOFF, PE RVAs), or through fixup chains
 <li>A later call ends a result only if its callee writes the register first. A
   callee that returns <code>xor eax, eax</code>, begins with <code>push rax</code>, or leaves through
   a jump before writing is not shown to, so the result stays.</li>
-<li>A void function that ends with a loaded value in <code>RAX</code> or <code>XMM0</code> (<code>*dst =
-  *src</code>), or that has a stack canary, keeps its fabricated return.</li>
+<li>A void function that ends with a loaded value in <code>RAX</code> or <code>XMM0</code> (<code>*dst = *src</code>), or that has a stack canary, keeps its fabricated return.</li>
 <li>Not checked: a preceding function falling through into A, and x86-64 large
   code model PIC, which forms addresses as GOT-relative offsets.</li>
 </ul>

@@ -2319,8 +2319,7 @@ the repository and never executed natively:</p>
 <li><code>extract_opcode_fetch</code> succeeds on all four VMProtect 2 samples (forward on
   <code>not-packed</code> / <code>just-virtualization</code>, backward on <code>ultra</code> / <code>ultra-10-vms</code>).</li>
 <li>On <code>not-packed/vmptest1.vmp.exe</code> entry <code>0x140001000</code>, <code>extract_vm_entry</code>
-  resolves <code>vip=0x140007c17, key=0x140007c17, table=0x140004759,
-  tail=0x140007a74</code> and all <strong>17 entry-stack register slots</strong> (including
+  resolves <code>vip=0x140007c17, key=0x140007c17, table=0x140004759, tail=0x140007a74</code> and all <strong>17 entry-stack register slots</strong> (including
   <code>RFLAGS:+0x18</code>). <code>trace_register_vm_cfg</code> decodes three blocks (280 virtual
   instructions); the first ends in a <code>CondBranch</code> on the trap flag
   (<code>EntryStack[24] &amp; 0x100</code>). <strong>Neither successor is a function return.</strong> Each

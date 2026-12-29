@@ -2026,9 +2026,7 @@
     <code>the_default_convention_is_generic</code>; the x86 controls <code>alloca_probe_is_found_on_x86_32</code> and
     <code>x86_64_pe_is_still_pe_x64_auto</code> pass both ways.</li>
 <li>[x] Crate-level gate (MEASURED): <code>cargo nextest run -p fission-pcode</code> 1994 passed (after the
-  helper edits); <code>-p fission-midend-normalize -p fission-midend-prehir -p fission-midend-core
-  -p fission-midend-structuring -p fission-presentation -p fission-decompiler -p fission-loader
-  -p fission-core -p fission-cspec</code> 2974 passed (after the routing-test edit), 3 skipped.</li>
+  helper edits); <code>-p fission-midend-normalize -p fission-midend-prehir -p fission-midend-core -p fission-midend-structuring -p fission-presentation -p fission-decompiler -p fission-loader -p fission-core -p fission-cspec</code> 2974 passed (after the routing-test edit), 3 skipped.</li>
 <li>[x] Focused rows (MEASURED, <code>decomp --all</code>, task 6's CLI against this change): all 32
   <code>multi_arch_{calls,core}_*_o2.elf</code> fixtures byte-identical; the 14 PE fixtures (x86-64 and
   i686) give byte-identical <code>info</code> and <code>decomp --all</code>.</li>

@@ -2330,8 +2330,7 @@ Ghidra refs: <code>blockaction.hh</code> (<code>CollapseStructure</code>, <code>
 <li><strong>TraceDAG likely-goto:</strong> <code>TraceDag::select_likely_unstructured_edge</code> +<br />
 <code>select_bad_edge</code> prefers TraceDAG scores (Ghidra <code>selectBadEdge</code>); collapse-loop<br />
    virtualization <strong>default on</strong> (<code>FISSION_COLLAPSE_LOOP=0</code> to disable).  </li>
-<li><strong>CollapseStructure path:</strong> <code>collapse_structure::{emit_likely_edges_for_loop,  
-   select_goto, collapse_all_virtualize_one}</code> wired into <code>try_virtualize_one_bad_edge</code><br />
+<li><strong>CollapseStructure path:</strong> <code>collapse_structure::{emit_likely_edges_for_loop, select_goto, collapse_all_virtualize_one}</code> wired into <code>try_virtualize_one_bad_edge</code><br />
    (LoopBody emitLikelyEdges → TraceDAG → FAS residual).  </li>
 <li><strong>Graph-only reconstruct:</strong> residual walk skips tombstoned indices <strong>and</strong> any<br />
    block whose label already appears inside a structured region body (no second<br />

@@ -1881,8 +1881,7 @@
 <p>Fission's output surface is one structured HIR tree after presentation (ADR
 0015), printed in C (the scored surface) or in Go/Rust/Python by syntax
 emitters under <code>crates/fission-pcode/src/render/lang/</code>. An LLVM IR syntax view
-can make the same tree consumable by LLVM tools: <code>llvm-as</code>/<code>opt
--passes=verify</code> check structural well-formedness, <code>opt</code> can analyse or
+can make the same tree consumable by LLVM tools: <code>llvm-as</code>/<code>opt -passes=verify</code> check structural well-formedness, <code>opt</code> can analyse or
 re-optimise the module, and <code>llc</code>/frontends can consume it for instrumentation
 or re-execution experiments.</p>
 <p>It cannot be a semantic oracle. Decompiled types, pointer widths and globals
@@ -1974,12 +1973,10 @@ accepts.</p>
    accepts it.</li>
 <li><strong>External-tool contract.</strong> LLVM tools remain CI/test oracles (like
    <code>llvm-mc</code>/<code>opt</code> in the WQC corpus scripts): processes, never a linked
-   library and never a production dependency. <code>llvm-as</code> and <code>opt
-   -passes=verify</code> verify structural/type well-formedness across the supported
+   library and never a production dependency. <code>llvm-as</code> and <code>opt -passes=verify</code> verify structural/type well-formedness across the supported
    toolchains; they do not establish semantic equivalence.</li>
 <li><strong>Version-matrix verification.</strong> <code>scripts/ci/llvm_ir_version_matrix.py</code>
-   builds each checked-in fixture with <code>fission_cli decomp --all --lang
-   llvm-ir --json</code> and runs every non-empty module through <code>llvm-as</code> and
+   builds each checked-in fixture with <code>fission_cli decomp --all --lang llvm-ir --json</code> and runs every non-empty module through <code>llvm-as</code> and
    <code>opt -passes=verify</code> for each supplied <code>--llvm-bin</code> toolchain, reporting
    the version from <code>llvm-as --version</code> and failing on any rejected module.
    The draft workflow <code>.github/workflows/llvm-ir-versions.yml</code> (non-required;

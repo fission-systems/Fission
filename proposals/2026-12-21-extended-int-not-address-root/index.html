@@ -1986,8 +1986,7 @@ pointer does not lead to an address root either.</p>
 </tr>
 </tbody>
 </table>
-<p>Forced FCS is <code>FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1
-  FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</code>.
+<p>Forced FCS is <code>FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS</code>.
 - The defect is not limited to FCS. On <code>main</code>'s default path <code>0xcdf4d</code>, whose
   machine code is <code>mov edi, edi; lea rax, [table]; mov [rax+rdi], sil</code>, prints
   <code>long long f(uchar * a1, uchar a2)</code> and indexes with all 64 bits of <code>a1</code>;
@@ -2092,8 +2091,7 @@ directly (<code>p = param_1; *p</code>) is a pointer, and the narrow type was th
       unsigned, 16 and 32 bits, both pointer widths; a pointer-width value under
       a cast is still an address root). Negative control: with <code>main</code>'s
       <code>pointer_roles.rs</code> both fail with <code>Ptr(u8)</code> against <code>i32</code>.</li>
-<li>[x] Crate gate: <code>cargo nextest run -p fission-midend-normalize -p
-      fission-pcode</code>; fmt; clippy on <code>fission-midend-normalize</code>.</li>
+<li>[x] Crate gate: <code>cargo nextest run -p fission-midend-normalize -p fission-pcode</code>; fmt; clippy on <code>fission-midend-normalize</code>.</li>
 <li>[x] Anchors: both <code>diverged</code> -&gt; <code>equivalent</code> under forced FCS.</li>
 <li>[x] Correctness: output before/after in three modes, <code>verify</code> on every function
       that differs. Stop: any newly <code>diverged</code> or <code>suspect</code>.</li>
@@ -2113,8 +2111,7 @@ directly (<code>p = param_1; *p</code>) is a pointer, and the narrow type was th
 <h2 id="8-result">8. Result<a class="headerlink" href="#8-result" title="Permanent link">&para;</a></h2>
 <p>Measured 2026-12-25. Before is <code>main</code> at c3eb81a1d, after is that commit with
 this change; both <code>quick-release</code> builds from a macOS runner, cache off
-(<code>FISSION_BENCHMARK_NO_CACHE=1</code>). Verdicts are <code>verify --tier ground-truth
---runs 32</code>, checked runs in parentheses.</p>
+(<code>FISSION_BENCHMARK_NO_CACHE=1</code>). Verdicts are <code>verify --tier ground-truth --runs 32</code>, checked runs in parentheses.</p>
 <p><strong>Output.</strong> Functions whose JSON row differs:</p>
 <table>
 <thead>

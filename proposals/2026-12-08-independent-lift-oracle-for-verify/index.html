@@ -2281,8 +2281,7 @@ as a host difference (<code>@host</code>). Section 9 lists what the prototype fo
 <p>Runs on 2026-12-08 at this PR's test code, default seed <code>0x5eedf15510a00001</code>,
 4 states per gate encoding:</p>
 <ul>
-<li>x86-64: <code>cargo xtask remote --os linux nextest run -p fission-emulator
-  --test native_differential --no-capture</code>, twice, on two runner CPUs (Intel
+<li>x86-64: <code>cargo xtask remote --os linux nextest run -p fission-emulator --test native_differential --no-capture</code>, twice, on two runner CPUs (Intel
   Xeon 6975P-C, AMD EPYC 7763). Identical gate numbers on both.</li>
 <li>AArch64: the same on <code>--os macos</code> (Apple M1, virtual). The PR's own CI runs
   it on <code>ubuntu-24.04-arm</code>.</li>

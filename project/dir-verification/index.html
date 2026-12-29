@@ -1930,8 +1930,7 @@
     runs, same thread-local side-channel pattern) since nothing previously
     exposed the raw post-structuring AST at all (only rendered text via
     <code>take_last_layered_pseudocode</code>).</li>
-<li><strong>First real end-to-end run</strong> (<code>crates/fission-dir/tests/
-    real_binary_end_to_end.rs</code>, fixture <code>testdata/max2.elf</code> /
+<li><strong>First real end-to-end run</strong> (<code>crates/fission-dir/tests/ real_binary_end_to_end.rs</code>, fixture <code>testdata/max2.elf</code> /
     <code>testdata/src_max2.c</code> -- a tiny real <code>-O0</code> static x86-64 binary built
     for this test via <code>zig cc</code>, deliberately <em>not</em> hand-built p-code, so
     stack-spilled args/locals actually exercise Fission's stack-slot
@@ -1941,8 +1940,7 @@
     hand-built Phase 1 unit tests</strong>:<ol>
 <li>Real x86 comparisons almost never survive to this HIR snapshot as a
    plain <code>HirBinaryOp</code> comparison -- they go through SLEIGH's flag-
-   recovery machinery (<code>of = __sborrow(a,b); sf = ...; zf = ...; if
-   (zf || xVar) ...</code>), which HIR represents as <code>HirExpr::Call</code> to one
+   recovery machinery (<code>of = __sborrow(a,b); sf = ...; zf = ...; if (zf || xVar) ...</code>), which HIR represents as <code>HirExpr::Call</code> to one
    of a small, fixed set of pure intrinsic names
    (<code>fission_pcode::midend::support::expr_util::is_pure_intrinsic_call</code>:
    <code>__carry</code>/<code>__scarry</code>/<code>__sborrow</code>/<code>__popcount</code>). Without recognizing
@@ -2108,8 +2106,7 @@
     consumes it.</li>
 <li>Removed: <code>crates/fission-dir/</code> entirely, its workspace member entry.
     Fixed two now-dangling doc-comment references to <code>fission-dir</code>/
-    <code>fission_dir::diff::diff_dir_hir</code> (in <code>fission-midend-core/src/ir/
-    hir.rs</code> and <code>fission-pcode/src/midend/orchestrate.rs</code>) — nothing else
+    <code>fission_dir::diff::diff_dir_hir</code> (in <code>fission-midend-core/src/ir/ hir.rs</code> and <code>fission-pcode/src/midend/orchestrate.rs</code>) — nothing else
     in the workspace ever referenced the crate (confirmed via grep before
     deleting). Also fixed a stale doc reference to a
     <code>dir_function_to_hir_function</code> function name that was never actually
@@ -2121,8 +2118,7 @@
     currently reads them — cheap to keep, and exactly what a future
     verifier (this crate's replacement, or a differently-scoped one)
     would need again.</li>
-<li>Validated: <code>cargo build --workspace</code> clean, <code>golden_corpus_check.py
-    check</code> clean (160/160, determinism holds).</li>
+<li>Validated: <code>cargo build --workspace</code> clean, <code>golden_corpus_check.py check</code> clean (160/160, determinism holds).</li>
 <li><strong>New crate <code>fission-midend-dir</code>: split DIR out of <code>fission-midend-core</code>,
   2026-07-22.</strong> User's follow-up concern after the <code>fission-dir</code> deletion:
   <code>fission-midend-core</code> (the shared substrate nearly everything depends
@@ -2151,8 +2147,7 @@
     <code>abi_param.rs</code>/<code>fast_hash.rs</code>/<code>labels.rs</code>/<code>wave_stats.rs</code>/<code>ir/{build_stats,decomp_facts,inference,options,stats_merge}.rs</code>),
     <code>util</code> (kept <code>Hir</code>-typed for <code>render</code>).</li>
 <li><strong>Real, load-bearing discovery made while splitting, not assumed</strong>:
-    <code>render/mod.rs</code>'s own <code>expr_type</code> import (<code>use crate::midend::{...
-    expr_type}</code>) turned out to resolve through <code>fission-pcode</code>'s <em>own</em>,
+    <code>render/mod.rs</code>'s own <code>expr_type</code> import (<code>use crate::midend::{... expr_type}</code>) turned out to resolve through <code>fission-pcode</code>'s <em>own</em>,
     second, independent <code>expr_type</code> copy in <code>midend/support/expr_util.rs</code>
     (the file this session's <code>is_pure_intrinsic_call</code> builtin list came
     from originally) — not <code>fission-midend-core::util::expr_type</code> as
@@ -2163,10 +2158,7 @@
     which nothing in <code>render</code> had actually been using all along.</li>
 <li><strong>Mechanism</strong>: same scripted-rename-then-let-the-compiler-find-it
     discipline as the earlier DIR-independence split, but for import paths
-    rather than identifiers — <code>fission_midend_core::{util_dir,
-    action_pipeline, vsa}::</code> → <code>fission_midend_dir::{util, action_pipeline,
-    vsa}::</code>, plus splitting every mixed <code>use fission_midend_core::ir::{Dir*,
-    Nir*, ...}</code> import into two lines (scripted via a Python regex pass
+    rather than identifiers — <code>fission_midend_core::{util_dir, action_pipeline, vsa}::</code> → <code>fission_midend_dir::{util, action_pipeline, vsa}::</code>, plus splitting every mixed <code>use fission_midend_core::ir::{Dir*, Nir*, ...}</code> import into two lines (scripted via a Python regex pass
     that classifies each imported name against the known <code>Dir*</code> type list,
     not by hand). <code>fission-midend-normalize</code>/<code>fission-midend-structuring</code>'s
     preludes/glob-reexports switched from curated re-export lists to plain
@@ -2176,8 +2168,7 @@
     underlying item via two paths (both crates re-export
     <code>NirType</code>/<code>NirBinding</code>/etc identically) is not an ambiguity error in
     Rust, which is what makes this simplification safe.</li>
-<li>Hit a real, unrelated blocker mid-validation: <code>cargo nextest run
-    --workspace</code> failed with "No space left on device" -- <code>target/</code> had
+<li>Hit a real, unrelated blocker mid-validation: <code>cargo nextest run --workspace</code> failed with "No space left on device" -- <code>target/</code> had
     grown to 226GiB. <code>cargo clean</code> freed 289GiB before re-running; not a
     code issue.</li>
 <li>Validated: <code>fission-midend-core --lib</code> 5/5, <code>fission-midend-dir --lib</code>
@@ -2201,8 +2192,7 @@
     decompile, before any other decompile call on the thread, since the
     snapshot is a single-slot thread-local) → <code>RustSleighRender::code_dir</code>
     → <code>CliRustOutcome::Success::code_dir</code> → JSON <code>"code_dir"</code> field
-    (present only when requested) / plain-text <code>// ===== DIR
-    (pre-structuring) =====</code> appended section. <code>print_dir_function</code>
+    (present only when requested) / plain-text <code>// ===== DIR (pre-structuring) =====</code> appended section. <code>print_dir_function</code>
     (<code>fission-pcode/src/midend/mod.rs</code>) renders a <code>DirFunction</code> snapshot
     by converting it to <code>HirFunction</code> via the real <code>dir_stmts_to_hir_stmts</code>
     conversion and reusing the production HIR printer — deliberately not
@@ -2225,11 +2215,9 @@
     conspicuously large diff (<code>missing_in_hir={'if': 3, 'goto': 3, ...}</code>)
     in all 17 binaries containing it. Root-caused by hand (not guessed):
     added temporary instrumentation tracing whether a specific label
-    survived through the pipeline at each of the ~20 <code>fission-midend-
-    normalize</code> cleanup passes (all clean), the standalone
+    survived through the pipeline at each of the ~20 <code>fission-midend- normalize</code> cleanup passes (all clean), the standalone
     <code>eliminate_redundant_var_assigns</code> call, the <code>DirFunction → HirFunction</code>
-    conversion, <code>apply_preview_type_hints</code>, and <code>recover_global_symbol_
-    accesses</code> (all clean, label present) — only vanishing inside
+    conversion, <code>apply_preview_type_hints</code>, and <code>recover_global_symbol_ accesses</code> (all clean, label present) — only vanishing inside
     <code>render_layered_pseudocode</code>'s HIR-only <code>apply_hir_presentation</code> step
     (<code>fission-pcode/src/render/presentation/mod.rs</code>), specifically
     <code>prune_unreachable_after_total_return</code>. That pass truncates a
@@ -2241,21 +2229,18 @@
     <code>__set_app_type</code>/<code>__p__fmode</code> setup) — genuinely live code, reachable
     only via that goto. The pass deleted the labeled block anyway, leaving
     the goto dangling and silently dropping the PE-header detection branch
-    from HIR output (present in DIR and in NIR, since <code>apply_hir_
-    presentation</code> only runs for the HIR profile — this was HIR-only
+    from HIR output (present in DIR and in NIR, since <code>apply_hir_ presentation</code> only runs for the HIR profile — this was HIR-only
     presentation-layer breakage, not a structuring/normalize semantic
     bug). Confirmed this reproduces in plain <code>decomp --layer hir</code> with no
     <code>--dir</code> involved — a pre-existing production bug the new tool
     surfaced, not something the DIR-capture code introduced.</li>
 <li><strong>Fix</strong>: <code>prune_unreachable_after_total_return</code> now computes the set
-    of all <code>goto</code> targets referenced anywhere in the function (<code>collect_
-    goto_targets</code>) before truncating, and — when the tail it's about to
+    of all <code>goto</code> targets referenced anywhere in the function (<code>collect_ goto_targets</code>) before truncating, and — when the tail it's about to
     discard contains a still-referenced <code>Label</code> — drains only the
     genuinely dead filler before that label instead of truncating past it,
     leaving the reachable labeled block intact. Added a regression test
     (<code>hir_presentation_keeps_goto_target_after_unconditional_return</code>)
-    reproducing the minimal shape (<code>if (c) goto L; x = 1; return x; L: y =
-    2; return y;</code>). The existing <code>check_hir_presentation_invariants</code>
+    reproducing the minimal shape (<code>if (c) goto L; x = 1; return x; L: y = 2; return y;</code>). The existing <code>check_hir_presentation_invariants</code>
     revert-on-violation safety net (ADR 0011) did not catch this class of
     bug — it checks call/load counts, use-without-def, and empty-if
     shells, not dangling gotos — left as-is rather than expanded, since
@@ -2263,14 +2248,10 @@
     correct place to fix it and a second defense-in-depth layer wasn't
     needed to close this specific finding.</li>
 <li><strong>Confirmed false positives, not chased further</strong> (both from
-    legitimate <code>apply_hir_presentation</code> folds, documented in <code>dir_hir_
-    check.py</code>'s own docstring): <code>while (1) { if (!c) break; ... }</code> →
+    legitimate <code>apply_hir_presentation</code> folds, documented in <code>dir_hir_ check.py</code>'s own docstring): <code>while (1) { if (!c) break; ... }</code> →
     <code>while (c) { ... }</code> (<code>count_bits</code>, <code>list_sum</code>, <code>sum_array</code>,
-    <code>rolling_hash32</code>), <code>if (c) { return a; } return b;</code> → <code>return c ? a :
-    b;</code> (<code>clamp</code>), and comparison-operand canonicalization <code>k &lt; x</code> → <code>x &gt;
-    k</code> (<code>rc4_init</code>, from <code>canonicalize_presentation_conditions</code>'s "prefer
-    <code>x op k</code> over <code>k op x</code>" rule) plus a single <code>if (c) goto L</code> → <code>if (!c)
-    {...}</code> inversion (<code>fibonacci</code>).</li>
+    <code>rolling_hash32</code>), <code>if (c) { return a; } return b;</code> → <code>return c ? a : b;</code> (<code>clamp</code>), and comparison-operand canonicalization <code>k &lt; x</code> → <code>x &gt; k</code> (<code>rc4_init</code>, from <code>canonicalize_presentation_conditions</code>'s "prefer
+    <code>x op k</code> over <code>k op x</code>" rule) plus a single <code>if (c) goto L</code> → <code>if (!c) {...}</code> inversion (<code>fibonacci</code>).</li>
 <li>Validated: <code>golden_corpus_check.py check</code> — the fix changed rendered
     output for exactly the 16 <code>pre_c_init</code> occurrences (expected, reviewed
     by hand, snapshot updated via <code>update</code>), then re-ran clean (160/160,
@@ -2290,9 +2271,7 @@
   <code>EnterPlanMode</code>/<code>ExitPlanMode</code> (approved plan preserved at
   <code>.claude/plans/quirky-coalescing-lemur.md</code>), executed in four
   incrementally-committed phases.</li>
-<li><strong>Crate placement</strong>: <code>crates/fission-verify</code> depends on <code>fission-core,
-    fission-loader, fission-static, fission-midend-core, fission-midend-dir,
-    fission-decompiler, fission-solver, fission-emulator, fission-sleigh</code>.
+<li><strong>Crate placement</strong>: <code>crates/fission-verify</code> depends on <code>fission-core, fission-loader, fission-static, fission-midend-core, fission-midend-dir, fission-decompiler, fission-solver, fission-emulator, fission-sleigh</code>.
     Confirmed acyclic before creating it: <code>fission-solver</code> has zero
     <code>fission-*</code> deps; <code>fission-emulator</code> and <code>fission-decompiler</code> don't
     depend on each other; <code>fission-cli</code> already depended on both, so this
@@ -2318,13 +2297,11 @@
     capability the deleted crate never had -- checks HIR against what the
     <em>real machine code</em> actually computes, not just against DIR.<ul>
 <li><strong>One additive change to <code>fission-emulator</code></strong> (<code>core.rs</code>): extracted
-  <code>run()</code>'s loop body into <code>run_inner(stop_pc: Option&lt;u64&gt;) -&gt;
-  Result&lt;RunOutcome&gt;</code>; <code>run()</code> is now a thin wrapper (<code>run_inner(None)</code>,
+  <code>run()</code>'s loop body into <code>run_inner(stop_pc: Option&lt;u64&gt;) -&gt; Result&lt;RunOutcome&gt;</code>; <code>run()</code> is now a thin wrapper (<code>run_inner(None)</code>,
   unchanged behavior/signature), and new <code>run_until_pc(stop_pc)</code> reuses
   the same loop (HLE-trap band, signals, TTD bookkeeping intact)
   instead of a duplicate one. New exported <code>RunOutcome</code> enum
-  (<code>Returned/Halted/SymGate/HitBudget/ProcessExited/LoopExit/
-  Interrupted</code>) -- distinct, reported outcomes, nothing coerced into a
+  (<code>Returned/Halted/SymGate/HitBudget/ProcessExited/LoopExit/ Interrupted</code>) -- distinct, reported outcomes, nothing coerced into a
   silent pass/fail. <code>fission-emulator</code>'s own suite: 81/88 both before
   and after (same 7 pre-existing failures).</li>
 <li><code>EmulatorHarness</code> (<code>emu_driver.rs</code>) builds a real, loaded process
@@ -2390,8 +2367,7 @@
   proved genuinely different with a real solver-found counterexample.</li>
 </ul>
 </li>
-<li><strong>CLI entry point</strong>: new <code>fission_cli verify BINARY --addr ADDR --tier
-    {concrete,ground-truth,symbolic,all}</code> subcommand (<code>VerifyArgs</code> in
+<li><strong>CLI entry point</strong>: new <code>fission_cli verify BINARY --addr ADDR --tier {concrete,ground-truth,symbolic,all}</code> subcommand (<code>VerifyArgs</code> in
     <code>cli/args/mod.rs</code>, handler in <code>cli/oneshot/mod.rs</code>, modeled on the
     existing <code>sandbox</code> handler for emulator setup). Required adding
     <code>"verify"</code> to <code>CANONICAL_SUBCOMMANDS</code> (<code>cli/args/mod.rs</code>) -- without it,
@@ -2411,8 +2387,7 @@
     with a <em>negative</em> second argument (e.g. <code>clamp(0, -1, 0)</code>) takes the
     wrong branch at its first signed comparison (<code>0 &gt;= -1</code> evaluates
     false) when actually executed. Confirmed the stack layout and spilled
-    argument values were correct via direct memory dumps (<code>[rbp+0x10..
-    0x20]</code> held exactly the intended <code>0, 0xFFFFFFFF, 0</code>), and confirmed
+    argument values were correct via direct memory dumps (<code>[rbp+0x10.. 0x20]</code> held exactly the intended <code>0, 0xFFFFFFFF, 0</code>), and confirmed
     <code>fission-emulator</code>'s p-code interpreter (<code>pcode/eval.rs</code>'s <code>IntSLess</code>)
     correctly sign-extends both operands before comparing -- but confirmed
     via <code>core.rs</code>'s own doc comment ("JIT-only multi-instruction TB path...
@@ -2431,8 +2406,7 @@
 <li>Validated: <code>fission-verify</code> test suite 10/10 (2 tests per phase,
     real-corpus-grounded, each phase's "does it actually catch a bug" claim
     proven by a corrupted-input test, not just a happy-path pass), full
-    <code>cargo build --workspace</code> clean, <code>cargo nextest run --workspace
-    --no-fail-fast</code> 2163/2170 (same 7 pre-existing unrelated
+    <code>cargo build --workspace</code> clean, <code>cargo nextest run --workspace --no-fail-fast</code> 2163/2170 (same 7 pre-existing unrelated
     <code>fission-emulator</code> failures throughout every phase, zero new
     regressions), <code>fission-cli --lib</code> 45/45, <code>golden_corpus_check.py</code>
     clean (160/160, determinism holds).</li>

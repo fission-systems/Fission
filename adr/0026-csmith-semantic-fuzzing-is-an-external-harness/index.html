@@ -1979,8 +1979,7 @@ whose arity disagrees with their call sites).</p>
 <li>
 <p><strong>Every case is its own recipe.</strong> A case id
    (<code>&lt;profile&gt;-&lt;seed&gt;-&lt;compiler&gt;-&lt;opt&gt;-&lt;arch&gt;-&lt;stripped|unstripped&gt;</code>)
-   rebuilds its program with one command (<code>semantic-fuzz reproduce --case
-   ID</code>); tool versions are pinned in <code>xtask/semantic-fuzz-tools.lock</code> and
+   rebuilds its program with one command (<code>semantic-fuzz reproduce --case ID</code>); tool versions are pinned in <code>xtask/semantic-fuzz-tools.lock</code> and
    recorded with the Fission commit and binary hash in every run. The options
    that can change a verdict (<code>--recompile-opt</code>, <code>--timeout-s</code>, <code>--mem-mb</code>)
    are recorded in each case and carried in its reproduce command when they

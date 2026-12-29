@@ -1859,8 +1859,7 @@
   irreducible control flow): 63.8s → 3.4s decomp time (~18x), almost
   entirely from <code>structuring_duration_ms</code> (60.0s → 1.9s).</li>
 <li><strong>Follow-up opened by the above: <code>SESE_REGION_PROOF_BUDGET_MS</code> is
-  wall-clock, not deterministic</strong> (<code>fission-midend-structuring/src/
-  linear_recovery.rs</code>, <code>= 500.0</code>, checked via <code>Instant::now()</code> in
+  wall-clock, not deterministic</strong> (<code>fission-midend-structuring/src/ linear_recovery.rs</code>, <code>= 500.0</code>, checked via <code>Instant::now()</code> in
   <code>sese_region_proof_budget_exceeded</code>). The RegisterNamer fix sped up each
   candidate-region proof attempt enough that more attempts complete inside
   the same 500ms window, which changes <em>which</em> regions get promoted —
@@ -1879,8 +1878,7 @@
   <code>sese_region_proof_budget_exceeded()</code> calls since the structuring attempt
   began (<code>PreviewBuilder::sese_region_proof_calls: Cell&lt;u64&gt;</code>, reset
   alongside <code>structuring_start</code> in <code>CollapseDriver::run</code>). Trait method
-  signature unchanged (<code>fn sese_region_proof_budget_exceeded(&amp;self) -&gt;
-  bool</code>), only its implementation — no call-site changes needed at any of
+  signature unchanged (<code>fn sese_region_proof_budget_exceeded(&amp;self) -&gt; bool</code>), only its implementation — no call-site changes needed at any of
   the existing check points in <code>sese_driver.rs</code>/<code>linear_recovery.rs</code>. Added
   one new trait method, <code>reset_sese_region_proof_budget()</code>. Validated:
   1312/1312 tests, <code>golden_corpus_check.py</code> clean on both <code>release</code> and
@@ -1905,12 +1903,10 @@
   Replaced with <code>STRUCTURING_TOTAL_WORK_BUDGET: u64 = 200_000</code>, a count
   of checkpoint calls since <code>CollapseDriver::run</code> began, shared via
   <code>Rc&lt;Cell&lt;u64&gt;&gt;</code> (<code>StructuringHost::structuring_total_work_counter()</code>
-  — plain <code>Cell&lt;u64&gt;</code> doesn't work here since <code>IfLoweringBudget::
-  checkpoint()</code> has no <code>&amp;host</code> reference and needs its own live handle
+  — plain <code>Cell&lt;u64&gt;</code> doesn't work here since <code>IfLoweringBudget:: checkpoint()</code> has no <code>&amp;host</code> reference and needs its own live handle
   onto the same counter <code>loops.rs</code>'s direct checks touch). The per-
   instance 10ms wall-clock check is removed outright, not replaced —
-  it was already OR'd with a deterministic <code>subcalls &gt;
-  CONDITION_RECOVERY_SUBCALL_LIMIT</code> check, but the OR meant whichever
+  it was already OR'd with a deterministic <code>subcalls &gt; CONDITION_RECOVERY_SUBCALL_LIMIT</code> check, but the OR meant whichever
   fired first (timing-dependent or deterministic) decided the actual
   trip point; now <code>subcalls</code> alone decides it. Validated: 1357/1357
   tests, 3x back-to-back <code>golden_corpus_check.py</code> runs (160 functions +
@@ -1938,10 +1934,8 @@
   running in the background for the process's lifetime; this only stops
   it from blocking the <em>queue</em>. The deeper issue: <code>timeout_ms</code> is
   threaded through five call layers (<code>render_one_function_inner</code> →
-  <code>render_with_rust_sleigh</code> → <code>select_nir_output_from_prebuilt_pcode_
-  with_facts</code> → <code>select_nir_output_from_pcode_with_facts</code> →
-  <code>render_selection_from_pcode</code> → <code>render_nir_from_pcode_with_decomp_
-  context</code>) only to land on a parameter literally named <code>_timeout_ms</code>
+  <code>render_with_rust_sleigh</code> → <code>select_nir_output_from_prebuilt_pcode_ with_facts</code> → <code>select_nir_output_from_pcode_with_facts</code> →
+  <code>render_selection_from_pcode</code> → <code>render_nir_from_pcode_with_decomp_ context</code>) only to land on a parameter literally named <code>_timeout_ms</code>
   in <code>rendering/render.rs</code> — explicitly unused. There is currently no
   cooperative-cancellation checkpoint anywhere in the structuring/
   rendering pipeline that consults the user's requested timeout; at the
@@ -1962,12 +1956,10 @@
   variants for aarch64). PE binaries were unaffected — this was never
   about x86 vs aarch64, it was ELF vs PE, and even that turned out to
   be a corpus-sampling artifact (see root cause).</p>
-<p><strong>Root cause</strong>: <code>fission-midend-normalize/src/recovery/
-  variable_merge.rs::collect_direct_copies</code> returned
+<p><strong>Root cause</strong>: <code>fission-midend-normalize/src/recovery/ variable_merge.rs::collect_direct_copies</code> returned
   <code>std::collections::HashSet&lt;(String, String)&gt;</code> — fully-qualified,
   bypassing this crate's <code>FxBuildHasher</code> type alias entirely. The
-  earlier crate sweep (commit <code>6fadc75e</code>) only converted <code>use
-  std::collections::HashMap;</code>-style <em>imports</em>; it never caught explicit
+  earlier crate sweep (commit <code>6fadc75e</code>) only converted <code>use std::collections::HashMap;</code>-style <em>imports</em>; it never caught explicit
   <code>std::collections::HashSet</code>/<code>HashMap</code> qualification, which turned out
   to be scattered across 13 files. <code>transitive_copy_aliases()</code> iterates
   that set to drive a union-find merge (<code>for (a, b) in eligible_copies</code>),
@@ -1982,9 +1974,7 @@
 <p><strong>How it was found</strong>: a new <code>FISSION_NORM_TRACE=1</code> diagnostic (env-
   gated, hooks both <code>action_pipeline::run_pass_logged</code> and the legacy
   free-function driver's <code>run_pass_logged</code> in
-  <code>fission-midend-normalize::pipeline::run</code>) hashes <code>(body, locals,
-  params, return_type)</code> after every normalize pass and logs <code>pass=...
-  hash=...</code>. Bisecting a matched good/bad trace pair showed the hash
+  <code>fission-midend-normalize::pipeline::run</code>) hashes <code>(body, locals, params, return_type)</code> after every normalize pass and logs <code>pass=... hash=...</code>. Bisecting a matched good/bad trace pair showed the hash
   sequence identical for the first 66 passes, diverging exactly at the
   first <code>variable_merge</code> call — pointing straight at the file. (Dead
   end worth recording: the first version of this hash covered the
@@ -2031,8 +2021,7 @@
      worker's time in <code>_pthread_mutex_firstfit_lock_wait</code> inside
      <code>RuntimeSleighFrontend::from_entry</code>, plus heavy time cloning the
      whole compiled SLEIGH constructor/subtable/pattern-node graph.
-     Wrapped <code>RuntimeFrontendArtifacts.compiled</code>/<code>RuntimeSleighFrontend.
-     compiled</code> in <code>Arc&lt;CompiledFrontend&gt;</code> so a cache hit is a refcount
+     Wrapped <code>RuntimeFrontendArtifacts.compiled</code>/<code>RuntimeSleighFrontend. compiled</code> in <code>Arc&lt;CompiledFrontend&gt;</code> so a cache hit is a refcount
      bump instead of a deep clone. Corpus-wide effect: mean decomp_sec
      0.60s → 0.18s, median 0.45s → 0.06s (all 2990 functions in the
      dev corpus). Almost every aarch64 function dropped from 2-6s to
@@ -2056,15 +2045,13 @@
 - <strong>Perf sweep round 4, 2026-07-20</strong> (re-profiled <code>_nl_load_domain</code>,
   round 3's #1 remaining outlier, since it's a large-but-real function
   worth one more pass before writing it off as "just big"):
-  <code>prove_loop_carried_register_update</code> (<code>fission-pcode/src/midend/
-  builder/materialize/loop_carried/shape.rs</code>) and its two BFS-based
+  <code>prove_loop_carried_register_update</code> (<code>fission-pcode/src/midend/ builder/materialize/loop_carried/shape.rs</code>) and its two BFS-based
   helpers (<code>loop_entry_value_reaches_definition</code>,
   <code>definition_reaches_loop_backedge</code>) did a fresh <code>VecDeque</code> walk of
   the <em>entire containing loop body</em> on every call, uncached — same
   "input is fixed for the builder's lifetime, but nothing memoizes it"
   shape as the RegisterNamer/hw_name_at fixes. Added
-  <code>loop_carried_proof_cache</code> (commit <code>bd4a9df2</code>), keyed by <code>(block_idx,
-  op_idx, VarnodeKey)</code>, matching the existing <code>lookup_site_cache</code>/
+  <code>loop_carried_proof_cache</code> (commit <code>bd4a9df2</code>), keyed by <code>(block_idx, op_idx, VarnodeKey)</code>, matching the existing <code>lookup_site_cache</code>/
   <code>peel_cache</code> pattern already on <code>PreviewBuilder</code>. Confirmed safe to
   cache for the whole builder lifetime: <code>loop_bodies</code> is set once at
   construction and <code>StructuringHost::set_loop_bodies</code> (the only thing
@@ -2090,19 +2077,15 @@
   1. <strong><code>RegisterNamer::hw_name_at</code> was <em>still</em> ~96% of sampled time</strong>
      even after today's earlier <code>sla_map_by_offset</code> fix (commit
      <code>d8acaee5</code>) — but now hitting a <em>different</em> fallback path
-     (<code>register_model.rs:425</code>, <code>self.model.and_then(|m|
-     m.name_for(...))</code>) that delegates to <code>RegisterModel::name_for</code>,
-     which had the exact same <code>by_offset.iter().find(|((off,sz),_)|
-     *off==offset &amp;&amp; *sz&gt;=size)</code> O(map size) linear-scan bug — just one
+     (<code>register_model.rs:425</code>, <code>self.model.and_then(|m| m.name_for(...))</code>) that delegates to <code>RegisterModel::name_for</code>,
+     which had the exact same <code>by_offset.iter().find(|((off,sz),_)| *off==offset &amp;&amp; *sz&gt;=size)</code> O(map size) linear-scan bug — just one
      call frame deeper than the site fixed earlier today, so it wasn't
      touched by that fix.
   2. <strong>Root cause of why the earlier fix didn't already cover this
      class of bug: the whole <code>fission-pcode::midend::cspec</code> submodule
      (<code>register_model.rs</code>, <code>pspec.rs</code>, <code>loader.rs</code>, <code>ldefs.rs</code>,
      <code>apply.rs</code>, <code>mod.rs</code>) was never brought under the crate's
-     <code>FxBuildHasher</code> alias.</strong> Visible in the profile as <code>RandomState::
-     hash_one</code> frames. None of these files had a bare <code>use
-     std::collections::HashMap;</code> line (the pattern every earlier sweep
+     <code>FxBuildHasher</code> alias.</strong> Visible in the profile as <code>RandomState:: hash_one</code> frames. None of these files had a bare <code>use std::collections::HashMap;</code> line (the pattern every earlier sweep
      grepped for) — they imported through a <code>crate::midend::HashMap</code>
      re-export path that, on inspection, several of these files simply
      didn't use. A previously-undiscovered gap with both determinism
@@ -2118,11 +2101,9 @@
      FxBuildHasher-aliased) — converting with <code>.into_iter().collect()</code>
      at the 4 read/write sites that cross it
      (<code>RegisterNamer::from_options</code>, <code>apply_register_model_for_language</code>,
-     <code>render_finish.rs</code>'s two call sites). Added <code>RegisterModel.
-     by_offset_grouped: HashMap&lt;u64, Vec&lt;(u32, String)&gt;&gt;</code>, built once in
+     <code>render_finish.rs</code>'s two call sites). Added <code>RegisterModel. by_offset_grouped: HashMap&lt;u64, Vec&lt;(u32, String)&gt;&gt;</code>, built once in
      <code>build_from_parsed</code> via the existing <code>group_sla_map_by_offset</code>
-     helper (same helper already used for <code>RegisterNamer.
-     sla_map_by_offset</code>), turning <code>name_for</code>'s fallback into O(1) +
+     helper (same helper already used for <code>RegisterNamer. sla_map_by_offset</code>), turning <code>name_for</code>'s fallback into O(1) +
      small scan. <code>RegisterModel</code> is <code>Arc</code>-cached per language
      (<code>register_model_for_language</code>), so this amortizes across every
      builder sharing the cached model, not just one function.
@@ -2132,8 +2113,7 @@
      fix (which had already taken it from 8.3s down, per round 3's own
      note above — the two fixes address sibling fallback paths in the
      same lookup chain, not the same line).
-  5. Lesson for future sweeps: grepping for bare <code>use std::collections::
-     HashMap;</code> is not sufficient to find every un-aliased submodule —
+  5. Lesson for future sweeps: grepping for bare <code>use std::collections:: HashMap;</code> is not sufficient to find every un-aliased submodule —
      also worth spot-checking <code>RandomState</code>/<code>hash_one</code> frames in <code>sample</code>
      profiles even after a submodule's imports "look" like they go
      through the crate alias, since a re-export path existing doesn't
@@ -2144,17 +2124,14 @@
   identically on unmodified <code>main</code>, confirmed via <code>git stash</code> — an
   unrelated environment issue, not caused by this change),
   <code>golden_corpus_check.py</code> clean (160 functions + determinism),
-  6-function hand-curated regression set byte-identical, <code>state_machine_
-  score</code> 20/20 uniform, release/quick-release byte-identical.
+  6-function hand-curated regression set byte-identical, <code>state_machine_ score</code> 20/20 uniform, release/quick-release byte-identical.
 - <strong>Perf sweep round 6, 2026-07-20</strong> (continuing the same "go deeper,
   not just cache the last hot function" mandate — profiled
   <code>bounded_tlv_sum</code>, round 4's other flagged-but-unexplained outlier,
   now that <code>accumulate_pairs</code>'s dominant cost is fixed):
-  1. <code>sample</code> on <code>bounded_tlv_sum</code> (1526 bytes, <code>semantic_stress_gcc_O3.exe
-     @ 0x140001560</code>) after round 5's fix showed no single 90%+ hotspot
+  1. <code>sample</code> on <code>bounded_tlv_sum</code> (1526 bytes, <code>semantic_stress_gcc_O3.exe @ 0x140001560</code>) after round 5's fix showed no single 90%+ hotspot
      anymore — cost spread across <code>lower_expr</code>/<code>lower_varnode_inner</code>,
-     <code>RootReachabilityProof::build</code>/<code>DefinitionDependencyMap::
-     address_nodes_reaching_roots</code>, <code>linear_exit_from</code>, and several
+     <code>RootReachabilityProof::build</code>/<code>DefinitionDependencyMap:: address_nodes_reaching_roots</code>, <code>linear_exit_from</code>, and several
      other structuring/normalize call sites. Investigated the
      <code>RootReachabilityProof</code> frames since "proof-of-reachability" style
      helpers were exactly the shape of bug found twice already this
@@ -2164,8 +2141,7 @@
      every statement in the function looking for pointer
      dereferences/indexes/field accesses, and for each one called
      <code>address_nodes_reaching_roots(name, pointer_roots)</code>, which
-     rebuilt a fresh reverse-dependency graph (<code>RootReachabilityProof::
-     build</code>, O(V+E) over the whole function's address-dependency graph)
+     rebuilt a fresh reverse-dependency graph (<code>RootReachabilityProof:: build</code>, O(V+E) over the whole function's address-dependency graph)
      from scratch on every single call.</strong> <code>pointer_roots</code> (and the
      dependency graph itself) never change across the whole
      <code>address_contributors</code> walk, so this was O(D·(V+E)) instead of
@@ -2237,8 +2213,7 @@
      ~4.7% combined) are now amortized for free by the <code>FactStore</code>
      fix above (parsed once per binary instead of once per function),
      so no separate fix was needed there.
-  5. <strong>Result</strong>: <code>advanced_patterns_gcc_O2.exe</code> (73 functions), <code>--all
-     --json</code>: user CPU 6.4s → 3.5s (~45%), wall time 1.3–2.0s → 0.82s.
+  5. <strong>Result</strong>: <code>advanced_patterns_gcc_O2.exe</code> (73 functions), <code>--all --json</code>: user CPU 6.4s → 3.5s (~45%), wall time 1.3–2.0s → 0.82s.
      Verified byte-identical decompiled output for all 73 functions,
      and byte-identical code content across 10 repeat <code>--all</code> runs
      (only benchmark timing fields legitimately vary run to run).
@@ -2297,14 +2272,11 @@
   code-content determinism, <code>state_machine_score</code> 20/20,
   release/quick-release byte-identical).
 - <strong>Perf sweep round 9, 2026-07-20</strong> (systematic follow-up to round 7's
-  sleigh-only getenv fix — swept <code>fission-pcode</code>, <code>fission-midend-
-  normalize</code>, <code>fission-midend-structuring</code> for the same uncached
+  sleigh-only getenv fix — swept <code>fission-pcode</code>, <code>fission-midend- normalize</code>, <code>fission-midend-structuring</code> for the same uncached
   <code>std::env::var(_os)</code> pattern on hot per-block/per-op paths):
   1. Cached ~19 diagnostic/feature-flag checks behind <code>OnceLock&lt;bool&gt;</code>
-     (commit <code>5c7ce180</code>), mirroring the existing <code>temp_name_trace_
-     enabled</code>/<code>fission-sleigh::diagnostics</code> precedent. Notable:
-     <code>preview_builder_diag_enabled</code> (~17 call sites in <code>control/
-     terminator.rs</code> alone) and <code>structuring_diag_enabled</code> (~20 call
+     (commit <code>5c7ce180</code>), mirroring the existing <code>temp_name_trace_ enabled</code>/<code>fission-sleigh::diagnostics</code> precedent. Notable:
+     <code>preview_builder_diag_enabled</code> (~17 call sites in <code>control/ terminator.rs</code> alone) and <code>structuring_diag_enabled</code> (~20 call
      sites across the structuring subsystem) were raw syscalls checked
      from many places.
   2. <strong>Left <code>FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION</code>
@@ -2322,8 +2294,7 @@
      earlier mechanical find-and-replace script (converting raw
      <code>std::env::var_os</code> calls to the new cached helper calls) ran over
      <code>debug.rs</code> and accidentally rewrote its OWN just-written helper
-     definitions, turning <code>preview_debug_enabled</code>/<code>preview_debug_
-     regdump_enabled</code>'s <code>OnceLock</code> initializer closures into calls to
+     definitions, turning <code>preview_debug_enabled</code>/<code>preview_debug_ regdump_enabled</code>'s <code>OnceLock</code> initializer closures into calls to
      <em>themselves</em> — reentrant <code>OnceLock</code> access on the same thread,
      which per Rust's docs is unspecified behavior allowed to deadlock
      (observed) or panic. Root-caused via a full <code>lldb</code> thread
@@ -2354,21 +2325,17 @@
   <code>accumulate_pairs</code> output unchanged from round 7's baseline.
 - <strong>Perf sweep round 10, 2026-07-20</strong> (revisited <code>_nl_load_domain</code>,
   round 4's flagged-but-unresolved outlier — the largest function in
-  the dev corpus, 5332 bytes, <code>control_flow_gcc-aarch64_O2 @
-  0x402600</code> — per explicit user direction to go back to it now that 5
+  the dev corpus, 5332 bytes, <code>control_flow_gcc-aarch64_O2 @ 0x402600</code> — per explicit user direction to go back to it now that 5
   rounds of fixes have landed on shared code paths since):
-  1. <strong>Cumulative effect check first</strong>: before any new fix, <code>_nl_load_
-     domain</code> was already down to ~4.5s from round 4's 8.0s, purely
+  1. <strong>Cumulative effect check first</strong>: before any new fix, <code>_nl_load_ domain</code> was already down to ~4.5s from round 4's 8.0s, purely
      from rounds 5–9's fixes landing on code this function happens to
      exercise (RegisterModel/RegisterNamer, RootReachabilityProof,
      getenv caching). Worth noting for future "revisit an old outlier"
      work: check the cumulative baseline before assuming nothing
      changed.
-  2. Fresh <code>sample</code> profile showed <code>live_call_result_binding_from_
-     predecessors_for_return_register</code> (a recursive predecessor-graph
+  2. Fresh <code>sample</code> profile showed <code>live_call_result_binding_from_ predecessors_for_return_register</code> (a recursive predecessor-graph
      walk checking whether the return register still holds a live call
-     result) at ~10–15% combined self-time. It cloned its <code>visited:
-     HashSet</code> once per predecessor edge before recursing — sibling
+     result) at ~10–15% combined self-time. It cloned its <code>visited: HashSet</code> once per predecessor edge before recursing — sibling
      branches sharing an ancestor block (a diamond in the predecessor
      graph, common with reconverging if/else) each re-explored that
      shared ancestor's whole subtree independently, worst-case
@@ -2379,8 +2346,7 @@
      every branch that reaches it; a block still holding the
      in-progress <code>None</code> placeholder when revisited means a genuine
      back-edge cycle, preserving the original early-return-on-revisit
-     semantics. Deliberately scoped to one call of <code>live_call_result_
-     binding_for_return_register</code> (not cached on the builder across
+     semantics. Deliberately scoped to one call of <code>live_call_result_ binding_for_return_register</code> (not cached on the builder across
      calls): <code>self.call_result_bindings</code> grows as lowering proceeds, so
      a longer-lived cache could return a stale answer from before a
      predecessor block was lowered — the same mutation-safety class of

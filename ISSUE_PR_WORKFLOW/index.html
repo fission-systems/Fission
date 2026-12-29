@@ -2204,8 +2204,7 @@ within the budgets and failure classes below.</p>
 <p>After <code>RATE_LIMITED</code> or <code>PROVIDER_UNAVAILABLE</code> the issue gets <code>agent:deferred</code>
   with a comment (reason and time); the scheduler removes it after 6 hours. Any
   other failed draft gets <code>agent:blocked</code>, so it is not retried until a human
-  removes the label. Both jobs create their label first (<code>gh label create
-  --force</code>, values from <code>.github/labels.json</code>): a missing label used to fail
+  removes the label. Both jobs create their label first (<code>gh label create --force</code>, values from <code>.github/labels.json</code>): a missing label used to fail
   the step, so one issue was retried on every run.
 - Duplicate guard: before drafting, and again before opening the PR, the
   workflow does nothing if an open PR labelled <code>agent:free-draft</code> says
@@ -2278,8 +2277,7 @@ comment-only marker above, so a model cannot change logic. Groups are at most
 finding has a hidden <code>free-task-item</code> key without a line number; a finding that
 any <code>agent:free</code> issue (open or closed) or any open <code>agent:deterministic</code> PR
 already carries is not filed or fixed again.
-Dry run locally: <code>python3 scripts/ci/free_task_miner.py --dry-run --doc-crate
-&lt;crate&gt;</code> (<code>--no-rust-docs</code> skips the cargo detectors).</p>
+Dry run locally: <code>python3 scripts/ci/free_task_miner.py --dry-run --doc-crate &lt;crate&gt;</code> (<code>--no-rust-docs</code> skips the cargo detectors).</p>
 <p>The draft gets no CI and cannot merge. An Opus review of the diff comes first.
 Marking it ready then starts CI, and the usual lifecycle above applies. If the
 model produced nothing acceptable, the workflow says so on the issue. Hand the

@@ -2248,8 +2248,7 @@ point:</p>
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>diag_livelock::dump_state_at_malloc_hot
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>diag_expand_stall::past_sizeclass_freeable_or_bin_progress
 </span></code></pre></div>
-<p>The panic reads <code>Decode/lift failed at 0x1007C8D: sleigh parser path: ...
-DecodeNoMatch in subtable addr64</code>, and has been described in commit messages
+<p>The panic reads <code>Decode/lift failed at 0x1007C8D: sleigh parser path: ... DecodeNoMatch in subtable addr64</code>, and has been described in commit messages
 and release notes as a "SLEIGH decode failure". <strong>That name is wrong and sends
 the next investigation to the wrong crate.</strong></p>
 <p><code>0x1007C8D</code> is in <code>.data</code> (0x1007C00, 244 bytes, not executable). The bytes

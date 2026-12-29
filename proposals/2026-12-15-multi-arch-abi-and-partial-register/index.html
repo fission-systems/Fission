@@ -2029,14 +2029,12 @@ listed explicitly rather than claimed.</p>
 <li>[ ] Whole-corpus M1 similarity claim: none made</li>
 <li>[ ] Boundary audit: run <code>python3 scripts/audit/nir_boundary_scan.py --root .</code>
   and the other local audits before merge</li>
-<li>[x] Verify gate: <code>python3 scripts/ci/verify_gate.py run --cli
-  target/debug/fission_cli --out &lt;tmp&gt; --jobs 4</code> followed by <code>check</code>:
+<li>[x] Verify gate: <code>python3 scripts/ci/verify_gate.py run --cli target/debug/fission_cli --out &lt;tmp&gt; --jobs 4</code> followed by <code>check</code>:
   202 functions in 23 fixtures; concrete 40 equivalent / 2 diverged,
   ground_truth 92 equivalent / 10 diverged, symbolic 14 equivalent / 2
   diverged; no new divergence, all baseline entries reproduce.</li>
 <li>[x] Workspace compile and lint: <code>cargo check --workspace --tests</code>,
-  <code>cargo clippy --workspace --all-targets --locked -- -D warnings -A
-  clippy::style -A clippy::complexity</code>, <code>cargo fmt --all --check</code> all pass.</li>
+  <code>cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity</code>, <code>cargo fmt --all --check</code> all pass.</li>
 </ul>
 <h2 id="6-ai-review-prompt-firewall">6. AI Review / Prompt Firewall<a class="headerlink" href="#6-ai-review-prompt-firewall" title="Permanent link">&para;</a></h2>
 <ul>

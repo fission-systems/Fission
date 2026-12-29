@@ -2013,8 +2013,7 @@ itself, and a literal limits the type (it must fit) instead of voting for it.</p
   input for <code>verify</code> here, not for a benchmark score.</li>
 <li>Function <code>0xce20</code>. The machine code returns <code>mov eax, 0xfffffffe</code> on one path
   and <code>sbb eax, eax</code> on the other: 32 bits, -2, -1 or 0.</li>
-<li><code>main</code> prints <code>unsigned long long f(...)</code>, and <code>verify --tier ground-truth
-  --runs 32</code> gives <code>diverged</code> (12 runs checked).</li>
+<li><code>main</code> prints <code>unsigned long long f(...)</code>, and <code>verify --tier ground-truth --runs 32</code> gives <code>diverged</code> (12 runs checked).</li>
 <li>After: <code>int f(...)</code> with <code>v3 = -2; ... return v3;</code>, <code>equivalent</code> (32).</li>
 </ul>
 <p><code>verify</code> masks the machine value to the declared width, so it cannot see a
@@ -2069,8 +2068,7 @@ compiled function:</p>
 <li><strong>Signedness.</strong> A literal with bit 31 set makes a 32-bit result signed:
    <code>int</code>, printed as <code>return -5</code>. <code>main</code> already reads 32-bit register images
    this way.</li>
-<li><strong>A byte beside a 64-bit image settles nothing.</strong> <code>return *p</code> with <code>return
-   0xffffffff</code> may be a 64-bit function, so the literal keeps its vote.</li>
+<li><strong>A byte beside a 64-bit image settles nothing.</strong> <code>return *p</code> with <code>return 0xffffffff</code> may be a 64-bit function, so the literal keeps its vote.</li>
 <li><strong>Signed self-views count.</strong> <code>x = (long)x</code> sets the upper bits, so only an
     unsigned one is ignored.</li>
 <li><strong>Literal-only returns.</strong> <code>return x</code> that only 32-bit literals reach is
@@ -2112,8 +2110,7 @@ compiled function:</p>
 <ul>
 <li>[x] A test per rule in <code>types/type_infer.rs</code> and <code>reaching_returns.rs</code>, each
       shown to fail with its rule switched off (section 8).</li>
-<li>[x] <code>cargo nextest run -p fission-midend-normalize -p fission-pcode
-      -p fission-decompiler</code></li>
+<li>[x] <code>cargo nextest run -p fission-midend-normalize -p fission-pcode -p fission-decompiler</code></li>
 <li>[x] Every changed return type compared with DWARF; those narrower than DWARF
       read against the disassembly.</li>
 <li>[x] <code>verify</code> before and after on every changed function.</li>
@@ -2348,8 +2345,7 @@ type), six x86-64 functions become <code>equivalent</code> and six lose it:</p>
 There it gave the same verdict changes as the default.</p>
 <h3 id="tests">Tests<a class="headerlink" href="#tests" title="Permanent link">&para;</a></h3>
 <ul>
-<li><code>cargo nextest run -p fission-midend-normalize -p fission-pcode
-  -p fission-decompiler</code>: 3,739 passed, 2 skipped. Clippy is clean for the crate.</li>
+<li><code>cargo nextest run -p fission-midend-normalize -p fission-pcode -p fission-decompiler</code>: 3,739 passed, 2 skipped. Clippy is clean for the crate.</li>
 <li><code>scripts/ci/verify_gate.py</code>, 63 fixtures: no new divergence, all 53 baseline
   entries reproduce.</li>
 <li>Each rule was switched off in turn (31 variants) and at least one test failed

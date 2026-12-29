@@ -1996,8 +1996,7 @@ it) or <strong>ESTIMATED</strong>. All measurements ran in a 4-core Linux cloud 
 not on the shared Mac. The build was <code>quick-release</code> unless the line says
 <code>release</code>. The prototype the numbers come from is the Phase 2 PR.</p>
 <p><strong>Not to be confused with <code>fuzz.yml</code>.</strong> That workflow runs <code>cargo fuzz</code>
-(libFuzzer) on Fission's own parsers (<code>crates/{fission-loader,fission-sleigh,
-fission-decompiler}/fuzz/</code>) to find panics in Fission. <code>fission_cli fuzz</code>
+(libFuzzer) on Fission's own parsers (<code>crates/{fission-loader,fission-sleigh, fission-decompiler}/fuzz/</code>) to find panics in Fission. <code>fission_cli fuzz</code>
 fuzzes the <em>guest binary</em> inside the emulator. They share no code, and
 neither replaces the other.</p>
 <h2 id="1-why-built-in-and-what-it-is-not">1. Why built in, and what it is not<a class="headerlink" href="#1-why-built-in-and-what-it-is-not" title="Permanent link">&para;</a></h2>
@@ -2122,8 +2121,7 @@ Phase 2 adds:</p>
 <li><code>restore_from</code> destructures its source in full, so a field added to
      <code>MachineState</code> does not compile until it says how it is restored.</li>
 </ol>
-<p><strong>MEASURED restore cost</strong> (<code>cargo run --profile quick-release -p fission-fuzz
---example exec_cost -- 20000</code>, 3 runs). The fixture runs the whole program
+<p><strong>MEASURED restore cost</strong> (<code>cargo run --profile quick-release -p fission-fuzz --example exec_cost -- 20000</code>, 3 runs). The fixture runs the whole program
 (<code>planted_x64.elf</code>, 4-byte stdin) between restores; only the restore is
 timed:</p>
 <table>
@@ -2426,16 +2424,14 @@ the out-of-process extension protocol over the CLI contract.)</p>
 <ul>
 <li><strong>Execs/s</strong> on the small checked-in fixtures.</li>
 <li><strong>Time to first crash</strong>, in executions (not seconds), on a planted-bug
-  fixture built from source in the repo (<code>crates/fission-fuzz/fixtures/src/
-  planted.c</code>, rebuilt by <code>build.sh</code>). The fixture hides a store to an
+  fixture built from source in the repo (<code>crates/fission-fuzz/fixtures/src/ planted.c</code>, rebuilt by <code>build.sh</code>). The fixture hides a store to an
   unmapped address behind a four-byte magic (<code>F Z ! 0x7f</code>) checked one byte
   at a time.</li>
 <li><strong>An honest baseline:</strong> the same harness and budget with feedback off, and
   uniform random inputs.</li>
 <li><strong>No comparison with external fuzzers.</strong></li>
 </ul>
-<p><strong>MEASURED time to first crash</strong> (<code>fission_cli fuzz planted_x64.elf ...
---execs N --max-inst 10000 --max-len 64 --stop-on-crash --json</code>; seeds 0–19;
+<p><strong>MEASURED time to first crash</strong> (<code>fission_cli fuzz planted_x64.elf ... --execs N --max-inst 10000 --max-len 64 --stop-on-crash --json</code>; seeds 0–19;
 values are <code>found_at_exec</code>):</p>
 <table>
 <thead>
@@ -2523,8 +2519,7 @@ During development the same <code>exec_cost</code> whole-program case measured a
 were replaced with a direct lookup (<code>Emulator::register_location</code>); it is a
 single development run and is not repeated here.</p>
 <p><strong>MEASURED, <code>release</code> profile (fat LTO, stripped), whole engine</strong> (mutation,
-coverage, corpus; <code>fission_cli fuzz planted_x64.elf {--name parse|--stdin}
---seed 1 --execs 200000 --max-inst 10000 --max-len 64 --no-cmplog --json</code>,
+coverage, corpus; <code>fission_cli fuzz planted_x64.elf {--name parse|--stdin} --seed 1 --execs 200000 --max-inst 10000 --max-len 64 --no-cmplog --json</code>,
 <code>timing.execs_per_second</code>, 3 runs):</p>
 <ul>
 <li>function harness: 255,600 – 270,100 execs/s;</li>
@@ -2583,8 +2578,7 @@ x86-64 table:</p>
 </tr>
 </tbody>
 </table>
-<p>Execs/s, quick-release, <code>--seed 1 --execs 20000 --max-inst 10000 --max-len
-64 --json</code>, 3 runs each, same 4-core container for both ISAs:</p>
+<p>Execs/s, quick-release, <code>--seed 1 --execs 20000 --max-inst 10000 --max-len 64 --json</code>, 3 runs each, same 4-core container for both ISAs:</p>
 <table>
 <thead>
 <tr>
@@ -2608,8 +2602,7 @@ x86-64 table:</p>
 </table>
 <p>The AArch64 whole program is slower because it runs more guest code, not
 because of the harness. With <code>--feedback none --no-cmplog</code> it retires 118
-instructions per execution against 26 on x86-64 (MEASURED, <code>instructions /
-execs</code>). gcc drops the <code>checksum</code> call in <code>_start</code>, whose result is masked
+instructions per execution against 26 on x86-64 (MEASURED, <code>instructions / execs</code>). gcc drops the <code>checksum</code> call in <code>_start</code>, whose result is masked
 with <code>&amp; 0</code>; clang keeps it, and that loop runs over the bytes read (seen in
 the disassembly).</p>
 <p><strong>x86-32, MEASURED.</strong> <code>planted_x86_32.elf</code> is the same <code>planted.c</code>, built
@@ -2672,8 +2665,7 @@ that does not fit, instead of truncating it.</p>
 </tbody>
 </table>
 <p>Execs/s, same command and machine as the AArch64 table, 3 runs: function
-harness 234,600 – 236,600; whole program 39,100 – 42,700. With <code>--feedback
-none --no-cmplog</code> the whole program retires 24 instructions per execution.
+harness 234,600 – 236,600; whole program 39,100 – 42,700. With <code>--feedback none --no-cmplog</code> the whole program retires 24 instructions per execution.
 As on x86-64, gcc drops the <code>checksum</code> call.</p>
 <p><strong>PE, MEASURED.</strong> <code>planted_x64.exe</code> and <code>planted_x86_32.exe</code> are the same
 <code>planted.c</code>, built by clang 18 and lld-link for <code>{x86_64,i686}-pc-windows-msvc</code>
@@ -2772,16 +2764,13 @@ gates:</p>
 <ol>
 <li>a 32-bit magic at bytes 0..4, one compare;</li>
 <li>a second 32-bit magic at bytes 8..12, one compare;</li>
-<li>at bytes 4..8, a checksum of bytes 8 to the end of the input (<code>sum * 31 +
-   byte</code>), also one compare.</li>
+<li>at bytes 4..8, a checksum of bytes 8 to the end of the input (<code>sum * 31 + byte</code>), also one compare.</li>
 </ol>
 <p>The disassembly shows each gate as a single word compare: <code>cmpl $imm,(%rdi)</code>,
 <code>cmpl $imm,8(%rdi)</code> and <code>cmp 4(%rdi),%eax</code> on x86-64; <code>ldr w8</code> then <code>cmp</code> on
 AArch64. No partial match opens an edge. The checksum's expected value is
 computed, not a constant, and any change to the body breaks it again.</p>
-<p>Same command as the tables above (<code>--execs N --max-inst 10000 --max-len 64
---stop-on-crash --json</code>, seeds 0–19), on the function harness (<code>--name
-parse</code>) and the whole program (<code>--stdin</code>):</p>
+<p>Same command as the tables above (<code>--execs N --max-inst 10000 --max-len 64 --stop-on-crash --json</code>, seeds 0–19), on the function harness (<code>--name parse</code>) and the whole program (<code>--stdin</code>):</p>
 <table>
 <thead>
 <tr>

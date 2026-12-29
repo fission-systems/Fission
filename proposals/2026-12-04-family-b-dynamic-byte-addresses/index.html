@@ -1950,8 +1950,7 @@ on commit <code>5d0c6e24296454f956f3baf8dea782868704ce02</code> measured
 </tr>
 </tbody>
 </table>
-<p>Reproduce with <code>fission_cli verify &lt;fixture&gt; --addr 0x1370 --tier
-ground-truth --json</code>. For the independent data check, read 128 bytes
+<p>Reproduce with <code>fission_cli verify &lt;fixture&gt; --addr 0x1370 --tier ground-truth --json</code>. For the independent data check, read 128 bytes
 starting at ELF address <code>0x20c0</code> (see <code>llvm-objdump -s -j .rodata</code>).
 Start with <code>acc = input ^ 0xa5a55a5a</code>. For <code>n = 0..3</code>, read the
 little-endian 32-bit word at <code>base + ((input + n) &amp; 15) * stride</code>, and
@@ -1962,8 +1961,7 @@ executed only through Fission's emulator.</p>
 <p>The machine operand is <code>[RCX + RDX*8]</code> at <code>0x1393</code>, with a 4-byte
 read. The decoded p-code emits <code>IntMult(RDX, 8)</code>, adds RCX, and loads
 four bytes from the sum. A focused replay with the exact hosted CLI
-in an x86-64 Ubuntu container reproduced all three witnesses. The diagnostic <code>FISSION_PREVIEW_DIAG=1 FISSION_PREVIEW_DIAG_ADDR=0x1370
-fission_cli decomp &lt;fixture&gt; --addr 0x1370 --prehir --json</code> reports
+in an x86-64 Ubuntu container reproduced all three witnesses. The diagnostic <code>FISSION_PREVIEW_DIAG=1 FISSION_PREVIEW_DIAG_ADDR=0x1370 fission_cli decomp &lt;fixture&gt; --addr 0x1370 --prehir --json</code> reports
 the builder materializing both operations:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>op_seq=52  xVar32 = Mul(xVar19, 8)
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>op_seq=53  xVar33 = Add(xVar15, xVar32)

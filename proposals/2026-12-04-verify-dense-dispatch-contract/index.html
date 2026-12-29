@@ -1990,8 +1990,7 @@ contract or compare selected callees with the machine.</p>
   indirect jump without its destinations. The 20,000-instruction cap
   in this path is separate from the decompiler's 512-instruction budget.
   The first observed gap is an in-function jump-table target, before the
-  external tail-transfer site can be checked. With <code>call &lt;fixture&gt; --addr
-  0x67f0 --arg &lt;n&gt; --stub-calls 0xa5 --max-inst 200 --json</code>, arguments
+  external tail-transfer site can be checked. With <code>call &lt;fixture&gt; --addr 0x67f0 --arg &lt;n&gt; --stub-calls 0xa5 --max-inst 200 --json</code>, arguments
   0, 1, 255, 256 and 299 stop at <code>0x6812</code>, <code>0x6818</code>, <code>0x6ae8</code>,
   <code>0x6a22</code>, and <code>0x6bd2</code> respectively. Inputs 300 and <code>0xffffffff</code>
   reach the return sentinel with zero calls and the harness's raw

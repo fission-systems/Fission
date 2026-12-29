@@ -2192,8 +2192,7 @@ in three phases:</p>
   <code>fission-decompiler</code> primitive (address, hex bytes, decoded text, direct
   call/jump target), exposed over <code>GET /api/disasm/:session/:addr</code>, and
   wired into <code>fission-ui</code> as a new "Disasm" tab with click-to-navigate on
-  rows carrying a direct target. Verified byte-identical <code>fission_cli
-  disasm</code> output before/after the extraction.</li>
+  rows carrying a direct target. Verified byte-identical <code>fission_cli disasm</code> output before/after the extraction.</li>
 <li><strong>Phase B — Comments</strong>: per-address comments (<code>AppState.comments</code>),
   editable inline on each disasm row (double-click to edit, Enter commits,
   Escape cancels, empty clears) — mirrors the existing function-rename
@@ -2213,8 +2212,7 @@ navigate — the highest value-per-effort item identified in a CLI/GUI
 feature-gap survey, since the underlying data (<code>XrefIndex</code>/<code>CallGraph</code>) was
 already there. <code>CallGraph::build_from_xref_index</code> aggregates <code>Call</code>-kind
 xrefs directly from the already-cached <code>XrefIndex</code> instead of re-running a
-second whole-binary disassembly pass; verified against <code>fission_cli
-callgraph --json</code> on the same binary (<code>total_call_sites</code> and top caller
+second whole-binary disassembly pass; verified against <code>fission_cli callgraph --json</code> on the same binary (<code>total_call_sites</code> and top caller
 counts match exactly) and live in the Railway-deployed backend.</p>
 <h2 id="gui-correctness-three-dioxus-hook-ordering-bugs">GUI correctness: three Dioxus hook-ordering bugs<a class="headerlink" href="#gui-correctness-three-dioxus-hook-ordering-bugs" title="Permanent link">&para;</a></h2>
 <p>All three surfaced as "a panel shows the previous function's content, or
@@ -2252,8 +2250,7 @@ PE files) against the Railway deployment rather than synthetic fixtures:</p>
   sequence (not just the check), both to avoid blocking a tokio worker
   thread and to avoid a thundering herd where concurrent requests on a cold
   cache each redo the same expensive work.</li>
-<li><code>control_flow_facts_for</code>'s cache switched from <code>Mutex&lt;LruCache&lt;String,
-  ControlFlowFacts&gt;&gt;</code> to <code>Mutex&lt;LruCache&lt;String, Arc&lt;OnceLock&lt;...&gt;&gt;&gt;&gt;</code>,
+<li><code>control_flow_facts_for</code>'s cache switched from <code>Mutex&lt;LruCache&lt;String, ControlFlowFacts&gt;&gt;</code> to <code>Mutex&lt;LruCache&lt;String, Arc&lt;OnceLock&lt;...&gt;&gt;&gt;&gt;</code>,
   closing a race where two callers could both see a cache miss and both pay
   the full computation.</li>
 <li>Rayon's global thread pool is now explicitly capped
@@ -2301,8 +2298,7 @@ PE files) against the Railway deployment rather than synthetic fixtures:</p>
 </ul>
 <h2 id="static-analysis-decompiler-features">Static analysis / decompiler features<a class="headerlink" href="#static-analysis-decompiler-features" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Transitive no-return function propagation (Ghidra <code>FindNoReturnFunctions
-  Analyzer</code> parity) wired into <code>ControlFlowFacts::assemble</code>.</li>
+<li>Transitive no-return function propagation (Ghidra <code>FindNoReturnFunctions Analyzer</code> parity) wired into <code>ControlFlowFacts::assemble</code>.</li>
 <li>Data-driven <code>callfixup</code> target names parsed from <code>.cspec</code> (Ghidra
   <code>CallFixupAnalyzer</code> parity), including <code>alloca_probe</code> lookup in entry
   analysis.</li>

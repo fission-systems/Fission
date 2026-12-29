@@ -1908,8 +1908,7 @@ it.</p>
   (<code>aarch64-gcc-O0/Paxa__fast_excel/libxlsxwriter.so.11</code>, 1306 functions).</li>
 <li>Binary 2: <code>crates/fission-dir/fixtures/multi_arch_calls_sparc64_o2.elf</code> (<code>callee10</code>,
   <code>call10</code>).</li>
-<li>Corpus row or benchmark command: <code>fission_cli decomp &lt;so&gt; --all</code>; <code>fission_cli verify &lt;elf&gt;
-  --all --tier ground-truth --runs 64</code>.</li>
+<li>Corpus row or benchmark command: <code>fission_cli decomp &lt;so&gt; --all</code>; <code>fission_cli verify &lt;elf&gt; --all --tier ground-truth --runs 64</code>.</li>
 <li>Current output summary:</li>
 <li>Fixes 1 and 2: on binary 1, plan 1 changed 611 of 1306 functions. DWARF local names became
     <code>local_</code> slots: <code>ret</code>/<code>fseek_origin</code> printed as <code>local_10</code>/<code>__whence</code>, and <code>local_</code>

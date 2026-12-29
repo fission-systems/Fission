@@ -1905,8 +1905,7 @@
   <code>multi_arch_calls.c</code>, zig cc 0.15.2, <code>-O2</code>).</li>
 <li>Function: <code>call6</code>, <code>call10</code> and <code>call_mixed</code>, which return the result of a call to
   <code>callee6</code> / <code>callee10</code> / <code>callee_mixed</code>.</li>
-<li>Corpus row or benchmark command: <code>fission_cli decomp &lt;elf&gt; --all</code>, <code>fission_cli verify &lt;elf&gt;
-  --all --tier ground-truth --runs 64</code>.</li>
+<li>Corpus row or benchmark command: <code>fission_cli decomp &lt;elf&gt; --all</code>, <code>fission_cli verify &lt;elf&gt; --all --tier ground-truth --runs 64</code>.</li>
 <li>Current output summary: <code>callee6(x, x + 1, ..., x + 5); return 4294967294 &amp; ra;</code>. The function
   returns its own return address with bit 0 cleared. <code>verify</code> reports the HIR value against the
   machine's on every counterexample (<code>hir 0</code>, machine <code>-1</code> for <code>x = -1</code>). arm32, ppc32 and i686
@@ -2000,8 +1999,7 @@ the <code>IntAnd</code> was not recognized, and the <code>RETURN</code>'s input 
     <code>sub_2000(); return 4294967294 &amp; ra;</code> and fails (MEASURED).</li>
 <li>[x] Crate-level gate (MEASURED): <code>cargo nextest run -p fission-pcode</code> 1997 passed, 3 skipped.</li>
 <li>[x] Focused rows (MEASURED, <code>decomp --all</code>, task 8's CLI against this change): mips32be and
-  mips32le <code>call6</code>, <code>call10</code> and <code>call_mixed</code> print <code>return callee6(x, x + 1, x + 2, x + 3, iVar4,
-  iVar5);</code> (and the same for the other two, with all arguments), where they printed
+  mips32le <code>call6</code>, <code>call10</code> and <code>call_mixed</code> print <code>return callee6(x, x + 1, x + 2, x + 3, iVar4, iVar5);</code> (and the same for the other two, with all arguments), where they printed
   <code>return 4294967294 &amp; ra;</code>. The outgoing stack-argument stores now print as locals, as on
   arm32. The other 30 fixtures are byte-identical.</li>
 <li>[x] Verify (MEASURED, <code>fission_cli verify &lt;elf&gt; --all --tier ground-truth --runs 64</code>): on both

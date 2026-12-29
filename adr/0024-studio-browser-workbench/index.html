@@ -1953,8 +1953,7 @@ decisions above hold; this records what they cover.</p>
 <li><strong>Same rule, new ops.</strong> A visitor runs the program from its entry point with
   chosen arguments and standard input. The module's <code>emu.*</code> ops (<code>backtrace</code>,
   <code>output</code>, <code>maps</code>, <code>reverse_continue</code>, memory watchpoints, <code>step_out</code>,
-  <code>read_mem</code> with <code>partial</code>) answer the objects <code>fission_cli debug --emulator
-  session</code> prints, built by <code>fission_dynamic::debug::session_json</code>. The
+  <code>read_mem</code> with <code>partial</code>) answer the objects <code>fission_cli debug --emulator session</code> prints, built by <code>fission_dynamic::debug::session_json</code>. The
   capability reached Studio as a CLI command first; a test in <code>fission-cli</code>
   compares the module's answer with the command's <code>--json</code>.</li>
 <li><strong>Strict HLE in debug sessions.</strong> A debug session runs with strict libc

@@ -2490,8 +2490,7 @@ critical path in front of <code>fission-emulator</code>.</p>
 the JIT blocked no shipped archive. It did block or degrade two other kinds
 of host:</p>
 <ul>
-<li><strong><code>wasm32-wasip1</code>.</strong> <code>cargo check -p fission-emulator --target
-  wasm32-wasip1</code> fails on <code>main</code> inside <code>region</code>, the memory-protection crate
+<li><strong><code>wasm32-wasip1</code>.</strong> <code>cargo check -p fission-emulator --target wasm32-wasip1</code> fails on <code>main</code> inside <code>region</code>, the memory-protection crate
   that cranelift-jit uses. It succeeds without the JIT.</li>
 <li><strong>32-bit and other non-Cranelift hosts</strong> (i686, armv7, riscv32, ppc64,
   loongarch64). Cranelift has no backend for them, so the emulator fell back

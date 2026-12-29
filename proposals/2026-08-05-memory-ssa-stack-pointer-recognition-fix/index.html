@@ -2320,8 +2320,7 @@ broken), and three <code>Operation</code>-defined values. Two of those three
 stack writes, correctly included in the phi-chain group. The third,
 the one causing the false positive
 (<code>SsaOpSite{block:7,op:42}</code>), has <code>guard=Some((None, Unknown, Store))</code>.
-Cross-referencing the raw p-code: this op is <code>local_18[computed_index] =
-xmm0_da</code> -- a store through the function's <em>output array parameter</em>,
+Cross-referencing the raw p-code: this op is <code>local_18[computed_index] = xmm0_da</code> -- a store through the function's <em>output array parameter</em>,
 nowhere near offset <code>-44</code>. Its pointer chain (rooted in a parameter
 register, not the stack pointer) correctly fails to resolve to any region
 at all in <code>resolve_pointer_value</code>.</p>
@@ -2386,8 +2385,7 @@ was never affected by this gap.</p>
 <code>home_0</code>, a register spill slot never address-taken) found a <em>different</em>
 mechanism responsible for most of what's left: <code>write_effect</code>'s <code>Call</code>
 case unconditionally treats every function call as writing to every
-promoted stack slot (<code>guard.kind == SsaDynamicGuardKind::Call =&gt;
-self.storages().collect()</code>). This is a deliberate, generally-<em>correct</em>
+promoted stack slot (<code>guard.kind == SsaDynamicGuardKind::Call =&gt; self.storages().collect()</code>). This is a deliberate, generally-<em>correct</em>
 conservative assumption -- a callee genuinely can write to a caller's
 stack slot if its address escaped into an argument -- but is imprecise for
 the common case of a non-escaping local sitting near an unrelated call

@@ -2022,8 +2022,7 @@ with main, and this head).</p>
   filter (the two dead-temp tests fail); return-def filter forced off
   (<code>return st1;</code>); same-instruction rule forced off (<code>None</code> instead of the write
   site).</li>
-<li>[x] Crate gates: <code>cargo nextest run -p fission-midend-normalize -p fission-pcode
-  -p fission-cspec</code> (2,992 passed, 3 skipped); <code>-p fission-dir</code> (see PR comment);
+<li>[x] Crate gates: <code>cargo nextest run -p fission-midend-normalize -p fission-pcode -p fission-cspec</code> (2,992 passed, 3 skipped); <code>-p fission-dir</code> (see PR comment);
   <code>cargo test -p fission-slacomp --test compiled_parity</code> (3 passed).</li>
 <li>[x] Ground-truth verify of the reset routine: main Equivalent 256/256; #2300
   Diverged (<code>read of undeclared variable 'st0'</code>); this head Equivalent 256/256,

@@ -2166,8 +2166,7 @@ full workspace test suite, before landing:</p>
   per local binding inside a <code>.retain()</code>, and are called from roughly 30
   sites across the normalize pipeline. Both now build the existing
   <code>DefUseMap</code> once per call instead.</li>
-<li><strong>Type-inference round-invariant recomputation</strong>: <code>apply_use_driven_
-  type_infer_pass</code>'s 4-round convergence loop rebuilt use-role
+<li><strong>Type-inference round-invariant recomputation</strong>: <code>apply_use_driven_ type_infer_pass</code>'s 4-round convergence loop rebuilt use-role
   classification (<code>collect_binding_use_roles</code>, which only reads expression
   shape, never a binding's current type) and <code>DefinitionDependencyMap</code>
   (whose dependency graph reflects the HIR's shape, not current types) from

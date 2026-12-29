@@ -2165,16 +2165,13 @@ step has to bump it.</p>
   binaries.</li>
 </ul>
 <h2 id="8-smoke-test-on-the-readme-sample">8. Smoke test on the README sample<a class="headerlink" href="#8-smoke-test-on-the-readme-sample" title="Permanent link">&para;</a></h2>
-<p>MEASURED, <code>hello</code> built as the README says (<code>zig cc -target x86_64-linux-gnu -O1
--fno-inline</code>, zig 0.15.2), <code>quick-release</code> build:</p>
+<p>MEASURED, <code>hello</code> built as the README says (<code>zig cc -target x86_64-linux-gnu -O1 -fno-inline</code>, zig 0.15.2), <code>quick-release</code> build:</p>
 <ul>
 <li>A scripted MCP session (<code>initialize</code>, <code>tools/list</code>, then <code>decompile</code>,
   <code>list_functions</code>, <code>xrefs</code>, <code>verify</code>): <code>decompile</code> on <code>sum_to</code> returned <code>code</code>
-  byte-equal (after trimming trailing newlines) to <code>fission_cli decomp hello
-  --name sum_to --no-header</code>, and <code>data</code> equal to the direct contract call's
+  byte-equal (after trimming trailing newlines) to <code>fission_cli decomp hello --name sum_to --no-header</code>, and <code>data</code> equal to the direct contract call's
   <code>data</code> without the two telemetry fields.</li>
-<li>A real agent: <code>claude -p --model haiku --strict-mcp-config --mcp-config
-  &lt;fission_cli mcp&gt; --allowedTools mcp__fission__decompile</code> asked to decompile
+<li>A real agent: <code>claude -p --model haiku --strict-mcp-config --mcp-config &lt;fission_cli mcp&gt; --allowedTools mcp__fission__decompile</code> asked to decompile
   <code>sum_to</code> and print <code>data[0].code</code> printed the same eight lines of C (3 turns,
   USD 0.004).</li>
 <li><code>claude plugin validate packaging/claude-plugin</code> passes. The only warning is

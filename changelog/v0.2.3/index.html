@@ -2186,8 +2186,7 @@ now carries <code>Deref { ptr: AddressOfGlobal(name) }</code>, the shape the <co
 already used, so the representation proves what each pass previously guessed.</p>
 <h2 id="arguments-a-call-never-received">Arguments a call never received<a class="headerlink" href="#arguments-a-call-never-received" title="Permanent link">&para;</a></h2>
 <p>Three separate defects put values into argument lists that were not arguments.</p>
-<p>An x86 <code>call</code> lowers to <code>RSP = RSP - 8; STORE ram[RSP], &lt;next instruction&gt;;
-CALL target</code>, and that store lands at stack offset zero -- exactly where the
+<p>An x86 <code>call</code> lowers to <code>RSP = RSP - 8; STORE ram[RSP], &lt;next instruction&gt;; CALL target</code>, and that store lands at stack offset zero -- exactly where the
 first stack argument would be. Sixty-six of the sample set's 250 rows carried
 a trailing argument equal to the address of the instruction after the call:
 <code>__stack_chk_fail(16267)</code> on a function that takes none. The x86-32 recovery

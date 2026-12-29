@@ -14836,8 +14836,7 @@ algorithm-based, formally grounded, and architecture-agnostic.</p>
 <li><code>Sar</code> is now <strong>handled separately</strong> from <code>Shr</code> in <code>print_expr_prec</code>.</li>
 <li>If the expression's result type is already <code>signed</code>, emits plain <code>&gt;&gt;</code>.</li>
 <li>
-<p>If the result type is <code>unsigned</code> or <code>Unknown</code>, emits <code>(int{N}_t)&lt;lhs&gt; &gt;&gt;
-    &lt;rhs&gt;</code> so that the arithmetic shift semantics are preserved in C output.</p>
+<p>If the result type is <code>unsigned</code> or <code>Unknown</code>, emits <code>(int{N}_t)&lt;lhs&gt; &gt;&gt; &lt;rhs&gt;</code> so that the arithmetic shift semantics are preserved in C output.</p>
 </li>
 <li>
 <p><strong><code>normalize/arith.rs</code></strong> (modified)</p>
@@ -14971,8 +14970,7 @@ algorithm-based, formally grounded, and architecture-agnostic.</p>
 <li>Limits: <code>MAX_SPLIT_NODES = 32</code>, <code>MAX_ITERATIONS = 3</code>, <code>MAX_HEADER_STMTS = 50</code>
     (skips large blocks to avoid code bloat).</li>
 <li>
-<p>Returns <code>NodeSplitResult { new_successors, new_predecessors, virtual_to_original,
-    splits_applied }</code>.</p>
+<p>Returns <code>NodeSplitResult { new_successors, new_predecessors, virtual_to_original, splits_applied }</code>.</p>
 </li>
 <li>
 <p><strong>PreviewBuilder integration</strong> (<code>crates/fission-pcode/src/nir/builder/state.rs</code>,
@@ -14993,8 +14991,7 @@ algorithm-based, formally grounded, and architecture-agnostic.</p>
     in-place; <code>virtual_block_map</code> is populated.</li>
 <li><code>follow_blocks</code> and dominator analysis are computed <em>after</em> splitting so they
     reflect the augmented reducible CFG.</li>
-<li>The main structuring loop now iterates over <code>total_blocks = pcode.blocks.len() +
-    virtual_block_map.len()</code>, using <code>pcode_block_idx(idx)</code> for all P-code accesses.</li>
+<li>The main structuring loop now iterates over <code>total_blocks = pcode.blocks.len() + virtual_block_map.len()</code>, using <code>pcode_block_idx(idx)</code> for all P-code accesses.</li>
 </ul>
 <h4 id="quality-impact-expected">Quality Impact (Expected)<a class="headerlink" href="#quality-impact-expected" title="Permanent link">&para;</a></h4>
 <table>

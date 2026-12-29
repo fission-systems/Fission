@@ -2017,8 +2017,7 @@ reason), never the x86 value.</p>
 <h2 id="evidence-that-motivated-it-measured-2026-12-21">Evidence that motivated it (MEASURED, 2026-12-21)<a class="headerlink" href="#evidence-that-motivated-it-measured-2026-12-21" title="Permanent link">&para;</a></h2>
 <p>Binary: a <code>quick-release</code> <code>fission_cli</code> built 05:41 in the shared worktree,
 whose tree then carried the uncommitted work later committed as 731305687
-(not independently confirmed; phase-1 PRs re-measure). Fixtures built with <code>zig cc 0.15.2 -O2 -ffreestanding -fno-inline -fno-pic
--fno-stack-protector -nostdlib -static -Wl,-e,_start</code>.</p>
+(not independently confirmed; phase-1 PRs re-measure). Fixtures built with <code>zig cc 0.15.2 -O2 -ffreestanding -fno-inline -fno-pic -fno-stack-protector -nostdlib -static -Wl,-e,_start</code>.</p>
 <p>A six-argument call <code>callee6(x, x+1, ..., x+5)</code> decompiled with
 <code>fission_cli decomp &lt;elf&gt; --name caller</code>:</p>
 <table>

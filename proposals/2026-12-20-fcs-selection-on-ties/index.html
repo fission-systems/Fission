@@ -2024,11 +2024,7 @@ counts, each from a run recorded in RFC section 12 item 15.</p>
   (13,224 functions; dataset revision
   <code>15b6f2c52c379cf9361f22edaa75886602e5e1ff</code>), and the pinned M1 sample set
   L2 (910 rows, 48 builds, 4 ISAs).</li>
-<li>Command: <code>FISSION_FCS=1 FISSION_PREVIEW_DIAG=1
-  FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 fission_cli verify &lt;binary&gt; --all
-  --tier concrete --runs 1</code> (decline census); <code>freshbench sample run ... --tool
-  fission</code> per arm (sample); <code>fission_cli verify --all --tier ground-truth
-  --runs 32</code> (semantics).</li>
+<li>Command: <code>FISSION_FCS=1 FISSION_PREVIEW_DIAG=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 fission_cli verify &lt;binary&gt; --all --tier concrete --runs 1</code> (decline census); <code>freshbench sample run ... --tool fission</code> per arm (sample); <code>fission_cli verify --all --tier ground-truth --runs 32</code> (semantics).</li>
 <li>Current output summary:</li>
 <li>FCS was asked on 6,897 functions. <strong>1,829 (26.5%) were rejected by the
     quality function; 1,781 of those with <code>worse on []</code></strong> (no axis worse, none

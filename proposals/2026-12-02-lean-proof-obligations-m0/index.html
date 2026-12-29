@@ -2038,8 +2038,7 @@ un-normalised (<code>BoolAnd(a, b)</code> as <code>a &amp; b</code>), the same t
 rejections instead of 40.</p>
 <p><strong>Finding: the first version of the library crashed Lean.</strong> It defined
 <code>shl a n</code> as <code>a &lt;&lt;&lt; n.toNat</code>. With a 64-bit shift amount near <code>2^64</code>, Lean
-evaluated the shift and aborted with <code>INTERNAL PANIC: Nat.shiftl exponent is
-too big</code>. The library now tests the amount against the width first. The test
+evaluated the shift and aborted with <code>INTERNAL PANIC: Nat.shiftl exponent is too big</code>. The library now tests the amount against the width first. The test
 is on bit-vectors (<code>inRange</code>), so <code>bv_decide</code> can still reason about it. The
 meaning is unchanged, and three <code>#guard</code>s pin the boundary. The lesson for
 the exporter: the challenge statement is input to Lean's evaluator. A

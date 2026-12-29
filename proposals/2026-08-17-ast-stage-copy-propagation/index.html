@@ -1935,8 +1935,7 @@
 <li>Binary: <code>vendor/../fission-benchmark/corpus/dev/binaries/c/semantic_stress_clang_O2.exe</code></li>
 <li>Function/address: <code>overlap_move</code> at <code>0x140001800</code></li>
 <li>Source: <code>corpus/dev/source/c/semantic_stress.c:83</code> — a 12-line byte-copy loop.</li>
-<li>Command: release <code>fission_cli decomp &lt;bin&gt; --layer hir --json --no-header
-  --no-warnings --addr 0x140001800</code></li>
+<li>Command: release <code>fission_cli decomp &lt;bin&gt; --layer hir --json --no-header --no-warnings --addr 0x140001800</code></li>
 <li>Current measured output: 511 lines, 144 local declarations.</li>
 <li>CFG comparison against the original source, scored with fission-benchmark's
   <code>runner/ged.py</code> (a port of DecBench's <code>metrics/ged.py</code>):</li>
@@ -2011,8 +2010,7 @@ implemented and measured on 464 corpus functions: lines 20,001 → 15,336
 reverted because it also produced:</p>
 <ul>
 <li>bare compile 363 → 358 (six functions newly broken, all with type errors:
-  <code>array subscript is not an integer</code>, <code>invalid operands to binary expression
-  ('void *' and 'int')</code>);</li>
+  <code>array subscript is not an integer</code>, <code>invalid operands to binary expression ('void *' and 'int')</code>);</li>
 <li>seven failing invariant tests, every one in the materialisation machinery —
   <code>no_consumer_materialization_decision_keeps_preserved_rhs</code>,
   <code>arithmetic_predicate_proof_marks_low_bit_and_one</code>,

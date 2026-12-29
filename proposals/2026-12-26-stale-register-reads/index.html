@@ -1927,9 +1927,7 @@ written in #2842 (<code>b612419b1</code>, <code>20acff6ac</code>).</p>
 <li>Binary: <code>clang-O2-noinline/aliyun__iotkit-embedded/linkkit-example-solo</code>,
   stripped, one of the twelve x86-64 binaries of that plan.</li>
 <li>Address: <code>0x17c20</code>, <code>0x19930</code>.</li>
-<li>Command: <code>FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1
-  FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS fission_cli verify &lt;binary&gt;
-  --addr &lt;address&gt; --tier ground-truth --runs 32</code>.</li>
+<li>Command: <code>FISSION_FCS=1 FISSION_EXPERIMENTAL_STRUCTURING_ORACLE=1 FISSION_EXPERIMENTAL_STRUCTURING_FORCE=FCS fission_cli verify &lt;binary&gt; --addr &lt;address&gt; --tier ground-truth --runs 32</code>.</li>
 <li>Current output summary: a read of a merged register is printed as the
   variable of one of the writes that meet there.</li>
 <li>Failure category: silent wrong output; both are <code>diverged</code> in 12 of 12

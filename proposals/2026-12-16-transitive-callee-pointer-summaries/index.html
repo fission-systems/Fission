@@ -2091,8 +2091,7 @@ specific: it works on the call graph and on <code>NirCallPrototypeSummary</code>
 <p>39 slots move from an integer to a pointer, none the other way; no return type
 changes. Only 6 of the 39 land on the right pointee class. The other 33 become a
 pointer to the wrong element type (for example <code>uint *</code> where DWARF says a
-struct pointer), which is closer but not matching. The 3 <code>void_mismatch -&gt;
-scalar_as_ptr</code> rows are the scorer reading an optimised clone whose DWARF type
+struct pointer), which is closer but not matching. The 3 <code>void_mismatch -&gt; scalar_as_ptr</code> rows are the scorer reading an optimised clone whose DWARF type
 sits on an abstract origin as <code>void</code>; they are not regressions.</p>
 <p>How the limits were chosen (same sweep; CPU is user time of the 4-parallel run,
 base 7:01 to 7:13, noise about +-5%):</p>

@@ -1884,8 +1884,7 @@
     into — <code>clamp</code> (3 args, <code>-O0</code>, spills-to-stack-homes prologue) was
     the first function exercised by this session's work that actually
     needed it.</li>
-<li><strong><code>selfjit/</code>'s identical latent bug, found but <em>not</em> fixed</strong>: <code>load_
-    value</code> has the exact same zero-extension defect via the same
+<li><strong><code>selfjit/</code>'s identical latent bug, found but <em>not</em> fixed</strong>: <code>load_ value</code> has the exact same zero-extension defect via the same
     <code>jit_read_space</code>-style host callback, affecting <code>IntSLess</code>/
     <code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/<code>IntSRight</code> there too. Left as a
     documented gap (module doc comment + inline <code>TODO(correctness)</code>
@@ -1899,8 +1898,7 @@
     corpus binaries first (item 4 in <code>selfjit/mod.rs</code>'s doc).</li>
 <li><strong>New regression coverage</strong>: a <code>jit::compiler::tests</code> module (this
     file had zero <code>#[test]</code>s before — the actual bug had no unit coverage
-    at all) with <code>signed_ops_on_narrow_negative_memory_operand_are_
-    correct</code>, hand-building the exact <code>dword</code>-negative-operand p-code
+    at all) with <code>signed_ops_on_narrow_negative_memory_operand_are_ correct</code>, hand-building the exact <code>dword</code>-negative-operand p-code
     shape and checking <code>IntSLess</code>/<code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/
     <code>IntSRight</code> against plain Rust arithmetic on the same values — modeled
     on <code>selfjit::compiler::tests</code>'s existing, proven pattern
@@ -1917,12 +1915,10 @@
     before this fix).</li>
 <li><strong>First steps toward removing the Cranelift dependency: <code>selfjit</code>
   <code>Load</code>/<code>Store</code> + a differential-testing harness, 2026-07-22.</strong> User's
-  explicit direction after the JIT fix above. <code>crates/fission-emulator/
-  src/selfjit/</code> is a self-written AArch64 JIT scaffold whose own doc
+  explicit direction after the JIT fix above. <code>crates/fission-emulator/ src/selfjit/</code> is a self-written AArch64 JIT scaffold whose own doc
   already states replacing Cranelift as the end goal, not wired in
   anywhere (<code>core.rs:292</code> always constructs <code>jit::JitCompiler</code>). Planned
-  via <code>EnterPlanMode</code>/<code>ExitPlanMode</code> (plan preserved at <code>.claude/plans/
-  quirky-coalescing-lemur.md</code>), as a concretely-scoped first milestone
+  via <code>EnterPlanMode</code>/<code>ExitPlanMode</code> (plan preserved at <code>.claude/plans/ quirky-coalescing-lemur.md</code>), as a concretely-scoped first milestone
   toward the scaffold's own existing 5-step roadmap, not the whole thing.</li>
 <li><strong>Why <code>Load</code>/<code>Store</code> first, ahead of the roadmap's own literal step
     1</strong>: confirmed by reading <code>selfjit/compiler.rs</code>'s <code>compile_op</code> match
@@ -1936,8 +1932,7 @@
     confirmed by reading <code>crate::jit::compiler</code>'s (Cranelift, the active
     backend) own arms first. Resolves the space-id input at compile time;
     routes the address operand through the existing <code>load_value</code> into a
-    callee-saved register (<code>A_VAL</code>) <em>before</em> setting up the <code>jit_read_
-    space</code>/<code>jit_write_space</code> call's own arguments -- <code>load_value</code> may
+    callee-saved register (<code>A_VAL</code>) <em>before</em> setting up the <code>jit_read_ space</code>/<code>jit_write_space</code> call's own arguments -- <code>load_value</code> may
     itself <code>blr</code> into a nested callback call, which the ABI permits to
     clobber caller-saved registers, so the address needs a slot that
     survives that (the exact lesson this file's own pre-existing <code>A_VAL</code>/
@@ -1997,11 +1992,9 @@
   next step) after the differential harness re-prioritized these four
   opcodes above the scaffold's original roadmap ordering (see previous
   entry).</li>
-<li><strong><code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code></strong>: route through <code>jit_int_flag
-    (kind, size, a, b) -&gt; u64</code> -- the exact same pure host callout
+<li><strong><code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code></strong>: route through <code>jit_int_flag (kind, size, a, b) -&gt; u64</code> -- the exact same pure host callout
     <code>crate::jit::compiler</code>'s own arm already uses (no <code>emu_ptr</code>, already
-    size-aware/sign-correct internally via <code>int_flag_op</code>'s own <code>sign_
-    extend_n</code>), so unlike <code>IntSLess</code>/<code>IntSDiv</code>/etc there's no narrow-
+    size-aware/sign-correct internally via <code>int_flag_op</code>'s own <code>sign_ extend_n</code>), so unlike <code>IntSLess</code>/<code>IntSDiv</code>/etc there's no narrow-
     negative-operand trap to fix here -- purely mechanical call-site wiring
     (X0=kind, X1=size, X2=a, X3=b per AAPCS64, matching the existing
     <code>load_value</code>/<code>store_value</code> call-setup pattern).</li>
@@ -2017,37 +2010,31 @@
     (unlike <code>A_VAL</code>/<code>B_VAL</code>, callee-saved because they <em>do</em> need to survive
     a nested call -- see this file's own pre-existing bug-postmortem
     comment on that distinction).</li>
-<li>Both checked against known-correct cases (not just "it ran"): <code>IntCarry
-    /IntSCarry/IntSBorrow</code> against hand-computed carry/signed-overflow
+<li>Both checked against known-correct cases (not just "it ran"): <code>IntCarry /IntSCarry/IntSBorrow</code> against hand-computed carry/signed-overflow
     cases (<code>u64::MAX+1</code> carries, <code>i64::MAX+1</code> signed-overflows, <code>i64::MIN-1</code>
     sborrows); <code>PopCount</code> against <code>u64::count_ones</code> for boundary values.</li>
 <li><strong>Re-ran the differential harness with the new opcodes wired into
     <code>selfjit_supports</code></strong>: <code>checksum</code>'s real <code>Load</code>-in-a-loop (0 matchable
     TBs before this phase, entirely blocked on these four opcodes per the
-    previous entry's finding) now replays cleanly -- <code>matched=2, skipped=1
-    (only Return remains unsupported), diverged=0</code>.</li>
+    previous entry's finding) now replays cleanly -- <code>matched=2, skipped=1 (only Return remains unsupported), diverged=0</code>.</li>
 <li><strong>A real, precisely-located, unconfirmed lead in <em>production</em>
     Cranelift, found by this exact validation run</strong> (not a <code>selfjit</code> bug):
     re-running the ELF-entry-point differential test with the new opcodes
-    exposed a genuine divergence at a <em>later</em> TB (<code>0x10067e4</code>, <code>testdata/
-    x64_static_printf_malloc.elf</code>) that the earlier, narrower opcode
+    exposed a genuine divergence at a <em>later</em> TB (<code>0x10067e4</code>, <code>testdata/ x64_static_printf_malloc.elf</code>) that the earlier, narrower opcode
     coverage never reached before. A plain register-to-register <code>Copy</code>
     (<code>out=offset:128,size:8 in=offset:56,size:8</code>) -- <code>SelfJitCompiler</code>'s
     result matches the copy's real 8-byte source value exactly; Cranelift's
     does not (2 of 8 bytes come out <code>0x00</code>). Investigated by reading
     <code>crate::jit::compiler</code>'s actual register-caching machinery end to end
     (<code>ensure_var!</code>'s <code>host_reg_file</code> fast-path load/store, the <code>dirty</code>-
-    entries dedup, <code>jit_reg_bulk_flush</code>'s bulk write-back, <code>MachineState::
-    read_space</code>/<code>write_space</code>'s <code>reg_cache</code> synchronization) rather than
+    entries dedup, <code>jit_reg_bulk_flush</code>'s bulk write-back, <code>MachineState:: read_space</code>/<code>write_space</code>'s <code>reg_cache</code> synchronization) rather than
     guessing -- everything inspected looks individually correct in
     isolation, so the exact mechanism remains unfound. Confirmed the test
     harness's own call pattern (<code>func(&amp;mut emu as *mut _)</code>) exactly matches
     <code>Emulator::run_instruction</code>'s real invocation of a compiled TB, ruling
     out an obvious "harness calling convention mismatch" explanation.
     <strong>Not fixed this session</strong> -- flagged precisely rather than patched
-    blind: <code>selfjit::differential::tests::known_issue_cranelift_register_
-    copy_divergence_at_0x10067e4</code> (<code>#[ignore]</code>d, reproducible via <code>cargo
-    test -p fission-emulator -- --ignored</code>), with the full investigation
+    blind: <code>selfjit::differential::tests::known_issue_cranelift_register_ copy_divergence_at_0x10067e4</code> (<code>#[ignore]</code>d, reproducible via <code>cargo test -p fission-emulator -- --ignored</code>), with the full investigation
     trail in that test's module doc and this entry. The main entry-point
     differential test is capped at 7 TBs (just short of the divergent one)
     so this doesn't block CI on an issue outside <code>selfjit</code>'s own scope --
@@ -2064,9 +2051,7 @@
   continue toward the existing roadmap's end goal (retiring the
   <code>cranelift-*</code> Cargo dependencies, see <code>selfjit/mod.rs</code>'s own module doc),
   and it's fine to vendor Cranelift's source as a reference while doing so.</li>
-<li><strong>Vendoring</strong>: copied the exact <code>cranelift-{codegen,frontend,jit,
-    module,native,entity,bforest,isle,codegen-meta,codegen-shared,control,
-    bitset,srcgen,assembler-x64,assembler-x64-meta}</code> 0.133.1 sources (15
+<li><strong>Vendoring</strong>: copied the exact <code>cranelift-{codegen,frontend,jit, module,native,entity,bforest,isle,codegen-meta,codegen-shared,control, bitset,srcgen,assembler-x64,assembler-x64-meta}</code> 0.133.1 sources (15
     sub-crates, ~9MB) from the local Cargo registry cache
     (<code>~/.cargo/registry/src/index.crates.io-*/cranelift-*-0.133.1/</code>) into
     <code>vendor/cranelift-0.133.1/</code>, following this repo's pre-existing
@@ -2148,8 +2133,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
 <li><strong><code>selfjit</code>: <code>PtrAdd</code>/<code>PtrSub</code>/<code>Piece</code>/<code>SubPiece</code>/<code>LzCount</code> implemented,
   2026-07-22.</strong> Continuing the roadmap's opcode-coverage tier (user
   confirmed this is still scaffold work, not yet a Cranelift-replacement
-  path -- <code>Emulator::new</code> still only ever constructs <code>crate::jit::
-  JitCompiler</code>; <code>selfjit</code> remains reachable only from <code>#[cfg(test)]</code>).</li>
+  path -- <code>Emulator::new</code> still only ever constructs <code>crate::jit:: JitCompiler</code>; <code>selfjit</code> remains reachable only from <code>#[cfg(test)]</code>).</li>
 <li><code>PtrSub</code> folded into the existing <code>IntSub</code>/<code>PtrAdd</code> binop-style match
     arm group (identical bit-level subtract). <code>PtrAdd</code> (2- or 3-input
     scaled-offset form), <code>Piece</code> (concatenate high||low via shift+or),
@@ -2158,18 +2142,15 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     <code>TMP1</code>/<code>TMP2</code> caller-saved scratch registers <code>PopCount</code> introduced
     (safe here too: none of these ops make a nested <code>blr</code> between reading
     and writing them).</li>
-<li><code>LzCount</code> needed one new emitter primitive: <code>clz_reg</code> (<code>emit/
-    aarch64.rs</code>, raw <code>CLZ</code> encoding <code>0xDAC01000 | (Rn&lt;&lt;5) | Rd</code>) --
-    AArch64's hardware CLZ is well-defined for a zero input (<code>clz(0) ==
-    64</code>, unlike x86's BSR), which already makes <code>clz(x) - (64 - width)</code>
+<li><code>LzCount</code> needed one new emitter primitive: <code>clz_reg</code> (<code>emit/ aarch64.rs</code>, raw <code>CLZ</code> encoding <code>0xDAC01000 | (Rn&lt;&lt;5) | Rd</code>) --
+    AArch64's hardware CLZ is well-defined for a zero input (<code>clz(0) == 64</code>, unlike x86's BSR), which already makes <code>clz(x) - (64 - width)</code>
     correct even at <code>x == 0</code> without special-casing -- but branched
     explicitly anyway, mirroring <code>crate::jit::compiler</code>'s own arm's
     belt-and-suspenders shape exactly rather than trusting that reasoning
     unverified.</li>
 <li><strong>Real finding from <code>selfjit::differential</code>, the harness earning its
     keep again</strong>: re-running the ELF-entry-point differential test after
-    landing these opcodes turned a <code>TB@0x1006754 skipped -- unsupported
-    opcodes: [SubPiece]</code> into a matched, clean TB -- <code>matched</code> went from 5
+    landing these opcodes turned a <code>TB@0x1006754 skipped -- unsupported opcodes: [SubPiece]</code> into a matched, clean TB -- <code>matched</code> went from 5
     to 8 with <code>diverged=[]</code>. Only <code>Call</code> remains unsupported in this
     fixture's reachable TBs (expected -- <code>Call</code>/<code>CallInd</code>/<code>CallOther</code> are
     explicitly a later, larger tier).</li>
@@ -2191,8 +2172,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
 <li><strong><code>selfjit</code>: <code>emit::x86_64</code> implemented and verified via Rosetta 2,
   2026-07-22.</strong> User asked how to verify the x86-64 host backend given
   this session's dev machine is Apple Silicon; recommended (and user
-  confirmed) <code>rustup target add x86_64-apple-darwin</code> + <code>cargo test
-  --target x86_64-apple-darwin</code> for fast local iteration (Rosetta 2
+  confirmed) <code>rustup target add x86_64-apple-darwin</code> + <code>cargo test --target x86_64-apple-darwin</code> for fast local iteration (Rosetta 2
   transparently translates a process's own <em>runtime-generated</em> machine
   code, not just its statically-linked instructions, so an mmap'd RX page
   this emitter writes executes correctly there), with real x86-64 CI
@@ -2210,8 +2190,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     RDI, return value is RAX, genuinely different registers -- so that
     helper's assumption silently doesn't generalize. Fixed by splitting
     it into two distinct generic constants, <code>ARG0</code> and <code>RET</code>
-    (<code>emit::&lt;arch&gt;::{ARG0,ARG1,ARG2,ARG3,ARG4,RET,EMU_PTR_SLOT,
-    A_VAL_SLOT,B_VAL_SLOT,RESULT_SLOT}</code>, re-exported generically from
+    (<code>emit::&lt;arch&gt;::{ARG0,ARG1,ARG2,ARG3,ARG4,RET,EMU_PTR_SLOT, A_VAL_SLOT,B_VAL_SLOT,RESULT_SLOT}</code>, re-exported generically from
     <code>emit::mod</code>), identical on aarch64 (both still resolve to X0, zero
     behavior change there -- confirmed via a full native aarch64 rebuild
     and test run before touching anything else) but genuinely different
@@ -2251,15 +2230,13 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     3-operand form) but <code>compiler.rs</code>'s call sites sometimes pass the same
     physical register for two of the three logical operands (e.g.
     <code>PtrAdd</code>'s <code>add_reg(RESULT, A_VAL, RESULT)</code>, <code>rd == rm</code>). Handled via
-    a general <code>binop_general</code> helper: <code>rd == rn</code> emits directly; <code>rd ==
-    rm</code> on a commutative op swaps operands (no correctness issue, just
+    a general <code>binop_general</code> helper: <code>rd == rn</code> emits directly; <code>rd == rm</code> on a commutative op swaps operands (no correctness issue, just
     algebra); <code>rd == rm</code> on the one non-commutative op that reaches this
     path (<code>sub_reg</code>) routes through a dedicated internal scratch register
     (<code>R15</code>, confirmed disjoint from every role <code>compiler.rs</code> is aware of)
     so the aliased operand's value survives being read. <code>msub_reg</code>
     (remainder via multiply-subtract, <code>rd = ra - rn*rm</code>) has the same
-    hazard at its own real call site (<code>msub_reg(RESULT, RESULT, B_VAL,
-    A_VAL)</code>, <code>rd == rn</code>) -- handled by computing <code>rn*rm</code> into RAX
+    hazard at its own real call site (<code>msub_reg(RESULT, RESULT, B_VAL, A_VAL)</code>, <code>rd == rn</code>) -- handled by computing <code>rn*rm</code> into RAX
     <em>before</em> touching <code>rd</code> at all.</li>
 <li><strong>Two real encoding bugs caught by execution, not inspection</strong> --
     exactly this module's own stated discipline: (1) <code>cmp_reg</code> didn't
@@ -2280,10 +2257,8 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     shift/CLZ/PUSH-POP cases), all of <code>selfjit::compiler::tests</code> (19
     tests, unchanged from the aarch64 suite -- same test code, different
     compiled backend), and the full <code>selfjit::differential</code> suite
-    (including the previously-fixed <code>known_issue_cranelift_register_copy_
-    divergence_at_0x10067e4</code> regression test) -- <strong>25/25 passing</strong> under
-    <code>cargo test -p fission-emulator --target x86_64-apple-darwin --lib
-    selfjit::</code>. The differential suite result is the most meaningful one:
+    (including the previously-fixed <code>known_issue_cranelift_register_copy_ divergence_at_0x10067e4</code> regression test) -- <strong>25/25 passing</strong> under
+    <code>cargo test -p fission-emulator --target x86_64-apple-darwin --lib selfjit::</code>. The differential suite result is the most meaningful one:
     it compiles real, SLEIGH-decoded translation blocks from a real
     binary into real x86-64 host machine code via this brand-new emitter,
     executes that code (under Rosetta), and diffs the result against
@@ -2370,8 +2345,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     emitter tests) passing, <code>fission-emulator</code> nextest 94/101 (+2 vs.
     previous baseline from the new tests, same 7 pre-existing unrelated
     failures), full workspace nextest 2177/2184 (same +2, zero
-    regressions), full workspace build clean, <code>golden_corpus_check.py
-    check</code> clean.</li>
+    regressions), full workspace build clean, <code>golden_corpus_check.py check</code> clean.</li>
 <li><strong><code>selfjit</code>: narrow-negative-operand sign-extension bug fixed
   (<code>IntSLess</code>/<code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/<code>IntSRight</code>),
   2026-07-23.</strong> User asked directly whether <code>selfjit</code> was still short of
@@ -2404,8 +2378,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     had its own correct, independent copy of the same shift technique --
     DRY cleanup, not a behavior change, still covered by its own existing
     test).</li>
-<li>New regression test, <code>signed_ops_on_narrow_negative_operand_are_
-    correct</code>: 4-byte <code>-1</code>/<code>1</code>/<code>-8</code>/<code>3</code> operands through <code>IntSLess</code>,
+<li>New regression test, <code>signed_ops_on_narrow_negative_operand_are_ correct</code>: 4-byte <code>-1</code>/<code>1</code>/<code>-8</code>/<code>3</code> operands through <code>IntSLess</code>,
     <code>IntSLessEqual</code>, <code>IntSDiv</code>, <code>IntSRem</code>, <code>IntSRight</code>, checked against
     the known correct signed results (e.g. <code>-8 / 3 == -2</code>, not the huge
     positive quotient the zero-extend bug would have produced).</li>
@@ -2442,8 +2415,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     revealed the actual failure condition is broader: <em>any</em> shift count
     whose <code>mod 64</code> residue undershoots the varnode's declared width is
     wrong, not just counts &gt;= 64 -- e.g. a 4-byte value shifted by 74:
-    p-code says <code>74 &gt;= 32</code> so the result should be 0, but <code>74 mod 64 ==
-    10</code>, which is <em>less than</em> 32, so the hardware-masked shift-by-10
+    p-code says <code>74 &gt;= 32</code> so the result should be 0, but <code>74 mod 64 == 10</code>, which is <em>less than</em> 32, so the hardware-masked shift-by-10
     leaves real nonzero bits inside the very 4 bytes <code>store_value</code>
     actually writes back. The "truncation-on-write saves us" argument
     from Half 1 only holds for shift counts that stay <code>&lt; 64</code>; it does not
@@ -2472,8 +2444,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
   (Cranelift) already routes every <code>Float*</code> op through two pure host
   callbacks, <code>jit_float_binop(op, size, a, b) -&gt; u64</code> (8 binops --
   arithmetic <em>and</em> comparison, the comparisons returning a plain 0/1, not
-  a float bit pattern) and <code>jit_float_unop(op, in_size, out_size, a) -&gt;
-  u64</code> (10 unops, including the two width-converting ones,
+  a float bit pattern) and <code>jit_float_unop(op, in_size, out_size, a) -&gt; u64</code> (10 unops, including the two width-converting ones,
   <code>FloatInt2Float</code>/<code>FloatFloat2Float</code>) -- neither takes <code>emu_ptr</code>, exactly
   the same pure-function shape <code>jit_int_flag</code> already used for <code>IntCarry</code>/
   <code>IntSCarry</code>/<code>IntSBorrow</code>. Since <code>selfjit</code> has no native SIMD/FP emitter
@@ -2555,9 +2526,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     real target directly; <code>MultiEqual</code> checked as a plain passthrough.</li>
 <li><strong>Real, immediate payoff from <code>selfjit_supports</code> picking these up</strong>:
     re-ran the differential harness against both existing real-corpus
-    fixtures. The ELF-entry-point walk went from <code>matched=8,
-    skipped_unsupported=2</code> (both skips were <code>Call</code>) to <code>matched=10,
-    skipped_unsupported=0</code> -- every reachable TB now matches. The
+    fixtures. The ELF-entry-point walk went from <code>matched=8, skipped_unsupported=2</code> (both skips were <code>Call</code>) to <code>matched=10, skipped_unsupported=0</code> -- every reachable TB now matches. The
     <code>checksum</code> loop fixture went from <code>matched=2, skipped=1</code> (<code>Return</code>)
     to <code>matched=3, skipped=0</code>. Both fixtures are now <strong>fully clean</strong> with
     no remaining opcode-coverage gaps at all -- a real milestone for this
@@ -2577,8 +2546,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     <code>golden_corpus_check.py check</code> clean.</li>
 <li><strong><code>selfjit</code>: <code>SegmentOp</code> implemented; differential harness widened past
   its two hand-picked fixtures to a 16-binary corpus sweep, 2026-07-23.</strong>
-  <code>SegmentOp</code> (simplified to base + offset, matching <code>crate::jit::
-  compiler</code>'s own arm exactly) was the last small mechanical opcode left
+  <code>SegmentOp</code> (simplified to base + offset, matching <code>crate::jit:: compiler</code>'s own arm exactly) was the last small mechanical opcode left
   on the list.</li>
 <li><strong>Widened <code>selfjit::differential</code> to sweep all 16 binaries
     <code>scripts/quality/golden_corpus_check.py</code>'s own <code>DEFAULT_BINARIES</code>
@@ -2682,8 +2650,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
   existing 16-binary sweep's own honest caveat (documented in its own
   phase's entry above) was that every binary hit the exact same wall
   after shared CRT startup, never reaching each family's actual logic.</li>
-<li><strong>New test walks from <code>main</code></strong>, addresses found via <code>fission_cli list
-    &lt;binary&gt; --json</code> (the same discovery method the <code>checksum</code>-loop
+<li><strong>New test walks from <code>main</code></strong>, addresses found via <code>fission_cli list &lt;binary&gt; --json</code> (the same discovery method the <code>checksum</code>-loop
     fixture used for one function, back in an earlier phase) and
     hardcoded, not resolved at test-run time -- keeps this test's runtime
     cost and dependencies fixed, matching every other test in this
@@ -2697,8 +2664,7 @@ from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</l
     per binary, an existing inefficiency in the harness's own design
     (not something this phase introduced or fixes). At a 60-TB budget,
     several binaries (<code>crypto_gcc_O0</code>/<code>O2</code>, <code>data_structures_gcc_O0</code>,
-    <code>math_gcc_O0</code>/<code>O2</code>) hit the full budget with <code>matched=60,
-    diverged=[]</code> -- genuinely deep, clean coverage of real hashing/
+    <code>math_gcc_O0</code>/<code>O2</code>) hit the full budget with <code>matched=60, diverged=[]</code> -- genuinely deep, clean coverage of real hashing/
     arithmetic logic -- but the full 16-binary run took well over 10
     minutes, confirmed via direct process monitoring (not assumed) to be
     real, steady progress rather than a hang.</li>
