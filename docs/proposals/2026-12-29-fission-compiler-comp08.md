@@ -1,6 +1,6 @@
 # Fission Compiler — COMP-08 Instruction Templates
 
-**Status:** Draft, 2026-12-29
+**Status:** Approved by the owner, 2026-12-29. The amendments at the end were found while planning and await the owner.
 **Related:** [COMP-07](2026-12-29-fission-compiler-comp07.md) (the search encoder this builds on; this document changes one of its rules), [COMP-06](2026-12-27-fission-compiler-comp06.md), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent
@@ -281,3 +281,31 @@ For the owner to check:
 Module layout, how the table is written in Rust, how shards are started, the
 probing strategy, how regions are discovered, and test organization under
 ADR 0029.
+
+## Amendments
+
+Found while writing the implementation plan. Where they differ from the text
+above, they replace it.
+
+1. **The search encoder accepts by text (section 1).** `add x1, sp, xzr` and
+   `ubfx x0, xzr, #0, #8` are refused today although the normal decoder prints
+   exactly the request: other constructors read the same text. Such a reading
+   is accepted, but only when no other candidate is, so every byte returned
+   today is returned unchanged. A declared alias is accepted as listed aliases
+   are today.
+2. **A third narrowing (section 2).** A value whose request another form
+   already covers is excluded: `mov x9, #0, LSL #16` and the two higher
+   halfwords all read `mov x9, #0x0`, so those forms start at h = 1.
+3. **An integer domain is a list of ranges** (sections 2 and 3): `sbfx` widths
+   skip 8, 16 and 32, which read as `sxtb`, `sxth` and `sxtw`.
+4. **A condition across operands makes separate forms** (section 2): `add` and
+   `sub` with an `sp` source are their own forms. The count is 57 AArch64 and
+   38 RV64 forms.
+5. **A region's constructors are those the normal decoder binds** (section 5),
+   which do not list replaced wrappers. That keeps "no decoder change"; the
+   decoder gains one read-only entry point that reports them with the text and
+   how far it read.
+6. **The generator and the proof are library code in `fission-sleigh`, run as
+   ignored tests in `fission-compiler`**, which owns the form lists.
+7. **`llvm-mc` in CI is 18.1.3.** The 1,076-word evidence in section 5 is from
+   22.1.8; the first CI run is the evidence for 18.1.3.
