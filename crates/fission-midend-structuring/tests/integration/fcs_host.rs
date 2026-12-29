@@ -13,7 +13,6 @@ use fission_midend_core::ir::{
     IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
 };
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
-use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::check_view::check_view;
@@ -24,7 +23,9 @@ use fission_midend_structuring::fcs::host::{
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
 use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
+use fission_midend_structuring::host::StructuringHost;
 use fission_midend_structuring::linear_types::LoweredTerminator;
+use fission_midend_structuring::{apply_virtual_goto_edge, block_label};
 
 use super::virtual_goto_soundness::{MockVirtualGotoHost, assign_const};
 
@@ -1188,4 +1189,47 @@ fn a_commit_gives_what_its_preview_showed() {
         assert_eq!(preview, fresh, "{terms:?}");
         assert_eq!(body, fresh, "{terms:?}");
     }
+}
+
+/// The unwinder enters block 4 from a call of block 1. No terminator says it;
+/// the host's successor list does. Block 3 is reached from both entries.
+#[test]
+fn a_landing_pad_is_a_further_entry() {
+    let terms = [T::Cond(1, 2), T::Br(3), T::Ret, T::Ret, T::Br(3)];
+    let mut host = host_of(&terms);
+    host.successors_mut()[1].push(4);
+    host.landing_pads.insert(block_label(addr(4)));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    let pad = label_position(&body, &block_label(addr(4))).expect("the pad has a label");
+    for vals in every_valuation(terms.len()) {
+        assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals), "{body:#?}");
+        // What is run from the pad is block 4 and then block 3.
+        let mut trace = Vec::new();
+        let (mut vals, mut fuel) = (vals.clone(), 100);
+        let mut left = exec(&body[pad..], &mut vals, &mut trace, &mut fuel);
+        if let Flow::Goto(label) = &left {
+            let at = label_position(&body, label).expect("a label of the body");
+            left = exec(&body[at..], &mut vals, &mut trace, &mut fuel);
+        }
+        assert_eq!(
+            (left, trace.as_slice()),
+            (Flow::Ret, &["b4".to_string(), "b3".to_string()][..])
+        );
+    }
+}
+
+/// A call that does not return, in a `try`: the block has no successor but the
+/// pad, so it falls off the end.
+#[test]
+fn an_edge_to_a_landing_pad_alone_is_no_successor() {
+    let terms = [T::Br(1), T::Ret, T::Ret];
+    let mut host = host_of(&terms);
+    host.replace_terminator(1, LoweredTerminator::Fallthrough(None));
+    host.successors_mut()[1].push(2);
+    host.landing_pads.insert(block_label(addr(2)));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    assert_eq!(outcome.reason(), "emitted", "{outcome:?}");
 }

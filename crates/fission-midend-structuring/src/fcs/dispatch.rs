@@ -1192,9 +1192,12 @@ impl<'a> Tree<'_, 'a> {
 
     /// Whether block `b` can go into the tree when entered from `parent`. Block
     /// 0 has one more way in than its predecessors: the function starts there.
+    /// With landing pads, which are entered from calls, nothing is folded: what
+    /// the folded blocks compute may be read there.
     fn may_fold(&self, parent: usize, b: usize) -> bool {
         let from = &self.from;
-        b != 0
+        from.cfg.entries().len() == 1
+            && b != 0
             && *from.cfg.pred(b) == [parent]
             && !from.own.contains_key(&(parent, b))
             && from.cfg.term(b).is_decision()

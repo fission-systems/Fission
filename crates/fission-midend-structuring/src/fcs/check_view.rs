@@ -139,12 +139,20 @@ impl Comparison<'_> {
     /// `return` whose every way in has its own, or one of the comparisons that a
     /// `switch` stands for. The check of that `switch` follows every edge into
     /// it, so here it is enough that some block leads to it.
+    ///
+    /// An entry is never missing. A landing pad is entered from calls, which no
+    /// edge says, so with one no comparison is missing either: what it computed
+    /// may be read there.
     fn may_be_absent(&self, b: usize) -> bool {
         let mut into = self.cfg.pred(b).iter();
         let is_left_by_returns = |&p: &usize| self.own.contains_key(&(p, b));
+        let is_entry = self.cfg.entries().contains(&b);
         match self.cfg.term(b) {
-            Term::Ret => b != 0 && into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|&p| self.dispatches[p]),
+            _ if is_entry => false,
+            Term::Ret => into.all(is_left_by_returns),
+            Term::Cond(..) | Term::Switch(_) => {
+                self.cfg.entries().len() == 1 && into.next().is_some_and(|&p| self.dispatches[p])
+            }
             Term::Br(_) => false,
         }
     }
@@ -181,8 +189,8 @@ fn is_one_arms_return(view: &View, node: usize) -> bool {
 /// replaced by the `switch` that sends every value the same way: every other
 /// block once with its body and terminator, every edge realized once.
 ///
-/// Both graphs may have cycles. Both are entered at block 0 only: what enters
-/// one elsewhere is not compared, so it is refused.
+/// Both graphs may have cycles. The view is entered where the function is, at
+/// the node of each entry in the same order.
 pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     let Original {
         cfg, tables, own, ..
@@ -202,8 +210,12 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     if !bodies.eq(view.tables.empty.iter().copied()) {
         return err(Clause::Prov, "the view is wrong about which body is empty");
     }
-    if cfg.entries() != [0] || view.cfg.entries() != [0] {
-        return err(Clause::Edge, "a graph is entered at a further block");
+    let entered = view.cfg.entries().iter().map(|&node| view.blocks.get(node));
+    if !entered.eq(cfg.entries().iter().map(Some)) {
+        return err(
+            Clause::Edge,
+            "the view is not entered where the function is",
+        );
     }
     if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");

@@ -32,7 +32,7 @@ use super::emit::{CaseTable, Tables};
 use super::host::HostDecline;
 use crate::collapse_driver::is_register_moves;
 use crate::guarded_tail_pure::for_each_expr_var_name;
-use crate::helpers::recovered_switch_case_values;
+use crate::helpers::{block_label, recovered_switch_case_values};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
 use crate::regions::EmitReadyDecision;
@@ -72,10 +72,10 @@ pub struct View {
     pub tables: HostTables,
 }
 
-/// Whether some way into `b` still enters it: block 0, or an edge without a
+/// Whether some way into `b` still enters it: from outside, or an edge without a
 /// `return` of its own.
 fn is_entered(cfg: &Cfg, own: &EdgeReturns, b: usize) -> bool {
-    b == 0 || cfg.pred(b).iter().any(|&p| !own.contains_key(&(p, b)))
+    cfg.entries().contains(&b) || cfg.pred(b).iter().any(|&p| !own.contains_key(&(p, b)))
 }
 
 /// A node: its body, how it ends, and what that needs.
@@ -176,7 +176,8 @@ impl Rewrite<'_> {
 /// planner nothing: a leaf with one way in always stands in the arm that enters
 /// it, without a `goto`. A join nobody enters any more is gone.
 ///
-/// The graph may have cycles; its one entry is block 0.
+/// The graph may have cycles, and blocks besides block 0 where control comes in
+/// (landing pads); those stay, and are the view's entries too.
 pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     let Original { cfg, own, .. } = from;
     let found = find(from, &capture_order(cfg, CaptureOrder::Topological));
@@ -198,7 +199,7 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     for &b in &blocks {
         pieces.push(nodes.piece(b).ok_or(HostDecline::TableDrift)?);
     }
-    let leaves = nodes.leaves.into_iter();
+    let leaves = std::mem::take(&mut nodes.leaves).into_iter();
     pieces.extend(leaves.map(|leaf| Piece::new(Vec::new(), Term::Ret, Some(leaf))));
     let mut terms = Vec::with_capacity(pieces.len());
     let mut tables = HostTables {
@@ -214,9 +215,12 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
         tables.terms.push(piece.leaf);
         tables.cases.push(piece.cases);
     }
+    let entries = cfg.entries().iter().map(|&b| nodes.at[b]);
+    let entries: Option<Vec<usize>> = entries.collect();
+    let entries = entries.ok_or(HostDecline::TableDrift)?;
     Ok(View {
         blocks,
-        cfg: Cfg::whole(terms, vec![0]).map_err(HostDecline::Admission)?,
+        cfg: Cfg::whole(terms, entries).map_err(HostDecline::Admission)?,
         tables,
     })
 }
@@ -274,68 +278,98 @@ pub enum CaptureOrder {
     AntiTopological,
 }
 
-/// The edges to a block that is still open in a depth-first walk from block 0,
-/// which follows the slots in order. Without them no cycle is left, and in a
-/// loop with one way in they are the edges back to its head.
-fn edges_back(cfg: &Cfg) -> HashSet<(usize, usize)> {
+/// The edges to a block that is still open in a depth-first walk from the
+/// entries, block 0 first, which follows the slots in order. Without them no
+/// cycle is left, and in a loop with one way in they are the edges back to its
+/// head. Also: which blocks the walk from block 0 does not reach.
+fn edges_back(cfg: &Cfg) -> (HashSet<(usize, usize)>, Vec<bool>) {
     let mut seen = vec![false; cfg.n()];
     let mut is_open = vec![false; cfg.n()];
     let mut back = HashSet::new();
-    // The way down from block 0: each block with the next slot to follow.
-    let mut path = vec![(0, 0)];
-    (seen[0], is_open[0]) = (true, true);
-    while let Some((b, slot)) = path.last_mut() {
-        let edge = Edge {
-            src: *b,
-            slot: *slot,
-        };
-        *slot += 1;
-        match cfg.edge_target(edge) {
-            Some(x) if is_open[x] => {
-                back.insert((edge.src, x));
-            }
-            Some(x) if !seen[x] => {
-                (seen[x], is_open[x]) = (true, true);
-                path.push((x, 0));
-            }
-            Some(_) => {}
-            None => {
-                is_open[edge.src] = false;
-                path.pop();
+    let mut is_later = vec![false; cfg.n()];
+    for &entry in cfg.entries() {
+        if std::mem::replace(&mut seen[entry], true) {
+            continue;
+        }
+        // The way down from the entry: each block with the next slot to follow.
+        let mut path = vec![(entry, 0)];
+        is_open[entry] = true;
+        is_later[entry] = entry != 0;
+        while let Some((b, slot)) = path.last_mut() {
+            let edge = Edge {
+                src: *b,
+                slot: *slot,
+            };
+            *slot += 1;
+            match cfg.edge_target(edge) {
+                Some(x) if is_open[x] => {
+                    back.insert((edge.src, x));
+                }
+                Some(x) if !seen[x] => {
+                    (seen[x], is_open[x]) = (true, true);
+                    is_later[x] = entry != 0;
+                    path.push((x, 0));
+                }
+                Some(_) => {}
+                None => {
+                    is_open[edge.src] = false;
+                    path.pop();
+                }
             }
         }
     }
-    back
+    (back, is_later)
 }
 
+/// Of the blocks that are ready, those block 0 reaches come before those only a
+/// landing pad does; among each, the smallest or largest index first.
 pub(super) fn capture_order(cfg: &Cfg, order: CaptureOrder) -> Vec<usize> {
     let n = cfg.n();
     if order == CaptureOrder::AntiTopological {
         return (0..n).rev().collect();
     }
-    let back = edges_back(cfg);
+    let (back, is_later) = edges_back(cfg);
     let mut indegree: Vec<usize> = (0..n).map(|b| cfg.pred(b).len()).collect();
     back.iter().for_each(|&(_, head)| indegree[head] -= 1);
-    let mut ready: BTreeSet<usize> = (0..n).filter(|&b| indegree[b] == 0).collect();
+    // The position of a ready block among the others.
+    let key = |b: usize| match order {
+        CaptureOrder::TopologicalLargestFirst => (is_later[b], n - b, b),
+        _ => (is_later[b], b, b),
+    };
+    let mut ready: BTreeSet<_> = (0..n).filter(|&b| indegree[b] == 0).map(key).collect();
     let mut out = Vec::with_capacity(n);
-    while let Some(b) = take_ready(&mut ready, order) {
+    while let Some((_, _, b)) = ready.pop_first() {
         out.push(b);
         for &s in cfg.succ(b).iter().filter(|&&s| !back.contains(&(b, s))) {
             indegree[s] -= 1;
             if indegree[s] == 0 {
-                ready.insert(s);
+                ready.insert(key(s));
             }
         }
     }
     out
 }
 
-/// Remove the next ready block: smallest or largest index first.
-fn take_ready(ready: &mut BTreeSet<usize>, order: CaptureOrder) -> Option<usize> {
-    match order {
-        CaptureOrder::TopologicalLargestFirst => ready.pop_last(),
-        _ => ready.pop_first(),
+/// The blocks besides block 0 that control enters from outside: those the
+/// landing pads of the function's exception table start. The unwinder goes there
+/// from a call, so no terminator says it; the host's successor lists do.
+///
+/// A landing pad that starts no block (it lies in another part of the function,
+/// or in the middle of a block) is not one.
+pub(super) fn landing_pads(host: &impl StructuringHost) -> Vec<usize> {
+    let labels = host.lsda_landing_pad_labels();
+    if labels.is_empty() {
+        return Vec::new();
     }
+    let starts_one = |&b: &usize| labels.contains(&block_label(host.block_target_key(b)));
+    (1..host.block_count()).filter(starts_one).collect()
+}
+
+/// Whether the host gives block `b` no successor but the landing pads its calls
+/// may unwind to.
+fn has_no_successor(host: &impl StructuringHost, pads: &[usize], b: usize) -> bool {
+    let only_pads = |succ: &Vec<usize>| succ.iter().all(|s| pads.contains(s));
+    host.successors().get(b).is_some_and(only_pads)
 }
 
 /// Whether block `b` ends in a branch out of the function: the host says the
@@ -344,21 +378,26 @@ fn take_ready(ready: &mut BTreeSet<usize>, order: CaptureOrder) -> Option<usize>
 /// jump whose targets are merely unresolved may land in this function.
 pub(super) fn leaves_function(
     host: &impl StructuringHost,
+    pads: &[usize],
     b: usize,
     t: &LoweredTerminator,
 ) -> bool {
     matches!(t, LoweredTerminator::Unsupported { evidence, .. }
         if evidence.failure_family == UnsupportedControlFamily::ExternalTarget)
-        && host.successors().get(b).is_some_and(Vec::is_empty)
+        && has_no_successor(host, pads, b)
 }
 
 /// Whether block `b` falls off the end of the function with no successor (for
 /// example a trailing runtime or no-return call whose CFG block has no outgoing
 /// edge, matching `collapse_driver`). A `Fallthrough(None)` whose block still
 /// has successors lost its CFG edge and must be declined.
-pub(super) fn falls_off_end(host: &impl StructuringHost, b: usize, t: &LoweredTerminator) -> bool {
-    matches!(t, LoweredTerminator::Fallthrough(None))
-        && host.successors().get(b).is_some_and(Vec::is_empty)
+pub(super) fn falls_off_end(
+    host: &impl StructuringHost,
+    pads: &[usize],
+    b: usize,
+    t: &LoweredTerminator,
+) -> bool {
+    matches!(t, LoweredTerminator::Fallthrough(None)) && has_no_successor(host, pads, b)
 }
 
 /// Whether running `stmt` always ends the function by a `Return` in it.
@@ -411,6 +450,7 @@ pub(super) fn case_table(
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
 pub(super) fn terms_of(
     host: &impl StructuringHost,
+    pads: &[usize],
     lowered: &[LoweredTerminator],
 ) -> Result<Vec<Term>, HostDecline> {
     let index = |b: usize, address: u64| {
@@ -438,7 +478,7 @@ pub(super) fn terms_of(
                 Term::Cond(t, f)
             }
             LoweredTerminator::Return(..) => Term::Ret,
-            t if leaves_function(host, b, t) || falls_off_end(host, b, t) => Term::Ret,
+            t if leaves_function(host, pads, b, t) || falls_off_end(host, pads, b, t) => Term::Ret,
             LoweredTerminator::Switch { .. } => {
                 let table = case_table(host, b, t).ok_or(HostDecline::UnsupportedTerminator(b))?;
                 Term::switch(table.targets())
@@ -451,12 +491,15 @@ pub(super) fn terms_of(
     Ok(terms)
 }
 
-/// The host's successor lists must say what the terminators say.
+/// The host's successor lists must say what the terminators say, but for the
+/// edges to the landing pads that a block's calls may unwind to.
 pub(super) fn successors_agree(host: &impl StructuringHost, cfg: &Cfg) -> bool {
     let succ = host.successors();
+    let pads = &cfg.entries()[1..];
     succ.len() == cfg.n()
         && (0..cfg.n()).all(|b| {
-            let mut have: Vec<usize> = succ[b].clone();
+            let said = |s: &usize| cfg.succ(b).contains(s) || !pads.contains(s);
+            let mut have: Vec<usize> = succ[b].iter().copied().filter(said).collect();
             have.sort_unstable();
             have.dedup();
             have == cfg.succ(b)
@@ -468,6 +511,7 @@ pub(super) fn successors_agree(host: &impl StructuringHost, cfg: &Cfg) -> bool {
 /// whatever is printed after a leaf must not run.
 pub(super) fn host_term<H: StructuringHost>(
     host: &mut H,
+    pads: &[usize],
     b: usize,
     t: &LoweredTerminator,
 ) -> Option<HostTerm> {
@@ -477,13 +521,13 @@ pub(super) fn host_term<H: StructuringHost>(
             Some(HostTerm::Switch(expr.clone(), *origin))
         }
         LoweredTerminator::Return(e, origin) => Some(HostTerm::Ret(e.clone(), *origin)),
-        LoweredTerminator::Fallthrough(None) if falls_off_end(host, b, t) => {
+        LoweredTerminator::Fallthrough(None) if falls_off_end(host, pads, b, t) => {
             Some(HostTerm::Ret(None, StmtOrigin::NONE))
         }
         LoweredTerminator::Unsupported {
             evidence,
             target_expr,
-        } if leaves_function(host, b, t) => {
+        } if leaves_function(host, pads, b, t) => {
             let stmt = host.emit_unsupported_control_surface(evidence.clone(), target_expr.clone());
             ends_in_return(&stmt).then_some(HostTerm::Leave(stmt))
         }
@@ -523,7 +567,7 @@ pub(super) fn capture<H: StructuringHost>(
     for b in capture_order(cfg, order) {
         bodies[b] = Some(host.lower_block_stmts(b)?);
         let t = host.lower_block_terminator(b)?;
-        terms[b] = host_term(host, b, &t);
+        terms[b] = host_term(host, &cfg.entries()[1..], b, &t);
         cases[b] = case_table(host, b, &t);
         lowered[b] = Some(t);
         for &join in cfg.succ(b).iter().filter(|&&j| is_shared_return(cfg, j)) {
@@ -600,6 +644,11 @@ pub(super) fn edge_returns(captured: &Capture) -> Result<EdgeReturns, HostDeclin
 /// The bodies without the statements at the end of a table's dispatch block
 /// that only work out where to jump: the `switch` is that computation.
 pub(super) fn drop_jump_targets(captured: &mut Capture, cfg: &Cfg, own: &EdgeReturns) {
+    // A landing pad is entered from calls, which no edge says, so what is read
+    // after a block is not known.
+    if cfg.entries().len() > 1 {
+        return;
+    }
     for b in 0..cfg.n() {
         let Some(HostTerm::Switch(selector, _)) = &captured.tables.terms[b] else {
             continue;

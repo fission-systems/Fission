@@ -65,6 +65,8 @@ pub(crate) struct MockVirtualGotoHost {
     pub(crate) computing_blocks: FxHashSet<usize>,
     /// What [`StructuringHost::variable_bits`] says of every name.
     pub(crate) variable_bits: Option<u32>,
+    /// Labels of the blocks the unwinder enters.
+    pub(crate) landing_pads: FxHashSet<String>,
 }
 
 impl MockVirtualGotoHost {
@@ -113,6 +115,7 @@ impl MockVirtualGotoHost {
             return_values: Default::default(),
             computing_blocks: FxHashSet::default(),
             variable_bits: None,
+            landing_pads: FxHashSet::default(),
         }
     }
 }
@@ -378,7 +381,7 @@ impl StructuringHost for MockVirtualGotoHost {
         Ok(FxHashSet::default())
     }
     fn lsda_landing_pad_labels(&self) -> FxHashSet<String> {
-        FxHashSet::default()
+        self.landing_pads.clone()
     }
     fn accept_structured_region(
         &mut self,

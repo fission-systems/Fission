@@ -29,7 +29,8 @@ use super::planner::{self, Nodes};
 use super::seed::all_gotos;
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
-    View, capture, drop_jump_targets, edge_returns, rewrite, successors_agree, terms_of,
+    View, capture, drop_jump_targets, edge_returns, landing_pads, rewrite, successors_agree,
+    terms_of,
 };
 use crate::helpers::block_label;
 use crate::host::StructuringHost;
@@ -47,7 +48,8 @@ pub enum HostDecline {
     UnsupportedTerminator(usize),
     /// Virtual blocks, feedback-arc or irreducible edges (A2).
     VirtualOrIrreducible,
-    /// Exception landing pads or active switch targets: entries FCS cannot see (A6).
+    /// Active switch targets: entries FCS cannot see (A6). Landing pads are
+    /// entries of the graph.
     OutOfBandEntry,
     /// An edge into a shared `Return` carries a value of its own, and the
     /// join's body does more than move registers for the `return`, or the
@@ -229,7 +231,7 @@ pub(super) fn has_virtual_or_irreducible(host: &impl StructuringHost) -> bool {
 
 /// A6: entries into the function that FCS cannot see.
 pub(super) fn has_out_of_band_entry(host: &impl StructuringHost) -> bool {
-    !host.lsda_landing_pad_labels().is_empty() || !host.active_switch_targets().is_empty()
+    !host.active_switch_targets().is_empty()
 }
 
 /// A2 and A6: state FCS cannot model. Read without lowering anything.
@@ -351,8 +353,10 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
-    let terms = terms_of(host, &observed)?;
-    let cfg = Cfg::whole(terms, vec![0]).map_err(HostDecline::Admission)?;
+    let pads = landing_pads(host);
+    let terms = terms_of(host, &pads, &observed)?;
+    let entries = std::iter::once(0).chain(pads).collect();
+    let cfg = Cfg::whole(terms, entries).map_err(HostDecline::Admission)?;
     if !successors_agree(host, &cfg) {
         return Err(HostDecline::SuccessorMismatch);
     }
@@ -367,7 +371,7 @@ fn view_of<H: StructuringHost>(
     order: CaptureOrder,
 ) -> Result<View, HostDecline> {
     let mut captured = capture(host, cfg, order).map_err(|_| HostDecline::LoweringFailed)?;
-    match terms_of(host, &captured.lowered) {
+    match terms_of(host, &cfg.entries()[1..], &captured.lowered) {
         Ok(t) if (0..cfg.n()).all(|b| t[b] == cfg.term(b)) => {}
         _ => return Err(HostDecline::TableDrift),
     }
@@ -391,13 +395,13 @@ fn view_of<H: StructuringHost>(
 
 /// The plan of the view, which [`check_view`] accepted: each node that is no
 /// block is a leaf with one way in.
-fn certificate(view: &View, plan: HostPlan) -> Result<Vec<Rc<Region>>, Decline> {
+fn certificate(view: &View, plan: HostPlan) -> Vec<Rc<Region>> {
     let named = view.blocks.len();
     match plan {
-        HostPlan::AllGotos => Ok(all_gotos(&view.cfg, named)),
+        HostPlan::AllGotos => all_gotos(&view.cfg, named),
         HostPlan::OnePass => {
             let empty = &view.tables.empty;
-            Ok(vec![planner::plan(&view.cfg, Nodes { named, empty })?])
+            planner::plan_entries(&view.cfg, Nodes { named, empty })
         }
     }
 }
@@ -409,10 +413,7 @@ fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> 
         Ok(view) => view,
         Err(d) => return HostOutcome::Declined(d),
     };
-    let cert = match certificate(&view, config.plan) {
-        Ok(cert) => cert,
-        Err(d) => return HostOutcome::Declined(HostDecline::Admission(d)),
-    };
+    let cert = certificate(&view, config.plan);
     let Ok(stmts) = materialize(&view.cfg, &cert, &view.tables) else {
         return HostOutcome::Declined(HostDecline::TableDrift);
     };
