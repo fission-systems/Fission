@@ -611,7 +611,6 @@ dependencies = [
  "libc",
  "miette",
  "mimalloc",
- "rayon",
  "sentry",
  "serde",
  "serde_json",

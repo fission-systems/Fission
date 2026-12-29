@@ -371,11 +371,8 @@ pub(crate) fn run_decomp_dir(args: DecompDirArgs) -> Result<()> {
             attempted.push(entry);
         }
     }
-    // Analysis that runs on the shared pool is bounded by `--jobs` too. A
-    // process that already built it keeps the one it has.
-    let _ = rayon::ThreadPoolBuilder::new()
-        .num_threads(jobs)
-        .build_global();
+    // Analysis that runs on the shared pool is bounded by `--jobs` too.
+    fission_decompiler::size_analysis_pool(jobs);
     // Where there is no signal to catch, the default ends the process, which
     // a later run reads as a crash and clears by running the work alone.
     if crate::cli::interrupt::set_flag_on_interrupt(&INTERRUPTED).is_ok() {
