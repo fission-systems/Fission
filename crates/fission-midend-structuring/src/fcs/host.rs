@@ -142,7 +142,22 @@ pub fn structure_by_fcs(
 /// the established structuring, so such a run says nothing about it.
 pub fn fcs_driver_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| enabled_from(std::env::var("FISSION_FCS").ok().as_deref()))
+    *ENABLED.get_or_init(|| {
+        let value = std::env::var("FISSION_FCS").ok();
+        enabled_from(value.as_deref()) || only_from(value.as_deref())
+    })
+}
+
+/// `FISSION_FCS=only`: FCS is the only structurer (design step 10). No other
+/// driver runs and nothing is previewed; a function FCS declines prints gotos.
+/// It implies [`fcs_driver_enabled`].
+pub fn fcs_only_enabled() -> bool {
+    static ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONLY.get_or_init(|| only_from(std::env::var("FISSION_FCS").ok().as_deref()))
+}
+
+fn only_from(value: Option<&str>) -> bool {
+    value == Some("only")
 }
 
 /// Research switch, on top of [`fcs_driver_enabled`]: also take FCS's body when
@@ -611,6 +626,14 @@ mod tests {
         }
         for on in ["1", "true", "on", "yes"] {
             assert!(enabled_from(Some(on)), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_word_only_makes_fcs_the_only_structurer() {
+        assert!(only_from(Some("only")));
+        for off in [None, Some(""), Some("1"), Some("true"), Some("ONLY")] {
+            assert!(!only_from(off), "{off:?}");
         }
     }
 }
