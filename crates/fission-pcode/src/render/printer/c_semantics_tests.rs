@@ -781,3 +781,22 @@ fn an_implicit_widening_keeps_the_extension_of_the_operands() {
         "w = v - x;"
     );
 }
+
+/// `~` of a signed operand is extended by C exactly as the IR extends it, so
+/// a mask wider than its literal needs no cast.
+#[test]
+fn a_complemented_literal_needs_no_wide_type() {
+    let mask = HirExpr::Unary {
+        op: HirUnaryOp::BitNot,
+        expr: Box::new(num(4_294_967_295, int(128, false))),
+        ty: int(128, false),
+    };
+    let kept = bin(HirBinaryOp::And, var("v"), mask, int(128, false));
+    assert_eq!(
+        printed(
+            &[("v", int(128, false)), ("w", int(128, false))],
+            assign("w", kept)
+        ),
+        "w = v & ~4294967295;"
+    );
+}

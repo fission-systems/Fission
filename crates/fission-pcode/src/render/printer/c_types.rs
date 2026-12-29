@@ -551,7 +551,13 @@ pub(super) fn negation(
     let Some(mut value) = operand.scalar else {
         return (operand, None);
     };
-    if value.c.promoted().bits < width {
+    // `~` commutes with sign extension, so C extends the complement of a
+    // signed operand just as the IR would have extended the operand.
+    let extends_after = op == HirUnaryOp::BitNot
+        && value.as_signed
+        && value.width <= width
+        && value.c.promoted().signed == Some(true);
+    if !extends_after && value.c.promoted().bits < width {
         operand = operand.operand_view(width, matches!(ty, NirType::Int { signed: true, .. }));
         let Some(viewed) = operand.scalar else {
             return (operand, None);
