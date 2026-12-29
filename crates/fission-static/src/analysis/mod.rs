@@ -33,7 +33,7 @@ pub use call_leads::{LeadsError, LeadsQuery, LeadsReport, analyze_call_leads};
 pub use callgraph::{CallEdge, CallGraph, CallSiteRef, NamedCallGraphView};
 pub use control_flow_facts::{
     ControlFlowFacts, FunctionControlFlowFacts, control_flow_facts_for, decode_memory_context_for,
-    function_control_flow_facts_batch, function_max_bytes,
+    function_control_flow_facts_batch, function_max_bytes, reference_index,
 };
 pub use external_symbol::{
     ExternalSymbolIdentity, ExternalSymbolIndex, build_external_symbol_index,
