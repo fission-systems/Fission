@@ -6,9 +6,10 @@
 //! Non-empty sections are mapped at their listed addresses (`text_0`.. as RX,
 //! `data_0`.. as RW), a non-empty BSS as an unbacked RW `.bss`, and the entry
 //! function at the header's entry point. The image loads as
-//! `PowerPC:BE:32:default`. Detection requires at least one shaped text
-//! section and a non-zero entry point, then the parser enforces file and
-//! 32-bit memory bounds and that the entry lies in a text section.
+//! `PowerPC:BE:32:default`. Detection requires zero header padding, at least
+//! one shaped text section and a non-zero entry point, then the parser
+//! enforces file and 32-bit memory bounds and that the entry lies in a text
+//! section.
 
 use crate::loader::reader::ByteReader;
 use crate::loader::types::{
@@ -32,6 +33,8 @@ const DATA_SIZES: usize = 0xac;
 const BSS_ADDRESS: usize = 0xd8;
 const BSS_SIZE: usize = 0xdc;
 const ENTRY_POINT: usize = 0xe0;
+/// Reserved to the end of the header; DOL writers leave it zero.
+const PADDING: usize = 0xe4;
 
 fn malformed(what: &str) -> FissionError {
     err!(loader, "MalformedHeader: DOL {what}")
@@ -203,7 +206,9 @@ fn parse_dol_header(bytes: &[u8]) -> Result<DolHeader> {
 /// section bounds and entry; this requires the shape a DOL header has before
 /// accepting the route, so arbitrary files do not fall through here.
 fn looks_like_dol(bytes: &[u8]) -> bool {
-    if bytes.len() < HEADER_SIZE {
+    // The zero padding is what keeps text out: with no magic, the section
+    // shape alone accepts nearly every file longer than the header.
+    if bytes.len() < HEADER_SIZE || bytes[PADDING..HEADER_SIZE].iter().any(|byte| *byte != 0) {
         return false;
     }
     let reader = ByteReader::big(bytes);

@@ -5,8 +5,10 @@
 //! a call, which the scalar-SSA emission plan declines, and runs the emitted
 //! body against the original p-code.
 use super::fcs_host_tests::{PARAM_REG, assert_body_matches_pcode, free_vars, register};
+use super::join_web_repair_tests::{options as arm32_options, reg, two_nested_movw_movt_arms};
 use super::split_join_tests::{
-    Block, call, function, goto, goto_if_zero, low_half, rax, ret, save_param, saved,
+    Block, a_join_named_after_one_of_its_writes, call, function, goto, goto_if_zero, low_half, rax,
+    ret, save_param, saved,
 };
 use super::*;
 use crate::midend::builder::join_web::reads_before_assignment;
@@ -181,11 +183,12 @@ fn a_repair_does_not_run_the_prelude_again() {
     assert_body_matches_pcode(&pcode, &hir.body);
 }
 
-/// A rebuild that takes over a join web or a split join's copies runs a prelude
-/// of its own: a prelude's trial lowering names the web and appends the copies,
-/// and so may decline the SSA plan that the first lowering's prelude took.
+/// A rebuild that takes over a join web or a split join's copies resumes from
+/// the first lowering's prelude too, as the rebuild that made them did: a
+/// prelude of its own could refuse the SSA plan that the lowering it repairs
+/// was made with.
 #[test]
-fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
+fn a_repair_that_takes_over_a_join_does_not_run_the_prelude_again() {
     use crate::midend::builder::join_web::PRELUDE_RUNS;
     use crate::midend::builder::split_joins::SplitJoinCopy;
     let pcode = merges_a_call_result();
@@ -210,11 +213,66 @@ fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
             value: PreHirExpr::Const(0, NirType::Unknown),
         }]);
     });
-    assert_eq!(with_copies, 1, "split-join copies");
+    assert_eq!(with_copies, 0, "split-join copies");
     let with_web = preludes_of_a_rebuild(|builder| {
         builder.join_web.seed = Some(Default::default());
     });
-    assert_eq!(with_web, 1, "a join web");
+    assert_eq!(with_web, 0, "a join web");
+}
+
+/// The repair of a function rebuilt with a split join's copies sets them on the
+/// prelude it resumes from. Without them it would not be the lowering it
+/// repairs, and would be thrown away.
+#[test]
+fn a_repair_keeps_the_copies_of_a_split_join() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    let pcode = a_join_named_after_one_of_its_writes();
+    let options = test_options();
+    let mut builder = repairing(&pcode, &options, None);
+    PRELUDE_RUNS.with(|runs| runs.set(0));
+    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    assert!(!builder.join_web.edge_copies.is_empty(), "no split join");
+    assert!(builder.join_web.stale_reads.is_some(), "no repair was kept");
+    assert_eq!(PRELUDE_RUNS.with(|runs| runs.get()), 1);
+    assert_body_matches_pcode(&pcode, &hir.body);
+}
+
+/// The same for a join web. Block 1 loads `r1`, tests it, increments it and
+/// then jumps, so the condition is read from a variable the repair makes.
+#[test]
+fn a_repair_keeps_the_names_of_a_join_web() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    let mut pcode = two_nested_movw_movt_arms();
+    let r1 = || reg(0x24);
+    let is_zero = || varnode(0x940);
+    let space = || Varnode::constant(3, 8);
+    let constant = |value| Varnode::constant(value, 4);
+    let from = vec![space(), varnode(0x950)];
+    let tested = vec![r1(), constant(0)];
+    let summed = vec![r1(), constant(1)];
+    let stored = vec![space(), varnode(0x960), r1()];
+    let inserted = [
+        op(0x70, PcodeOpcode::Load, Some(r1()), from),
+        op(0x71, PcodeOpcode::IntEqual, Some(is_zero()), tested),
+        op(0x72, PcodeOpcode::IntAdd, Some(r1()), summed),
+        op(0x73, PcodeOpcode::Store, None, stored),
+    ];
+    let block = &mut pcode.blocks[1].ops;
+    let jump = block.len() - 1;
+    block[jump].inputs[1] = is_zero();
+    let inserted = (0..).zip(inserted).map(|(i, mut op)| {
+        op.address = 0x1100 + 4 * i;
+        op
+    });
+    block.splice(jump..jump, inserted);
+    let options = arm32_options();
+    let mut builder = repairing(&pcode, &options, None);
+    PRELUDE_RUNS.with(|runs| runs.set(0));
+    builder.build_hir("fixture", 0x1000).expect("body");
+    let join = &builder.telemetry.materialization;
+    assert_eq!(join.join_web_repaired_count, 1, "no join web");
+    assert!(builder.join_web.stale_reads.is_some(), "no repair was kept");
+    assert_eq!(PRELUDE_RUNS.with(|runs| runs.get()), 1);
 }
 
 /// The rebuild's work budget pays for the prelude it did not run: what a budget

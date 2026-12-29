@@ -120,26 +120,40 @@ pub(in crate::loader) fn resolve_external_debug_binary(
     binary: &LoadedBinary,
     own_path: &str,
 ) -> Option<LoadedBinary> {
+    for (candidate, expected_crc) in debug_candidates(binary, own_path) {
+        if let Some(loaded) = try_load_debug_companion(&candidate, expected_crc) {
+            tracing::info!(
+                "[DwarfExternal] resolved debug companion via {}: {}",
+                if expected_crc.is_some() {
+                    ".gnu_debuglink"
+                } else {
+                    "build-id"
+                },
+                candidate.display()
+            );
+            return Some(loaded);
+        }
+    }
+    None
+}
+
+/// Where `binary`'s split DWARF is looked for, in order, each with the CRC a
+/// match must have (none for a build-id path).
+pub(in crate::loader) fn debug_candidates(
+    binary: &LoadedBinary,
+    own_path: &str,
+) -> Vec<(PathBuf, Option<u32>)> {
     let own_dir = Path::new(own_path)
         .parent()
         .unwrap_or_else(|| Path::new("."));
+    let mut candidates = Vec::new();
 
     let little_endian = binary.is_little_endian();
     if let Some((filename, expected_crc)) = section_file_bytes(binary, ".gnu_debuglink")
         .and_then(|data| parse_gnu_debuglink(data, little_endian))
     {
-        for candidate in [
-            own_dir.join(&filename),
-            own_dir.join(".debug").join(&filename),
-        ] {
-            if let Some(loaded) = try_load_debug_companion(&candidate, Some(expected_crc)) {
-                tracing::info!(
-                    "[DwarfExternal] resolved debug companion via .gnu_debuglink: {}",
-                    candidate.display()
-                );
-                return Some(loaded);
-            }
-        }
+        candidates.push((own_dir.join(&filename), Some(expected_crc)));
+        candidates.push((own_dir.join(".debug").join(&filename), Some(expected_crc)));
     }
 
     if let Some(build_id) = section_file_bytes(binary, ".note.gnu.build-id")
@@ -148,20 +162,16 @@ pub(in crate::loader) fn resolve_external_debug_binary(
         if build_id.len() >= 2 {
             let hex: String = build_id.iter().map(|b| format!("{b:02x}")).collect();
             let (dir_part, file_part) = hex.split_at(2);
-            let candidate = PathBuf::from("/usr/lib/debug/.build-id")
-                .join(dir_part)
-                .join(format!("{file_part}.debug"));
-            if let Some(loaded) = try_load_debug_companion(&candidate, None) {
-                tracing::info!(
-                    "[DwarfExternal] resolved debug companion via build-id: {}",
-                    candidate.display()
-                );
-                return Some(loaded);
-            }
+            candidates.push((
+                PathBuf::from("/usr/lib/debug/.build-id")
+                    .join(dir_part)
+                    .join(format!("{file_part}.debug")),
+                None,
+            ));
         }
     }
 
-    None
+    candidates
 }
 
 #[cfg(test)]
