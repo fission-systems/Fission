@@ -8,6 +8,7 @@ use fission_compiler::{
     ArtifactKind, Compiler, DEFAULT_STEP_BUDGET, ExecOutcome, InterpreterBackend, NativeBackend,
     ScalarType, SemanticContract, compile_c_to_ir, execute_pcode, find_clang,
 };
+use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use crate::common::{CONTROL_CASES, CONTROL_CORPUS, large_frame_program};
 use crate::image::{Image, Isa, Machine, u32_at};
@@ -420,4 +421,97 @@ fn find_lld() -> Option<std::path::PathBuf> {
                 .output()
                 .is_ok_and(|out| out.status.success())
         })
+}
+
+fn find_llvm_objdump() -> Option<std::path::PathBuf> {
+    ["llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| {
+            Command::new(path)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
+}
+
+/// `(address, mnemonic)` of each instruction `llvm-objdump` reads in `.text`.
+fn objdump(tool: &std::path::Path, object: &std::path::Path, isa: Isa) -> Vec<(u64, String)> {
+    let mut command = Command::new(tool);
+    command.args(["-d", "--no-show-raw-insn"]);
+    if isa == Isa::Riscv64 {
+        command.args(["-M", "no-aliases"]);
+    }
+    let out = command.arg(object).output().expect("run llvm-objdump");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .lines()
+        .filter_map(|line| {
+            let (address, rest) = line.trim_start().split_once(':')?;
+            let address = u64::from_str_radix(address, 16).ok()?;
+            Some((address, rest.split_whitespace().next()?.to_string()))
+        })
+        .collect()
+}
+
+/// Names SLEIGH gives an encoding that `llvm-objdump` prints under another.
+const OTHER_NAMES: [(&str, &str); 9] = [
+    // RISC-V pseudo-instructions, which `no-aliases` prints as the base form.
+    ("nop", "addi"),
+    ("mv", "addi"),
+    ("li", "addi"),
+    ("j", "jal"),
+    ("jr", "jalr"),
+    ("ret", "jalr"),
+    ("not", "xori"),
+    ("neg", "sub"),
+    ("sext.w", "addiw"),
+];
+
+/// A second decoder reads every word the backends emit as the instruction
+/// SLEIGH reads it as.
+#[test]
+fn llvm_objdump_reads_every_emitted_instruction() {
+    let Some(tool) = find_llvm_objdump() else {
+        eprintln!("skipping the objdump differential: llvm-objdump not found");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("fission-native-objdump-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for isa in Isa::ALL {
+        let language = match isa {
+            Isa::Riscv64 => "RISCV:LE:64:default",
+            Isa::Aarch64 => "AARCH64:LE:64:v8A",
+        };
+        let sleigh = RuntimeSleighFrontend::new_for_language(language).expect("frontend");
+        let bytes = object(CONTROL_CORPUS, isa);
+        let path = dir.join(format!("{}.o", isa.target()));
+        std::fs::write(&path, &bytes).expect("write object");
+        let theirs = objdump(&tool, &path, isa);
+        let text = Image::text_of_object(&bytes);
+        assert_eq!(theirs.len(), text.len() / 4, "{}", isa.target());
+
+        let mut differ = std::collections::BTreeMap::new();
+        for (address, theirs) in theirs {
+            let offset = address as usize;
+            let ours = sleigh
+                .decode_single_no_pcode(&text[offset..offset + 4], address, None)
+                .unwrap_or_else(|e| panic!("{} at {address:#x}: {e}", isa.target()))
+                .mnemonic;
+            if ours != theirs && !OTHER_NAMES.contains(&(ours.as_str(), theirs.as_str())) {
+                differ.entry((ours, theirs)).or_insert(address);
+            }
+        }
+        assert!(
+            differ.is_empty(),
+            "{}: (SLEIGH, objdump) names and where first: {differ:x?}",
+            isa.target()
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
