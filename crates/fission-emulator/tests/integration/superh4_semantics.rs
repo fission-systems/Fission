@@ -191,7 +191,8 @@ fn loading_fpscr_swaps_the_banks_when_fr_changes() {
         &mut emu,
         &[
             ("fr2", 101),
-            ("fr3", 201),
+            // Written while bank 1 was FR, so it is XF after the restore.
+            ("xf3", 201),
             ("fr4", 101),
             ("fr5", 101),
             ("xf1", 201),
