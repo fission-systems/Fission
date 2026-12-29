@@ -1,5 +1,7 @@
 //! Walk a folder and say which files are programs.
 
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -23,6 +25,8 @@ pub(crate) enum FileClass {
 pub(crate) struct ScanEntry {
     /// Path relative to the input folder.
     pub(crate) rel: PathBuf,
+    /// What its output is named after: `rel`, unless [`output_names`] changes it.
+    pub(crate) name: PathBuf,
     pub(crate) path: PathBuf,
     pub(crate) class: FileClass,
     /// SHA-256 hex of the bytes; empty for a skipped entry.
@@ -73,7 +77,22 @@ pub(crate) fn scan(dir: &Path, skip: &[PathBuf]) -> Result<Vec<ScanEntry>> {
             .as_encoded_bytes()
             .cmp(b.rel.as_os_str().as_encoded_bytes())
     });
+    name_outputs(&mut entries);
     Ok(entries)
+}
+
+/// Only an attempted file writes or removes an output, so only those can be in
+/// each other's way.
+fn name_outputs(entries: &mut [ScanEntry]) {
+    let mut attempted: Vec<&mut ScanEntry> = entries
+        .iter_mut()
+        .filter(|entry| !matches!(entry.class, FileClass::Skipped(_)))
+        .collect();
+    let rels: Vec<&Path> = attempted.iter().map(|entry| entry.rel.as_path()).collect();
+    let names = output_names(&rels);
+    for (entry, name) in attempted.iter_mut().zip(names) {
+        entry.name = name;
+    }
 }
 
 fn walk(
@@ -135,6 +154,7 @@ fn walk(
             }
         };
         entries.push(ScanEntry {
+            name: rel.clone(),
             rel,
             path,
             class,
@@ -161,6 +181,7 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
 
 fn unread(rel: PathBuf, path: PathBuf, error: &std::io::Error) -> ScanEntry {
     ScanEntry {
+        name: rel.clone(),
         rel,
         path,
         class: FileClass::Skipped(format!("cannot read: {error}")),
@@ -238,10 +259,51 @@ fn resolve_existing_prefix(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// `<out>/files/<rel>.c`, or `.json`. The extension is added, never replaced,
+/// The name each file's output is written under, in the order of `rels`: its
+/// relative path, except that paths which differ only in letter case each get
+/// `~` and 8 hex digits of their own hash. Where case is ignored they would
+/// otherwise share one output file. Every platform names them the same way.
+pub(crate) fn output_names(rels: &[&Path]) -> Vec<PathBuf> {
+    let mut sharing: HashMap<Vec<u8>, usize> = HashMap::new();
+    for rel in rels {
+        *sharing.entry(folded(rel.as_os_str())).or_default() += 1;
+    }
+    // Names nobody shares are claimed first, so no suffixed one can take them.
+    let mut taken: HashSet<Vec<u8>> = sharing
+        .iter()
+        .filter(|&(_, &count)| count == 1)
+        .map(|(name, _)| name.clone())
+        .collect();
+    rels.iter()
+        .map(|rel| {
+            if sharing[&folded(rel.as_os_str())] == 1 {
+                return rel.to_path_buf();
+            }
+            let mut name = rel.as_os_str().to_os_string();
+            name.push("~");
+            name.push(&hex_sha256(rel.as_os_str().as_encoded_bytes())[..8]);
+            while !taken.insert(folded(&name)) {
+                name.push("~");
+            }
+            PathBuf::from(name)
+        })
+        .collect()
+}
+
+/// `name` as a file system that ignores case compares it. Unicode
+/// normalization, which some also ignore, is not applied.
+fn folded(name: &OsStr) -> Vec<u8> {
+    match name.to_str() {
+        // Upper first: letters with two lower-case forms fold together.
+        Some(text) => text.to_uppercase().to_lowercase().into_bytes(),
+        None => name.as_encoded_bytes().to_ascii_lowercase(),
+    }
+}
+
+/// `<out>/files/<name>.c`, or `.json`. The extension is added, never replaced,
 /// so `a.so` and `a.bin` keep separate outputs.
-pub(crate) fn output_path(out: &Path, rel: &Path, json: bool) -> PathBuf {
-    let mut path = out.join("files").join(rel).into_os_string();
+pub(crate) fn output_path(out: &Path, name: &Path, json: bool) -> PathBuf {
+    let mut path = out.join("files").join(name).into_os_string();
     path.push(if json { ".json" } else { ".c" });
     PathBuf::from(path)
 }
@@ -445,5 +507,36 @@ mod tests {
             output_path(Path::new("out"), Path::new("lib/x.so"), true),
             Path::new("out/files/lib/x.so.json")
         );
+    }
+
+    fn lower(name: &Path) -> String {
+        name.to_str().unwrap().to_lowercase()
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_get_their_own_outputs() {
+        let names = output_names(&["Lib/a", "bin/x", "lib/a", "lib/b"].map(Path::new));
+        // Only the two that would be one file where case is ignored change.
+        assert_eq!(names[1], Path::new("bin/x"));
+        assert_eq!(names[3], Path::new("lib/b"));
+        for (at, stem) in [(0, "Lib/a~"), (2, "lib/a~")] {
+            let name = names[at].to_str().unwrap();
+            assert!(
+                name.starts_with(stem) && name.len() == stem.len() + 8,
+                "{name}"
+            );
+        }
+        assert_ne!(lower(&names[0]), lower(&names[2]));
+        let accented = output_names(&["\u{c9}", "\u{e9}"].map(Path::new));
+        assert_ne!(lower(&accented[0]), lower(&accented[1]));
+    }
+
+    #[test]
+    fn a_suffixed_name_does_not_take_another_files_name() {
+        let pair = ["Foo", "foo"].map(Path::new);
+        let taken = output_names(&pair)[1].clone();
+        let names = output_names(&[pair[0], pair[1], taken.as_path()]);
+        assert_eq!(names[2], taken);
+        assert_ne!(lower(&names[1]), lower(&taken));
     }
 }

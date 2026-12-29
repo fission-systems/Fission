@@ -1833,7 +1833,10 @@ file are applied as `decomp` applies them.
 `OUT` holds:
 
 - `files/<relative path>.c` (`.json` with `--json`), one per program that
-  produced output;
+  produced output. Paths that differ only in letter case (`Foo`, `foo`) each
+  get `~` and 8 hex digits before the extension, on every system, so that
+  neither replaces the other where case is ignored; a row's `output` names its
+  file;
 - `summary.json`: `results`, one row per attempted file; `skipped`, the files
   left out with the reason; `still_running`, functions abandoned at their
   deadline that never ended; and `not_reproduced`, work that was in flight when
