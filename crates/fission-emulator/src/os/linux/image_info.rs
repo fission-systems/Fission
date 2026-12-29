@@ -393,7 +393,7 @@ fn create_elf_tables(
     }
     arg_ptrs.reverse();
 
-    // Align SP for pointer table (16-byte on x86-64 ABI before call; we just 16-align).
+    // The strings above end at an arbitrary address.
     sp &= !0xFu64;
 
     let put_ptr = |state: &mut MachineState, sp: &mut u64, val: u64| -> Result<()> {
@@ -434,6 +434,13 @@ fn create_elf_tables(
         (at::EXECFN, execfn_ptr),
         (at::NULL, 0),
     ];
+
+    // The kernel aligns the pointer at which the guest finds argc, not the
+    // start of the tables: every psABI lets the entry code rely on it, and
+    // 32-bit ones align a `u64` variadic argument relative to it. Pad for the
+    // words pushed below: auxv pairs, envp and argv with their NULLs, argc.
+    let words = aux.len() * 2 + (env_ptrs.len() + 1) + (arg_ptrs.len() + 1) + 1;
+    sp = sp.saturating_sub((words as u64 * ptr_size).wrapping_neg() & 0xF);
 
     // Push auxv in reverse so lowest address is first pair.
     for &(k, v) in aux.iter().rev() {
@@ -493,6 +500,32 @@ pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) ->
 mod tests {
     use super::*;
     use crate::pcode::state::MachineState;
+
+    /// The psABIs align the argc pointer itself. Vary the word count so that
+    /// every residue of the pointer tables occurs at both pointer sizes.
+    #[test]
+    fn argc_pointer_is_16_byte_aligned_for_any_argument_count() {
+        for is_64bit in [false, true] {
+            for extra in 0..4 {
+                let mut state = MachineState::new();
+                state
+                    .page_map
+                    .map_region(0x7000_0000, 0x10_0000, prot::RW, true);
+                let mut info = ImageInfo {
+                    stack_limit: 0x7000_0000,
+                    is_64bit,
+                    execfn: "test".into(),
+                    ..Default::default()
+                };
+                let args = ProcessArgs {
+                    argv: vec!["a".into(); 1 + extra],
+                    envp: Vec::new(),
+                };
+                let sp = create_elf_tables(&mut state, &mut info, &args, &[0; 16]).unwrap();
+                assert_eq!(sp % 16, 0, "is_64bit={is_64bit} argc={}", 1 + extra);
+            }
+        }
+    }
 
     #[test]
     fn auxv_stack_layout_smoke() {
