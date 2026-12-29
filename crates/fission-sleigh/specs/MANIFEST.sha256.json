@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "afb6af61ff5415d0e487394bc7bdff4e22bdfcbb30797f2608114a2b700295f6",
-      "size": 79809,
+      "sha256": "4c9bc1fabb139acd3fc3c90d2abea4033507cccb3c42fe9880cc79abb8b336d3",
+      "size": 81767,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "4354d0a1fc9178cb0ad2cd00fa090798138b619f3b6cad97e6f626fd2698f262",
+      "sha256": "58a7e73b0e20475d29c2aa2b742fcc030080174c0e7fa31dc5ed1807236b219d",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -3567,9 +3567,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc",
-      "sha256": "8059fbecd52052da11d6c3081c3241bb16fdd3986c45515fddbbd764bd518d71",
-      "size": 192725,
-      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc"
+      "sha256": "c295af98d29a7cddc8101b418df13adc71785763a81a3ef6853351339f7d615b",
+      "size": 379539,
+      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc + local (scripts/sleigh/apply_loongarch_fnmadd_nan.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lbt.sinc",
@@ -3645,15 +3645,15 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc",
-      "sha256": "abbe7520bf5050bf414473769e19e4d80f5590dd7e897931c01aa6a4ff639cf3",
-      "size": 12245,
-      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc"
+      "sha256": "12500d138e2d51ab5c024fd97067b51abc92ac93bc3ada67b2dcddcf4a68c80b",
+      "size": 12557,
+      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc + local (scripts/sleigh/apply_loongarch_fnmadd_nan.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc",
-      "sha256": "14bcc3fdcfe33befab721f37dd46d78d2cb23d1e9e663a6992f068688697ca92",
-      "size": 15972,
-      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc"
+      "sha256": "eea1c3adbdc3c4d6f1154f2ce0804ffa315a5206014d67c41d79398188ff53ee",
+      "size": 16166,
+      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc + local (scripts/sleigh/apply_loongarch_movcf2fr.py) + local (scripts/sleigh/apply_loongarch_fnmadd_nan.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_main.sinc",
@@ -3675,9 +3675,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc",
-      "sha256": "32e0500f05c70667f9189894786740bcccae29d24dcd1d9a64af4a3fdf16f78a",
-      "size": 185639,
-      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc"
+      "sha256": "13b97b3ee49071a5144b3697edd01e8ba15067f1c8499c561fa29a2f6d7d4f05",
+      "size": 299300,
+      "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc + local (scripts/sleigh/apply_loongarch_fnmadd_nan.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lvz.sinc",
@@ -4257,9 +4257,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips32Instructions.sinc",
-      "sha256": "b59f1823dc403a7c338709c81cee1d1ac08b945c7b51474c5b062428eb474ec3",
-      "size": 64423,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mips32Instructions.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
+      "sha256": "c78704475ab642e5934988d9d776c03591eba51a5b8f375cab0b5a95791e03c2",
+      "size": 64764,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mips32Instructions.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py) + local (scripts/sleigh/apply_mips_reciprocal_negation_word_results.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips32R6.pspec",
@@ -4413,15 +4413,15 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc",
-      "sha256": "35270ee289ec61ba168e8442c513f2cf953abada5be9ac61d150df2791bb81fa",
-      "size": 57033,
-      "source_path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
+      "sha256": "b659f9b1b484407f3c9f97c86e99e88a63070af12e0370a998861699154b7568",
+      "size": 56299,
+      "source_path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py) + local (scripts/sleigh/apply_mips_reciprocal_negation_word_results.py) + local (scripts/sleigh/apply_mips_r6_fp_ternary.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mipsmicro.sinc",
-      "sha256": "c0b1275f8c25c3d8c3ed10dd464c558821b202fcd520f70ec366efd127a4e5e4",
-      "size": 166436,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mipsmicro.sinc"
+      "sha256": "52e5397947a4b569fd297fe8c9694f8edd9dcacd27194e45f25675cf5abaa102",
+      "size": 166572,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mipsmicro.sinc + local (scripts/sleigh/apply_mips_reciprocal_negation_word_results.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MMIX/mmix.cspec",

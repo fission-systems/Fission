@@ -264,12 +264,17 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
     pack(fmt, sign, fmt.exp_all_ones(), special_int_bit(fmt) | frac)
 }
 
+/// Whether the sign bit is set, of a NaN too.
+pub(crate) fn is_negative(fmt: Format, bits: u128) -> bool {
+    unpack(fmt, bits).sign
+}
+
 /// The NaN an invalid operation produces on the guest.
-fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
-    let payload = if dn == DefaultNan::LegacyMips {
-        fmt.quiet_bit() - 1
-    } else {
-        fmt.quiet_bit()
+pub(crate) fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
+    let payload = match dn {
+        DefaultNan::LegacyMips => fmt.quiet_bit() - 1,
+        DefaultNan::AllOnes => fmt.quiet_bit() | (fmt.quiet_bit() - 1),
+        _ => fmt.quiet_bit(),
     };
     nan(fmt, dn == DefaultNan::Negative, payload)
 }
@@ -423,7 +428,20 @@ fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u12
                 None
             }
         }
-        NanPolicy::SignalingFirst => {
+        NanPolicy::LegacyMips => {
+            (is_nan(fmt, a) || is_nan(fmt, b)).then(|| default_nan(fmt, DefaultNan::LegacyMips))
+        }
+        NanPolicy::SignalingSecondOperand => [(b, true), (a, true), (b, false), (a, false)]
+            .into_iter()
+            .find(|&(x, signaling)| {
+                if signaling {
+                    is_snan(fmt, x)
+                } else {
+                    is_nan(fmt, x)
+                }
+            })
+            .and_then(|(x, _)| pick(x)),
+        NanPolicy::SignalingFirst | NanPolicy::SignalingFirstAddendLeads => {
             if is_snan(fmt, a) {
                 pick(a)
             } else if is_snan(fmt, b) {
@@ -575,6 +593,13 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     let first = |order: [u128; 3], test: fn(Format, u128) -> bool| {
         order.into_iter().find(|&x| test(fmt, x))
     };
+    if policy == NanPolicy::SignalingFirstAddendLeads {
+        let signaling = first([c, a, b], is_snan);
+        if let Some(n) = signaling.or_else(|| first([c, a, b], is_nan)) {
+            return Some(Some(n));
+        }
+        return None;
+    }
     if policy != NanPolicy::SignalingFirst {
         return first([a, c, b], is_nan).map(Some);
     }

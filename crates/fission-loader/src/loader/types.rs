@@ -802,6 +802,25 @@ impl LoadedBinary {
         })
     }
 
+    /// `e_flags` of an ELF file's header; `None` for any other input.
+    pub fn elf_header_flags(&self) -> Option<u32> {
+        let data = self.inner.data.as_slice();
+        if data.get(..4)? != b"\x7fELF" {
+            return None;
+        }
+        let at = match data.get(4)? {
+            1 => 0x24,
+            2 => 0x30,
+            _ => return None,
+        };
+        let word: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        match data.get(5)? {
+            1 => Some(u32::from_le_bytes(word)),
+            2 => Some(u32::from_be_bytes(word)),
+            _ => None,
+        }
+    }
+
     /// Canonical SLEIGH language ID selected by the loader.
     pub fn sleigh_language_id(&self) -> Option<&str> {
         self.load_spec

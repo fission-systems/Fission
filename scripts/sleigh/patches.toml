@@ -351,3 +351,23 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "mips_reciprocal_negation_word_results"
+form = "in-place"
+args = ["MIPS"]
+
+[[patch]]
+id = "loongarch_movcf2fr"
+form = "in-place"
+args = ["Loongarch"]
+
+[[patch]]
+id = "mips_r6_fp_ternary"
+form = "in-place"
+args = ["MIPS"]
+
+[[patch]]
+id = "loongarch_fnmadd_nan"
+form = "in-place"
+args = ["Loongarch"]

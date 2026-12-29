@@ -175,6 +175,10 @@ and logged here.
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 | 2026-12-29 | `MIPS/mips64be`, `MIPS/mips64le` | `dsllv`/`dsrlv`/`dsrav` shift by the low 6 bits of rs (MIPS64 Vol. II), not by the whole register; control: the unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_mips64_variable_shift_amount.py` |
+| 2026-12-29 | `MIPS/*` (6) | `recip`/`rsqrt` divide 1.0, `nmadd.s`/`nmsub.s` negate the sum, and the MIPS64 `ext`/`ins`/`wsbh` sign-extend their word; control: CI on the unchanged source passed all 381 digests, and only these 6 and the 4 below moved | `apply_mips_reciprocal_negation_word_results.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `movcf2fr` writes the whole register; control: as above | `apply_loongarch_movcf2fr.py` |
+| 2026-12-29 | `MIPS/*` (6) | R6 `maddf`/`msubf`/`seleqz`/`selnez` decode with any `ft`, and `maddf`/`msubf` are fused; control: no digest outside these 6 moved | `apply_mips_r6_fp_ternary.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `fnmadd`/`fnmsub` and `vf`/`xvf` forms leave a NaN result unnegated; control: no digest outside these 4 moved | `apply_loongarch_fnmadd_nan.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -840,6 +844,18 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
   `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
   `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
+- `MIPS/mipsfloat.sinc`, `MIPS/mipsmicro.sinc`: `recip`/`rsqrt` divide 1.0, not the integer 1;
+  `nmadd.s`/`nmsub.s` negate the whole sum. `MIPS/mips32Instructions.sinc`: `ext`, `ins` and
+  `wsbh` sign-extend their word on MIPS64. Re-apply with
+  `scripts/sleigh/apply_mips_reciprocal_negation_word_results.py`.
+- `MIPS/mipsfloat.sinc`: Release 6 `maddf`, `msubf`, `seleqz` and `selnez` no longer require
+  `ft = $f0`, and `maddf`/`msubf` round once. Re-apply with
+  `scripts/sleigh/apply_mips_r6_fp_ternary.py`.
+- `Loongarch/{loongarch_float,loongarch_double,lsx,lasx}.sinc`: the negated fused multiply-adds
+  do not flip the sign of a NaN result. Re-apply with
+  `scripts/sleigh/apply_loongarch_fnmadd_nan.py`.
+- `Loongarch/loongarch_float.sinc`: `movcf2fr` writes the whole register. Re-apply with
+  `scripts/sleigh/apply_loongarch_movcf2fr.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

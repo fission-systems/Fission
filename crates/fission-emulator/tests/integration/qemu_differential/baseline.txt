@@ -33,17 +33,6 @@ riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 
 # loongarch64
-loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftint.w.d r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrm.w.s r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrm.w.d r0 undefined FTINTRM: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrp.w.s r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrp.w.d r0 undefined FTINTRP: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrz.w.s r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrz.w.d r0 undefined FTINTRZ: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrne.w.s r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 ftintrne.w.d r0 undefined FTINTRNE: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
-loongarch64 movcf2fr f0 undefined MOVCF2FR: writes the lowest bit of fd; the text does not say what the other bits become
 loongarch64 amswap_db* refused unsupported no handler for the user operation `dbar`
 loongarch64 amadd_db* refused unsupported no handler for the user operation `dbar`
 loongarch64 amand_db* refused unsupported no handler for the user operation `dbar`
@@ -118,14 +107,6 @@ ppc64 vsbox refused unsupported 6.11.1: AES
 ppc64 divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
 
 # mips64
-mips64 ins.top r2 fission INS: the 32-bit result is sign-extended
-mips64 wsbh r0 fission WSBH: the 32-bit result is sign-extended
-mips64 nmadd.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
-mips64 nmsub.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)
-mips64 recip.s f0 fission RECIP.fmt: 1.0 / fs within one ulp
-mips64 recip.d f0 fission RECIP.fmt: 1.0 / fs within one ulp
-mips64 rsqrt.s f0 fission RSQRT.fmt: 1.0 / sqrt(fs)
-mips64 rsqrt.d f0 fission RSQRT.fmt: 1.0 / sqrt(fs)
 
 # sparc64
 sparc64 sll r0 qemu A.49: SLL shifts all 64 bits of r[rs1]; QEMU clears the upper 32

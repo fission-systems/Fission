@@ -1204,12 +1204,14 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 }
 
 :recip.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b01001000 {
-    fd_tmp:4 = 1:4 f/ mic_fs:4;
+    local one:4 = int2float(1:4);
+    fd_tmp:4 = one f/ mic_fs:4;
     mic_ft_5 = zext(fd_tmp);
 }
 
 :recip.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_ftD_5 & mic_fsD ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b01001000 {
-    mic_ftD_5 = 1:8 f/ mic_fsD;
+    local one:8 = int2float(1:4);
+    mic_ftD_5 = one f/ mic_fsD;
 }
 
 :rotr mic_rt32_5, RS0L, micb_sa				is ISA_MODE=1 & RELP=0 & mic_op=0b000000 & RS0L & mic_rt32_5 ; micb_sa & micb_axf2=0b0011000000 & micb_bit10=0 {
@@ -1250,12 +1252,14 @@ STORE_TOP16: STORE_SREG^ra,EXT_CODE4E(sp) is mic_listr6 & REL6=1 & STORE_SREG & 
 }
 
 :rsqrt.S mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs ; micb_bit15=0 & micb_fmt14=0 & micb_poolfx=0b111011 & micb_fxf4=0b00001000 {
-    fd_tmp:4 = 1:4 f/ sqrt(mic_fs:4);
+    local one:4 = int2float(1:4);
+    fd_tmp:4 = one f/ sqrt(mic_fs:4);
     mic_ft_5 = zext(fd_tmp);
 }
 
 :rsqrt.D mic_ft_5, mic_fs					is ISA_MODE=1 & RELP=0 & mic_op=0b010101 & mic_ft_5 & mic_fs & mic_fsD & mic_ftD_5 ; micb_bit15=0 & micb_fmt14=1 & micb_poolfx=0b111011 & micb_fxf4=0b00001000 {
-    mic_ftD_5 = 1:8 f/ sqrt( mic_fsD );
+    local one:8 = int2float(1:4);
+    mic_ftD_5 = one f/ sqrt( mic_fsD );
 }
 
 :sb RT5L, EXT_MS16(mic_base0)				is ISA_MODE=1 & RELP=0 & mic_op=0b000110 & RT5L & mic_base0 ; EXT_MS16 {
