@@ -15,7 +15,7 @@ memory indirect pre-indexed and post-indexed forms were swapped; ABCD/SBCD/NBCD 
 
 FPU: conditional tests leave the condition codes alone and follow Table 3-23; operations
 with a floating-point destination set the codes, stores do not; FDSUB rounds to double;
-FMOVE to an integer and FINT round by FPCR; FINTRZ keeps large values and NaNs; the
+FMOVE to an integer and FINT round by FPCR; FINTRZ keeps large values and NaNs, and both keep the sign of a zero; the
 extended memory format is 96 bits with a zero word; (d16,PC) after an extension word is
 relative to the word that holds the displacement.
 
@@ -154,82 +154,113 @@ BF_OPS = ("bfchg", 0xEA), ("bfclr", 0xEC), ("bfexts", 0xEB), ("bfextu", 0xE9), \
     ("bfffo", 0xED), ("bfins", 0xEF), ("bfset", 0xEE), ("bftst", 0xE8)
 
 
+BF_TAKES_REG = ("bfexts", "bfextu", "bfffo", "bfins")
+
+# How the operand is read, and the width the field is extracted from.
+BF_REGISTER_LOAD = [
+    "local off = f_off & 31;",
+    "local top:4 = (regdn << off) | (regdn >> (32 - off));",
+]
+BF_MEMORY_LOAD = [
+    "local ea = bfea + (f_off s>> 3);",
+    "local bit = f_off & 7;",
+    "local span = bit + wd;",
+    "local data:8 = zext(*:4 ea) << 32;",
+    "if (span <= 32) goto <have>;",
+    "data = data | (zext(*:1 (ea + 4)) << 24);",
+    "<have>",
+    "local top:8 = data << bit;",
+]
+
+BF_REGISTER_STORE = ["regdn = (top >> off) | (top << (32 - off));"]
+BF_MEMORY_STORE = [
+    "*:4 ea = data(4);",
+    "if (span <= 32) goto inst_next;",
+    "local tail:4 = data(3);",
+    "*:1 (ea + 4) = tail:1;",
+]
+
+BF_REGISTER_MASK = "local mask:4 = 0xffffffff:4 << (32 - wd);"
+BF_MEMORY_MASK = "local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;"
+
+# The operations that write the operand: the update of a register and of memory.
+BF_UPDATES = {
+    "bfchg": ("top = top ^ mask;", "data = data ^ mask;"),
+    "bfclr": ("top = top & ~mask;", "data = data & ~mask;"),
+    "bfset": ("top = top | mask;", "data = data | mask;"),
+    "bfins": ("top = (top & ~mask) | source;",
+              "data = (data & ~mask) | ((zext(source) << 32) >> bit);"),
+}
+
+
+def bf_shown(name, operand):
+    if name == "bfins":
+        return "f_reg,%s^bfOffWd" % operand
+    return "%s^bfOffWd%s" % (operand, ",f_reg" if name in BF_TAKES_REG else "")
+
+
+def bf_pattern(name, opbig, memory):
+    reg = " & f_reg" if name in BF_TAKES_REG else ""
+    if memory:
+        return ("opbig=0x%x & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); "
+                "bfOffWd & f_off & f_wd%s; bfea\t[ savmod2=savmod1; regtsan=regtfan; ]") % (opbig, reg)
+    return "opbig=0x%x & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd%s" % (opbig, reg)
+
+
+def bf_flags(name):
+    if name == "bfins":
+        return ["local source:4 = f_reg << (32 - wd);",
+                "NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;"]
+    return ["NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;"]
+
+
+def bf_extract_unsigned(memory):
+    return ["f_reg = field:4;" if memory else "f_reg = field;"]
+
+
+def bf_extract_signed(memory):
+    if memory:
+        return ["local signed:8 = top s>> (64 - wd);", "f_reg = signed:4;"]
+    return ["local signed:4 = top s>> (32 - wd);", "f_reg = signed;"]
+
+
+def bf_find_first_one(memory):
+    # A data register counts the offset modulo 32, memory does not.
+    start = "f_off" if memory else "off"
+    return ["f_reg = %s + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;" % start]
+
+
+BF_EXTRACTS = {
+    "bfextu": bf_extract_unsigned,
+    "bfexts": bf_extract_signed,
+    "bfffo": bf_find_first_one,
+}
+
+
+def bf_update(name, memory):
+    mask = BF_MEMORY_MASK if memory else BF_REGISTER_MASK
+    store = BF_MEMORY_STORE if memory else BF_REGISTER_STORE
+    return [mask, BF_UPDATES[name][memory]] + store
+
+
+def bf_result(name, memory):
+    if name in BF_EXTRACTS:
+        return BF_EXTRACTS[name](memory)
+    if name in BF_UPDATES:
+        return bf_update(name, memory)
+    return []
+
+
 def bit_field(name, opbig, memory):
     """One constructor. A data register wraps around; memory starts at the byte
     holding the first bit and may run into a fifth one."""
-    takes_reg = name in ("bfexts", "bfextu", "bfffo", "bfins")
-    operand = "bfea" if memory else "regdn"
-    shown = {
-        "bfins": "f_reg,%s^bfOffWd" % operand,
-    }.get(name, "%s^bfOffWd%s" % (operand, ",f_reg" if takes_reg else ""))
-    reg = " & f_reg" if takes_reg else ""
-    if memory:
-        pattern = ("opbig=0x%x & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); "
-                   "bfOffWd & f_off & f_wd%s; bfea\t[ savmod2=savmod1; regtsan=regtfan; ]") % (opbig, reg)
-    else:
-        pattern = "opbig=0x%x & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd%s" % (opbig, reg)
-    lines = ["local wd = ((f_wd - 1) & 31) + 1;"]
-    if memory:
-        lines += [
-            "local ea = bfea + (f_off s>> 3);",
-            "local bit = f_off & 7;",
-            "local span = bit + wd;",
-            "local data:8 = zext(*:4 ea) << 32;",
-            "if (span <= 32) goto <have>;",
-            "data = data | (zext(*:1 (ea + 4)) << 24);",
-            "<have>",
-            "local top:8 = data << bit;",
-        ]
-        width, size = 64, ":8"
-    else:
-        lines += [
-            "local off = f_off & 31;",
-            "local top:4 = (regdn << off) | (regdn >> (32 - off));",
-        ]
-        width, size = 32, ":4"
+    load, width = (BF_MEMORY_LOAD, 64) if memory else (BF_REGISTER_LOAD, 32)
+    lines = ["local wd = ((f_wd - 1) & 31) + 1;"] + load
     lines.append("local field = top >> (%d - wd);" % width)
-    if name == "bfins":
-        lines.append("local source:4 = f_reg << (32 - wd);")
-        lines.append("NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;")
-    else:
-        lines.append("NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;")
-    if name == "bfextu":
-        lines.append("f_reg = field:4;" if memory else "f_reg = field;")
-    elif name == "bfexts":
-        lines.append("local signed%s = top s>> (%d - wd);" % (size, width))
-        lines.append("f_reg = signed:4;" if memory else "f_reg = signed;")
-    elif name == "bfffo":
-        # A data register counts the offset modulo 32, memory does not.
-        start = "f_off" if memory else "off"
-        lines.append("f_reg = %s + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;" % start)
-    elif name in ("bfchg", "bfclr", "bfset", "bfins"):
-        ones = "0xffffffffffffffff:8" if memory else "0xffffffff:4"
-        if memory:
-            lines.append("local mask:8 = (%s << (64 - wd)) >> bit;" % ones)
-        else:
-            lines.append("local mask:4 = %s << (32 - wd);" % ones)
-        value = "data" if memory else "top"
-        if name == "bfchg":
-            lines.append("%s = %s ^ mask;" % (value, value))
-        elif name == "bfclr":
-            lines.append("%s = %s & ~mask;" % (value, value))
-        elif name == "bfset":
-            lines.append("%s = %s | mask;" % (value, value))
-        elif memory:
-            lines.append("data = (data & ~mask) | ((zext(source) << 32) >> bit);")
-        else:
-            lines.append("top = (top & ~mask) | source;")
-        if memory:
-            lines += [
-                "*:4 ea = data(4);",
-                "if (span <= 32) goto inst_next;",
-                "local tail:4 = data(3);",
-                "*:1 (ea + 4) = tail:1;",
-            ]
-        else:
-            lines.append("regdn = (top >> off) | (top << (32 - off));")
+    lines += bf_flags(name) + bf_result(name, memory)
     body = "".join(line + "\n" if line.startswith("<") else "\t" + line + "\n" for line in lines)
-    return ":%s %s\tis %s {\n%s}\n" % (name, shown, pattern, body)
+    shown = bf_shown(name, "bfea" if memory else "regdn")
+    return ":%s %s\tis %s {\n%s}\n" % (name, shown, bf_pattern(name, opbig, memory), body)
 
 
 def bit_fields():
@@ -415,16 +446,16 @@ PREDICATES = (
 )
 
 
+def predicate_body(code, expression):
+    if expression is None:
+        return "{ export %d:1; }" % (code & 1)
+    bits = {"Z": "$(Z_FP)", "N": "$(N_FP)", "A": "$(NAN_FP)"}
+    return "{ tmp:1 = %s; export tmp; }" % re.sub(r"\b[ZNA]\b", lambda m: bits[m[0]], expression)
+
+
 def predicates():
-    out = []
-    for code, name, expression in PREDICATES:
-        if expression is None:
-            body = "{ export %d:1; }" % (code & 1)
-        else:
-            for letter, bit in (("Z", "$(Z_FP)"), ("N", "$(N_FP)"), ("A", "$(NAN_FP)")):
-                expression = re.sub(r"\b%s\b" % letter, lambda _: bit, expression)
-            body = "{ tmp:1 = %s; export tmp; }" % expression
-        out.append('fcc: "%s"\tis fcode=0x%02x\t\t\t%s\n' % (name, code, body))
+    out = ['fcc: "%s"\tis fcode=0x%02x\t\t\t%s\n' % (name, code, predicate_body(code, expression))
+           for code, name, expression in PREDICATES]
     return "".join(out) + "\n"
 
 
@@ -448,7 +479,8 @@ macro cmpflags_fp(dest, source) {
 """
 
 FP_HELPERS = r"""# FINT rounds to an integral value by FPCR; FINTRZ always toward zero. A NaN, an
-# infinity and anything of magnitude 2^63 or more is already integral.
+# infinity and anything of magnitude 2^63 or more is already integral. The result
+# keeps the sign of the source, so a value that rounds to zero from below is -0.
 define pcodeop __m68k_fround;
 
 macro fintrz(dest, source) {
@@ -459,7 +491,9 @@ macro fintrz(dest, source) {
 	local limit:10 = two62 f* two;
 	if (nan(value) || (limit f<= abs(value))) goto <done>;
 	local whole:8 = trunc(value);
-	dest = int2float(whole);
+	local high:2 = value(8);
+	local sign:10 = zext(high >> 15) << 79;
+	dest = int2float(whole) | sign;
 	<done>
 }
 
@@ -471,7 +505,9 @@ macro fint(dest, source) {
 	local limit:10 = two62 f* two;
 	if (nan(value) || (limit f<= abs(value))) goto <done>;
 	local whole:8 = __m68k_fround(value, FPCR);
-	dest = int2float(whole);
+	local high:2 = value(8);
+	local sign:10 = zext(high >> 15) << 79;
+	dest = int2float(whole) | sign;
 	<done>
 }
 
@@ -491,7 +527,7 @@ e2xa: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 """
 
 
-def fpu(text):
+def fpu_conditions(text):
     text = block(text, "macro resflags_fp(result)", "macro clearflags_fp()", FP_FLAGS + "\n")
     i = text.index("\nmacro clearflags_fp()") + 1
     j = text.index("\n}\n", i) + 4
@@ -499,6 +535,10 @@ def fpu(text):
 
     text = block(text, 'fcc: "eq"', "@define FormatByteWordLongSimple", predicates())
 
+    return text
+
+
+def fpu_sources(text):
     text = sub(text, "f_mem: e2x is ffmt=2; e2x { tmp:10 = float2float(e2x); export tmp; }\n",
                "f_mem: e2xa is ffmt=2; e2xa { tmp:10 = 0; fload_x(tmp, e2xa); export tmp; }\n"
                'f_mem: "#( -1E"^signX^" * 2E"^exp^"*1."^mantissaX) is ffmt=2 & savmod1=7 & regtfan=4; signX & exponentX; expintbitX & mantissaX\n'
@@ -515,6 +555,10 @@ def fpu(text):
     text = sub(text, "{ local result=fdst f- fsrc; resflags_fp(result); }",
                "{ cmpflags_fp(fdst, fsrc); }")
 
+    return text
+
+
+def fpu_rounding(text):
     # FINT and FINTRZ.
     text = sub(text, "{ fdst = fint(f_mem, FPCR); }", "{ fint(fdst, f_mem); }")
     text = sub(text, "{ fdst = fint(fsrc); }", "{ fint(fdst, fsrc); }")
@@ -526,6 +570,10 @@ def fpu(text):
     for size in ("b", "w", "l"):
         text = sub(text, "{ e2%s = trunc(fdst); }" % size, "{ e2%s = __m68k_fround(fdst, FPCR); }" % size)
 
+    return text
+
+
+def fpu_stores(text):
     # Stores leave the condition codes alone.
     text = sub(text, "{ e2l = float2float(fdst); resflags_fp(e2l); }", "{ e2l = float2float(fdst); }")
     text = sub(text, "; e2x\n\t\t\t\t\t\t\t[ savmod2=savmod1; regtsan=regtfan; ] { e2x = float2float(fdst); resflags_fp(e2x); }",
@@ -533,31 +581,47 @@ def fpu(text):
     text = sub(text, ":fmove.^fprec fdst, e2x\t\t", ":fmove.^fprec fdst, e2xa\t\t")
     text = sub(text, "{ e2d = float2float(fdst); resflags_fp(e2d); }", "{ e2d = float2float(fdst); }")
 
-    # Everything else with a floating-point destination sets them.
-    lines = text.split("\n")
-    for n, line in enumerate(lines):
-        if re.match(r"f\w*rnd:", line) or line.startswith("macro") or "resflags_fp" in line \
-                or not line.rstrip().endswith("}"):
-            continue
-        if re.search(r"(\bfdst = |\bfint\(fdst|\bfintrz\(fdst)", line):
-            register = "fdst"
-        elif "fdsin = " in line:
-            register = "fdsin"
-        else:
-            continue
-        head = line.rstrip()[:-1].rstrip()
-        lines[n] = "%s resflags_fp(%s); }" % (head, register)
-    text = "\n".join(lines)
+    return text
 
+
+def with_flags(line):
+    """An instruction line with a floating-point destination also sets the codes."""
+    if re.match(r"f\w*rnd:", line) or line.startswith("macro") or "resflags_fp" in line \
+            or not line.rstrip().endswith("}"):
+        return line
+    if re.search(r"(\bfdst = |\bfint\(fdst|\bfintrz\(fdst)", line):
+        register = "fdst"
+    elif "fdsin = " in line:
+        register = "fdsin"
+    else:
+        return line
+    head = line.rstrip()[:-1].rstrip()
+    return "%s resflags_fp(%s); }" % (head, register)
+
+
+def fpu_destinations(text):
+    # Everything else with a floating-point destination sets them.
+    text = "\n".join(with_flags(line) for line in text.split("\n"))
     text = sub(text, 'fsubrnd: "d"\tis fdst & fopmode=0x6c\t\t{ tmp:4 =',
                'fsubrnd: "d"\tis fdst & fopmode=0x6c\t\t{ tmp:8 =')
 
+    return text
+
+
+def fpu_register_moves(text):
     # FMOVEM of the data registers uses the same 96-bit format.
     text, loads = re.subn(r"\{ (movemptr = movemptr - 12; )?(FP[0-7]) = \*movemptr;",
                           lambda m: "{ %sfload_x(%s, movemptr);" % (m[1] or "", m[2]), text)
     text, stores = re.subn(r"\{ (movemptr = movemptr - 12; )?\*movemptr = (FP[0-7]);",
                            lambda m: "{ %sfstore_x(movemptr, %s);" % (m[1] or "", m[2]), text)
     assert (loads, stores) == (16, 16), (loads, stores)
+    return text
+
+
+def fpu(text):
+    for step in (fpu_conditions, fpu_sources, fpu_rounding, fpu_stores, fpu_destinations,
+                 fpu_register_moves):
+        text = step(text)
     return text
 
 

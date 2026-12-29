@@ -566,6 +566,17 @@ const CASES: &[Case] = &[
             0x7f800000, 0x62800000, 0xc0400000, 0x8000000, 0x7f800000, 0x0, 0x0, 0x0,
         ],
     },
+    // IEEE 754 round-to-integral keeps the operand's sign: -0.5 and -0.0 give
+    // -0.0, with N and Z set.
+    Case {
+        name: "fint_and_fintrz_keep_the_sign_of_a_zero",
+        code: "203cbf000000f2004480f2000403f201a800f2026400f2000401f203a800f2046400203c80000000\
+                f2004403f205a800f2066400f2004401f2076400",
+        d: [
+            0x80000000, 0xc000000, 0x80000000, 0xc000000, 0x80000000, 0xc000000, 0x80000000,
+            0x80000000,
+        ],
+    },
     Case {
         name: "fmove_x_memory_layout",
         code: "41f90050000070ff2080214000042140000870f9f2004000f21068004cd0000ef2104880f2046080\

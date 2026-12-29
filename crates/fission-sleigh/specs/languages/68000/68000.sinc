@@ -2634,7 +2634,8 @@ fprec: "p"                  is ffmt=7              {}
 # 3 = Packed-decimal real
 # 5 = Double-Precision real
 # FINT rounds to an integral value by FPCR; FINTRZ always toward zero. A NaN, an
-# infinity and anything of magnitude 2^63 or more is already integral.
+# infinity and anything of magnitude 2^63 or more is already integral. The result
+# keeps the sign of the source, so a value that rounds to zero from below is -0.
 define pcodeop __m68k_fround;
 
 macro fintrz(dest, source) {
@@ -2645,7 +2646,9 @@ macro fintrz(dest, source) {
 	local limit:10 = two62 f* two;
 	if (nan(value) || (limit f<= abs(value))) goto <done>;
 	local whole:8 = trunc(value);
-	dest = int2float(whole);
+	local high:2 = value(8);
+	local sign:10 = zext(high >> 15) << 79;
+	dest = int2float(whole) | sign;
 	<done>
 }
 
@@ -2657,7 +2660,9 @@ macro fint(dest, source) {
 	local limit:10 = two62 f* two;
 	if (nan(value) || (limit f<= abs(value))) goto <done>;
 	local whole:8 = __m68k_fround(value, FPCR);
-	dest = int2float(whole);
+	local high:2 = value(8);
+	local sign:10 = zext(high >> 15) << 79;
+	dest = int2float(whole) | sign;
 	<done>
 }
 

@@ -195,8 +195,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/68000/68000.sinc",
-      "sha256": "a4c531de53e48f3a33aa4e46cff108a5c5715f534894f5eb0594b2b953d3b375",
-      "size": 175545,
+      "sha256": "6e83a49873bb5d8d8d5a730be63a40f8bf96621b50d97f16783aaa3e1ce81820",
+      "size": 175785,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/68000/data/languages/68000.sinc + local (scripts/sleigh/apply_68000_integer_and_fpu_semantics.py)"
     },
     {
