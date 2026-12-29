@@ -18,11 +18,11 @@ use crate::midend::builder::materialize::test_support::{
 };
 use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
-use fission_midend_structuring::fcs::Region;
 use fission_midend_structuring::fcs::host::{
     CaptureOrder, HostConfig, HostDecline, HostOutcome, HostPlan, preview_by_fcs, structure_by_fcs,
     structure_by_fcs_detailed,
 };
+use fission_midend_structuring::fcs::{Decline, Region};
 
 pub(super) fn register(offset: u64) -> Varnode {
     Varnode {
@@ -415,7 +415,12 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             Flow::Done
         }
         PreHirStmt::Block(inner) => exec(inner, vars, fuel),
-        PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => exec(taken(stmt, vars), vars, fuel),
+        PreHirStmt::If { .. } => exec(taken(stmt, vars), vars, fuel),
+        // A `break` in a case leaves the `switch` only.
+        PreHirStmt::Switch { .. } => match exec(taken(stmt, vars), vars, fuel) {
+            Flow::Break => Flow::Done,
+            flow => flow,
+        },
         PreHirStmt::While { cond, body, .. } => match eval(cond, vars) {
             0 => Flow::Done,
             _ => repeat(cond, body, (vars, fuel)),
@@ -730,37 +735,20 @@ fn t12_an_fcs_attempt_does_not_change_the_baseline_output() {
     assert_eq!(baseline(&mut emitted), want, "after an emitted attempt");
 }
 
-/// T-12, declined by admission: a loop.
+/// T-12, declined by admission, after the terminators have been read: a block
+/// that nothing reaches.
 #[test]
 fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
-    let carrier = register(PARAM_REG);
-    let cond = varnode(0x900);
-    let mut b0 = block_at(
-        0x1000,
-        0,
-        vec![
-            op(
-                0,
-                PcodeOpcode::IntEqual,
-                Some(cond.clone()),
-                vec![carrier, constant(1)],
-            ),
-            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1000), cond]),
-        ],
-    );
-    b0.successors = vec![1, 0];
-    let b1 = block_at(
-        0x2000,
-        1,
-        vec![op(2, PcodeOpcode::Return, None, vec![register(0)])],
-    );
+    let returns = |seq| op(seq, PcodeOpcode::Return, None, vec![register(0)]);
+    let b0 = block_at(0x1000, 0, vec![returns(0)]);
+    let b1 = block_at(0x2000, 1, vec![returns(1)]);
     let pcode = pcode_function(vec![b0, b1]);
     let options = test_options();
     let want = baseline(&mut prepared_any(&pcode, &options));
     let mut builder = prepared_any(&pcode, &options);
     match structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(_)) => {}
-        other => panic!("a loop must be declined, got {other:?}"),
+        HostOutcome::Declined(HostDecline::Admission(Decline::Unreachable)) => {}
+        other => panic!("an unreachable block must be declined, got {other:?}"),
     }
     assert_eq!(baseline(&mut builder), want);
 }
