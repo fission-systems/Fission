@@ -1,3 +1,4 @@
+use super::return_pair;
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
@@ -11,28 +12,6 @@ impl<'a> PreviewBuilder<'a> {
             )),
             _ => None,
         }
-    }
-
-    /// Whether what the definition at `def_idx` leaves in `vn` is read again
-    /// for anything but a carry or borrow. A register that feeds later
-    /// arithmetic or a store was a scratch value, not half of the result.
-    fn return_half_is_consumed(
-        &self,
-        block: &crate::pcode::PcodeBasicBlock,
-        def_idx: usize,
-        term_idx: usize,
-        vn: &Varnode,
-    ) -> bool {
-        block.ops[def_idx + 1..term_idx].iter().any(|op| {
-            !matches!(
-                op.opcode,
-                PcodeOpcode::IntLess | PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry
-            ) && op.inputs.iter().any(|input| {
-                !input.is_constant
-                    && input.space_id == vn.space_id
-                    && Self::varnode_ranges_overlap(input.offset, input.size, vn.offset, vn.size)
-            })
-        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -91,12 +70,16 @@ impl<'a> PreviewBuilder<'a> {
         }
         let (low, high) = (low?, high?);
         // ARM keeps its own, older evidence rule.
-        if self.options.calling_convention != CallingConvention::Arm32
-            && [&low, &high]
-                .iter()
-                .any(|(idx, vn)| self.return_half_is_consumed(block, *idx, term_idx, vn))
-        {
-            return None;
+        if self.options.calling_convention != CallingConvention::Arm32 {
+            // `first` holds the high word on a big-endian target.
+            let (low_word, high_word) = if self.options.is_big_endian {
+                (&high, &low)
+            } else {
+                (&low, &high)
+            };
+            if return_pair::either_half_is_scratch(&block.ops, term_idx, low_word, high_word) {
+                return None;
+            }
         }
         Some((low, high))
     }
