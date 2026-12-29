@@ -2272,6 +2272,9 @@ re-decoded once in strict mode (<code>pipeline/rust_sleigh/pipeline.rs</code>).<
 <li><strong>Passes</strong>, registered on a <code>PassManager</code> with <code>RepeatMode::Once</code> and one
   round: <code>EarlyReturnPass</code>, <code>IrreducibleReductionPass</code>, <code>SeseStructuringPass</code>,
   <code>OrphanGotoRepairPass</code> (<code>crates/fission-pcode/src/midend/pass/structuring.rs</code>).
+  Under the research switch <code>FISSION_FCS=only</code> the round is <code>EarlyReturnPass</code>
+  and <code>FcsOnlyPass</code>: FCS is the only structurer, and a body it declines prints
+  its gotos (<code>add_structuring_passes</code>).
   <code>MAX_STRUCTURING_PASSES</code> = 6 caps the count (CI: <code>scripts/check/max_structuring_passes.sh</code>).</li>
 <li><strong>Invariant checks:</strong> <code>STRUCTURING_CFG</code> on entry; <code>STRUCTURING_OUTPUT</code> (or
   <code>STRUCTURING_CFG</code> when no structured body exists) on exit; under <code>VerifyEach</code>
@@ -2545,18 +2548,20 @@ move that leaves this file stale fails the check.</p>
 </span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>crates/fission-pcode/src/midend/pass/structuring.rs IrreducibleReductionPass
 </span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>crates/fission-pcode/src/midend/pass/structuring.rs SeseStructuringPass
 </span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>crates/fission-pcode/src/midend/pass/structuring.rs OrphanGotoRepairPass
-</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>crates/fission-midend-prehir/src/ir/convert.rs prehir_stmts_to_hir_stmts
-</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>crates/fission-midend-prehir/src/ir/function.rs into_hir_function
-</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>crates/fission-pcode/src/render/layered/mod.rs printed_hir_tree
-</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>crates/fission-presentation/src/lib.rs apply_hir_presentation_with_globals
-</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a>crates/fission-pcode/src/render/lang/mod.rs render_final_surface
-</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>crates/fission-cli/src/cli/oneshot/rust_decomp/serialize.rs record_to_json
-</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a>crates/fission-midend-core/src/ir/validation.rs IrInvariantSet
-</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>crates/fission-midend-core/src/ir/validation.rs FISSION_VERIFY_IR
-</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a>crates/fission-midend-core/src/ir/build_stats.rs build_duration_ms
-</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>crates/fission-midend-core/src/ir/build_stats.rs pass_metrics
-</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a>crates/fission-midend-normalize/src/analysis/defuse.rs DefUseMap
-</span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a>crates/fission-pcode-ir/src/pcode/optimizer/passes/def_use.rs DefUseTracker
+</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>crates/fission-pcode/src/midend/pass/structuring.rs add_structuring_passes
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>crates/fission-pcode/src/midend/pass/structuring.rs FcsOnlyPass
+</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>crates/fission-midend-prehir/src/ir/convert.rs prehir_stmts_to_hir_stmts
+</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>crates/fission-midend-prehir/src/ir/function.rs into_hir_function
+</span><span id="__span-0-44"><a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a>crates/fission-pcode/src/render/layered/mod.rs printed_hir_tree
+</span><span id="__span-0-45"><a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>crates/fission-presentation/src/lib.rs apply_hir_presentation_with_globals
+</span><span id="__span-0-46"><a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a>crates/fission-pcode/src/render/lang/mod.rs render_final_surface
+</span><span id="__span-0-47"><a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>crates/fission-cli/src/cli/oneshot/rust_decomp/serialize.rs record_to_json
+</span><span id="__span-0-48"><a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a>crates/fission-midend-core/src/ir/validation.rs IrInvariantSet
+</span><span id="__span-0-49"><a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>crates/fission-midend-core/src/ir/validation.rs FISSION_VERIFY_IR
+</span><span id="__span-0-50"><a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a>crates/fission-midend-core/src/ir/build_stats.rs build_duration_ms
+</span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a>crates/fission-midend-core/src/ir/build_stats.rs pass_metrics
+</span><span id="__span-0-52"><a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a>crates/fission-midend-normalize/src/analysis/defuse.rs DefUseMap
+</span><span id="__span-0-53"><a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a>crates/fission-pcode-ir/src/pcode/optimizer/passes/def_use.rs DefUseTracker
 </span></code></pre></div>
 <!-- phase-spec-anchors:end -->
 
