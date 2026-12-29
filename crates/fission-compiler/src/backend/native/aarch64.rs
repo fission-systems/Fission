@@ -1,6 +1,6 @@
 //! AArch64 (A64) encoder, AAPCS64.
 
-use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, Reg};
+use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, Pending, Reg};
 
 const T0: u32 = 9;
 const T1: u32 = 10;
@@ -227,7 +227,7 @@ impl Assembler for Aarch64 {
     }
 
     fn jump(&mut self, label: Label) {
-        self.code.emit_branch(B, label);
+        self.code.emit_branch(Pending::Word(B), label);
     }
 
     // `CBZ`/`CBNZ` reach ±1 MiB, so they only ever skip a `B`.
@@ -273,12 +273,17 @@ impl Assembler for Aarch64 {
         self.emit(RET);
     }
 
-    fn finish(mut self) -> Option<CodeBuffer> {
-        let reachable = self.code.resolve(|word, distance| {
+    fn finish(mut self) -> Result<CodeBuffer, String> {
+        self.code.resolve(|pending, address, target| {
+            let Pending::Word(word) = pending else {
+                return Err(format!("no branch word at {address:#x}"));
+            };
+            let distance = target as i64 - address as i64;
             (-(1 << 27)..1 << 27)
                 .contains(&distance)
                 .then(|| word | (distance >> 2) as u32 & 0x03FF_FFFF)
-        });
-        reachable.then_some(self.code)
+                .ok_or_else(|| format!("branch at {address:#x} is out of range"))
+        })?;
+        Ok(self.code)
     }
 }

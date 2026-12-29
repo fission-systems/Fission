@@ -4,7 +4,7 @@ mod common;
 
 use std::hint::black_box;
 
-use fission_compiler::{Compiler, InterpreterBackend};
+use fission_compiler::{ArtifactKind, Compiler, InterpreterBackend, NativeBackend};
 
 fn main() {
     let source = r#"
@@ -28,4 +28,15 @@ int clamp_add(int a, int b) {
             .expect("compile");
         black_box(out.artifact.bytes.len());
     });
+    for target in ["riscv64", "aarch64"] {
+        let compiler = Compiler::new()
+            .emit(ArtifactKind::ObjectFile)
+            .target(target);
+        common::measure(&format!("emit_{target}_object"), 200, || {
+            let out = compiler
+                .compile_c("bench.c", black_box(source), &NativeBackend)
+                .expect("compile");
+            black_box(out.artifact.bytes.len());
+        });
+    }
 }

@@ -9,6 +9,7 @@ mod asm;
 mod elf;
 mod lower;
 mod riscv64;
+mod sleigh;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::SemanticModule;
@@ -42,7 +43,16 @@ pub fn emit_native_object(
     target: NativeTarget,
 ) -> Result<Vec<u8>, CompilerError> {
     let object = match target {
-        NativeTarget::Riscv64 => lower::assemble(module, riscv64::Riscv64::default()),
+        NativeTarget::Riscv64 => {
+            let asm = riscv64::Riscv64::new().map_err(|why| {
+                CompilerError::single(Diagnostic::error(
+                    "NATIVE_ENCODING",
+                    why,
+                    Span::synthetic(&module.name),
+                ))
+            })?;
+            lower::assemble(module, asm)
+        }
         NativeTarget::Aarch64 => lower::assemble(module, aarch64::Aarch64::default()),
     }?;
     Ok(object.write())

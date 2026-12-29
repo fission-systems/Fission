@@ -1,0 +1,94 @@
+//! Instruction words from the SLEIGH tables: an instruction is asked for the
+//! way SLEIGH prints it, and the encoder returns only bytes it reads back as
+//! that request.
+
+use fission_sleigh::runtime::{Encoder, InstructionRequest, Operand, RuntimeSleighFrontend};
+
+/// An instruction's mnemonic and the pseudo-instructions its bytes may be read
+/// back as.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Insn {
+    pub mnemonic: &'static str,
+    pub aliases: &'static [&'static str],
+}
+
+impl Insn {
+    pub const fn new(mnemonic: &'static str) -> Self {
+        Self {
+            mnemonic,
+            aliases: &[],
+        }
+    }
+
+    pub const fn or_read_as(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
+    }
+}
+
+pub(super) struct Sleigh {
+    encoder: Encoder,
+}
+
+impl Sleigh {
+    pub(super) fn new(language: &str) -> Result<Self, String> {
+        let encoder = RuntimeSleighFrontend::new_for_language(language)
+            .and_then(|frontend| Encoder::new(&frontend))
+            .map_err(|error| format!("no encoder for {language}: {error:#}"))?;
+        Ok(Self { encoder })
+    }
+
+    /// The word for one instruction at `address`.
+    pub(super) fn word(
+        &self,
+        insn: Insn,
+        syntax: &str,
+        operands: &[Operand],
+        address: u64,
+    ) -> Result<u32, String> {
+        let request = InstructionRequest {
+            mnemonic: insn.mnemonic,
+            syntax,
+            operands,
+            accept_aliases: insn.aliases,
+        };
+        let failed = |why: String| {
+            format!(
+                "`{} {syntax}` {operands:?} at {address:#x}: {why}",
+                insn.mnemonic
+            )
+        };
+        let encoded = self
+            .encoder
+            .encode(&request, address)
+            .map_err(|error| failed(error.to_string()))?;
+        let length = encoded.bytes.len();
+        let bytes = encoded
+            .bytes
+            .try_into()
+            .map_err(|_| failed(format!("{length} bytes, not one word")))?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_that_does_not_fit_is_an_error_naming_the_instruction() {
+        let sleigh = Sleigh::new("RISCV:LE:64:default").expect("encoder");
+        let register = |name: &str| Operand::Register(name.to_string());
+        let addi = |value| {
+            sleigh.word(
+                Insn::new("addi"),
+                "{}, {}, {}",
+                &[register("t0"), register("t1"), Operand::Immediate(value)],
+                0x40,
+            )
+        };
+        assert_eq!(addi(2047), Ok(0x7ff3_0293));
+        let error = addi(2048).expect_err("2048 does not fit 12 signed bits");
+        assert!(error.contains("addi") && error.contains("0x40"), "{error}");
+    }
+}
