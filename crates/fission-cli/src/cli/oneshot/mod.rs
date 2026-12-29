@@ -1676,7 +1676,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 )?);
             }
         }
-        "ELF" | "ELF64" => {
+        "ELF" | "ELF32" | "ELF64" => {
             // argv[0] mirrors what a real `execve` gives the guest when
             // invoked as `./binary`: the path as named on the command line,
             // not the loader's placeholder "fission-guest". Without a real
@@ -1719,7 +1719,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Choose OS environment based on binary format
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
         "PE" => Box::new(fission_emulator::WindowsEnv::new()),
-        "ELF" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
+        "ELF" | "ELF32" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
         fmt if fission_emulator::os::is_flat_image_format(fmt) => {
             Box::new(fission_emulator::os::BareMetalEnv::new())
         }
