@@ -288,7 +288,7 @@ fn print_demanded(
                     NirType::Int { bits, .. } => Some(*bits),
                     _ => None,
                 };
-                let inner = print_demanded(expr, demand, depth + 1, ctx);
+                let inner = print_demanded(expr, demand, depth + 1, ctx).extended_by(expr);
                 // A widening, or a conversion to a float or a pointer, reads
                 // the operand by its C type.
                 let inner = match (ty, inner.scalar) {
@@ -342,7 +342,7 @@ fn print_demanded(
             let (operand, scalar) = match op {
                 HirUnaryOp::Not => (
                     print_typed(expr, depth + 1, ctx).for_value(),
-                    Some(Scalar::flag()),
+                    Some(Scalar::flag_of(ty)),
                 ),
                 HirUnaryOp::Neg | HirUnaryOp::BitNot => negation(
                     *op,
@@ -623,7 +623,7 @@ fn print_binary_ctx(
         HirBinaryOp::LogicalAnd | HirBinaryOp::LogicalOr => {
             left = left.for_value();
             right = right.for_value();
-            Some(Scalar::flag())
+            Some(Scalar::flag_of(ty))
         }
         HirBinaryOp::Eq
         | HirBinaryOp::Ne
@@ -638,13 +638,13 @@ fn print_binary_ctx(
             untyped_constant_takes_width(lhs, &mut left, &right);
             untyped_constant_takes_width(rhs, &mut right, &left);
             if left.scalar.is_some() && right.scalar.is_some() {
-                (left, right) = comparison(op, left, right);
+                (left, right) = comparison(op, left.extended_by(lhs), right.extended_by(rhs));
             } else {
                 let [lhs_name, rhs_name] = by_node_type();
                 left = cast(left, lhs_name);
                 right = cast(right, rhs_name);
             }
-            Some(Scalar::flag())
+            Some(Scalar::flag_of(ty))
         }
     };
 

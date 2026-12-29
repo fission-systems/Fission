@@ -510,6 +510,9 @@ pub(super) fn print_const(value: i64, ty: &NirType) -> String {
         // Do *not* rewrite other high-bit unsigned constants (e.g. carry masks
         // like 0xFFFFFFFC) — those must stay decimal-unsigned for semantics.
         if signed_val < 0 && (*signed || raw == sign_bit) {
+            if signed_val == i64::MIN {
+                return INT64_MIN_TEXT.to_string();
+            }
             return signed_val.to_string();
         }
     }

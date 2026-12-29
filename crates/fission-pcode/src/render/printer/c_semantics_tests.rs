@@ -615,3 +615,169 @@ fn an_operand_with_stray_high_bits_is_converted_once() {
         "w = (unsigned int)(x - 48) < 10;"
     );
 }
+
+/// DWARF names a `char` or `short` that the body holds in a 32-bit register.
+/// The object supplies the low bits and C's extension of it supplies the rest,
+/// so nothing is converted until a consumer reads more than the register.
+#[test]
+fn a_declaration_narrower_than_the_value_is_not_reconverted() {
+    let x86 = CTarget {
+        char_signed: Some(true),
+        long_bits: Some(64),
+        pointer_bits: Some(64),
+    };
+    let binding = |name: &str, ty: NirType, surface: Option<&str>| NirBinding {
+        name: name.into(),
+        ty,
+        surface_type_name: surface.map(Into::into),
+        origin: Some(NirBindingOrigin::TempPreserved),
+        initializer: None,
+    };
+    let returned = |value: HirExpr| HirStmt::Return(Some(value), Default::default());
+    let equal = bin(HirBinaryOp::Eq, var("v"), var("w"), NirType::Bool);
+    let locals = vec![
+        binding("v", int(32, false), Some("char")),
+        binding("w", int(32, false), None),
+    ];
+    assert_eq!(
+        printed_function(x86, &[], locals, returned(equal)),
+        "return v == w;"
+    );
+    for surface in ["unsigned char", "unsigned short"] {
+        let half = bin(
+            HirBinaryOp::Sar,
+            var("v"),
+            num(1, int(32, false)),
+            int(32, true),
+        );
+        let locals = vec![binding("v", int(32, true), Some(surface))];
+        assert_eq!(
+            printed_function(x86, &[], locals, returned(half)),
+            "return v >> 1;",
+            "{surface}"
+        );
+    }
+    // Past the register the recovered signedness decides: the body holds 32
+    // unsigned bits, and `char` alone would extend its sign to all 64.
+    let locals = vec![
+        binding("v", int(32, false), Some("char")),
+        binding("w", int(64, false), None),
+    ];
+    assert_eq!(
+        printed_function(x86, &[], locals, assign("w", var("v"))),
+        "w = (uint)v;"
+    );
+}
+
+fn returned(value: HirExpr) -> HirStmt {
+    HirStmt::Return(Some(value), Default::default())
+}
+
+/// The HIR extends a value by its node's own signedness, whatever its operands
+/// are declared as.
+#[test]
+fn a_signed_node_over_unsigned_operands_is_sign_extended() {
+    let locals = [("v", int(32, false)), ("w", int(64, false))];
+    // A logical shift by one or more clears the top bit; by zero it does not.
+    for (op, by, expected) in [
+        (HirBinaryOp::Add, 1, "w = (unsigned long long)(int)(v + 1);"),
+        (
+            HirBinaryOp::Shl,
+            1,
+            "w = (unsigned long long)(int)(v << 1);",
+        ),
+        (
+            HirBinaryOp::Shr,
+            0,
+            "w = (unsigned long long)(int)(v >> 0);",
+        ),
+    ] {
+        let node = bin(op, var("v"), num(by, int(32, false)), int(32, true));
+        let cast = HirExpr::Cast {
+            ty: int(64, false),
+            expr: Box::new(node),
+        };
+        assert_eq!(printed(&locals, assign("w", cast)), expected);
+    }
+    let difference = bin(HirBinaryOp::Sub, var("v"), var("w"), int(32, true));
+    let equal = bin(
+        HirBinaryOp::Eq,
+        difference,
+        num(-1, int(64, true)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[("v", int(32, false)), ("w", int(32, false))],
+            returned(equal)
+        ),
+        "return (int)(v - w) == -1;"
+    );
+}
+
+#[test]
+fn a_flag_takes_part_at_its_node_width() {
+    let flag = bin(
+        HirBinaryOp::Gt,
+        num(1, NirType::Bool),
+        num(0, NirType::Bool),
+        int(64, false),
+    );
+    let remainder = bin(
+        HirBinaryOp::Mod,
+        flag,
+        num(4_294_967_295, int(32, false)),
+        int(64, true),
+    );
+    assert_eq!(
+        printed(&[], returned(remainder)),
+        "return (1 > 0) % 4294967295;"
+    );
+}
+
+#[test]
+fn a_right_shift_of_a_wider_operand_runs_at_the_operand_width() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        num(0x7fff_ffff, int(64, true)),
+        num(40, int(32, false)),
+        int(8, false),
+    );
+    let text = printed(&[], returned(shift));
+    assert!(text.contains("long)2147483647 >> 40"), "{text}");
+}
+
+/// C has no `int64_t` literal for the most negative value: the digits alone
+/// are unsigned.
+#[test]
+fn the_minimum_signed_literal_stays_signed() {
+    let less = bin(
+        HirBinaryOp::SLt,
+        var("v"),
+        num(i64::MIN, int(64, true)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(&[("v", int(64, true))], returned(less)),
+        "return v < (-9223372036854775807LL - 1);"
+    );
+}
+
+/// An x86-64 `sub eax, ..` zero-extends, and the builder leaves a signed tag
+/// on the node with no cast around it. Stored into the 64-bit register
+/// variable, the value keeps the extension C gives its unsigned operands.
+#[test]
+fn an_implicit_widening_keeps_the_extension_of_the_operands() {
+    let difference = bin(HirBinaryOp::Sub, var("v"), var("x"), int(32, true));
+    assert_eq!(
+        printed(
+            &[
+                ("v", int(32, false)),
+                ("x", int(32, false)),
+                ("w", int(64, true))
+            ],
+            assign("w", difference)
+        ),
+        "w = v - x;"
+    );
+}

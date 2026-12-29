@@ -87,6 +87,10 @@ impl CTarget {
     }
 }
 
+/// `INT64_MIN` as C can spell it: the digits alone are too large for any
+/// signed type, so `-9223372036854775808` is unsigned.
+pub(super) const INT64_MIN_TEXT: &str = "(-9223372036854775807LL - 1)";
+
 /// A C integer type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CInt {
@@ -137,8 +141,7 @@ pub(super) struct Scalar {
     pub(super) width: u32,
     /// The signedness the IR extends this value by. `None` when the node's tag
     /// is only a default, which is no reason to change how C extends an exact
-    /// value: the signed tag of an arithmetic or bitwise opcode, and the
-    /// unsigned one of a load through a declared pointer.
+    /// value: the unsigned tag of a load through a declared pointer.
     pub(super) sign: Option<bool>,
     /// The C value is the IR bits read as signed.
     pub(super) as_signed: bool,
@@ -175,7 +178,15 @@ impl Scalar {
         }
     }
 
-    /// The 0 or 1 of a comparison or a logical operator.
+    /// The 0 or 1 of a comparison or a logical operator, at its node's width.
+    pub(super) fn flag_of(ty: &NirType) -> Self {
+        Self {
+            width: int_width(ty).unwrap_or(1),
+            ..Self::flag()
+        }
+    }
+
+    /// The 0 or 1 of a `Bool`.
     pub(super) fn flag() -> Self {
         Self {
             c: CInt::INT,
@@ -193,6 +204,7 @@ impl Scalar {
     pub(super) fn literal(text: &str, value: i64, width: u32, signed: bool) -> Option<Self> {
         let printed = match text.strip_prefix("0x") {
             Some(hex) => i64::try_from(u64::from_str_radix(hex, 16).ok()?).ok()?,
+            None if text == INT64_MIN_TEXT => i64::MIN,
             None => text.parse::<i64>().ok()?,
         };
         let (as_signed, as_unsigned) = if (1..=64).contains(&width) {
@@ -370,6 +382,35 @@ impl Printed {
         printed
     }
 
+    /// For a cast or a comparison, which asks the IR to extend `node`: the
+    /// signed tag of an arithmetic or bitwise node counts there.
+    pub(super) fn extended_by(mut self, node: &HirExpr) -> Self {
+        let signed = matches!(
+            node,
+            HirExpr::Binary {
+                op: HirBinaryOp::Add
+                    | HirBinaryOp::Sub
+                    | HirBinaryOp::Mul
+                    | HirBinaryOp::And
+                    | HirBinaryOp::Or
+                    | HirBinaryOp::Xor
+                    | HirBinaryOp::Shl
+                    | HirBinaryOp::Shr
+                    | HirBinaryOp::Sar,
+                ty: NirType::Int { signed: true, .. },
+                ..
+            } | HirExpr::Unary {
+                op: HirUnaryOp::Neg | HirUnaryOp::BitNot,
+                ty: NirType::Int { signed: true, .. },
+                ..
+            }
+        );
+        if signed && let Some(value) = &mut self.scalar {
+            value.sign = Some(true);
+        }
+        self
+    }
+
     /// For a consumer that reads more bits than the value has: C has to extend
     /// it the way the IR does.
     pub(super) fn for_widening(self) -> Self {
@@ -402,9 +443,13 @@ impl Printed {
     }
 }
 
-/// The signedness of an arithmetic or bitwise node: its tag says unsigned on
-/// purpose, and signed only when an operand does too.
-fn arithmetic_sign(ty: &NirType, operands: &[Scalar]) -> Option<bool> {
+/// The signedness an arithmetic or bitwise node extends its result by when C
+/// widens it unasked (an assignment, a store, a return). Its tag says unsigned
+/// on purpose, and signed only when an operand does too: the builder leaves a
+/// signed tag on a 32-bit operation whose zero extension it dropped, so that
+/// tag alone does not change how C extends the value. A cast or a comparison
+/// asks for the extension, and reads the tag ([`Printed::extended_by`]).
+fn implicit_sign(ty: &NirType, operands: &[Scalar]) -> Option<bool> {
     match ty {
         NirType::Int { signed: false, .. } => Some(false),
         _ => (operands
@@ -466,7 +511,7 @@ pub(super) fn arithmetic(
         left = viewed;
     }
     let c = left.c.common(right.c);
-    let sign = arithmetic_sign(ty, &[left, right]);
+    let sign = implicit_sign(ty, &[left, right]);
     let bitwise = matches!(op, HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Xor);
     let mut value = if c.bits == width {
         Scalar::held(c, width, sign)
@@ -514,7 +559,7 @@ pub(super) fn negation(
         value = viewed;
     }
     let c = value.c.promoted();
-    let sign = arithmetic_sign(ty, &[value]);
+    let sign = implicit_sign(ty, &[value]);
     let result = if c.bits == width {
         Scalar::held(c, width, sign)
     } else {
@@ -536,11 +581,13 @@ pub(super) fn count_below(count: &HirExpr, limit: u32) -> bool {
     matches!(count, HirExpr::Const(value, _) if (0..i64::from(limit)).contains(value))
 }
 
-/// The left operand of `<<`: C shifts in its promoted type.
+/// The left operand of `<<`: C shifts in its promoted type, which has to hold
+/// both the operand and the result.
 pub(super) fn left_shifted(ty: &NirType, demand: Option<u32>, operand: Printed) -> Printed {
-    let (Some(width), Some(_)) = (demanded_width(ty, demand), operand.scalar) else {
+    let (Some(width), Some(value)) = (demanded_width(ty, demand), operand.scalar) else {
         return operand;
     };
+    let width = width.max(value.width);
     let operand = widen_operand(operand, width);
     match operand.scalar {
         Some(value) if value.c.promoted().bits < width => operand.operand_view(width, false),
@@ -584,8 +631,9 @@ pub(super) fn right_shifted(
     let (Some(width), Some(mut value)) = (int_width(ty), operand.scalar) else {
         return (operand, None);
     };
-    if width > 32 && value.c.promoted().bits < width && !count_below(count, 32) {
-        operand = operand.operand_view(width, arithmetic);
+    let at = width.max(own);
+    if at > 32 && value.c.promoted().bits < at && !count_below(count, 32) {
+        operand = operand.operand_view(at, arithmetic);
         let Some(viewed) = operand.scalar else {
             return (operand, None);
         };

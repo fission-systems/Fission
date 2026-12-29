@@ -347,6 +347,22 @@ impl<'a> PrintCtx<'a> {
             {
                 return Some(Scalar::held(c, *bits, Some(*signed)));
             }
+            // A narrower one (a DWARF `char` on a 32-bit register) still
+            // stands for the whole value: C gets the upper bits by extending
+            // the object as its declaration says. Past them the recovered
+            // signedness decides.
+            if let Some(NirType::Int { bits, signed }) = ty
+                && *bits > c.bits
+            {
+                return Some(Scalar {
+                    c,
+                    width: *bits,
+                    sign: Some(*signed),
+                    as_signed: c.signed.is_some(),
+                    as_unsigned: c.signed == Some(false),
+                    literal: false,
+                });
+            }
             let recovered = match ty {
                 Some(NirType::Int { signed, .. }) => Some(*signed),
                 _ => None,
