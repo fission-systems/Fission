@@ -287,18 +287,97 @@ fn temp(rng: &mut Rng) -> String {
     format!("t{}", rng.below(TEMPS))
 }
 
-/// Mostly temps, sometimes the parameter `p`, which is not a temp.
-fn operand(rng: &mut Rng) -> PreHirExpr {
+/// Mostly temps, sometimes a constant or the parameter `p`, which is not a temp.
+fn leaf(rng: &mut Rng) -> PreHirExpr {
     match rng.below(8) {
         0 => PreHirExpr::Const(1, int(32)),
         1 => PreHirExpr::Var("p".to_string()),
         2 => PreHirExpr::AddressOfLocal(temp(rng)),
-        3 => PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::Var(temp(rng))),
-            ty: int(32),
-        },
+        3 => PreHirExpr::AddressOfGlobal(temp(rng)),
         _ => PreHirExpr::Var(temp(rng)),
     }
+}
+
+/// `inner` as one child of some expression kind, so that a rename decision can
+/// depend on every child position the index walks.
+fn nest(rng: &mut Rng, inner: PreHirExpr) -> PreHirExpr {
+    let inner = Box::new(inner);
+    let ty = int(32);
+    match rng.below(14) {
+        0 => PreHirExpr::Cast { ty, expr: inner },
+        1 => PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg,
+            expr: inner,
+            ty,
+        },
+        2 => PreHirExpr::Load { ptr: inner, ty },
+        3 => PreHirExpr::PtrOffset {
+            base: inner,
+            offset: 4,
+        },
+        4 => PreHirExpr::AggregateCopy {
+            src: inner,
+            size: 8,
+        },
+        5 => PreHirExpr::FieldAccess {
+            base: inner,
+            field_name: "f".to_string(),
+            offset: 0,
+            ty,
+        },
+        side @ (6 | 7) => {
+            let other = Box::new(leaf(rng));
+            let (lhs, rhs) = if side == 6 {
+                (inner, other)
+            } else {
+                (other, inner)
+            };
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs,
+                rhs,
+                ty,
+            }
+        }
+        8 => PreHirExpr::Call {
+            origin: None,
+            target: "callee".to_string(),
+            args: vec![leaf(rng), *inner],
+            ty,
+        },
+        side @ (9 | 10) => {
+            let other = Box::new(leaf(rng));
+            let (base, index) = if side == 9 {
+                (inner, other)
+            } else {
+                (other, inner)
+            };
+            PreHirExpr::Index {
+                base,
+                index,
+                elem_ty: ty,
+            }
+        }
+        side => {
+            let mut children = [leaf(rng), leaf(rng), leaf(rng)];
+            children[side - 11] = *inner;
+            let [cond, then_expr, else_expr] = children.map(Box::new);
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ty,
+            }
+        }
+    }
+}
+
+fn operand(rng: &mut Rng) -> PreHirExpr {
+    let mut expr = leaf(rng);
+    while rng.below(4) == 0 {
+        expr = nest(rng, expr);
+    }
+    expr
 }
 
 fn assign(name: String, rhs: PreHirExpr) -> PreHirStmt {
@@ -309,18 +388,67 @@ fn assign(name: String, rhs: PreHirExpr) -> PreHirStmt {
     }
 }
 
+fn store(lhs: PreHirLValue, rhs: PreHirExpr) -> PreHirStmt {
+    PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs,
+        rhs,
+    }
+}
+
+/// A statement that reads `value`, one for each place a statement or an lvalue
+/// holds an expression.
+fn read(rng: &mut Rng, value: PreHirExpr) -> PreHirStmt {
+    let ty = int(32);
+    match rng.below(8) {
+        0 => PreHirStmt::Expr(value, Default::default()),
+        1 => PreHirStmt::Return(Some(value), Default::default()),
+        2 => PreHirStmt::VaStart {
+            va_list: value,
+            last_named_param: "p".to_string(),
+        },
+        3 => store(
+            PreHirLValue::Deref {
+                ptr: Box::new(value),
+                ty,
+            },
+            leaf(rng),
+        ),
+        side @ (4 | 5) => {
+            let other = leaf(rng);
+            let (base, index) = if side == 4 {
+                (value, other)
+            } else {
+                (other, value)
+            };
+            store(
+                PreHirLValue::Index {
+                    base: Box::new(base),
+                    index: Box::new(index),
+                    elem_ty: ty,
+                },
+                leaf(rng),
+            )
+        }
+        6 => store(
+            PreHirLValue::FieldAccess {
+                base: Box::new(value),
+                field_name: "f".to_string(),
+                offset: 0,
+                ty,
+            },
+            leaf(rng),
+        ),
+        _ => assign(temp(rng), value),
+    }
+}
+
 fn simple(rng: &mut Rng) -> PreHirStmt {
     match rng.below(6) {
-        0 => PreHirStmt::Expr(operand(rng), Default::default()),
-        1 => PreHirStmt::Return(Some(operand(rng)), Default::default()),
-        2 => PreHirStmt::Assign {
-            origin: Default::default(),
-            lhs: PreHirLValue::Deref {
-                ptr: Box::new(operand(rng)),
-                ty: int(32),
-            },
-            rhs: operand(rng),
-        },
+        0..=2 => {
+            let value = operand(rng);
+            read(rng, value)
+        }
         3 => PreHirStmt::Break,
         _ => {
             let name = temp(rng);
@@ -383,7 +511,11 @@ fn body(rng: &mut Rng, depth: usize) -> Vec<PreHirStmt> {
                     else_body: else_body.into(),
                 });
                 for name in read_after {
-                    out.push(PreHirStmt::Expr(PreHirExpr::Var(name), Default::default()));
+                    let mut value = PreHirExpr::Var(name);
+                    while rng.below(2) == 0 {
+                        value = nest(rng, value);
+                    }
+                    out.push(read(rng, value));
                 }
             }
         }
@@ -413,7 +545,7 @@ fn indexed_join_renames_match_the_walking_reference() {
         .collect();
 
     let mut renames = 0;
-    let mut chosen_among_several = 0;
+    let mut bodies_with_several_renames = 0;
     for seed in 0..20_000_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let stmts = body(&mut rng, 0);
@@ -424,9 +556,12 @@ fn indexed_join_renames_match_the_walking_reference() {
         collect_join_renames(&stmts, &temp_names, &var_types, &map, &mut actual);
         assert_eq!(actual, expected, "seed {seed}: {stmts:#?}");
         renames += expected.len();
-        chosen_among_several += usize::from(expected.len() > 1);
+        bodies_with_several_renames += usize::from(expected.len() > 1);
     }
     // The generator is only a test if it reaches the matching.
     assert!(renames > 1_000, "renames: {renames}");
-    assert!(chosen_among_several > 100, "{chosen_among_several}");
+    assert!(
+        bodies_with_several_renames > 100,
+        "{bodies_with_several_renames}"
+    );
 }
