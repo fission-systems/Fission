@@ -598,7 +598,9 @@ impl<'c> CompiledTableEmitter<'c> {
         if i128::from(offset) < modulus {
             return offset;
         }
-        i128::from(offset as i64).rem_euclid(modulus) as u64
+        // The offset is the two's-complement image of a signed address.
+        let signed = i64::from_ne_bytes(offset.to_ne_bytes());
+        i128::from(signed).rem_euclid(modulus) as u64
     }
 
     fn crossbuild_flat_address(
