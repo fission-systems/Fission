@@ -251,6 +251,10 @@ pub(crate) fn render_prepared_print(
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
+    let global_types = decls
+        .iter()
+        .map(|(name, ty)| (name.clone(), declared_global_type(ty, options)))
+        .collect::<BTreeMap<_, _>>();
     let unit = unit_declarations(
         &printable,
         decls,
@@ -265,6 +269,7 @@ pub(crate) fn render_prepared_print(
         &printable,
         Some(&options.global_names),
         Some(&address_spelling),
+        Some(&global_types),
         profile,
         definitions,
     );

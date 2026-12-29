@@ -1331,7 +1331,12 @@ impl<'a> PreviewBuilder<'a> {
         // A temporary reaches a join only where one instruction spans several
         // blocks (a loop that moves one byte at a time); it needs its variable
         // there like a register does.
+        // A global is memory, not a temporary, although runtime RAM shares
+        // unique space's id: a plan variable would take its stores with it.
+        // One accessed at several widths keeps the variable, since its reads
+        // by name would miss its writes.
         if !(is_register_varnode(&vn) || is_unique_space_id(vn.space_id))
+            || (self.output_is_mapped_global_memory(&vn) && self.global_reread_is_faithful(&vn))
             || self.output_is_stack_pointer_register(&vn)
             || !(1..=8).contains(&storage.size)
         {

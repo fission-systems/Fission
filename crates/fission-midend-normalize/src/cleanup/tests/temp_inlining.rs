@@ -975,7 +975,7 @@ fn a_copy_of_a_global_is_not_inlined_into_an_if_arm_past_a_call_or_store() {
     ] {
         for write in [call(), store()] {
             let mut stmts = copy_used_in_an_if_arm(global(), vec![write]);
-            with_storage_context(true, true, || pass(&mut stmts));
+            with_storage_context(true, || pass(&mut stmts));
             assert_eq!(
                 argument_of_f(&stmts),
                 PreHirExpr::Var("xVar0".to_string()),
@@ -983,22 +983,19 @@ fn a_copy_of_a_global_is_not_inlined_into_an_if_arm_past_a_call_or_store() {
             );
         }
 
-        // Controls: the copy folds when `g` is not file-scope storage, and in
-        // a body FCS did not nest.
-        for (g_is_global, calls_change_storage) in [(false, true), (true, false)] {
-            let mut stmts = copy_used_in_an_if_arm(global(), vec![call()]);
-            with_storage_context(g_is_global, calls_change_storage, || {
-                assert!(pass(&mut stmts), "{stmts:?}");
-            });
-            assert_eq!(argument_of_f(&stmts), global());
-        }
+        // Control: the copy folds when `g` is not file-scope storage.
+        let mut stmts = copy_used_in_an_if_arm(global(), vec![call()]);
+        with_storage_context(false, || {
+            assert!(pass(&mut stmts), "{stmts:?}");
+        });
+        assert_eq!(argument_of_f(&stmts), global());
     }
 
     // The address of a global is no read of it: no write changes it. (The
     // adjacent-copy pass takes no address at all.)
     let address = || PreHirExpr::AddressOfGlobal("g".to_string());
     let mut stmts = copy_used_in_an_if_arm(address(), vec![call()]);
-    with_storage_context(true, true, || {
+    with_storage_context(true, || {
         assert!(inline_single_use_temps(&mut stmts, &HashSet::default()));
     });
     assert_eq!(argument_of_f(&stmts), address(), "{stmts:?}");

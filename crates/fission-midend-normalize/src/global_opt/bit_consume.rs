@@ -48,7 +48,7 @@ pub fn apply_bit_consume_dead_code_pass(func: &mut PreHirFunction) -> bool {
             multi_def.insert(local.name.clone());
         }
     }
-    multi_def.extend(crate::analysis::exposure::exposed_locals(func));
+    multi_def.extend(crate::analysis::exposure::exposed_names(func));
 
     // --- Phase 2: build initial consumed seeds from all use sites ---
     let mut consumed: HashMap<String, u64> = HashMap::default();

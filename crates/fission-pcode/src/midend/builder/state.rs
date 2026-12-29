@@ -200,6 +200,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Every named global with a known size, as `(base, size, name)` sorted
     /// by base: the objects `global_view_pointer` can place an access in.
     pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<Vec<(u64, u64, String)>>>,
+    /// Every `(address, size)` of global memory this function's operations
+    /// name, sorted, for `global_reread_is_faithful`.
+    pub(crate) global_access_ranges: std::sync::OnceLock<Vec<(u64, u32)>>,
     /// The binary's symbol table read by name, for
     /// `collect_global_read_addresses`. Held per builder so the per-binary
     /// lookup behind it is taken once, not once per name read.

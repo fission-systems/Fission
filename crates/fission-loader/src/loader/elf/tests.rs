@@ -2067,3 +2067,32 @@ fn abs_zero_size_object_symbols_are_not_recorded_as_globals() {
     );
     assert_eq!(globals32.get(&0x8040).map(String::as_str), Some("real_var"));
 }
+
+/// A section only part of which is sealed can still be written: a `.tbss`
+/// range, which takes no address space, runs over the sections after it, and
+/// without section headers one `PT_LOAD` holds both sealed and plain data.
+#[test]
+fn relro_seals_only_the_sections_it_covers_whole() {
+    let section = |name: &str, virtual_address, virtual_size| SectionInfo {
+        name: name.to_string(),
+        virtual_address,
+        virtual_size,
+        file_offset: 0,
+        file_size: 0,
+        is_executable: false,
+        is_readable: true,
+        is_writable: true,
+    };
+    let mut sections = [
+        section(".data.rel.ro", 0x3000, 0x100),
+        section(".got", 0x3f00, 0x100),
+        section(".tbss", 0x3000, 0x4000),
+        section("PT_LOAD_1", 0x3000, 0x2000),
+        section(".data", 0x4000, 0x100),
+    ];
+    seal_relro(&mut sections, 0x3000, 0x1000);
+    assert_eq!(
+        sections.map(|section| section.is_writable),
+        [false, false, true, true, true]
+    );
+}

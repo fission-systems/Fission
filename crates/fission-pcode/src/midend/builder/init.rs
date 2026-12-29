@@ -488,6 +488,7 @@ impl<'a> PreviewBuilder<'a> {
             x86_32_block_definitions: std::cell::RefCell::new(HashMap::default()),
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
+            global_access_ranges: std::sync::OnceLock::new(),
             global_name_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
             register_origins: HashMap::default(),

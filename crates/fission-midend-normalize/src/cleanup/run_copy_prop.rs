@@ -32,7 +32,7 @@
 //! Both are bounded and rerun to a fixpoint, because folding exposes new
 //! single-read temps that a first pass could not see.
 use crate::analysis::defuse::collect_expr_vars;
-use crate::cleanup::expr_reads_memory;
+use crate::cleanup::{expr_loads_memory, expr_reads_memory};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
@@ -66,7 +66,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         .map(|b| b.name.clone())
         .collect();
 
-    let addr_taken = crate::analysis::exposure::exposed_locals(func);
+    let addr_taken = crate::analysis::exposure::exposed_names(func);
     let types: HashMap<String, NirType> = func
         .params
         .iter()
@@ -389,10 +389,72 @@ fn lvalue_base_var(lhs: &PreHirLValue) -> Option<&str> {
     }
 }
 
-fn stmt_writes_memory(s: &PreHirStmt) -> bool {
+/// Which memory a statement stores to.
+enum MemoryWrite {
+    /// The named global, and nothing else.
+    Global(String),
+    /// A frame object, which no global is.
+    Frame,
+    /// Anywhere a pointer may point.
+    Any,
+}
+
+impl MemoryWrite {
+    /// Whether this write can change what `expr` reads.
+    fn may_change(&self, expr: &PreHirExpr) -> bool {
+        match self {
+            Self::Global(name) => crate::pipeline::global_write_may_change(name, expr),
+            Self::Frame => expr_loads_memory(expr),
+            Self::Any => expr_reads_memory(expr),
+        }
+    }
+}
+
+fn memory_written_by(s: &PreHirStmt) -> Option<MemoryWrite> {
     match s {
-        PreHirStmt::Assign { lhs, .. } => !matches!(lhs, PreHirLValue::Var(_)),
-        PreHirStmt::VaStart { .. } => true,
+        PreHirStmt::Assign { lhs, .. } => {
+            if let Some(name) = crate::pipeline::global_stored_by(lhs) {
+                return Some(MemoryWrite::Global(name.to_string()));
+            }
+            match lhs {
+                PreHirLValue::Var(_) => None,
+                PreHirLValue::Deref { ptr, .. } if is_frame_address(ptr) => {
+                    Some(MemoryWrite::Frame)
+                }
+                PreHirLValue::Index { base, .. } | PreHirLValue::FieldAccess { base, .. }
+                    if is_frame_address(base) =>
+                {
+                    Some(MemoryWrite::Frame)
+                }
+                _ => Some(MemoryWrite::Any),
+            }
+        }
+        PreHirStmt::VaStart { .. } => Some(MemoryWrite::Any),
+        _ => None,
+    }
+}
+
+/// Whether `expr` is an address inside a local.
+///
+/// `a[i]` and `p->f` read memory, so what they yield can point anywhere even
+/// when they read it from the frame.
+fn is_frame_address(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::AddressOfLocal(_) => true,
+        PreHirExpr::Cast { expr: base, .. } | PreHirExpr::PtrOffset { base, .. } => {
+            is_frame_address(base)
+        }
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => is_frame_address(lhs) || is_frame_address(rhs),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs,
+            ..
+        } => is_frame_address(lhs),
         _ => false,
     }
 }
@@ -702,6 +764,47 @@ fn alias_explicit_value(
     (matches!(rhs, PreHirExpr::Cast { .. }) || value != *rhs).then(|| (value, dst_ty.clone()))
 }
 
+/// The explicit value of `dst = read`, a read of memory converting what it
+/// reads to the other signedness as C does on assignment: the alias view of a
+/// load or a global, which has no binding to take the conversion from.
+fn converted_read_value(
+    dst: &str,
+    rhs: &PreHirExpr,
+    types: &HashMap<String, NirType>,
+) -> Option<(PreHirExpr, NirType)> {
+    let dst_ty @ NirType::Int { signed, .. } = types.get(dst)? else {
+        return None;
+    };
+    let read_signed = match rhs {
+        // A global the function holds no binding for is declared unsigned.
+        PreHirExpr::Var(name)
+            if !types.contains_key(name) && crate::pipeline::is_file_scope_storage(name) =>
+        {
+            false
+        }
+        PreHirExpr::Load {
+            ty: NirType::Int { signed, .. },
+            ..
+        }
+        | PreHirExpr::Index {
+            elem_ty: NirType::Int { signed, .. },
+            ..
+        }
+        | PreHirExpr::FieldAccess {
+            ty: NirType::Int { signed, .. },
+            ..
+        } => *signed,
+        _ => return None,
+    };
+    (*signed != read_signed).then(|| {
+        let value = PreHirExpr::Cast {
+            ty: dst_ty.clone(),
+            expr: Box::new(rhs.clone()),
+        };
+        (value, dst_ty.clone())
+    })
+}
+
 /// `dst = root` where reading the bare `root` in place of `dst` cannot denote
 /// `dst`'s value at `dst`'s width, and `convert_int` cannot spell the
 /// conversion: `root` is an aggregate (an `undefinedN` local) of another byte
@@ -876,8 +979,8 @@ fn run(
         // it, on either side.
         let mut written = HashSet::default();
         writes_of(&stmts[i], &mut written);
-        let writes_mem = stmt_writes_memory(&stmts[i]);
-        if !written.is_empty() || writes_mem {
+        let memory = memory_written_by(&stmts[i]);
+        if !written.is_empty() || memory.is_some() {
             map.retain(|dst, src| {
                 if written.contains(dst) {
                     return false;
@@ -887,11 +990,17 @@ fn run(
                 if !names.is_disjoint(&written) {
                     return false;
                 }
-                if writes_mem {
-                    if expr_reads_memory(src)
-                        || addr_taken.contains(dst)
-                        || !names.is_disjoint(addr_taken)
-                    {
+                if let Some(memory) = &memory {
+                    // Storing a global changes no local. A global is exposed
+                    // too, but `may_change` answers for it.
+                    let exposed_local = |name: &String| {
+                        addr_taken.contains(name) && !crate::pipeline::is_file_scope_storage(name)
+                    };
+                    let changes_a_local = !matches!(memory, MemoryWrite::Global(_))
+                        && (exposed_local(dst) || names.iter().any(exposed_local));
+                    let changes_dst = crate::pipeline::is_file_scope_storage(dst)
+                        && memory.may_change(&PreHirExpr::Var(dst.clone()));
+                    if changes_a_local || changes_dst || memory.may_change(src) {
                         return false;
                     }
                 }
@@ -913,7 +1022,8 @@ fn run(
                 continue; // self-referential
             }
             let explicit =
-                alias_explicit_value(dst, pre_alias_source.as_deref(), rhs, &views, types);
+                alias_explicit_value(dst, pre_alias_source.as_deref(), rhs, &views, types)
+                    .or_else(|| converted_read_value(dst, rhs, types));
             views.remove(dst);
             if alias_changes_width_without_conversion(dst, rhs, types) {
                 // `dst = root` converts between widths the printer cannot
@@ -930,6 +1040,9 @@ fn run(
                 // Single-read expression folding: the one consumer must be in
                 // this same run, which the substitution below enforces because
                 // the map is dropped at every boundary.
+                if let Some(view) = explicit {
+                    views.insert(dst.clone(), view);
+                }
                 map.insert(dst.clone(), rhs.clone());
                 folded.insert(dst.clone());
             }
@@ -1882,6 +1995,60 @@ mod tests {
             "memory load must not fold past intervening store: {}",
             render(&f)
         );
+    }
+
+    /// `int t = g; out = (long long)t;` with `g` read unsigned: the temporary
+    /// converts what it holds, so a cast over it takes the converted read. A
+    /// use that says nothing about signedness keeps the bare one.
+    #[test]
+    fn a_cast_over_a_copy_of_a_read_keeps_the_conversion_of_the_copy() {
+        crate::pipeline::with_globals(&[(0x4000, "g", 4)], || {
+            let used = |read: PreHirExpr, reader: fn(PreHirExpr) -> PreHirExpr| {
+                let mut t = temp("uVar2");
+                t.ty = int_ty(32, true);
+                let mut out = local("out");
+                out.ty = int_ty(64, true);
+                let mut f = func(
+                    vec![t, out],
+                    vec![set("uVar2", read), set("out", reader(var("uVar2")))],
+                );
+                propagate_copies_in_runs(&mut f);
+                f.body
+            };
+            let cast = |ty, expr: PreHirExpr| PreHirExpr::Cast {
+                ty,
+                expr: Box::new(expr),
+            };
+            let load = |ptr: PreHirExpr, signed| PreHirExpr::Load {
+                ptr: Box::new(ptr),
+                ty: int_ty(32, signed),
+            };
+            let global = || PreHirExpr::AddressOfGlobal("g".into());
+            let widen: fn(PreHirExpr) -> PreHirExpr = |e| PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: true,
+                },
+                expr: Box::new(e),
+            };
+            let plain: fn(PreHirExpr) -> PreHirExpr = |e| e;
+
+            for read in [load(global(), false), var("g"), load(var("p"), false)] {
+                assert_eq!(
+                    used(read.clone(), widen),
+                    vec![set(
+                        "out",
+                        cast(int_ty(64, true), cast(int_ty(32, true), read.clone()))
+                    )]
+                );
+                assert_eq!(used(read.clone(), plain), vec![set("out", read)]);
+            }
+            let read = load(global(), true);
+            assert_eq!(
+                used(read.clone(), widen),
+                vec![set("out", cast(int_ty(64, true), read))]
+            );
+        });
     }
 
     #[test]

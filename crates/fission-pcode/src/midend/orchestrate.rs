@@ -22,7 +22,7 @@ use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_structuring::StructuringHost;
 // Owner crate (not pcode re-export path) — keeps orchestrate boundary explicit.
 use fission_midend_normalize::{
-    GlobalSymbolContext, NormalizeContext, apply_callsite_type_prop_pass,
+    GlobalSymbolContext, NormalizeContext, NormalizeContextGuard, apply_callsite_type_prop_pass,
     normalize_hir_function_with_context_and_facts, take_normalize_wave_stats,
 };
 use std::time::Instant;
@@ -563,14 +563,12 @@ fn render_mlil_preview_with_binary_and_context_output(
                 hir.params.iter().map(|binding| binding.name.as_str()),
                 hir.locals.iter().map(|binding| binding.name.as_str()),
                 options,
-            ),
+            )
+            .without_constants(builder.constant_storage_names()),
             string_literal_alternates: builder.string_literal_alternates(),
         },
         builder.lsda_landing_pad_labels(),
     );
-    // A body FCS nested can put two tests of one global into one nest.
-    normalize_context.calls_change_storage = builder.structuring.block_layout
-        == fission_midend_structuring::cleanup::BlockLayout::Decided;
     normalize_context.operand_metatype_names =
         std::mem::take(&mut builder.refined_operand_metatype_names);
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`
@@ -616,6 +614,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     // `hir` itself -- purely a clone for whoever reads it back via
     // `NirDecompileOutput::prehir`.
     let prehir = hir.clone();
+    // The cleanups below are normalize passes run on their own. Without the
+    // file-scope storage they carry a global's value past a store to it.
+    let _storage = NormalizeContextGuard::install(&normalize_context.storage_only());
     // Stage: post-structure cleanup pass shim (host residual still in pcode).
     // Provides PassTrace extension point for future per-CollapseRule migration.
     structuring::passes::pipeline::run_structuring_pipeline_with_facts(

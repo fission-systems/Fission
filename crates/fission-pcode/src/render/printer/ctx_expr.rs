@@ -753,9 +753,58 @@ pub(super) fn try_compound_assignment(
     Some(format!("{} {} {};", var_name, op_str, rhs_str))
 }
 
+/// Whether C takes the memory `lhs` names, which the machine accessed as an
+/// integer, for an integer too. `*p` and `p[i]` have the type `p` is declared
+/// to point to, which is not what the access says when `p` is a `T **`.
+fn integer_access_prints_as_integer(lhs: &HirLValue, ctx: &PrintCtx<'_>) -> bool {
+    if matches!(lhs, HirLValue::FieldAccess { .. }) {
+        return true;
+    }
+    let spelled = print_lvalue_ctx(lhs, 0, ctx);
+    // `*(T *)(..)` and `((T *)(..))[i]` name the access type.
+    if spelled.starts_with("*(") || spelled.starts_with("((") {
+        return true;
+    }
+    let through = spelled
+        .strip_prefix('*')
+        .or_else(|| spelled.split_once('[').map(|(name, _)| name));
+    match through {
+        Some(pointer) => ctx
+            .decl_type_text
+            .get(pointer)
+            .and_then(|decl| decl.trim_end().strip_suffix('*'))
+            .is_some_and(|pointee| parse_declared_c_int_type(pointee).is_some()),
+        // A name on its own is a global.
+        None => ctx.decl_int_types.contains_key(spelled.as_str()),
+    }
+}
+
 pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCtx<'_>) -> String {
-    let HirLValue::Var(var_name) = lhs else {
-        return print_expr_with_ctx(rhs, ctx);
+    let var_name = match lhs {
+        HirLValue::Var(var_name) => var_name,
+        // Memory of an integer type: C does not convert a pointer variable to
+        // one. A temporary that holds a global across a store can be typed as
+        // a pointer by its other uses, and needs the cast the read it stands
+        // for did not.
+        HirLValue::Deref { ty, .. }
+        | HirLValue::Index { elem_ty: ty, .. }
+        | HirLValue::FieldAccess { ty, .. } => {
+            let rhs_str = print_expr_with_ctx(rhs, ctx);
+            return if matches!(ty, NirType::Int { .. })
+                && matches!(rhs, HirExpr::Var(source) if ctx.global_values.contains(source.as_str()))
+                && ctx.operand_prints_as_pointer(rhs)
+                && integer_access_prints_as_integer(lhs, ctx)
+            {
+                let ty = print_type(ty);
+                if ty == "unsigned long long" {
+                    format!("({ty})({rhs_str})")
+                } else {
+                    format!("({ty})(unsigned long long)({rhs_str})")
+                }
+            } else {
+                rhs_str
+            };
+        }
     };
     let Some(lhs_ty) = ctx.var_types.get(var_name.as_str()) else {
         return print_expr_with_ctx(rhs, ctx);
@@ -775,6 +824,18 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
                 }
             } else {
                 rhs_str
+            }
+        }
+        // A surface type can declare a pointer for a binding whose `ty` is the
+        // integer the machine moved, and a global is declared as an integer.
+        _ if ctx.pointer_decl_names.contains(var_name.as_str())
+            && matches!(rhs, HirExpr::Var(source)
+                if ctx.global_values.contains(source.as_str())
+                    && ctx.decl_int_types.contains_key(source.as_str())) =>
+        {
+            match ctx.decl_type_text.get(var_name.as_str()) {
+                Some(declaration) => format!("({declaration})({rhs_str})"),
+                None => rhs_str,
             }
         }
         NirType::Int { .. } if ctx.expr_has_pointer_like_result(rhs) => {

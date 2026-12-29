@@ -223,6 +223,253 @@ fn preview_options_with_global(name: &str) -> MlilPreviewOptions {
     }
 }
 
+/// A global is declared with the type the file-scope collection gives it, and
+/// an expression over it is cast against that type as one over a local is.
+#[test]
+fn an_expression_over_a_global_is_cast_against_its_declared_type() {
+    let mut options = preview_options_with_global("g");
+    options.global_sizes = HashMap::from([(0x2000, 4)]).into();
+    let int32 = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let uint32 = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let pointer = NirType::Ptr(Box::new(uint32.clone()));
+    let var = |name: &str| HirExpr::Var(name.to_string());
+    let assign = |lhs: HirLValue, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs,
+        rhs,
+    };
+    let local = |name: &str, ty: &NirType| NirBinding {
+        name: name.to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![local("p", &pointer), local("n", &uint32)],
+        body: vec![
+            // `g < 0` is false for every unsigned `g`.
+            assign(
+                HirLValue::Var("n".to_string()),
+                HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::SLt,
+                    lhs: Box::new(var("g")),
+                    rhs: Box::new(HirExpr::Const(0, int32)),
+                    ty: NirType::Bool,
+                },
+            ),
+            assign(HirLValue::Var("p".to_string()), var("g")),
+            assign(
+                HirLValue::Deref {
+                    ptr: Box::new(var("p")),
+                    ty: uint32.clone(),
+                },
+                var("p"),
+            ),
+        ],
+        ..HirFunction::default()
+    };
+    let code = render_layered_pseudocode(&hir, &options).nir;
+    assert!(code.contains("(int)g < 0"), "{code}");
+    assert!(code.contains("p = (uint *)(g);"), "{code}");
+    assert!(
+        code.contains("*p = (uint)(unsigned long long)(p);"),
+        "{code}"
+    );
+}
+
+/// The declared pointee of a global is what one function inferred for it, not
+/// the type of an access: the access states its own, or an unsigned shift turns
+/// signed and the bits of a `float` are converted by value.
+#[test]
+fn an_access_through_a_pointer_global_states_the_type_it_reads() {
+    let options = preview_options_with_global("g");
+    let int = |signed| NirType::Int { bits: 32, signed };
+    let pointer = |pointee| NirType::Ptr(Box::new(pointee));
+    let global = |name: &str, pointee: NirType| NirBinding {
+        name: name.to_string(),
+        ty: pointer(pointee),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let shifted = |name: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var("n".to_string()),
+        rhs: HirExpr::Binary {
+            op: fission_midend_core::ir::HirBinaryOp::Shr,
+            lhs: Box::new(HirExpr::Load {
+                ptr: Box::new(HirExpr::Cast {
+                    ty: pointer(int(false)),
+                    expr: Box::new(HirExpr::Var(name.to_string())),
+                }),
+                ty: int(false),
+            }),
+            rhs: Box::new(HirExpr::Const(31, int(false))),
+            ty: int(false),
+        },
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![
+            global("tmp_2000", int(true)),
+            global("tmp_2010", NirType::Float { bits: 32 }),
+        ],
+        body: vec![shifted("tmp_2000"), shifted("tmp_2010")],
+        ..HirFunction::default()
+    };
+    let code = render_layered_pseudocode(&hir, &options).nir;
+    for name in ["tmp_2000", "tmp_2010"] {
+        assert!(!code.contains(&format!("*{name}")), "{code}");
+    }
+    assert_eq!(code.matches("= *(uint *)(").count(), 2, "{code}");
+}
+
+/// The passes drop `(char)` over a global their binding says is `char`, so its
+/// declaration says `char` too; and a global stored a `float` is one, not the
+/// integer its size suggests, which the store would convert it to.
+#[test]
+fn a_global_is_declared_the_type_the_tree_reads_and_writes_it_as() {
+    let mut options = preview_options_with_global("g");
+    options.global_sizes = HashMap::from([(0x2000, 4)]).into();
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let float = NirType::Float { bits: 32 };
+    let local = |name: &str, ty: &NirType| NirBinding {
+        name: name.to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    };
+    let store = |name: &str, value: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.to_string()),
+        rhs: HirExpr::Var(value.to_string()),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![
+            local("tmp_2100", &int(8, true)),
+            local("byte", &int(8, false)),
+            local("value", &float),
+            local("word", &int(32, false)),
+        ],
+        body: vec![store("tmp_2100", "byte"), store("g", "value")],
+        ..HirFunction::default()
+    };
+    let decls = collect_referenced_global_decls(&hir, &options);
+    assert_eq!(decls.get("tmp_2100"), Some(&int(8, true)), "{decls:?}");
+    assert_eq!(decls.get("g"), Some(&float), "{decls:?}");
+
+    // A store of an integer says the object is not only a `float`.
+    let mut mixed = hir.clone();
+    mixed.body.push(store("g", "word"));
+    let decls = collect_referenced_global_decls(&mixed, &options);
+    assert_eq!(decls.get("g"), Some(&int(32, false)), "{decls:?}");
+}
+
+/// `*q` and `q[i]` take their C type from the declaration of `q`, not from the
+/// integer the machine moved through it.
+#[test]
+fn a_store_through_a_pointer_to_pointers_is_not_cast_to_the_access_type() {
+    let uint32 = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let uint64 = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let pointer = NirType::Ptr(Box::new(uint32));
+    let pointers = NirType::Ptr(Box::new(pointer.clone()));
+    let words = NirType::Ptr(Box::new(uint64.clone()));
+    let binding = |name: &str, ty: &NirType, origin: NirBindingOrigin| NirBinding {
+        name: name.to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: Some(origin),
+        initializer: None,
+    };
+    let var = |name: &str| HirExpr::Var(name.to_string());
+    let assign = |lhs: HirLValue, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs,
+        rhs,
+    };
+    let through = |name: &str| HirLValue::Deref {
+        ptr: Box::new(var(name)),
+        ty: uint64.clone(),
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        params: vec![
+            binding("q", &pointers, NirBindingOrigin::ParamIndex(0)),
+            binding("w", &words, NirBindingOrigin::ParamIndex(1)),
+            binding("a", &pointer, NirBindingOrigin::ParamIndex(2)),
+        ],
+        locals: vec![binding("p", &pointer, NirBindingOrigin::Temp)],
+        body: vec![
+            // `p` stands for the global from here on.
+            assign(HirLValue::Var("p".to_string()), var("g")),
+            assign(through("q"), var("p")),
+            assign(
+                HirLValue::Index {
+                    base: Box::new(var("q")),
+                    index: Box::new(HirExpr::Const(1, uint64.clone())),
+                    elem_ty: uint64.clone(),
+                },
+                var("p"),
+            ),
+            assign(through("w"), var("p")),
+            // Not a global's value: left as it was.
+            assign(through("w"), var("a")),
+        ],
+        ..HirFunction::default()
+    };
+    let code = render_layered_pseudocode(&hir, &preview_options_with_global("g")).nir;
+    assert!(code.contains("*q = p;"), "{code}");
+    assert!(code.contains("q[1] = p;"), "{code}");
+    assert!(code.contains("*w = (unsigned long long)(p);"), "{code}");
+    assert!(code.contains("*w = a;"), "{code}");
+}
+
+/// A surface type can declare a pointer for a binding whose `ty` is the integer
+/// the machine moved, and C does not convert an integer to it unasked.
+#[test]
+fn a_surface_pointer_assigned_from_an_integer_global_is_cast() {
+    let mut options = preview_options_with_global("g");
+    options.global_sizes = HashMap::from([(0x2000, 8)]).into();
+    let uint64 = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let hir = HirFunction {
+        name: "f".to_string(),
+        locals: vec![NirBinding {
+            name: "set".to_string(),
+            ty: uint64,
+            surface_type_name: Some("cpu_set_t*".to_string()),
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        body: vec![HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("set".to_string()),
+            rhs: HirExpr::Var("g".to_string()),
+        }],
+        ..HirFunction::default()
+    };
+    let code = render_layered_pseudocode(&hir, &options).nir;
+    assert!(code.contains("set = (cpu_set_t*)(g);"), "{code}");
+}
+
 #[test]
 fn render_hir_declares_referenced_loader_global() {
     let hir = HirFunction {

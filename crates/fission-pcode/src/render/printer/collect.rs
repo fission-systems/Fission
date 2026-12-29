@@ -112,6 +112,58 @@ pub(super) fn collect_return_enum_groups(func: &HirFunction, out: &mut HashMap<S
     }
 }
 
+/// The locals that are assigned a file-scope value as it is, so that they stand
+/// for it where it cannot be read again.
+pub(super) fn collect_global_holders<'a>(
+    stmts: &'a [HirStmt],
+    globals: &HashSet<&str>,
+    out: &mut HashSet<&'a str>,
+) {
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(holder),
+                rhs,
+                ..
+            } => {
+                let mut value = rhs;
+                while let HirExpr::Cast { expr, .. } = value {
+                    value = expr;
+                }
+                if matches!(value, HirExpr::Var(name) if globals.contains(name.as_str())) {
+                    out.insert(holder.as_str());
+                }
+            }
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                collect_global_holders(body, globals, out);
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                for stmt in init.iter().chain(update.iter()) {
+                    collect_global_holders(std::slice::from_ref(&**stmt), globals, out);
+                }
+                collect_global_holders(body, globals, out);
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_global_holders(then_body, globals, out);
+                collect_global_holders(else_body, globals, out);
+            }
+            HirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_global_holders(&case.body, globals, out);
+                }
+                collect_global_holders(default, globals, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn collect_goto_targets<'a>(stmts: &'a [HirStmt], out: &mut HashSet<&'a str>) {
     for stmt in stmts {
         match stmt {

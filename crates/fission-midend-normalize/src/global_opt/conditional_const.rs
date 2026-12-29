@@ -1,5 +1,5 @@
 use super::licm::stmts_write_memory;
-use crate::analysis::exposure::exposed_locals;
+use crate::analysis::exposure::{exposed_locals, exposed_names};
 use crate::cleanup::expr_has_side_effects;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -25,7 +25,7 @@ pub fn apply_conditional_const_pass(func: &mut PreHirFunction) -> bool {
     let mut ranges = RangeEnv::default();
     let scope = Scope {
         binding_types,
-        exposed: exposed_locals(func),
+        exposed: exposed_names(func),
     };
     let mut changed = visit_stmts(&mut func.body, &mut env, &mut ranges, &scope);
     changed |= fold_branch_decided_selects(func);
@@ -82,6 +82,10 @@ struct PathFact {
     atom: PreHirExpr,
     value: bool,
     reads: HashSet<String>,
+    /// Whether the memory it reads may have been written since the branch.
+    stale: bool,
+    /// The selects of the branch's other arm.
+    sibling: std::rc::Rc<Vec<PreHirExpr>>,
 }
 
 /// Fold `c ? a : b` to the arm the enclosing branch already decided.
@@ -93,17 +97,30 @@ struct PathFact {
 /// Inside the arm the condition's value is a path fact -- the arm is entered
 /// only through that edge -- so the select is exactly the arm's value.
 ///
-/// A fact covers only pure conditions over variables that neither a store nor a
-/// call can change ([`exposed_locals`]), lives until one of
-/// those variables is assigned, and is dropped at a label, where other paths
-/// join without having taken the edge.
+/// A fact covers only pure conditions over variables that are not among the
+/// [`exposed_locals`], lives until one of those variables is assigned, and is
+/// dropped at a label, where other paths join without having taken the edge.
+/// After a call or a store that may write the memory a fact reads, such as a
+/// global, the fact still folds the copy of a join, told apart by the other
+/// arm: a copied tail puts the same select there. A select only one arm has is
+/// the program reading the memory again, and stays.
 ///
 /// Runs inside this pass and again on the finished layout, because the
 /// layout cleanup is where most tails are copied into the arms.
 pub fn fold_branch_decided_selects(func: &mut PreHirFunction) -> bool {
-    let exposed = exposed_locals(func);
+    let scope = PathScope {
+        exposed: exposed_locals(func),
+        memory: exposed_names(func),
+    };
     let mut facts = Vec::new();
-    fold_selects_in_stmts(&mut func.body, &mut facts, &exposed)
+    fold_selects_in_stmts(&mut func.body, &mut facts, &scope)
+}
+
+struct PathScope {
+    /// Names no fact may read: their value changes with no assignment.
+    exposed: HashSet<String>,
+    /// Names a call or a store through a pointer can write.
+    memory: HashSet<String>,
 }
 
 /// Split a condition into the atoms it decides on the arm where it is
@@ -210,6 +227,7 @@ fn path_facts_for(
     cond: &PreHirExpr,
     holds: bool,
     address_taken: &HashSet<String>,
+    sibling: &std::rc::Rc<Vec<PreHirExpr>>,
 ) -> Vec<PathFact> {
     let mut atoms = Vec::new();
     decided_atoms(cond, holds, &mut atoms);
@@ -217,18 +235,27 @@ fn path_facts_for(
         .into_iter()
         .filter_map(|(atom, value)| {
             let mut reads = HashSet::default();
-            (pure_reads(&atom, address_taken, &mut reads) && !reads.is_empty())
-                .then_some(PathFact { atom, value, reads })
+            (pure_reads(&atom, address_taken, &mut reads) && !reads.is_empty()).then_some(
+                PathFact {
+                    atom,
+                    value,
+                    reads,
+                    stale: false,
+                    sibling: sibling.clone(),
+                },
+            )
         })
         .collect()
 }
 
-fn decide_by_facts(cond: &PreHirExpr, facts: &[PathFact]) -> Option<bool> {
+/// Which arm of `select`, testing `cond`, the facts choose.
+fn decide_by_facts(cond: &PreHirExpr, select: &PreHirExpr, facts: &[PathFact]) -> Option<bool> {
     let (atom, polarity) = truth_atom(cond);
     facts
         .iter()
         .rev()
         .find(|fact| fact.atom == *atom)
+        .filter(|fact| !fact.stale || fact.sibling.contains(select))
         .map(|fact| fact.value == polarity)
 }
 
@@ -236,14 +263,130 @@ fn drop_facts_reading(facts: &mut Vec<PathFact>, written: &HashSet<String>) {
     facts.retain(|fact| fact.reads.is_disjoint(written));
 }
 
+/// A call or a store may have written the memory in `memory`.
+fn wrote_memory(facts: &mut [PathFact], memory: &HashSet<String>) {
+    for fact in facts {
+        fact.stale |= !fact.reads.is_disjoint(memory);
+    }
+}
+
+/// The selects of `stmts`, as written.
+fn collect_selects(stmts: &[PreHirStmt], out: &mut Vec<PreHirExpr>) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
+                collect_selects_in_expr(rhs, out);
+                match lhs {
+                    PreHirLValue::Var(_) => {}
+                    PreHirLValue::Deref { ptr, .. } => collect_selects_in_expr(ptr, out),
+                    PreHirLValue::Index { base, index, .. } => {
+                        collect_selects_in_expr(base, out);
+                        collect_selects_in_expr(index, out);
+                    }
+                    PreHirLValue::FieldAccess { base, .. } => collect_selects_in_expr(base, out),
+                }
+            }
+            PreHirStmt::Expr(expr, _)
+            | PreHirStmt::Return(Some(expr), _)
+            | PreHirStmt::VaStart { va_list: expr, .. } => collect_selects_in_expr(expr, out),
+            PreHirStmt::Block(body) => collect_selects(body, out),
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+                collect_selects_in_expr(cond, out);
+                collect_selects(body, out);
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                for part in [init, update].into_iter().flatten() {
+                    collect_selects(std::slice::from_ref(part.as_ref()), out);
+                }
+                if let Some(cond) = cond {
+                    collect_selects_in_expr(cond, out);
+                }
+                collect_selects(body, out);
+            }
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_selects_in_expr(cond, out);
+                collect_selects(then_body, out);
+                collect_selects(else_body, out);
+            }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                collect_selects_in_expr(expr, out);
+                for case in cases {
+                    collect_selects(&case.body, out);
+                }
+                collect_selects(default, out);
+            }
+            PreHirStmt::Return(None, _)
+            | PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+}
+
+fn collect_selects_in_expr(expr: &PreHirExpr, out: &mut Vec<PreHirExpr>) {
+    match expr {
+        PreHirExpr::Cast { expr: inner, .. }
+        | PreHirExpr::Unary { expr: inner, .. }
+        | PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. } => collect_selects_in_expr(inner, out),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            collect_selects_in_expr(lhs, out);
+            collect_selects_in_expr(rhs, out);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_selects_in_expr(arg, out);
+            }
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            collect_selects_in_expr(base, out);
+            collect_selects_in_expr(index, out);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            out.push(expr.clone());
+            collect_selects_in_expr(cond, out);
+            collect_selects_in_expr(then_expr, out);
+            collect_selects_in_expr(else_expr, out);
+        }
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(_, _) => {}
+    }
+}
+
 fn fold_selects_in_stmts(
     stmts: &mut [PreHirStmt],
     facts: &mut Vec<PathFact>,
-    address_taken: &HashSet<String>,
+    scope: &PathScope,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= fold_selects_in_stmt(stmt, facts, address_taken);
+        changed |= fold_selects_in_stmt(stmt, facts, scope);
     }
     changed
 }
@@ -251,16 +394,12 @@ fn fold_selects_in_stmts(
 fn fold_selects_in_body(
     body: &mut std::rc::Rc<Vec<PreHirStmt>>,
     facts: &mut Vec<PathFact>,
-    address_taken: &HashSet<String>,
+    scope: &PathScope,
 ) -> bool {
     if facts.is_empty() && !stmts_contain_select_under_if(body) {
         return false;
     }
-    fold_selects_in_stmts(
-        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-        facts,
-        address_taken,
-    )
+    fold_selects_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), facts, scope)
 }
 
 /// Whether a body could hold anything to fold: an `if` whose arms carry
@@ -285,8 +424,18 @@ fn stmts_contain_select_under_if(stmts: &[PreHirStmt]) -> bool {
 fn fold_selects_in_stmt(
     stmt: &mut PreHirStmt,
     facts: &mut Vec<PathFact>,
-    address_taken: &HashSet<String>,
+    scope: &PathScope,
 ) -> bool {
+    let writes_memory = stmts_write_memory(std::slice::from_ref(stmt));
+    // A loop tests again after its body has run.
+    if writes_memory
+        && matches!(
+            stmt,
+            PreHirStmt::While { .. } | PreHirStmt::DoWhile { .. } | PreHirStmt::For { .. }
+        )
+    {
+        wrote_memory(facts, &scope.memory);
+    }
     let mut changed = false;
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
@@ -308,7 +457,7 @@ fn fold_selects_in_stmt(
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
             facts.clear();
         }
-        PreHirStmt::Block(body) => changed |= fold_selects_in_body(body, facts, address_taken),
+        PreHirStmt::Block(body) => changed |= fold_selects_in_body(body, facts, scope),
         PreHirStmt::If {
             cond,
             then_body,
@@ -316,12 +465,22 @@ fn fold_selects_in_stmt(
             ..
         } => {
             changed |= fold_selects_in_expr(cond, facts);
+            if expr_has_side_effects(cond) {
+                wrote_memory(facts, &scope.memory);
+            }
+            // Before either arm is folded: a copied tail reads alike in both.
+            let mut then_selects = Vec::new();
+            collect_selects(then_body, &mut then_selects);
+            let mut else_selects = Vec::new();
+            collect_selects(else_body, &mut else_selects);
+            let then_selects = std::rc::Rc::new(then_selects);
+            let else_selects = std::rc::Rc::new(else_selects);
             let mut then_facts = facts.clone();
-            then_facts.extend(path_facts_for(cond, true, address_taken));
+            then_facts.extend(path_facts_for(cond, true, &scope.exposed, &else_selects));
             let mut else_facts = facts.clone();
-            else_facts.extend(path_facts_for(cond, false, address_taken));
-            changed |= fold_selects_in_body(then_body, &mut then_facts, address_taken);
-            changed |= fold_selects_in_body(else_body, &mut else_facts, address_taken);
+            else_facts.extend(path_facts_for(cond, false, &scope.exposed, &then_selects));
+            changed |= fold_selects_in_body(then_body, &mut then_facts, scope);
+            changed |= fold_selects_in_body(else_body, &mut else_facts, scope);
             if stmts_contain_label(then_body) || stmts_contain_label(else_body) {
                 facts.clear();
             } else {
@@ -340,7 +499,7 @@ fn fold_selects_in_stmt(
             }
             changed |= fold_selects_in_expr(cond, facts);
             let mut loop_facts = facts.clone();
-            changed |= fold_selects_in_body(body, &mut loop_facts, address_taken);
+            changed |= fold_selects_in_body(body, &mut loop_facts, scope);
         }
         PreHirStmt::For {
             init,
@@ -365,7 +524,7 @@ fn fold_selects_in_stmt(
                 changed |= fold_selects_in_expr(cond, facts);
             }
             let mut loop_facts = facts.clone();
-            changed |= fold_selects_in_body(body, &mut loop_facts, address_taken);
+            changed |= fold_selects_in_body(body, &mut loop_facts, scope);
         }
         PreHirStmt::Switch {
             expr,
@@ -374,14 +533,17 @@ fn fold_selects_in_stmt(
             ..
         } => {
             changed |= fold_selects_in_expr(expr, facts);
+            if expr_has_side_effects(expr) {
+                wrote_memory(facts, &scope.memory);
+            }
             let mut written = HashSet::default();
             for case in cases.iter_mut() {
                 let mut case_facts = facts.clone();
-                changed |= fold_selects_in_body(&mut case.body, &mut case_facts, address_taken);
+                changed |= fold_selects_in_body(&mut case.body, &mut case_facts, scope);
                 collect_written_vars(&case.body, &mut written);
             }
             let mut default_facts = facts.clone();
-            changed |= fold_selects_in_body(default, &mut default_facts, address_taken);
+            changed |= fold_selects_in_body(default, &mut default_facts, scope);
             collect_written_vars(default, &mut written);
             if cases.iter().any(|case| stmts_contain_label(&case.body))
                 || stmts_contain_label(default)
@@ -391,6 +553,9 @@ fn fold_selects_in_stmt(
                 drop_facts_reading(facts, &written);
             }
         }
+    }
+    if writes_memory {
+        wrote_memory(facts, &scope.memory);
     }
     changed
 }
@@ -433,16 +598,22 @@ fn fold_selects_in_expr(expr: &mut PreHirExpr, facts: &[PathFact]) -> bool {
             changed |= fold_selects_in_expr(base, facts);
             changed |= fold_selects_in_expr(index, facts);
         }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
+        PreHirExpr::Select { .. } => {
+            // As written, before the facts fold what it holds.
+            let written = expr.clone();
+            let PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } = expr
+            else {
+                unreachable!("matched a select");
+            };
             changed |= fold_selects_in_expr(cond, facts);
             changed |= fold_selects_in_expr(then_expr, facts);
             changed |= fold_selects_in_expr(else_expr, facts);
-            if let Some(decided) = decide_by_facts(cond, facts) {
+            if let Some(decided) = decide_by_facts(cond, &written, facts) {
                 let chosen = if decided { then_expr } else { else_expr };
                 let chosen =
                     std::mem::replace(chosen.as_mut(), PreHirExpr::Const(0, NirType::Bool));
@@ -1646,6 +1817,87 @@ mod tests {
             matches!(call_arg(&else_body[0]), PreHirExpr::Const(1, _)),
             "`set` fails in the else arm, so `!set ? 1 : 2` is 1: {:?}",
             else_body[0]
+        );
+    }
+
+    /// `if (g) { zero(); msg(g ? 1 : 2); }`: the call, or a store through a
+    /// pointer, can write `g`, and the select reads it again.
+    #[test]
+    fn a_fact_about_a_global_ends_where_the_global_may_be_written() {
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "zero".to_string(),
+                args: vec![],
+                ty: u32_ty(),
+            },
+            Default::default(),
+        );
+        let store = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::Var("p".to_string())),
+                ty: u32_ty(),
+            },
+            rhs: PreHirExpr::Const(0, u32_ty()),
+        };
+        let branch = PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("q".to_string()),
+            then_body: vec![call.clone()].into(),
+            else_body: vec![].into(),
+        };
+        crate::pipeline::with_globals(&[(0x4000, "set", 4)], || {
+            for write in [call, store, branch] {
+                let mut body = vec![PreHirStmt::If {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("set".to_string()),
+                    then_body: vec![write, tail_call()].into(),
+                    else_body: vec![].into(),
+                }];
+                fold_branch_decided_selects(&mut body);
+                let (then_body, _) = arms(&body);
+                assert!(
+                    matches!(call_arg(&then_body[1]), PreHirExpr::Select { .. }),
+                    "{:?}",
+                    then_body[1]
+                );
+            }
+        });
+    }
+
+    /// The tail of `if (set)` copied into both arms: the branch chose before
+    /// `zero` ran, so the copy folds although `set` may since have changed.
+    #[test]
+    fn the_copy_of_a_join_folds_although_its_condition_was_written_since() {
+        let zero = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "zero".to_string(),
+                args: vec![],
+                ty: u32_ty(),
+            },
+            Default::default(),
+        );
+        let mut body = vec![PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("set".to_string()),
+            then_body: vec![zero.clone(), tail_call()].into(),
+            else_body: vec![zero, tail_call()].into(),
+        }];
+        crate::pipeline::with_globals(&[(0x4000, "set", 4)], || {
+            fold_branch_decided_selects(&mut body);
+        });
+        let (then_body, else_body) = arms(&body);
+        assert!(
+            matches!(call_arg(&then_body[1]), PreHirExpr::Const(2, _)),
+            "{:?}",
+            then_body[1]
+        );
+        assert!(
+            matches!(call_arg(&else_body[1]), PreHirExpr::Const(1, _)),
+            "{:?}",
+            else_body[1]
         );
     }
 

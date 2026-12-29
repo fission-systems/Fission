@@ -94,7 +94,96 @@ pub(super) fn collect_referenced_global_decls(
             &mut decls,
         );
     }
+    agree_with_the_tree(hir, options, &global_names, &binding_types, &mut decls);
     decls
+}
+
+/// The declaration has to agree with what the tree was written against.
+///
+/// An address-named global is a binding to every pass before this one, and
+/// casts over it were dropped by that binding's signedness. A global every
+/// store in the function gives a floating value holds one: declared as the
+/// integer its size suggests, a store would convert the value.
+fn agree_with_the_tree(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    global_names: &HashSet<String>,
+    binding_types: &HashMap<String, NirType>,
+    decls: &mut BTreeMap<String, NirType>,
+) {
+    let mut floating = HashMap::new();
+    collect_floating_stores(&hir.body, global_names, binding_types, &mut floating);
+    for (name, ty) in decls.iter_mut() {
+        let NirType::Int { bits, signed } = ty else {
+            continue;
+        };
+        if floating.get(name.as_str()) == Some(&Some(*bits)) {
+            *ty = NirType::Float { bits: *bits };
+        } else if is_address_named_global(name, options)
+            && let Some(NirType::Int {
+                bits: held,
+                signed: held_signed,
+            }) = binding_types.get(name)
+            && held == bits
+        {
+            *signed = *held_signed;
+        }
+    }
+}
+
+/// For each global stored in `stmts`, the width of the floating values stored,
+/// or `None` once a store is of anything else.
+fn collect_floating_stores<'a>(
+    stmts: &'a [HirStmt],
+    global_names: &HashSet<String>,
+    binding_types: &HashMap<String, NirType>,
+    floating: &mut HashMap<&'a str, Option<u32>>,
+) {
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                rhs,
+                ..
+            } if global_names.contains(name) => {
+                let width = match infer_global_decl_expr_type(rhs, binding_types) {
+                    NirType::Float { bits } => Some(bits),
+                    _ => None,
+                };
+                let held = floating.entry(name.as_str()).or_insert(width);
+                if *held != width {
+                    *held = None;
+                }
+            }
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                collect_floating_stores(body, global_names, binding_types, floating);
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_floating_stores(then_body, global_names, binding_types, floating);
+                collect_floating_stores(else_body, global_names, binding_types, floating);
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                for header in [init, update].into_iter().flatten() {
+                    let header = std::slice::from_ref(header.as_ref());
+                    collect_floating_stores(header, global_names, binding_types, floating);
+                }
+                collect_floating_stores(body, global_names, binding_types, floating);
+            }
+            HirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_floating_stores(&case.body, global_names, binding_types, floating);
+                }
+                collect_floating_stores(default, global_names, binding_types, floating);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn collect_global_decls_from_stmts(
@@ -528,16 +617,21 @@ pub(super) fn global_decl_type_from_size(size: u64) -> Option<NirType> {
 /// assignment context knows better, `merge_global_decl_type` has already taken
 /// that answer and this never runs.
 pub(super) fn print_global_decl_type(ty: &NirType, options: &MlilPreviewOptions) -> String {
+    print_type(&declared_global_type(ty, options))
+}
+
+/// The type a global collected as `ty` is declared with.
+pub(super) fn declared_global_type(ty: &NirType, options: &MlilPreviewOptions) -> NirType {
     if *ty != NirType::Unknown {
-        return print_type(ty);
+        return ty.clone();
     }
     let bits = u32::try_from(options.pointer_size)
         .unwrap_or(8)
         .saturating_mul(8);
-    print_type(&NirType::Int {
+    NirType::Int {
         bits: if bits == 0 { 64 } else { bits },
         signed: false,
-    })
+    }
 }
 
 pub(super) fn merge_global_decl_type(

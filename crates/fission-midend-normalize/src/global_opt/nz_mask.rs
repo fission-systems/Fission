@@ -323,7 +323,7 @@ fn compute_nz_masks_with_types(
     // written through its address. Those hold any value of their type, like
     // a parameter.
     let mut entry_values = crate::analysis::entry_values::names_reading_entry_values(&func.body);
-    entry_values.extend(crate::analysis::exposure::exposed_locals(func));
+    entry_values.extend(crate::analysis::exposure::exposed_names(func));
     // A global also changes where no assignment here shows it: in a callee,
     // in another thread, before any read. There is a name per symbol of the
     // binary, so the locals are asked about rather than the names copied.

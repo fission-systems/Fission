@@ -258,7 +258,7 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
     // Keep stack slots reachable through a lower local's address (`FrameReach`)
     // so `eliminate_dead_local_clobber_assigns` still sees their `StackOffset`
     // origin and does not drop byte/field writes read through `&base + idx`.
-    let exposed = crate::analysis::exposure::exposed_locals(func);
+    let exposed = crate::analysis::exposure::exposed_names(func);
     let mut changed = false;
     func.locals.retain(|binding| {
         // LHS assigns do not count as "uses" in `use_count`, so a

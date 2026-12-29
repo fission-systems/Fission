@@ -1,5 +1,5 @@
 use super::util::*;
-use crate::cleanup::{expr_has_side_effects, expr_reads_memory};
+use crate::cleanup::{expr_has_side_effects, expr_loads_memory};
 use crate::prelude::*;
 
 pub fn canonicalize_flag_intrinsics(expr: &PreHirExpr) -> Option<PreHirExpr> {
@@ -113,7 +113,7 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         PreHirBinaryOp::SGt => PreHirBinaryOp::SGe,
         _ => return None,
     };
-    if !ordered_zero_combine_supported(&x) || expr_has_side_effects(&x) || expr_reads_memory(&x) {
+    if !ordered_zero_combine_supported(&x) || expr_has_side_effects(&x) || expr_loads_memory(&x) {
         return None;
     }
     Some(PreHirExpr::Binary {
@@ -150,7 +150,7 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         if !is_nonzero_test_of(test, &x)
             || !ordered_zero_combine_supported(&x)
             || expr_has_side_effects(&x)
-            || expr_reads_memory(&x)
+            || expr_loads_memory(&x)
         {
             continue;
         }
@@ -793,6 +793,27 @@ mod unsigned_compare_tests {
                 if matches!(lhs.as_ref(), PreHirExpr::Cast { ty, expr }
                     if *ty == int(32, false) && expr.as_ref() == &difference)
         ));
+    }
+
+    /// Both reads of a global are in one expression, with no write between.
+    #[test]
+    fn folds_zero_or_negative_for_a_global() {
+        let bound = |op| PreHirExpr::Binary {
+            op,
+            lhs: Box::new(PreHirExpr::Var("g".to_string())),
+            rhs: Box::new(PreHirExpr::Const(0, int(32, true))),
+            ty: NirType::Bool,
+        };
+        let expr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(bound(PreHirBinaryOp::Eq)),
+            rhs: Box::new(bound(PreHirBinaryOp::SLt)),
+            ty: NirType::Bool,
+        };
+
+        let folded =
+            crate::pipeline::with_storage_context(true, || fold_zero_or_ordered_bound(&expr));
+        assert_eq!(folded, Some(bound(PreHirBinaryOp::SLe)));
     }
 
     #[test]

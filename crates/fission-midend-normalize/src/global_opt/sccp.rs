@@ -462,7 +462,7 @@ struct AddressAliases {
     /// address in this frame.
     entry_values: HashSet<String>,
     /// Locals any callee or store through a pointer can change
-    /// ([`crate::analysis::exposure::exposed_locals`]).
+    /// ([`crate::analysis::exposure::exposed_names`]).
     exposed: HashSet<String>,
     /// Variables no callee or store can reach: parameters and the builder's
     /// register temporaries. Every other variable may be frame storage.
@@ -578,7 +578,7 @@ fn collect_function_address_aliases(func: &PreHirFunction) -> AddressAliases {
         .collect();
     let mut aliases =
         collect_address_aliases_with(&func.body, &initializers, entry_values, register_storage);
-    aliases.exposed = crate::analysis::exposure::exposed_locals(func);
+    aliases.exposed = crate::analysis::exposure::exposed_names(func);
     aliases
 }
 

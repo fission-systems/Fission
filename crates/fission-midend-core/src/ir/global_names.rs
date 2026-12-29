@@ -177,6 +177,9 @@ pub struct FileScopeStorageNames {
     shadowed: FxHashSet<String>,
     /// Names that denote storage whatever the symbol table says.
     listed: FxHashSet<String>,
+    /// Names of memory the program cannot write, which no store or call
+    /// changes.
+    constant: FxHashSet<String>,
 }
 
 impl FileScopeStorageNames {
@@ -192,17 +195,32 @@ impl FileScopeStorageNames {
                 .filter(|name| symbols.contains(name))
                 .collect(),
             listed: listed.into_iter().collect(),
+            constant: FxHashSet::default(),
             symbols: Some(symbols),
         }
     }
 
+    /// The same set without `names`, which read constant memory.
+    pub fn without_constants(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.constant.extend(names);
+        self
+    }
+
     pub fn contains(&self, name: &str) -> bool {
-        self.listed.contains(name)
-            || (!self.shadowed.contains(name)
-                && self
-                    .symbols
-                    .as_ref()
-                    .is_some_and(|symbols| symbols.contains(name) && is_c_identifier(name)))
+        !self.constant.contains(name)
+            && (self.listed.contains(name)
+                || (!self.shadowed.contains(name)
+                    && self
+                        .symbols
+                        .as_ref()
+                        .is_some_and(|symbols| symbols.contains(name) && is_c_identifier(name))))
+    }
+
+    /// Every address the symbol table gives `name`; none without a table.
+    pub fn symbol_addresses(&self, name: &str) -> &[u64] {
+        self.symbols
+            .as_ref()
+            .map_or(&[], |symbols| symbols.addresses(name))
     }
 }
 
@@ -213,6 +231,7 @@ impl FromIterator<String> for FileScopeStorageNames {
             symbols: None,
             shadowed: FxHashSet::default(),
             listed: names.into_iter().collect(),
+            constant: FxHashSet::default(),
         }
     }
 }

@@ -38,7 +38,8 @@ use crate::prelude::*;
 use std::rc::Rc;
 
 /// Names whose storage a write can reach other than by the name itself --
-/// stack homes, parameters, slots, or address-taken locals. A clobber of one
+/// stack homes, parameters, slots, address-taken locals, or globals, which a
+/// load or a callee reads as well. A clobber of one
 /// of those may still be observable through an aliasing pointer, so none of
 /// them are candidates.
 fn aliasable_names(func: &PreHirFunction) -> HashSet<String> {
@@ -56,6 +57,7 @@ fn aliasable_names(func: &PreHirFunction) -> HashSet<String> {
         out.extend(collect_address_taken_locals(&init_stmts));
     }
     out.extend(func.params.iter().map(|b| b.name.clone()));
+    out.extend(crate::pipeline::storage_named_in(&func.body));
     for binding in &func.locals {
         let stack_backed = matches!(
             binding.origin,

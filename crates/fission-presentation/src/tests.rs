@@ -2157,3 +2157,98 @@ fn presentation_report_records_firewall_rollback_and_sorted_violation_codes() {
     assert!(report.metrics.effect_candidate.is_some());
     assert_eq!(func, original);
 }
+
+/// `t = g; return t;` converts `g` to the type of `t`, and the return widens
+/// `t`. `return g;` widens `g`, which is declared unsigned: the sign is gone.
+#[test]
+fn a_global_read_keeps_its_signedness_where_it_is_moved() {
+    let below_zero = HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Var("t".into())),
+        rhs: Box::new(const_i(0)),
+        ty: NirType::Bool,
+    };
+    let widened = HirExpr::Var("t".into());
+    for (return_type, returned) in [(int_ty(64, false), widened), (NirType::Bool, below_zero)] {
+        let mut func = HirFunction {
+            name: "f".into(),
+            locals: vec![local("t")],
+            return_type,
+            body: vec![assign("t", g()), ret(returned)],
+            ..Default::default()
+        };
+        apply_hir_presentation_with_globals(&mut func, &global_g());
+        let [HirStmt::Return(Some(expr), _)] = func.body.as_slice() else {
+            panic!(
+                "expected the read to move into the return: {:#?}",
+                func.body
+            );
+        };
+        let converted = HirExpr::Cast {
+            ty: int_ty(32, true),
+            expr: Box::new(g()),
+        };
+        let read = match expr {
+            HirExpr::Binary { lhs, .. } => lhs.as_ref(),
+            other => other,
+        };
+        assert_eq!(read, &converted, "{:#?}", func.body);
+    }
+}
+
+/// Where C converts to that type by itself, no cast is written.
+#[test]
+fn a_global_read_c_converts_anyway_gets_no_cast() {
+    let mut returned = HirFunction {
+        name: "f".into(),
+        locals: vec![local("t")],
+        return_type: int_ty(32, true),
+        body: vec![assign("t", g()), ret(HirExpr::Var("t".into()))],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut returned, &global_g());
+    assert_eq!(returned.body, vec![ret(g())]);
+
+    let mut kept = HirFunction {
+        name: "f".into(),
+        locals: vec![local("t")],
+        return_type: int_ty(32, true),
+        body: vec![
+            assign("t", g()),
+            HirStmt::Expr(loop_clobber_call("h"), Default::default()),
+            ret(HirExpr::Var("t".into())),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut kept, &global_g());
+    assert_eq!(
+        kept.body.first(),
+        Some(&assign("t", g())),
+        "{:#?}",
+        kept.body
+    );
+}
+
+/// A load moved to where its temporary was read keeps the temporary's
+/// signedness the same way.
+#[test]
+fn a_load_keeps_the_signedness_of_the_temporary_it_is_moved_from() {
+    let load = || HirExpr::Load {
+        ptr: Box::new(HirExpr::Var("p".into())),
+        ty: int_ty(32, false),
+    };
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("p")],
+        locals: vec![local("t")],
+        return_type: int_ty(64, false),
+        body: vec![assign("t", load()), ret(HirExpr::Var("t".into()))],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+    let converted = HirExpr::Cast {
+        ty: int_ty(32, true),
+        expr: Box::new(load()),
+    };
+    assert_eq!(func.body, vec![ret(converted)]);
+}

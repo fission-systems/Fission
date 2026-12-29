@@ -4525,6 +4525,92 @@ fn cdq_sext_subpiece_or_int_srem_uses_low_half_only() {
     );
 }
 
+/// The dividend of `cdq; idiv` is the low half sign-extended. C extends an
+/// unsigned operand with zeros, so the half keeps a signed view of its own
+/// width under the widening.
+#[test]
+fn cdq_dividend_is_signed_at_its_own_width_before_widening() {
+    use crate::PcodeFunction;
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let eax = register(0x0, 4);
+    let edx = register(0x8, 4);
+    let wide8 = |offset| {
+        let mut vn = varnode(offset);
+        vn.size = 8;
+        vn
+    };
+    let (sext, hi_z, lo_z) = (wide8(0x510), wide8(0x518), wide8(0x520));
+    let (shifted, wide, quot, div_sext) = (wide8(0x528), wide8(0x530), wide8(0x538), wide8(0x540));
+
+    let mut options = crate::midend::MlilPreviewOptions::default();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    apply_preview_cspec(&mut options);
+
+    // eax = g; edx:eax = sext(eax); idiv
+    options.global_names.insert(0x4040, "g".to_string());
+    options.sections = vec![(0x4000, 0x5000)];
+    let global = crate::pcode::Varnode {
+        space_id: 3,
+        offset: 0x4040,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![global]),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(sext.clone()),
+                vec![eax.clone()],
+            ),
+            op(
+                2,
+                PcodeOpcode::SubPiece,
+                Some(edx.clone()),
+                vec![sext, constant_sized(4, 4)],
+            ),
+            op(3, PcodeOpcode::IntZExt, Some(hi_z.clone()), vec![edx]),
+            op(
+                4,
+                PcodeOpcode::IntLeft,
+                Some(shifted.clone()),
+                vec![hi_z, constant_sized(0x20, 4)],
+            ),
+            op(5, PcodeOpcode::IntZExt, Some(lo_z.clone()), vec![eax]),
+            op(
+                6,
+                PcodeOpcode::IntOr,
+                Some(wide.clone()),
+                vec![shifted, lo_z],
+            ),
+            op(
+                7,
+                PcodeOpcode::IntSExt,
+                Some(div_sext.clone()),
+                vec![register(0x10, 4)],
+            ),
+            op(
+                8,
+                PcodeOpcode::IntSDiv,
+                Some(quot.clone()),
+                vec![wide, div_sext],
+            ),
+            op(9, PcodeOpcode::Return, None, vec![constant(0), quot]),
+        ],
+    );
+    let pcode = PcodeFunction {
+        blocks: vec![block],
+    };
+    let code = render_mlil_preview(&pcode, "sdiv_cdq", 0x1000, &options).expect("preview");
+    assert!(code.contains("(long long)(int)"), "{code}");
+}
+
 /// Real SLEIGH path: register edx high half + Copy of wide before SRem.
 #[test]
 fn cdq_or_via_copy_of_wide_still_collapses_srem() {

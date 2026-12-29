@@ -549,7 +549,7 @@ impl<'a> PreviewBuilder<'a> {
             && let Some(value) = self.scalar_ssa_value_at_use(vn, scope)
             && self.ssa_emission.bindings.contains_key(&value)
             && let Some(site) = self.scalar_ssa_definition_at_use(vn, scope)
-            && !self.call_may_write_global_between(vn, site, scope)
+            && !self.write_may_change_global_between(vn, site, scope)
         {
             let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
             return Some((site, op));
@@ -668,7 +668,7 @@ impl<'a> PreviewBuilder<'a> {
             let sole =
                 scope.is_none_or(|use_site| self.definition_is_sole_reaching(vn, site, use_site));
             let clobbered = scope
-                .is_some_and(|use_site| self.call_may_write_global_between(vn, site, use_site));
+                .is_some_and(|use_site| self.write_may_change_global_between(vn, site, use_site));
             (site, sole, clobbered)
         });
         self.lookup_site_cache

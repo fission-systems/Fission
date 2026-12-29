@@ -1,16 +1,24 @@
-//! Which locals a callee or a store through a pointer can change.
+//! Which names a callee or a store through a pointer can change.
 
 use crate::HashSet;
 use crate::prelude::*;
 use fission_midend_core::ir::FrameReach;
 
-/// The locals whose value a call or a store through a pointer can change with no
-/// assignment to their name: those whose address `func` takes anywhere, and the
-/// stack slots such an address reaches ([`FrameReach`]).
+/// The names whose value a call or a store through a pointer can change with no
+/// assignment to them: the locals whose address `func` takes anywhere, the
+/// stack slots such an address reaches ([`FrameReach`]), and the file-scope
+/// storage the body names.
 ///
 /// The address need not be an argument of the call at hand. `use(&local_20)`
 /// may write the next field of the object, `local_18`, and an address stored in
 /// memory (`q = &x; give(&q)`) or kept by an earlier callee is as good.
+pub(crate) fn exposed_names(func: &PreHirFunction) -> HashSet<String> {
+    let mut exposed = exposed_locals(func);
+    exposed.extend(crate::pipeline::storage_named_in(&func.body));
+    exposed
+}
+
+/// [`exposed_names`] without the file-scope storage.
 pub(crate) fn exposed_locals(func: &PreHirFunction) -> HashSet<String> {
     let mut exposed = HashSet::default();
     crate::global_opt::collect_address_taken_in_func(func, &mut exposed);

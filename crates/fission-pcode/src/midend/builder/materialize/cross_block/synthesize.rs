@@ -90,6 +90,9 @@ impl<'a> PreviewBuilder<'a> {
                 if self.ssa_emission_owns(output) {
                     continue;
                 }
+                if self.merge_is_carried_by_memory(output) {
+                    continue;
+                }
                 if !matches!(
                     Self::classify_merge_binding_candidate_incoming_kind(op),
                     MergeBindingCandidateIncomingKind::VarOrConst
@@ -274,6 +277,9 @@ impl<'a> PreviewBuilder<'a> {
                     is_constant: false,
                     constant_val: 0,
                 };
+                if self.merge_is_carried_by_memory(&varnode) {
+                    continue;
+                }
                 let key = VarnodeKey::from(&varnode);
                 let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
                     entry.predecessor_blocks.len() == 2
@@ -362,6 +368,14 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         Ok(stmts)
+    }
+
+    /// A global is memory: each path's stores are in place when the paths
+    /// join, and a read there sees the one that ran. A select restating them
+    /// at the join would have to evaluate the branch condition again, after
+    /// the arms have changed what it reads.
+    fn merge_is_carried_by_memory(&self, output: &Varnode) -> bool {
+        self.output_is_mapped_global_memory(output) && self.global_reread_is_faithful(output)
     }
 
     fn ensure_conditional_loop_exit_accumulator_bindings_for_block(

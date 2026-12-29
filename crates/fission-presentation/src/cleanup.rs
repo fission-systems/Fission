@@ -8,11 +8,147 @@ use super::*;
 
 /// Peel redundant integer casts in the presentation tree (HIR only).
 pub(super) fn simplify_presentation_casts(func: &mut HirFunction) {
-    let mut var_types: HashMap<String, NirType> = HashMap::new();
-    for b in func.params.iter().chain(func.locals.iter()) {
-        var_types.insert(b.name.clone(), b.ty.clone());
-    }
+    let var_types = binding_types(func);
     simplify_casts_in_stmts(&mut func.body, &var_types);
+}
+
+fn binding_types(func: &HirFunction) -> HashMap<String, NirType> {
+    func.params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|b| (b.name.clone(), b.ty.clone()))
+        .collect()
+}
+
+/// `t = g;` converts what `g` holds to the type of `t`. Moving the read to
+/// where `t` is used loses that: the `return t;` of a wider function widens
+/// `t`, `return g;` widens `g`. So the conversion is written down before any
+/// pass moves a read of memory, and [`drop_implicit_read_conversions`] takes it
+/// off where C makes it anyway. Returns the conversions written.
+pub(super) fn spell_read_conversions(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> Vec<HirExpr> {
+    let types = binding_types(func);
+    let mut written = Vec::new();
+    for_each_stmt_mut(&mut func.body, &mut |stmt| {
+        let HirStmt::Assign {
+            lhs: HirLValue::Var(name),
+            rhs,
+            ..
+        } = stmt
+        else {
+            return;
+        };
+        if globals.contains(name) {
+            return;
+        }
+        let Some(ty @ NirType::Int { signed, .. }) = types.get(name) else {
+            return;
+        };
+        let read_signed = match rhs {
+            // A global the function holds no binding for is declared unsigned.
+            HirExpr::Var(source) if globals.contains(source) => {
+                matches!(types.get(source), Some(NirType::Int { signed: true, .. }))
+            }
+            HirExpr::Load {
+                ty: NirType::Int { signed, .. },
+                ..
+            }
+            | HirExpr::Index {
+                elem_ty: NirType::Int { signed, .. },
+                ..
+            }
+            | HirExpr::FieldAccess {
+                ty: NirType::Int { signed, .. },
+                ..
+            } => *signed,
+            _ => return,
+        };
+        if *signed != read_signed {
+            *rhs = HirExpr::Cast {
+                ty: ty.clone(),
+                expr: Box::new(rhs.clone()),
+            };
+            written.push(rhs.clone());
+        }
+    });
+    written
+}
+
+/// `x = (T)g;` with `x` a `T`, and `return (T)g;` in a function returning `T`,
+/// say nothing that `x = g;` and `return g;` do not. Takes off the conversions
+/// of `written` that ended up in such a place.
+pub(super) fn drop_implicit_read_conversions(func: &mut HirFunction, written: &[HirExpr]) {
+    let types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(func.locals.iter())
+        .filter(|b| b.surface_type_name.is_none())
+        .map(|b| (b.name.clone(), b.ty.clone()))
+        .collect();
+    let return_type = func
+        .surface_return_type_name
+        .is_none()
+        .then(|| func.return_type.clone());
+    for_each_stmt_mut(&mut func.body, &mut |stmt| {
+        let (target, value) = match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                rhs,
+                ..
+            } => (types.get(name), rhs),
+            HirStmt::Return(Some(value), _) => (return_type.as_ref(), value),
+            _ => return,
+        };
+        if written.contains(value)
+            && let HirExpr::Cast { ty, expr } = value
+            && target == Some(&*ty)
+        {
+            *value = expr.as_ref().clone();
+        }
+    });
+}
+
+fn for_each_stmt_mut(stmts: &mut [HirStmt], visit: &mut impl FnMut(&mut HirStmt)) {
+    for stmt in stmts {
+        visit_stmt_mut(stmt, visit);
+    }
+}
+
+fn visit_stmt_mut(stmt: &mut HirStmt, visit: &mut impl FnMut(&mut HirStmt)) {
+    visit(stmt);
+    match stmt {
+        HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+            for_each_stmt_mut(body, visit)
+        }
+        HirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            for_each_stmt_mut(then_body, visit);
+            for_each_stmt_mut(else_body, visit);
+        }
+        HirStmt::For {
+            init, update, body, ..
+        } => {
+            if let Some(init) = init {
+                visit_stmt_mut(init, visit);
+            }
+            if let Some(update) = update {
+                visit_stmt_mut(update, visit);
+            }
+            for_each_stmt_mut(body, visit);
+        }
+        HirStmt::Switch { cases, default, .. } => {
+            for case in cases {
+                for_each_stmt_mut(&mut case.body, visit);
+            }
+            for_each_stmt_mut(default, visit);
+        }
+        _ => {}
+    }
 }
 
 fn simplify_casts_in_stmts(stmts: &mut [HirStmt], var_types: &HashMap<String, NirType>) {

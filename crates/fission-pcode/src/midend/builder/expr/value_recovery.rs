@@ -27,6 +27,22 @@ struct ScalarSsaPiecePlan {
     source: ScalarSsaPieceSource,
 }
 
+/// What a global's stored value is computed from, as far as a later write
+/// could make the stored expression differ from the global.
+#[derive(Default)]
+struct ForwardedSources {
+    /// Registers and globals the expression may name.
+    storage: Vec<Varnode>,
+    /// It reads through a pointer, so any store may change it.
+    loads: bool,
+}
+
+fn varnodes_overlap(a: &Varnode, b: &Varnode) -> bool {
+    a.space_id == b.space_id
+        && a.offset < b.offset + u64::from(b.size)
+        && b.offset < a.offset + u64::from(a.size)
+}
+
 /// What a block's own operations leave in a register.
 enum BlockValue {
     Known(PreHirExpr),
@@ -172,22 +188,34 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether a call can run between `definition` and `use_site` while
-    /// `vn` is memory at a fixed address -- a global.
+    /// Whether a call or a store can run between `definition` and `use_site`
+    /// while `vn` is memory at a fixed address -- a global.
     ///
     /// A call's p-code has no outputs, but the callee can write any global
     /// (Ghidra gives a call an INDIRECT effect on every address-tied
-    /// storage). A store before the call is therefore not the value a load
-    /// after it reads: `[g] = x; f(); y = [g]` must read `g` again, not `x`.
-    /// Registers are not memory and are left to their own rules.
+    /// storage), and so can a store through a pointer. A write of the global
+    /// before either is therefore not the value a load after it reads:
+    /// `[g] = x; f(); y = [g]` must read `g` again, not `x`. Registers are not
+    /// memory and are left to their own rules.
     ///
     /// Which varnodes are global memory is the materializer's own answer
     /// (`output_is_mapped_global_memory`): RAM under the runtime's space
     /// numbering, at a mapped address -- the two lifter numberings give id 3
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
-    /// and then calls. An ordered user operation counts wherever it is.
-    pub(in crate::midend::builder) fn call_may_write_global_between(
+    /// and then calls. An ordered user operation counts wherever it is, and a
+    /// store unless it is proven to go elsewhere
+    /// ([`Self::store_may_write_global`]).
+    ///
+    /// What is forwarded is the stored expression, so it also stops being the
+    /// global when something it was computed from is written: after `g = i;
+    /// i++`, `g` is not `i` ([`Self::forwarded_value_sources`]).
+    ///
+    /// Reading the global again is right only where every access of it is
+    /// spelled alike ([`Self::global_reread_is_faithful`]). Elsewhere only a
+    /// call counts, on a path that has not yet come to the use, and the stored
+    /// value is forwarded.
+    pub(in crate::midend::builder) fn write_may_change_global_between(
         &self,
         vn: &Varnode,
         definition: LoweringSite,
@@ -205,24 +233,67 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        let faithful = self.global_reread_is_faithful(vn);
+        let sources = if faithful {
+            match self.forwarded_value_sources(definition) {
+                Some(sources) => sources,
+                None => return true,
+            }
+        } else {
+            ForwardedSources::default()
+        };
+        let addresses: Vec<u64> = std::iter::once(vn.offset)
+            .chain(
+                sources
+                    .storage
+                    .iter()
+                    .filter(|source| self.output_is_mapped_global_memory(source))
+                    .map(|source| source.offset),
+            )
+            .collect();
         // An ordered user operation is not a call, but it may write memory,
         // within the defining instruction too (`lock xadd`).
-        let is_call = |op: &PcodeOp| {
+        let writes = |block: usize, idx: usize, op: &PcodeOp| {
             matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 && op.address != def_address
                 || self.is_ordered_userop(op)
+                || faithful
+                    && op.opcode == PcodeOpcode::Store
+                    && (sources.loads || self.store_may_write_global(block, idx, &addresses))
+                || op.output.as_ref().is_some_and(|written| {
+                    sources
+                        .storage
+                        .iter()
+                        .any(|source| varnodes_overlap(source, written))
+                })
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
-            return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
+            return def_ops
+                .ops
                 .iter()
-                .any(is_call);
+                .enumerate()
+                .take(use_site.op_idx)
+                .skip(definition.op_idx + 1)
+                .any(|(idx, op)| writes(def_block, idx, op));
         }
-        if def_ops.ops.iter().skip(definition.op_idx + 1).any(is_call)
-            || use_ops.ops.iter().take(use_site.op_idx).any(is_call)
-        {
+        let after_definition = def_ops
+            .ops
+            .iter()
+            .enumerate()
+            .skip(definition.op_idx + 1)
+            .any(|(idx, op)| writes(def_block, idx, op));
+        let before_use = use_ops
+            .ops
+            .iter()
+            .enumerate()
+            .take(use_site.op_idx)
+            .any(|(idx, op)| writes(use_block, idx, op));
+        if after_definition || before_use {
             return true;
         }
-        // Any block on a path from the definition to the use.
+        // Any block on a path from the definition to the use that does not run
+        // the definition again. The use's own block is one when a loop comes
+        // back to the use: then all of it runs between the two.
         let mut reaches_use = vec![false; blocks.len()];
         let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
         for (index, block) in blocks.iter().enumerate() {
@@ -235,7 +306,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut work = vec![use_block];
         while let Some(block) = work.pop() {
             for pred in &predecessors[block] {
-                if !reaches_use[*pred] {
+                if (!faithful || *pred != def_block) && !reaches_use[*pred] {
                     reaches_use[*pred] = true;
                     work.push(*pred);
                 }
@@ -244,22 +315,72 @@ impl<'a> PreviewBuilder<'a> {
         let mut seen = vec![false; blocks.len()];
         let mut work: Vec<usize> = def_ops.successors.iter().map(|s| *s as usize).collect();
         while let Some(block) = work.pop() {
-            if block >= blocks.len() || seen[block] {
+            if block >= blocks.len() || (faithful && block == def_block) || seen[block] {
                 continue;
             }
             seen[block] = true;
-            if block == use_block {
+            if !faithful && block == use_block {
                 continue;
             }
             if !reaches_use[block] {
                 continue;
             }
-            if blocks[block].ops.iter().any(is_call) {
+            if blocks[block]
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| writes(block, idx, op))
+            {
                 return true;
             }
             work.extend(blocks[block].successors.iter().map(|s| *s as usize));
         }
         false
+    }
+
+    /// `None` when the stored expression cannot stand for the global after the
+    /// definition: it reads the global itself (`g += x`), or a temporary this
+    /// block does not define.
+    fn forwarded_value_sources(&self, definition: LoweringSite) -> Option<ForwardedSources> {
+        let block = self.pcode_block_idx(definition.block_idx);
+        let ops = &self.pcode.blocks.get(block)?.ops;
+        let output = ops.get(definition.op_idx)?.output.as_ref()?;
+        let mut sources = ForwardedSources::default();
+        let mut seen = vec![false; definition.op_idx + 1];
+        let mut work = vec![definition.op_idx];
+        while let Some(at) = work.pop() {
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            let op = &ops[at];
+            sources.loads |= op.opcode == PcodeOpcode::Load;
+            for input in op.inputs.iter().filter(|input| !input.is_constant) {
+                if self.output_is_mapped_global_memory(input) {
+                    if varnodes_overlap(input, output) {
+                        return None;
+                    }
+                    sources.storage.push(input.clone());
+                    continue;
+                }
+                // The print names a register, or inlines what it was last
+                // given here.
+                let register = is_register_varnode(input);
+                if register {
+                    sources.storage.push(input.clone());
+                }
+                let producer = ops[..at].iter().rposition(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|written| varnodes_overlap(written, input))
+                });
+                match producer {
+                    Some(producer) => work.push(producer),
+                    None if register => {}
+                    None => return None,
+                }
+            }
+        }
+        Some(sources)
     }
 
     /// SSA operation identity is stronger than "the nearest dominating
