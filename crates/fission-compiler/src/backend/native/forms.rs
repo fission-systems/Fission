@@ -102,8 +102,9 @@ fn check(target: &str, words: &[u32]) {
     for word in words {
         writeln!(actual, "{word:08x}").expect("write to a string");
     }
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("fixtures/native_forms_{target}.hex"));
+    // Read at run time: the compile cache is shared between worktrees.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("run through cargo");
+    let path = PathBuf::from(manifest).join(format!("fixtures/native_forms_{target}.hex"));
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &actual).expect("write fixture");
     }
