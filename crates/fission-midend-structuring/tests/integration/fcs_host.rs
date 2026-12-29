@@ -1273,3 +1273,41 @@ fn an_indirect_jump_with_no_successor_is_a_leaf() {
         }
     }
 }
+
+/// A conditional jump to the block it would fall into is a plain jump. A call
+/// in its condition still happens.
+#[test]
+fn a_test_with_one_target_is_a_jump() {
+    let terms = [T::Cond(1, 1), T::Ret];
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "probe".into(),
+        args: Vec::new(),
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    for (cond, stays) in [(cond_var(0), false), (call.clone(), true)] {
+        let mut host = host_of(&terms);
+        host.replace_terminator(
+            0,
+            LoweredTerminator::Cond {
+                origin: StmtOrigin::NONE,
+                cond,
+                true_target: addr(1),
+                false_target: Some(addr(1)),
+            },
+        );
+        let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("expected a body, got {outcome:?}");
+        };
+        assert!(
+            !body.iter().any(|s| matches!(s, PreHirStmt::If { .. })),
+            "{body:?}"
+        );
+        let calls = body
+            .iter()
+            .filter(|s| matches!(s, PreHirStmt::Expr(e, _) if *e == call))
+            .count();
+        assert_eq!(calls, usize::from(stays), "{body:?}");
+    }
+}

@@ -455,6 +455,29 @@ pub(super) fn case_table(
     (table.targets().len() >= 2).then_some(table)
 }
 
+/// The condition of a `Cond` whose two arms go to the same block.
+fn pointless_test<'a>(
+    host: &impl StructuringHost,
+    b: usize,
+    t: &'a LoweredTerminator,
+) -> Option<&'a PreHirExpr> {
+    let LoweredTerminator::Cond {
+        cond,
+        true_target,
+        false_target,
+        ..
+    } = t
+    else {
+        return None;
+    };
+    let t = host.find_block_index_by_address(*true_target)?;
+    let f = match false_target {
+        Some(a) => host.find_block_index_by_address(*a)?,
+        None => host.fallthrough_index(b)?,
+    };
+    (t == f).then_some(cond)
+}
+
 /// A4 and A5: one abstract terminator per block, or the reason there is none.
 pub(super) fn terms_of(
     host: &impl StructuringHost,
@@ -483,7 +506,13 @@ pub(super) fn terms_of(
                         .fallthrough_index(b)
                         .ok_or(HostDecline::UnresolvedTarget(b))?,
                 };
-                Term::Cond(t, f)
+                // Both arms to one block is a plain jump (design section
+                // 2.7); `capture` keeps what the condition does.
+                if t == f {
+                    Term::Br(t)
+                } else {
+                    Term::Cond(t, f)
+                }
             }
             LoweredTerminator::Return(..) => Term::Ret,
             t if leaves_function(host, pads, b, t) || falls_off_end(host, pads, b, t) => Term::Ret,
@@ -573,9 +602,19 @@ pub(super) fn capture<H: StructuringHost>(
     let mut cases: Vec<Option<CaseTable>> = vec![None; n];
     let mut values = Vec::new();
     for b in capture_order(cfg, order) {
-        bodies[b] = Some(host.lower_block_stmts(b)?);
+        let mut body = host.lower_block_stmts(b)?;
         let t = host.lower_block_terminator(b)?;
-        terms[b] = host_term(host, &cfg.entries()[1..], b, &t);
+        match pointless_test(host, b, &t) {
+            // A jump: the test is not asked, but what it calls still happens,
+            // after the block's statements.
+            Some(cond) => {
+                if expr_has_side_effecting_call(cond) {
+                    body.push(PreHirStmt::Expr(cond.clone(), Default::default()));
+                }
+            }
+            None => terms[b] = host_term(host, &cfg.entries()[1..], b, &t),
+        }
+        bodies[b] = Some(body);
         cases[b] = case_table(host, b, &t);
         lowered[b] = Some(t);
         for &join in cfg.succ(b).iter().filter(|&&j| is_shared_return(cfg, j)) {
