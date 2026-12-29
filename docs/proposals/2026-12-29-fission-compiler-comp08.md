@@ -100,11 +100,21 @@ One list per target, read by both the backend and the generator. A form has a
 mnemonic, a syntax, a domain for each operand (register names; or an integer
 range with a stride; or a branch target) and its accepted aliases.
 
-A domain is exactly what the backend passes. Where the operand's class changes
-the encoding — `sp` against `x0`–`x30`/`xzr`, `MOVZ` by halfword, `[x]`
-against `[x, #imm]` — these are separate forms, so one form has one template.
-A feasibility probe counted 90 mnemonic/syntax shapes (52 AArch64, 38 RV64),
-five of which need splitting this way; the list itself gives the real count.
+A domain is the whole register class as the tables name it and the whole range
+of the field, so that later register allocation needs no new table. It is
+narrower only in two cases:
+
+- another value means another instruction (for example `lsb` other than 0 in
+  `ubfx`, or a width that reads as `sxtb`);
+- the backend passes a relocation placeholder that the linker fills in (`bl`,
+  `adrp`, `auipc`), where the domain is that one value.
+
+Narrowing is written in the declaration; generation never does it. Where the
+operand's class changes the encoding — `sp` against `x0`–`x30`/`xzr`, `MOVZ`
+by halfword, `[x]` against `[x, #imm]` — these are separate forms, so one form
+has one template. A feasibility probe counted 90 mnemonic/syntax shapes (52
+AArch64, 38 RV64), five of which need splitting this way; the list itself gives
+the real count.
 
 ### 3. Template and interpreter (`fission-sleigh`, ISA-independent)
 
@@ -134,8 +144,9 @@ interact, and on a value in a domain that no rule explains.
 Output: Rust source checked into `fission-compiler`, with a header recording
 the spec digests and the resolved default context words. The output depends
 only on the declarations. The generator compiles the embedded spec afresh and
-refuses `FISSION_SLEIGH_SPEC_DIR`, so a stale cache or an override cannot shape
-the table.
+refuses a spec root override (`FISSION_SLEIGH_SPEC_DIR`,
+`FISSION_RESOURCE_ROOT`), so neither a stale cache nor another `.pspec` can
+shape the table.
 
 ### 5. Proof
 
@@ -170,23 +181,33 @@ addresses rest on an argument, not on enumeration:
 - extreme fields are decoded at 0, 4, 0xffc, 0x1000, 2^31, 2^32, near 2^63 and
   near 2^64. (Near 2^63 the decoder's checked arithmetic returns an error.)
 
-#### Against the hardware
+#### Against a second assembler
 
-The proof is relative to the spec's disassembly. A second, independent decoder
-checks boundary and random words of every template: `llvm-objdump` with aliases
-off, comparing operands after normalising spacing and number format. Today's
-test compares only mnemonics and skips when the tool is missing; in the CI job
-below the tool is required.
+The proof is relative to the spec's disassembly. For boundary and random words
+of every template, `llvm-mc` assembles the text the normal decoder printed, and
+the bytes must equal the word. The only rewriting is for address operands, which
+the tables print as absolute addresses and `llvm-mc` takes as offsets.
+
+Comparing with `llvm-objdump` output instead would need a hand-written
+expectation per form, because the two spell aliases differently (`cset` against
+`csinc`, `mul` against `madd`, `cc` against `lo`). `llvm-mc` accepts the tables'
+spellings: with LLVM 22.1.8, all 1,076 words of today's every-form fixtures
+assembled back to the same bytes. If `llvm-mc` picks another encoding for some
+word, the check fails and the case is examined; it is not skipped.
+
+Today's test compares only mnemonics and skips when the tool is missing. In the
+CI job below the tool is required. Neither check is a proof about hardware.
 
 ### 6. Cost and CI
 
 Measured on the dev Mac, one thread: decoding a word and getting its text and
-constructors from one pass takes 1.65–2.86 µs, with no decoder change. There
-are about 4.6 × 10^8 words (arithmetic over the probed forms, not counted by a
-generator), two thirds of them in `b`/`bl`, `adrp`, `lui`/`auipc` and `jal`.
-Extrapolated to a 4-vCPU runner: 7–17 minutes with four processes, more with
-the text comparison. Threads sharing one frontend scale poorly (1.4–2.2× at
-four), so the proof shards by process. Nothing was timed on a runner.
+constructors from one pass takes 1.65–2.86 µs, with no decoder change. With the
+domains of section 2 there are about 2.9 × 10^8 words (arithmetic over the
+probed forms, not counted by a generator), `b`, `lui` and `jal` being the
+largest. Extrapolated to a 4-vCPU runner: about 5–11 minutes with four
+processes, plus perhaps 20–30 % for the text comparison. Threads sharing one
+frontend scale poorly (1.4–2.2× at four), so the proof shards by process.
+Nothing was timed on a runner.
 
 Before the rest of the proof machinery is built, one real shard is timed on a
 runner. That needs the branch pushed, so the builder asks the owner first. If
@@ -199,15 +220,17 @@ design returns to the owner.
 - **Path-filtered job that blocks merging,** when the decoder crates, the
   specs, the form list, the generator, the interpreter or the table change:
   regenerate and require an identical table, run the whole proof, run the
-  second-decoder check.
+  second-assembler check.
 
 ### 7. Compiler changes
 
 - The backends call templates. `backend/native/sleigh.rs` and its process-wide
   `Encoder` go away.
 - An error still names the instruction, the operands and the address.
-- A user's spec override no longer changes what the compiler emits. Under
-  COMP-07 it did.
+- A user's spec override no longer affects what the compiler emits. Under
+  COMP-07 an override that changed the tables made encoding fail on the digest
+  check, and one that changed only the default context (`.pspec`) could change
+  the bytes.
 
 ## Approaches considered
 
@@ -224,8 +247,10 @@ For the owner to check:
 
 - The table is generated Rust source checked into `fission-compiler`; the
   interpreter and the proof live in `fission-sleigh`.
+- Form domains are whole register classes and field ranges, narrowed only as
+  section 2 says.
 - The proof job blocks merging and runs only on the paths listed above.
-- `llvm-objdump` is required in that job.
+- `llvm-mc` is required in that job.
 - The compiler stops honouring spec overrides for emission.
 - The speed target below.
 
