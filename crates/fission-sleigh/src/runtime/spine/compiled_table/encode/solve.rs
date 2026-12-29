@@ -16,7 +16,7 @@ use super::super::walker::checks::{
     checked_pattern_right_shift, checked_pattern_sub, pattern_context_bits_i64,
     wrapping_pattern_mul,
 };
-use super::super::{packed_context_bits, u64_to_i64_bits};
+use super::super::{i64_to_u64_bits, packed_context_bits, u64_to_i64_bits};
 use super::bits::{Bits, Field};
 
 /// The most free token bits for which every assignment is tried.
@@ -227,6 +227,17 @@ fn layout(
     }
 }
 
+/// What a field shifted up by `amount` must hold to give `value`. The bits
+/// shifted out above are free, so a signed field takes the arithmetic shift and
+/// an unsigned one the logical.
+fn shifted_down(value: i64, amount: u32, signed: bool) -> i64 {
+    if signed {
+        value >> amount
+    } else {
+        u64_to_i64_bits(i64_to_u64_bits(value) >> amount)
+    }
+}
+
 /// Split `target` over fields that do not overlap, of which only the highest may
 /// be signed: then there is exactly one assignment. `None` for other forms.
 fn distribute(
@@ -249,7 +260,7 @@ fn distribute(
     let rest = target.wrapping_sub(constant);
     let top = terms.len() - 1;
     for (index, term) in terms.iter().enumerate() {
-        let mut value = rest >> term.shift;
+        let mut value = shifted_down(rest, term.shift, term.field.signed);
         if index != top {
             value &= u64_to_i64_bits((1u64 << term.field.width()) - 1);
         }
@@ -291,7 +302,15 @@ fn invert(
         Expr::LeftShift(lhs, rhs) => {
             let amount = u32::try_from(side(rhs)?).ok()? & 63;
             let low = u64_to_i64_bits((1u64 << amount) - 1);
-            (lhs, (target & low == 0).then(|| target >> amount))
+            if target & low != 0 {
+                return Some(Err(SolveError::NotRepresentable));
+            }
+            // Whether the shifted side is signed shows only in what it takes.
+            let [signed, unsigned] = [true, false].map(|s| shifted_down(target, amount, s));
+            return Some(match solve(lhs, signed, base, bits, env) {
+                Err(SolveError::NotRepresentable) => solve(lhs, unsigned, base, bits, env),
+                result => result,
+            });
         }
         Expr::Mul(lhs, rhs) => {
             let (inner, factor) = match side(rhs) {
@@ -567,6 +586,23 @@ mod tests {
             solve(&expr, 0x1_2345, 0, &mut Bits::default(), &env(0)),
             Err(SolveError::NotRepresentable)
         );
+    }
+
+    #[test]
+    fn an_unsigned_field_shifted_into_the_sign_bit_is_solved() {
+        let imm16 = || tf(0, 1, 0, 16, false);
+        // By a constant, and by another field as AArch64 movz does.
+        let fixed = shl(imm16(), c(48));
+        let chosen = shl(imm16(), mul(tf(2, 2, 0, 2, false), c(16)));
+        for (halfword, low, high) in [(0x8000u64, 0x00, 0x80), (0xffff, 0xff, 0xff)] {
+            let target = (halfword << 48) as i64;
+            let mut bits = Bits::default();
+            solve(&fixed, target, 0, &mut bits, &env(0)).unwrap();
+            assert_eq!(bits.bytes(2), [low, high], "{target:#x}");
+            let mut bits = Bits::default();
+            solve(&chosen, target, 0, &mut bits, &env(0)).unwrap();
+            assert_eq!(bits.bytes(3), [low, high, 3], "{target:#x}");
+        }
     }
 
     #[test]
