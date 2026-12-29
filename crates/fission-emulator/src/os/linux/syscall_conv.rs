@@ -65,6 +65,8 @@ pub enum SyscallTable {
     Sparc32,
     /// SPARC 64-bit (`asm/unistd_64.h`).
     Sparc64,
+    /// SuperH 32-bit (`asm/unistd_32.h`).
+    SuperH,
 }
 
 /// The registers a syscall is made with.
@@ -243,6 +245,18 @@ const SPARC64: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// SuperH Linux ABI (`trapa #0x1N`): `r3` holds the number, `r4..r7`, `r0`
+/// and `r1` the arguments, `r0` receives the result with negative errno.
+const SUPERH: SyscallAbi = SyscallAbi {
+    abi_name: "linux_sh",
+    table: SyscallTable::SuperH,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "r3",
+    args: ["r4", "r5", "r6", "r7", "r0", "r1"],
+    result: "r0",
+    generic_numbers: false,
+};
+
 /// Generic errno -> MIPS errno for the values above 34 the emulator can raise
 /// (`ENAMETOOLONG`, `ENOSYS`, `EOPNOTSUPP`, `ETIMEDOUT`).
 const MIPS_ERRNO: [(u64, u64); 4] = [(36, 78), (38, 89), (95, 122), (110, 145)];
@@ -267,6 +281,8 @@ impl SyscallAbi {
             Some(ARM32)
         } else if arch.name.starts_with("s390x") {
             Some(S390X)
+        } else if arch.name.starts_with("SuperH4:") {
+            Some(SUPERH)
         } else if arch.name.starts_with("PowerPC") {
             Some(if arch.pointer_size == 8 { PPC64 } else { PPC32 })
         } else if arch.name.starts_with("MIPS") {
@@ -316,6 +332,7 @@ impl SyscallAbi {
         match self.table {
             SyscallTable::X86_32 | SyscallTable::Arm32 | SyscallTable::PowerPc32 => raw == 192,
             SyscallTable::MipsO32 => raw == 4210,
+            SyscallTable::SuperH => raw == 192,
             SyscallTable::Sparc32 => raw == 56,
             _ => false,
         }
@@ -412,6 +429,7 @@ impl SyscallAbi {
             SyscallTable::MipsN64 => mips_n64_to_x86_64(number),
             SyscallTable::Sparc32 => sparc32_to_x86_64(number),
             SyscallTable::Sparc64 => sparc64_to_x86_64(number),
+            SyscallTable::SuperH => superh_to_x86_64(number),
         }
     }
 }
@@ -467,6 +485,19 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         355 => 318,       // getrandom
         _ => return None,
     })
+}
+
+/// SuperH (`arch/sh/kernel/syscalls/syscall.tbl`) → x86-64 number. Most
+/// numbers are i386's; the ones that are not are listed or refused.
+fn superh_to_x86_64(number: u64) -> Option<u64> {
+    match number {
+        // 90 is `old_mmap` (a pointer to the arguments); 243, 244, 340 and 355
+        // are not i386's `set_thread_area`, `prlimit64` and `getrandom` here.
+        90 | 243 | 244 | 340 | 355 => None,
+        339 => Some(302), // prlimit64
+        373 => Some(318), // getrandom
+        _ => x86_32_to_x86_64(number),
+    }
 }
 
 /// 32-bit ARM EABI (`arch/arm/tools/syscall.tbl`) → x86-64 number.
@@ -860,6 +891,21 @@ fn generic_to_x86_64(number: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn superh_takes_the_i386_numbers_only_where_the_tables_agree() {
+        let sh = SyscallAbi::try_for_arch(&ArchInfo::superh4("SuperH4:LE:32:default")).unwrap();
+        assert_eq!(sh.abi_name(), "linux_sh");
+        assert_eq!(sh.number, "r3");
+        assert_eq!(sh.args, ["r4", "r5", "r6", "r7", "r0", "r1"]);
+        assert_eq!(sh.canonical_number(4), Some(1)); // write
+        assert_eq!(sh.canonical_number(339), Some(302)); // prlimit64
+        assert_eq!(sh.canonical_number(373), Some(318)); // getrandom
+        for number in [90, 243, 244, 340, 355] {
+            assert_eq!(sh.canonical_number(number), None, "{number}");
+        }
+        assert!(sh.is_mmap2(192));
+    }
 
     #[test]
     fn each_architecture_gets_its_own_registers() {

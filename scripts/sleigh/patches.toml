@@ -351,3 +351,8 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "superh4_fp_and_mac_semantics"
+form = "in-place"
+args = ["SuperH4/SuperH4.sinc"]

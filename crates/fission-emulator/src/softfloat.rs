@@ -266,12 +266,23 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
 
 /// The NaN an invalid operation produces on the guest.
 fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
-    let payload = if dn == DefaultNan::LegacyMips {
+    let payload = if matches!(dn, DefaultNan::LegacyMips | DefaultNan::Sh4) {
         fmt.quiet_bit() - 1
     } else {
         fmt.quiet_bit()
     };
     nan(fmt, dn == DefaultNan::Negative, payload)
+}
+
+/// `bits`, a result of an arithmetic operation or a conversion, with a NaN
+/// replaced by the default NaN on a guest that generates no other
+/// ([`DefaultNan::Sh4`]).
+pub fn canonical_nan(fmt: Format, dn: DefaultNan, bits: u128) -> u128 {
+    if dn == DefaultNan::Sh4 && is_nan(fmt, bits) {
+        default_nan(fmt, dn)
+    } else {
+        bits
+    }
 }
 
 /// Round `m * 2^e` to nearest-even in `fmt` and encode it.
@@ -607,7 +618,9 @@ pub fn fused_multiply_add(
     }
     let (policy, dn) = nans;
     if let Some(n) = fused_nan(src, policy, [a, b, c]) {
-        return Some(n.map_or(default_nan(dst, dn), |n| convert(src, dst, quiet(src, n))));
+        return Some(n.map_or(default_nan(dst, dn), |n| {
+            canonical_nan(dst, dn, convert(src, dst, quiet(src, n)))
+        }));
     }
     let (ua, ub, uc) = (unpack(src, a), unpack(src, b), unpack(src, c));
     let sign = ua.sign != ub.sign;
@@ -836,7 +849,7 @@ fn native_binop(
         FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
             ctx.flags.invalid |= is_snan(fmt, a) || is_snan(fmt, b);
             if let Some(n) = propagate_nan(fmt, a, b, policy) {
-                return n;
+                return canonical_nan(fmt, dn, n);
             }
             let ua = unpack(fmt, a);
             let mut ub = unpack(fmt, b);
@@ -884,7 +897,7 @@ pub fn sqrt_with_context(
     }
     if is_nan(fmt, a) {
         ctx.flags.invalid |= is_snan(fmt, a);
-        return Some(quiet(fmt, a));
+        return Some(canonical_nan(fmt, dn, quiet(fmt, a)));
     }
     Some(sqrt_unpacked(fmt, unpack(fmt, a), dn, ctx))
 }

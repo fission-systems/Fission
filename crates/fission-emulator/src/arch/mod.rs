@@ -63,6 +63,12 @@ pub enum DefaultNan {
     /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
     /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
     LegacyMips,
+    /// SH-4: the same quiet NaN patterns as [`Self::LegacyMips`]
+    /// (H'7FBFFFFF, H'7FF7FFFF FFFFFFFF), and every NaN an arithmetic
+    /// operation or a format conversion produces is that one, whatever
+    /// payload an operand had (SH-4 Software Manual, 6.2.2 Non-Numbers).
+    /// Copies, `FNEG` and `FABS` keep their bits.
+    Sh4,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be
@@ -122,6 +128,10 @@ pub enum TruncOverflow {
     /// operator: the spec calls `float_to_unsigned`, answered by
     /// [`crate::float_ops::float_trunc_unsigned`].
     SaturateNanMaximum,
+    /// Saturate at the destination signed width; a NaN gives the signed
+    /// minimum. SH-4 `FTRC` with the invalid exception disabled (SH-4
+    /// Software Manual, FTRC: `ftrc_invalid`).
+    SaturateNanMinimum,
 }
 
 /// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).

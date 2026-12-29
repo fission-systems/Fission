@@ -1784,6 +1784,13 @@ impl Emulator {
                 };
                 self.arch.name.starts_with("sparc") && first == Some(linux_trap)
             }
+            // SH-3/SH-4 Linux: `trapa #0x10..=0x1f` is a system call (the low
+            // nibble says how many arguments the caller set). Lower vectors and
+            // the `trapa #0x3x` breakpoint and BUG traps stay unanswered.
+            "TrapAlways" => {
+                self.arch.name.starts_with("SuperH4:")
+                    && first.is_some_and(|vector| (0x10..=0x1f).contains(&vector))
+            }
             _ => false,
         }
     }

@@ -226,6 +226,8 @@ impl ArchInfo {
             s if s.starts_with("KR1878:LE:16") => ArchInfo::kr1878(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
+            s if s.starts_with("SuperH4:LE:32") => ArchInfo::superh4("SuperH4:LE:32:default"),
+            s if s.starts_with("SuperH4:BE:32") => ArchInfo::superh4("SuperH4:BE:32:default"),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
             s if s.starts_with("sh3:BE:32") => ArchInfo::superh32("sh3:BE:32:default"),
             s if s.starts_with("sh3:LE:32") => ArchInfo::superh32("sh3:LE:32:default"),

@@ -92,6 +92,33 @@ impl ArchInfo {
         }
     }
 
+    /// SuperH-4 (`SuperH4:{LE,BE}:32:default`), the Linux `sh4` user ABI.
+    /// Register names are the SuperH4 spec's: lower-case `r0..r15`.
+    pub fn superh4(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: if name.contains(":BE:") {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            // No operand payload survives an arithmetic operation
+            // (`DefaultNan::Sh4`), so which operand is picked never shows.
+            nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Sh4,
+            trunc_overflow: TruncOverflow::SaturateNanMinimum,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "PR",
+            ],
+            cc: Box::new(SuperH4Cc),
+        }
+    }
+
     /// Renesas RX 32-bit little-endian ELF (`RXv1` / `RXv2` / `RXv3`)
     pub fn rx32() -> Self {
         Self::rx32_variant("RX:LE:32:RXv3")

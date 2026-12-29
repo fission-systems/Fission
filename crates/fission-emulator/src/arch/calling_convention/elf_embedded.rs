@@ -71,6 +71,27 @@ impl CallingConvention for SuperH32Cc {
     }
 }
 
+/// SuperH-4 integer ABI: arguments in r4-r7 then the stack, result in r0,
+/// r8-r15 preserved, return address in PR.
+pub struct SuperH4Cc;
+impl CallingConvention for SuperH4Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("PR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 /// Renesas RX 32-bit ABI
 /// Integer args: R1–R4; return in R1; return address pushed to stack on call
 pub struct RxCc;

@@ -375,6 +375,14 @@ impl Emulator {
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
         }
+        if emu.arch.name.starts_with("SuperH4:") {
+            // Linux starts SH-4 user code with FPSCR = 0x00080000: PR=1, double
+            // precision (`FPSCR_INIT`). The spec's FP constructors test the
+            // unpacked bytes, not FPSCR. A bare-metal image that starts from
+            // reset writes FPSCR itself.
+            emu.write_register_u64("FPSCR", 0x0008_0000)?;
+            emu.write_register_u64("FPSCR_PR", 1)?;
+        }
 
         // Enable PageFault checks for user-mode RAM after layout is ready.
         emu.state.enforce_page_faults = true;
