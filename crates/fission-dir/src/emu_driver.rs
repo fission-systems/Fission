@@ -1781,6 +1781,11 @@ impl EmulatorHarness {
         u32::from(self.emu.arch.pointer_size) * 8
     }
 
+    /// The target's SLEIGH language id.
+    pub fn language(&self) -> &'static str {
+        self.emu.arch.name
+    }
+
     /// The canonical frame address of the call [`Self::begin_run`] set up:
     /// the stack pointer before the call. A target that pushes its return
     /// address (x86) entered one word below it; one that keeps it in a link

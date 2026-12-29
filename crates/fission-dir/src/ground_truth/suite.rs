@@ -255,10 +255,14 @@ pub(super) fn run_ground_truth_suite(
     // is withdrawn into an unresolved run (see `demote_unextended_run`).
     let mut unextended_pending: Option<UnextendedRun> = None;
     let mut unextended_ran = false;
+    let extension = crate::initial_state::ArgumentExtension::for_target(
+        hir.calling_convention,
+        harness.language(),
+    );
     let unextended_param = hir
         .params
         .iter()
-        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, hir.calling_convention));
+        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, extension));
 
     for run_idx in 0..=planned_runs {
         if let Some(pending) = unextended_pending.take() {
@@ -309,7 +313,7 @@ pub(super) fn run_ground_truth_suite(
                             slot,
                             &hir.params[i].ty,
                             slot_bits,
-                            hir.calling_convention,
+                            extension,
                         ),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
