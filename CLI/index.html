@@ -4488,7 +4488,10 @@ file are applied as <code>decomp</code> applies them.</p>
 <p><code>OUT</code> holds:</p>
 <ul>
 <li><code>files/&lt;relative path&gt;.c</code> (<code>.json</code> with <code>--json</code>), one per program that
-  produced output;</li>
+  produced output. Paths that differ only in letter case (<code>Foo</code>, <code>foo</code>) each
+  get <code>~</code> and 8 hex digits before the extension, on every system, so that
+  neither replaces the other where case is ignored; a row's <code>output</code> names its
+  file;</li>
 <li><code>summary.json</code>: <code>results</code>, one row per attempted file; <code>skipped</code>, the files
   left out with the reason; <code>still_running</code>, functions abandoned at their
   deadline that never ended; and <code>not_reproduced</code>, work that was in flight when
