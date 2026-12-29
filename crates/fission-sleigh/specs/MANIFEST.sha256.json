@@ -5991,8 +5991,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.cspec",
-      "sha256": "0337831de24e9a581f6ad4c4eb04ca011d04cef6d18083fdbb0c9316182e5b7f",
-      "size": 6878,
+      "sha256": "916f0df22cfdce0c4287f4fbb52e560f711f3f7a7dedda025f146403204154b6",
+      "size": 6877,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.cspec"
     },
     {

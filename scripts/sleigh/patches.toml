@@ -351,3 +351,8 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "ppc64le_elfv2_stack_args"
+form = "in-place"
+args = ["PowerPC/ppc_64_le.cspec"]
