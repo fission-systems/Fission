@@ -294,3 +294,30 @@ fn aarch64_forms_that_cannot_be_encoded_are_errors() {
         Ok(vec![0xe9, 0x03, 0x40, 0xf9])
     );
 }
+
+/// Hexagon's duplex form prints the root table inside an operand. Parsed once
+/// per parent branch, that is exponential in the nesting depth.
+#[test]
+fn a_table_that_prints_the_root_table_again_is_encoded_in_bounded_time() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let encoder = encoder("hexagon");
+        let request = InstructionRequest {
+            mnemonic: "add",
+            syntax: "R28,R14,#0xffffffffffffe0cd ",
+            operands: &[],
+            accept_aliases: &[],
+        };
+        let _ = send.send(
+            encoder
+                .encode(&request, 0x1000)
+                .map(|encoded| encoded.bytes),
+        );
+    });
+    // Hexagon's packet context is not modelled, so the answer is an error
+    // today. What matters here is that there is one.
+    receive
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the encoder did not finish")
+        .ok();
+}

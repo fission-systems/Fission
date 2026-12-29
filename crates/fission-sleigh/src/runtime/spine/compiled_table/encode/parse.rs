@@ -1,7 +1,9 @@
 //! Matching a request against constructor display pieces, giving the
 //! constructor trees that would print it.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::compiler::{
@@ -53,13 +55,34 @@ impl Eq for Node {}
 type Partial = (Vec<Option<Goal>>, usize);
 
 pub(super) struct Parser<'a, 't> {
-    pub(super) compiled: &'a CompiledFrontend,
+    compiled: &'a CompiledFrontend,
     /// Each table's reachable constructors, shortest first.
-    pub(super) orders: &'a BTreeMap<String, Vec<usize>>,
-    pub(super) tokens: &'a Tokens<'t>,
+    orders: &'a BTreeMap<String, Vec<usize>>,
+    tokens: &'a Tokens<'t>,
+    // A table that prints the root table again (Hexagon's duplex form) is
+    // reached from every parent branch: worked out each time, that is
+    // exponential in the depth.
+    /// (table, position, depth) -> how the table can print there.
+    printed: RefCell<BTreeMap<(&'a str, usize, usize), Rc<Vec<(Node, usize)>>>>,
+    /// (table, depth) -> the trees for a table that is not printed.
+    silent: RefCell<BTreeMap<(&'a str, usize), Rc<Vec<Node>>>>,
 }
 
-impl<'a> Parser<'a, '_> {
+impl<'a, 't> Parser<'a, 't> {
+    pub(super) fn new(
+        compiled: &'a CompiledFrontend,
+        orders: &'a BTreeMap<String, Vec<usize>>,
+        tokens: &'a Tokens<'t>,
+    ) -> Self {
+        Self {
+            compiled,
+            orders,
+            tokens,
+            printed: RefCell::default(),
+            silent: RefCell::default(),
+        }
+    }
+
     fn constructor(
         &self,
         table: &str,
@@ -75,7 +98,7 @@ impl<'a> Parser<'a, '_> {
 
     /// The trees for a root constructor that print the whole request, and
     /// whether the request's mnemonic was at least this constructor's.
-    pub(super) fn root(&self, table: &str, index: usize) -> (Vec<Node>, bool) {
+    pub(super) fn root(&self, table: &'a str, index: usize) -> (Vec<Node>, bool) {
         let Some(ctor) = self.constructor(table, index) else {
             return (Vec::new(), false);
         };
@@ -114,7 +137,7 @@ impl<'a> Parser<'a, '_> {
     }
 
     /// The ways a subtable constructor prints at `at`.
-    fn display(&self, table: &str, index: usize, at: usize, depth: usize) -> Vec<(Node, usize)> {
+    fn display(&self, table: &'a str, index: usize, at: usize, depth: usize) -> Vec<(Node, usize)> {
         let Some(ctor) = self.constructor(table, index) else {
             return Vec::new();
         };
@@ -134,10 +157,28 @@ impl<'a> Parser<'a, '_> {
         out
     }
 
+    /// The ways any constructor of `table` prints at `at`.
+    fn subtable(&self, table: &'a str, at: usize, depth: usize) -> Rc<Vec<(Node, usize)>> {
+        let key = (table, at, depth);
+        if let Some(known) = self.printed.borrow().get(&key) {
+            return known.clone();
+        }
+        let mut out = Vec::new();
+        for &child in self.order(table) {
+            out.extend(self.display(table, child, at, depth));
+            if out.len() >= MAX_PARTIALS {
+                break;
+            }
+        }
+        let out = Rc::new(out);
+        self.printed.borrow_mut().insert(key, out.clone());
+        out
+    }
+
     /// Carry each partial match through `pieces`.
     fn pieces(
         &self,
-        ctor: &CompiledExecutableConstructor,
+        ctor: &'a CompiledExecutableConstructor,
         pieces: &[Piece],
         mut frontier: Vec<Partial>,
         depth: usize,
@@ -179,7 +220,7 @@ impl<'a> Parser<'a, '_> {
     /// The ways operand `index` of `ctor` can have printed what is at `at`.
     fn operand(
         &self,
-        ctor: &CompiledExecutableConstructor,
+        ctor: &'a CompiledExecutableConstructor,
         index: usize,
         at: usize,
         depth: usize,
@@ -199,16 +240,11 @@ impl<'a> Parser<'a, '_> {
                 if depth >= MAX_DEPTH {
                     return Vec::new();
                 }
-                let mut out = Vec::new();
-                for &child in self.order(table_name) {
-                    for (node, after) in self.display(table_name, child, at, depth + 1) {
-                        out.push((Goal::Table(Box::new(node)), after));
-                    }
-                    if out.len() >= MAX_PARTIALS {
-                        break;
-                    }
-                }
-                return out;
+                return self
+                    .subtable(table_name, at, depth + 1)
+                    .iter()
+                    .map(|(node, after)| (Goal::Table(Box::new(node.clone())), *after))
+                    .collect();
             }
             Spec::SlaFixedVarnode { varnode } => {
                 return self
@@ -265,7 +301,7 @@ impl<'a> Parser<'a, '_> {
     /// Choose constructors for the subtables the display left out.
     fn finish(
         &self,
-        ctor: &CompiledExecutableConstructor,
+        ctor: &'a CompiledExecutableConstructor,
         table: &str,
         index: usize,
         goals: Vec<Option<Goal>>,
@@ -283,8 +319,8 @@ impl<'a> Parser<'a, '_> {
                 {
                     Some(Spec::SubtableEvaluation { table_name, .. }) => self
                         .unprinted(table_name, depth + 1)
-                        .into_iter()
-                        .map(|node| Goal::Table(Box::new(node)))
+                        .iter()
+                        .map(|node| Goal::Table(Box::new(node.clone())))
                         .collect(),
                     _ => vec![Goal::Unprinted],
                 },
@@ -313,9 +349,12 @@ impl<'a> Parser<'a, '_> {
             .collect()
     }
 
-    fn unprinted(&self, table: &str, depth: usize) -> Vec<Node> {
+    fn unprinted(&self, table: &'a str, depth: usize) -> Rc<Vec<Node>> {
         if depth > MAX_DEPTH {
-            return Vec::new();
+            return Rc::default();
+        }
+        if let Some(known) = self.silent.borrow().get(&(table, depth)) {
+            return known.clone();
         }
         let mut out = Vec::new();
         for &index in self.order(table).iter().take(MAX_UNPRINTED) {
@@ -329,6 +368,8 @@ impl<'a> Parser<'a, '_> {
             }
         }
         out.truncate(MAX_UNPRINTED);
+        let out = Rc::new(out);
+        self.silent.borrow_mut().insert((table, depth), out.clone());
         out
     }
 }

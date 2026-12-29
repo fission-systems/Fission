@@ -240,11 +240,7 @@ impl Encoder {
     ) -> Result<Encoded, EncodeError> {
         let tokens = Tokens::new(request.mnemonic, request.syntax, request.operands)
             .ok_or(EncodeError::NoMatchingSyntax)?;
-        let parser = Parser {
-            compiled: self.tracer.compiled(),
-            orders: &self.orders,
-            tokens: &tokens,
-        };
+        let parser = Parser::new(self.tracer.compiled(), &self.orders, &tokens);
         let spelled = self.roots.get(&normalized(request.mnemonic));
         let mut known = spelled.is_some();
         let mut failure = EncodeError::NoMatchingSyntax;
