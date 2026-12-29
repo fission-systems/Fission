@@ -9,11 +9,11 @@ use fission_compiler::{
     ScalarType, SemanticContract, compile_c_to_ir, execute_pcode, find_clang,
 };
 
-use crate::common::{CONTROL_CASES, CONTROL_CORPUS};
+use crate::common::{CONTROL_CASES, CONTROL_CORPUS, large_frame_program};
 use crate::image::{Image, Isa, Machine, u32_at};
 use crate::property::Rng;
 
-fn object(source: &str, isa: Isa) -> Vec<u8> {
+pub(crate) fn object(source: &str, isa: Isa) -> Vec<u8> {
     Compiler::new()
         .emit(ArtifactKind::ObjectFile)
         .target(isa.target())
@@ -251,21 +251,7 @@ fn native_multiply_and_divide_match_rust_at_boundary_operands() {
 /// arguments read across a large frame.
 #[test]
 fn native_code_handles_large_frames_long_branches_and_stack_arguments() {
-    let mut source = String::from(
-        "int64_t big(int64_t a, int b, int c, int d, int e, int f, int g, int h, int i, int64_t j, int8_t k, uint16_t l) {\n\
-         int64_t pad[5000]; pad[0] = a; pad[4999] = j; int64_t acc = 0;\n\
-         if (b != 0) {\n",
-    );
-    let mut expected: i64 = 0;
-    for n in 0..1200 {
-        source.push_str(&format!("acc += pad[0] * {n};\n"));
-        expected += 3 * n;
-    }
-    source.push_str(
-        "}\nreturn acc + pad[4999] * 1000 + k * 100000 + l + c + d + e + f + g + h + i;\n}\n\
-         int64_t outer(int64_t a) { return big(a, 1, 2, 3, 4, 5, 6, 7, 8, 9, -2, 65535); }\n",
-    );
-    expected += 9 * 1000 - 200_000 + 65_535 + (2..=8).sum::<i64>();
+    let (source, expected) = large_frame_program(1200);
     for isa in Isa::ALL {
         let mut machine = machine(&source, isa);
         let got = machine.call("outer", &[3]).map_err(|s| s.detail);
