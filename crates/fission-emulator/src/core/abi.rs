@@ -94,7 +94,7 @@ impl Emulator {
         };
         match abi.error_convention {
             SyscallErrorConvention::NegativeErrno => self.write_register_u64(abi.result, value),
-            SyscallErrorConvention::MipsA3Flag => {
+            SyscallErrorConvention::A3Flag => {
                 if let Some(errno) = guest_errno {
                     self.write_register_u64("a3", 1)?;
                     self.write_register_u64(abi.result, errno)

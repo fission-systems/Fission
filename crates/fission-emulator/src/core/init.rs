@@ -470,6 +470,11 @@ impl Emulator {
         // An ARM ELF marks a Thumb entry point with the address's low bit.
         self.pc = self.normalize_low_bit_code_entry(info.entry);
         crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        // Linux starts an Alpha process with the FPCR dynamic rounding mode
+        // (bits 59:58) set to round-to-nearest; `/D` instructions read it.
+        if self.arch.name.starts_with("21264:") {
+            self.write_register_u64("FPCR", 2 << 58)?;
+        }
         self.state.page_map.brk = info.brk;
         self.state.page_map.brk_base = info.brk;
         // Heap bump starts at program break.
