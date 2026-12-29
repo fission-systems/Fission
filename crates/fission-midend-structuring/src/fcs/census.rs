@@ -40,9 +40,11 @@ fn terminator_reason(t: &LoweredTerminator) -> Option<&'static str> {
     }
 }
 
-fn has_unreachable(succ: &[Vec<usize>]) -> bool {
+/// Whether some block is reached neither from block 0 nor from a landing pad.
+fn has_unreachable(succ: &[Vec<usize>], pads: Vec<usize>) -> bool {
     let mut seen = vec![false; succ.len()];
-    let mut stack = vec![0];
+    let mut stack = pads;
+    stack.push(0);
     while let Some(b) = stack.pop() {
         if !std::mem::replace(&mut seen[b], true) {
             stack.extend(succ[b].iter().copied());
@@ -104,9 +106,10 @@ pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static st
         return BTreeSet::from(["empty"]);
     }
     let mut out = terminator_reasons(host);
+    let pads = landing_pads(host);
     let succ = host.successors();
     let structural = [
-        ("unreachable", has_unreachable(succ)),
+        ("unreachable", has_unreachable(succ, pads)),
         ("virtual-or-irreducible", has_virtual_or_irreducible(host)),
         ("out-of-band-entry", has_out_of_band_entry(host)),
     ];

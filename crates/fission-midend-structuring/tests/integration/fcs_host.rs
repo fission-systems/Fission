@@ -1201,6 +1201,8 @@ fn a_landing_pad_is_a_further_entry() {
     let mut host = host_of(&terms);
     host.successors_mut()[1].push(4);
     host.landing_pads.insert(block_label(addr(4)));
+    // The pad is reached, so the census does not call it unreachable.
+    assert!(!decline_reasons(&mut host).contains("unreachable"));
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     let HostOutcome::Emitted { body, .. } = outcome else {
         panic!("{outcome:?}");
