@@ -1952,22 +1952,11 @@ impl EmulatorHarness {
                 if size > 8 {
                     return None;
                 }
-
-                let big_endian = self.emu.state.spaces_layout.big_endian;
-                let mut bytes = [0u8; 8];
-                if big_endian {
-                    self.emu
-                        .state
-                        .read_into(space, offset, &mut bytes[8 - size..])
-                        .ok()?;
-                    Some((n.clone(), u64::from_be_bytes(bytes) as i64))
-                } else {
-                    self.emu
-                        .state
-                        .read_into(space, offset, &mut bytes[..size])
-                        .ok()?;
-                    Some((n.clone(), u64::from_le_bytes(bytes) as i64))
-                }
+                self.emu
+                    .state
+                    .read_space_u64(space, offset, size)
+                    .ok()
+                    .map(|value| (n.clone(), value as i64))
             })
             .collect()
     }

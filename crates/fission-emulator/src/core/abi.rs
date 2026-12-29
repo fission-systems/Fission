@@ -529,11 +529,7 @@ impl Emulator {
             );
         }
 
-        let bytes = self.state.read_space(space_id, offset, size as usize)?;
-        Ok(crate::pcode::state::decode_u64(
-            &bytes,
-            self.state.spaces_layout.big_endian,
-        ))
+        self.state.read_space_u64(space_id, offset, size as usize)
     }
 
     pub fn write_register_u64(&mut self, name: &str, val: u64) -> Result<()> {
