@@ -4,7 +4,8 @@
 - Little endian listed XF0..XF15 unswapped, so XDn = {XF[n], XF[n+1]} had its halves exchanged.
 - FIPR and FTRV addressed FVn elements by byte offset 4*i, which little endian pair-swaps; FIPR
   wrote FR[n+2] instead of FR[n+3].
-- FRCHG flipped FPSCR.FR without exchanging the register banks.
+- FRCHG flipped FPSCR.FR without exchanging the register banks, and LDS/LDS.L to FPSCR changed
+  FPSCR.FR without exchanging them.
 - FSCHG and FPCHG flipped FPSCR but not the FPSCR_SZ / FPSCR_PR bytes the FP constructors test.
 - FMAC rounded twice; the manual rounds once.
 - LDC Rm,SR split the flag bytes from the old SR.
@@ -94,6 +95,23 @@ def bank_swap(text):
         lines("\tFPSCR = FPSCR ^ 0x00080000;", "}"),
         lines("\tFPSCR = FPSCR ^ 0x00080000;", "\t$(FPSCR_PR) = !$(FPSCR_PR);", "}"),
     )
+
+
+def lds_fpscr(text):
+    for source in ("N_0t_fpscr", "(*:4 ( N_0t_fpscr1 ))"):
+        text = swap(
+            text,
+            lines("\tFPSCR = %s & 0x003FFFFF;" % source, "\tsplitFPSCRregister();"),
+            lines(
+                "\tlocal loaded:4 = %s & 0x003FFFFF;" % source,
+                "\tif (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;",
+                "\tswapFPRbanks();",
+                "\t<sameBank>",
+                "\tFPSCR = loaded;",
+                "\tsplitFPSCRregister();",
+            ),
+        )
+    return text
 
 
 def fmac(text):
@@ -197,7 +215,7 @@ def moves(text):
 
 
 def rewrite(text):
-    for step in (register_layout, vectors, bank_swap, fmac, ldc_sr, mac, moves):
+    for step in (register_layout, vectors, bank_swap, lds_fpscr, fmac, ldc_sr, mac, moves):
         text = step(text)
     return text
 

@@ -1848,7 +1848,11 @@ define pcodeop InvalidateCacheBlock;
 # Note: FPSCR context cannot be supported from this instruction; contents of N_0 not known at disassembly time.
 :lds N_0t_fpscr             is OP_0=0x4 & N_0t_fpscr & OP_4=0x6a {
 
-	FPSCR = N_0t_fpscr & 0x003FFFFF;
+	local loaded:4 = N_0t_fpscr & 0x003FFFFF;
+	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
+	swapFPRbanks();
+	<sameBank>
+	FPSCR = loaded;
 	splitFPSCRregister();
 }
 
@@ -1860,7 +1864,11 @@ define pcodeop InvalidateCacheBlock;
 # Note: FPSCR context cannot be supported from this instruction; contents of N_0 not known at disassembly time.
 :lds.l N_0t_fpscr1          is OP_0=0x4 & N_0t_fpscr1 & OP_4=0x66 {
 
-	FPSCR = (*:4 ( N_0t_fpscr1 )) & 0x003FFFFF;
+	local loaded:4 = (*:4 ( N_0t_fpscr1 )) & 0x003FFFFF;
+	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
+	swapFPRbanks();
+	<sameBank>
+	FPSCR = loaded;
 	splitFPSCRregister();
 	N_0t_fpscr1 = N_0t_fpscr1 + 4;
 }

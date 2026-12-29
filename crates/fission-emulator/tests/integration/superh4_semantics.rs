@@ -172,6 +172,35 @@ fn frchg_swaps_the_register_banks() {
     );
 }
 
+/// `lds` and `lds.l` to FPSCR exchange the banks when they change FR, so
+/// restoring a saved FPSCR undoes `frchg`; loading the same FR does not.
+#[test]
+fn loading_fpscr_swaps_the_banks_when_fr_changes() {
+    let mut emu = machine(&[
+        0xf7fd, 0x086a, // fpchg ; sts fpscr,r8
+        0xfbfd, 0x486a, 0xf21c, // frchg ; lds r8,fpscr ; fmov fr1,fr2
+        0x4466, 0xf31c, // lds.l @r4+,fpscr ; fmov fr1,fr3
+        0x486a, 0xf41c, // lds r8,fpscr ; fmov fr1,fr4
+        0x486a, 0xf51c, // lds r8,fpscr ; fmov fr1,fr5
+        0x000b, 0x0009,
+    ]);
+    store(&mut emu, DATA, &0x0020_0000u32.to_le_bytes());
+    set(&mut emu, &[("r4", DATA), ("fr1", 101), ("xf1", 201)]);
+    run(&mut emu);
+    expect(
+        &mut emu,
+        &[
+            ("fr2", 101),
+            ("fr3", 201),
+            ("fr4", 101),
+            ("fr5", 101),
+            ("xf1", 201),
+            ("r4", DATA + 4),
+            ("FPSCR", 0),
+        ],
+    );
+}
+
 /// Little-endian element order of `fipr`, `ftrv` and the XD pairs.
 #[test]
 fn vector_and_extended_double_element_order() {
@@ -351,6 +380,40 @@ fn trapa_makes_linux_system_calls() {
     assert_eq!(emu.exit_code, Some(7));
     // A failed call returns the negative errno: -ENOSYS.
     expect(&mut emu, &[("r8", pid), ("r9", 3), ("r10", 0xffff_ffda)]);
+}
+
+/// `clone(flags, newsp, ptid, ctid, tls)` with the 8-byte aligned stack and
+/// flags glibc passes: the child starts with GBR = `tls`, and its exit clears
+/// `ctid` and wakes the parent.
+#[test]
+fn clone_starts_a_thread_with_its_own_gbr() {
+    const TLS: u64 = 0x0041_0c00;
+    let mut emu = machine(&[
+        0xe378, 0xc315, // clone
+        0x2008, 0x8b03, // tst r0,r0 ; bf parent
+        0x0112, 0x2912, // stc gbr,r1 ; mov.l r1,@r9
+        0xe301, 0xc311, // exit
+        0x6803, 0x6463, 0xe500, 0x6683, 0xe700, // parent: r8 = tid
+        0x333c, 0xc314, // futex(ptid, FUTEX_WAIT, tid, NULL)
+        0x000b, 0x0009,
+    ]);
+    set(
+        &mut emu,
+        &[
+            ("r4", 0x003d_0f00),
+            ("r5", DATA + 0x808),
+            ("r6", DATA),
+            ("r7", DATA),
+            ("r0", TLS),
+            ("r9", DATA + 8),
+        ],
+    );
+    let parent = u64::from(emu.current_tid);
+    run(&mut emu);
+    let tid = emu.read_register_u64("r8").unwrap();
+    assert!(tid != parent && (tid as i32) > 0, "clone returned {tid:#x}");
+    assert_eq!(load(&mut emu, DATA + 8, 4), (TLS as u32).to_le_bytes());
+    assert_eq!(load(&mut emu, DATA, 4), [0; 4]);
 }
 
 /// `trapa #0x3e` is Linux's BUG trap, not a system call.
