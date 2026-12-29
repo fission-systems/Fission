@@ -7,6 +7,8 @@
 mod aarch64;
 mod asm;
 mod elf;
+#[cfg(test)]
+mod forms;
 mod lower;
 mod riscv64;
 mod sleigh;
