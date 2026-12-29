@@ -128,5 +128,5 @@ fn every_riscv64_form_is_encoded_as_recorded() {
 
 #[test]
 fn every_aarch64_form_is_encoded_as_recorded() {
-    check("aarch64", &every_form(Aarch64::default()));
+    check("aarch64", &every_form(Aarch64::new().expect("encoder")));
 }

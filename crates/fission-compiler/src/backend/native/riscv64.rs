@@ -112,14 +112,9 @@ pub(super) struct Riscv64 {
 
 impl Riscv64 {
     pub(super) fn new() -> Result<Self, String> {
-        // Built once: it reads every constructor of the language.
         static SLEIGH: OnceLock<Result<Sleigh, String>> = OnceLock::new();
-        let sleigh = SLEIGH
-            .get_or_init(|| Sleigh::new(LANGUAGE))
-            .as_ref()
-            .map_err(Clone::clone)?;
         Ok(Self {
-            sleigh,
+            sleigh: Sleigh::shared(&SLEIGH, LANGUAGE)?,
             code: CodeBuffer::default(),
             anchors: 0,
             multiplies: false,
@@ -251,7 +246,7 @@ impl Riscv64 {
     }
 
     fn jump_to(&mut self, link: u32, label: Label) {
-        let jump = Pending::Instruction {
+        let jump = Pending {
             insn: JAL,
             syntax: "{}, {}",
             operands: vec![register(link)],
@@ -555,19 +550,8 @@ impl Assembler for Riscv64 {
             }
         }
         let sleigh = self.sleigh;
-        self.code.resolve(|pending, address, target| {
-            let Pending::Instruction {
-                insn,
-                syntax,
-                operands,
-            } = pending
-            else {
-                return Err(format!("no branch instruction at {address:#x}"));
-            };
-            let mut operands = operands.clone();
-            operands.push(Operand::Address(target));
-            sleigh.word(*insn, syntax, &operands, address)
-        })?;
+        self.code
+            .resolve(|branch, address, target| sleigh.branch(branch, address, target))?;
         Ok(self.code)
     }
 }

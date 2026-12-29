@@ -55,17 +55,13 @@ pub(super) struct LocalSymbol {
     pub offset: u64,
 }
 
-/// A branch whose target is not placed yet.
+/// A branch whose target is not placed yet: an instruction to ask for once the
+/// target, its last operand, is known.
 #[derive(Debug, Clone)]
-pub(super) enum Pending {
-    /// A word whose displacement field is still zero.
-    Word(u32),
-    /// An instruction to ask for once the target, its last operand, is known.
-    Instruction {
-        insn: Insn,
-        syntax: &'static str,
-        operands: Vec<Operand>,
-    },
+pub(super) struct Pending {
+    pub insn: Insn,
+    pub syntax: &'static str,
+    pub operands: Vec<Operand>,
 }
 
 #[derive(Debug, Clone)]

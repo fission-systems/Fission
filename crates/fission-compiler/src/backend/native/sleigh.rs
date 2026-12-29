@@ -2,7 +2,11 @@
 //! way SLEIGH prints it, and the encoder returns only bytes it reads back as
 //! that request.
 
+use std::sync::OnceLock;
+
 use fission_sleigh::runtime::{Encoder, InstructionRequest, Operand, RuntimeSleighFrontend};
+
+use super::asm::Pending;
 
 /// An instruction's mnemonic and the pseudo-instructions its bytes may be read
 /// back as.
@@ -36,6 +40,29 @@ impl Sleigh {
             .and_then(|frontend| Encoder::new(&frontend))
             .map_err(|error| format!("no encoder for {language}: {error:#}"))?;
         Ok(Self { encoder })
+    }
+
+    /// The encoder kept in `cell`, built once per process: it reads every
+    /// constructor of the language.
+    pub(super) fn shared(
+        cell: &'static OnceLock<Result<Self, String>>,
+        language: &str,
+    ) -> Result<&'static Self, String> {
+        cell.get_or_init(|| Self::new(language))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// The word of a branch at `address` whose label is at `target`.
+    pub(super) fn branch(
+        &self,
+        pending: &Pending,
+        address: u64,
+        target: u64,
+    ) -> Result<u32, String> {
+        let mut operands = pending.operands.clone();
+        operands.push(Operand::Address(target));
+        self.word(pending.insn, pending.syntax, &operands, address)
     }
 
     /// The word for one instruction at `address`.

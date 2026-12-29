@@ -44,18 +44,20 @@ pub fn emit_native_object(
     module: &SemanticModule,
     target: NativeTarget,
 ) -> Result<Vec<u8>, CompilerError> {
+    let no_encoder = |why| {
+        CompilerError::single(Diagnostic::error(
+            "NATIVE_ENCODING",
+            why,
+            Span::synthetic(&module.name),
+        ))
+    };
     let object = match target {
         NativeTarget::Riscv64 => {
-            let asm = riscv64::Riscv64::new().map_err(|why| {
-                CompilerError::single(Diagnostic::error(
-                    "NATIVE_ENCODING",
-                    why,
-                    Span::synthetic(&module.name),
-                ))
-            })?;
-            lower::assemble(module, asm)
+            lower::assemble(module, riscv64::Riscv64::new().map_err(no_encoder)?)
         }
-        NativeTarget::Aarch64 => lower::assemble(module, aarch64::Aarch64::default()),
+        NativeTarget::Aarch64 => {
+            lower::assemble(module, aarch64::Aarch64::new().map_err(no_encoder)?)
+        }
     }?;
     Ok(object.write())
 }

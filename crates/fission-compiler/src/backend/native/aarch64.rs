@@ -1,6 +1,15 @@
-//! AArch64 (A64) encoder, AAPCS64.
+//! AArch64 (A64) encoder, AAPCS64. Every instruction is asked for the way the
+//! SLEIGH tables print it, which for several is an alias of its base form:
+//! `MOVZ` prints as `mov` with the shifted value, `SUBS XZR` as `cmp`.
+
+use std::sync::OnceLock;
+
+use fission_sleigh::runtime::Operand;
 
 use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, Pending, Reg};
+use super::sleigh::{Insn, Sleigh};
+
+const LANGUAGE: &str = "AARCH64:LE:64:v8A";
 
 const T0: u32 = 9;
 const T1: u32 = 10;
@@ -8,25 +17,52 @@ const T2: u32 = 11;
 /// Address scratch of large stack offsets (`IP1`).
 const SCRATCH: u32 = 17;
 const LR: u32 = 30;
-/// `SP` as a base register, `XZR` as an operand.
-const SP: u32 = 31;
-const XZR: u32 = 31;
 
-const B: u32 = 0x1400_0000;
-const BL: u32 = 0x9400_0000;
-const CBZ: u32 = 0xB400_0000;
-const CBNZ: u32 = 0xB500_0000;
-const BLR: u32 = 0xD63F_0000;
-const RET: u32 = 0xD65F_03C0;
-const BRK: u32 = 0xD420_0020;
-const ADRP: u32 = 0x9000_0000;
-const ADD_IMMEDIATE: u32 = 0x9100_0000;
-const SUB_IMMEDIATE: u32 = 0xD100_0000;
-/// `ADD`/`SUB` with an extended register operand, which accept `SP`.
-const ADD_EXTENDED: u32 = 0x8B20_6000;
-const SUB_EXTENDED: u32 = 0xCB20_6000;
-const LDR: u32 = 0xF940_0000;
-const STR: u32 = 0xF900_0000;
+const MOV: Insn = Insn::new("mov");
+const MOVK: Insn = Insn::new("movk");
+/// Adding `#0` to or from `SP` is read as `mov`.
+const ADD: Insn = Insn::new("add").or_read_as(&["mov"]);
+const SUB: Insn = Insn::new("sub");
+const AND: Insn = Insn::new("and");
+const ORR: Insn = Insn::new("orr");
+const EOR: Insn = Insn::new("eor");
+const LSL: Insn = Insn::new("lsl");
+const LSR: Insn = Insn::new("lsr");
+const ASR: Insn = Insn::new("asr");
+const MUL: Insn = Insn::new("mul");
+const MSUB: Insn = Insn::new("msub");
+const SDIV: Insn = Insn::new("sdiv");
+const UDIV: Insn = Insn::new("udiv");
+const SXTB: Insn = Insn::new("sxtb");
+const SXTH: Insn = Insn::new("sxth");
+const SXTW: Insn = Insn::new("sxtw");
+const SBFX: Insn = Insn::new("sbfx");
+const UBFX: Insn = Insn::new("ubfx");
+const CMP: Insn = Insn::new("cmp");
+const CSET: Insn = Insn::new("cset");
+// Offset zero has a form of its own, under the same mnemonic.
+const LDR: Insn = Insn::new("ldr").or_read_as(&["ldr"]);
+const LDRB: Insn = Insn::new("ldrb").or_read_as(&["ldrb"]);
+const LDRH: Insn = Insn::new("ldrh").or_read_as(&["ldrh"]);
+const LDRSB: Insn = Insn::new("ldrsb").or_read_as(&["ldrsb"]);
+const LDRSH: Insn = Insn::new("ldrsh").or_read_as(&["ldrsh"]);
+const LDRSW: Insn = Insn::new("ldrsw").or_read_as(&["ldrsw"]);
+const STR: Insn = Insn::new("str").or_read_as(&["str"]);
+const STRB: Insn = Insn::new("strb").or_read_as(&["strb"]);
+const STRH: Insn = Insn::new("strh").or_read_as(&["strh"]);
+const ADRP: Insn = Insn::new("adrp");
+const B: Insn = Insn::new("b");
+const BL: Insn = Insn::new("bl");
+const BLR: Insn = Insn::new("blr");
+const CBZ: Insn = Insn::new("cbz");
+const CBNZ: Insn = Insn::new("cbnz");
+const RET: Insn = Insn::new("ret");
+const BRK: Insn = Insn::new("brk");
+
+const TWO: &str = "{}, {}";
+const THREE: &str = "{}, {}, {}";
+/// `rd, rn, #imm`.
+const WITH_IMMEDIATE: &str = "{}, {}, #{}";
 
 const R_AARCH64_ABS64: u32 = 257;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
@@ -42,64 +78,95 @@ fn number(reg: Reg) -> u32 {
     }
 }
 
-fn three(base: u32, rd: u32, rn: u32, rm: u32) -> u32 {
-    base | rm << 16 | rn << 5 | rd
+fn x(number: u32) -> Operand {
+    Operand::Register(format!("x{number}"))
 }
 
-#[derive(Default)]
+fn w(number: u32) -> Operand {
+    Operand::Register(format!("w{number}"))
+}
+
+fn sp() -> Operand {
+    Operand::Register("sp".to_string())
+}
+
+fn immediate(value: u64) -> Operand {
+    // The encoder compares immediates modulo 2^64.
+    Operand::Immediate(value as i64)
+}
+
 pub(super) struct Aarch64 {
+    sleigh: &'static Sleigh,
     code: CodeBuffer,
 }
 
 impl Aarch64 {
-    fn emit(&mut self, word: u32) {
-        self.code.emit(word);
+    pub(super) fn new() -> Result<Self, String> {
+        static SLEIGH: OnceLock<Result<Sleigh, String>> = OnceLock::new();
+        Ok(Self {
+            sleigh: Sleigh::shared(&SLEIGH, LANGUAGE)?,
+            code: CodeBuffer::default(),
+        })
     }
 
-    fn mov(&mut self, rd: u32, rm: u32) {
-        self.emit(three(0xAA00_0000, rd, XZR, rm));
+    fn emit(&mut self, insn: Insn, syntax: &str, operands: &[Operand]) {
+        let word = self.sleigh.word(insn, syntax, operands, self.code.offset());
+        self.code.emit_encoded(word);
     }
 
+    /// `MOVZ` the first nonzero halfword and `MOVK` the others over it.
     fn move_wide(&mut self, rd: u32, value: u64) {
-        const MOVZ: u32 = 0xD280_0000;
-        const MOVK: u32 = 0xF280_0000;
-        let mut opcode = MOVZ;
-        for half in 0..4 {
-            let bits = (value >> (16 * half) & 0xFFFF) as u32;
-            if bits != 0 {
-                self.emit(opcode | half << 21 | bits << 5 | rd);
-                opcode = MOVK;
+        let mut first = true;
+        for shift in [0, 16, 32, 48] {
+            let halfword = value >> shift & 0xFFFF;
+            if halfword == 0 {
+                continue;
+            }
+            if first {
+                self.emit(MOV, "{}, #{}", &[x(rd), immediate(halfword << shift)]);
+                first = false;
+            } else {
+                // The tables spell the shift out; it is not an operand.
+                let syntax = match shift {
+                    16 => "{}, #{}, LSL #16",
+                    32 => "{}, #{}, LSL #32",
+                    _ => "{}, #{}, LSL #48",
+                };
+                self.emit(MOVK, syntax, &[x(rd), immediate(halfword)]);
             }
         }
-        if value == 0 {
-            self.emit(MOVZ | rd);
+        if first {
+            self.emit(MOV, "{}, #{}", &[x(rd), immediate(0)]);
+        }
+    }
+
+    /// A load or store of `rt` at `base + offset`.
+    fn access(&mut self, insn: Insn, rt: Operand, base: Operand, offset: u64) {
+        if offset == 0 {
+            self.emit(insn, "{}, [{}]", &[rt, base]);
+        } else {
+            self.emit(insn, "{}, [{}, #{}]", &[rt, base, immediate(offset)]);
         }
     }
 
     /// `LDR`/`STR` of a doubleword at `sp + offset`.
-    fn stack_access(&mut self, opcode: u32, rt: u32, offset: u64) {
+    fn stack_access(&mut self, insn: Insn, rt: u32, offset: u64) {
         if offset % 8 == 0 && offset / 8 < 4096 {
-            self.emit(opcode | (offset as u32 / 8) << 10 | SP << 5 | rt);
+            self.access(insn, x(rt), sp(), offset);
         } else {
             self.move_wide(SCRATCH, offset);
-            self.emit(three(ADD_EXTENDED, SCRATCH, SP, SCRATCH));
-            self.emit(opcode | SCRATCH << 5 | rt);
+            self.emit(ADD, THREE, &[x(SCRATCH), sp(), x(SCRATCH)]);
+            self.access(insn, x(rt), x(SCRATCH), 0);
         }
     }
 
-    fn move_stack_pointer(&mut self, immediate: u32, extended: u32, amount: u64) {
+    fn move_stack_pointer(&mut self, insn: Insn, amount: u64) {
         if amount < 4096 {
-            self.emit(immediate | (amount as u32) << 10 | SP << 5 | SP);
+            self.emit(insn, WITH_IMMEDIATE, &[sp(), sp(), immediate(amount)]);
         } else {
             self.move_wide(SCRATCH, amount);
-            self.emit(three(extended, SP, SP, SCRATCH));
+            self.emit(insn, THREE, &[sp(), sp(), x(SCRATCH)]);
         }
-    }
-
-    /// `SBFM`/`UBFM rd, rn, #0, #(bits - 1)`.
-    fn extend_field(&mut self, rd: u32, rn: u32, bits: u32, signed: bool) {
-        let opcode = if signed { 0x9340_0000 } else { 0xD340_0000 };
-        self.emit(opcode | (bits - 1) << 10 | rn << 5 | rd);
     }
 }
 
@@ -127,163 +194,168 @@ impl Assembler for Aarch64 {
     fn stack_address(&mut self, rd: Reg, offset: u64) {
         let rd = number(rd);
         if offset < 4096 {
-            self.emit(ADD_IMMEDIATE | (offset as u32) << 10 | SP << 5 | rd);
+            self.emit(ADD, WITH_IMMEDIATE, &[x(rd), sp(), immediate(offset)]);
         } else {
             self.move_wide(rd, offset);
-            self.emit(three(ADD_EXTENDED, rd, SP, rd));
+            self.emit(ADD, THREE, &[x(rd), sp(), x(rd)]);
         }
     }
 
     fn load(&mut self, rd: Reg, base: Reg, bytes: u32, signed: bool) {
-        let opcode = match (bytes, signed) {
-            (1, false) => 0x3940_0000,
-            (1, true) => 0x3980_0000,
-            (2, false) => 0x7940_0000,
-            (2, true) => 0x7980_0000,
-            (4, false) => 0xB940_0000,
-            (4, true) => 0xB980_0000,
-            _ => LDR,
+        let rd = number(rd);
+        let (insn, rt) = match (bytes, signed) {
+            (1, false) => (LDRB, w(rd)),
+            (1, true) => (LDRSB, x(rd)),
+            (2, false) => (LDRH, w(rd)),
+            (2, true) => (LDRSH, x(rd)),
+            (4, false) => (LDR, w(rd)),
+            (4, true) => (LDRSW, x(rd)),
+            _ => (LDR, x(rd)),
         };
-        self.emit(opcode | number(base) << 5 | number(rd));
+        self.access(insn, rt, x(number(base)), 0);
     }
 
     fn store(&mut self, rs: Reg, base: Reg, bytes: u32) {
-        let opcode = match bytes {
-            1 => 0x3900_0000,
-            2 => 0x7900_0000,
-            4 => 0xB900_0000,
-            _ => STR,
+        let rs = number(rs);
+        let (insn, rt) = match bytes {
+            1 => (STRB, w(rs)),
+            2 => (STRH, w(rs)),
+            4 => (STR, w(rs)),
+            _ => (STR, x(rs)),
         };
-        self.emit(opcode | number(base) << 5 | number(rs));
+        self.access(insn, rt, x(number(base)), 0);
     }
 
     fn extend(&mut self, rd: Reg, rs: Reg, bits: u32, signed: bool) {
-        if bits == 64 {
-            self.mov(number(rd), number(rs));
-        } else {
-            self.extend_field(number(rd), number(rs), bits, signed);
+        let (rd, rs) = (number(rd), number(rs));
+        match (bits, signed) {
+            (64, _) => self.emit(MOV, TWO, &[x(rd), x(rs)]),
+            (8, true) => self.emit(SXTB, TWO, &[x(rd), w(rs)]),
+            (16, true) => self.emit(SXTH, TWO, &[x(rd), w(rs)]),
+            (32, true) => self.emit(SXTW, TWO, &[x(rd), w(rs)]),
+            _ => self.emit(
+                if signed { SBFX } else { UBFX },
+                "{}, {}, #{}, #{}",
+                &[x(rd), x(rs), immediate(0), immediate(u64::from(bits))],
+            ),
         }
     }
 
     fn alu(&mut self, op: Alu, rd: Reg, lhs: Reg, rhs: Reg) {
-        let base = match op {
-            Alu::Add => 0x8B00_0000,
-            Alu::Sub => 0xCB00_0000,
-            Alu::And => 0x8A00_0000,
-            Alu::Or => 0xAA00_0000,
-            Alu::Xor => 0xCA00_0000,
-            Alu::Shl => 0x9AC0_2000,
-            Alu::Shr => 0x9AC0_2400,
-            Alu::Sar => 0x9AC0_2800,
+        let insn = match op {
+            Alu::Add => ADD,
+            Alu::Sub => SUB,
+            Alu::And => AND,
+            Alu::Or => ORR,
+            Alu::Xor => EOR,
+            Alu::Shl => LSL,
+            Alu::Shr => LSR,
+            Alu::Sar => ASR,
         };
-        self.emit(three(base, number(rd), number(lhs), number(rhs)));
+        self.emit(
+            insn,
+            THREE,
+            &[x(number(rd)), x(number(lhs)), x(number(rhs))],
+        );
     }
 
     fn multiply(&mut self, rd: Reg, lhs: Reg, rhs: Reg) {
-        // MADD rd, lhs, rhs, XZR
-        self.emit(three(
-            0x9B00_0000 | XZR << 10,
-            number(rd),
-            number(lhs),
-            number(rhs),
-        ));
+        self.emit(MUL, THREE, &[x(number(rd)), x(number(lhs)), x(number(rhs))]);
     }
 
     fn multiply_constant(&mut self, rd: Reg, rs: Reg, factor: u64) {
         self.move_wide(SCRATCH, factor);
-        self.emit(three(
-            0x9B00_0000 | XZR << 10,
-            number(rd),
-            number(rs),
-            SCRATCH,
-        ));
+        self.emit(MUL, THREE, &[x(number(rd)), x(number(rs)), x(SCRATCH)]);
     }
 
     fn divide(&mut self, rd: Reg, lhs: Reg, rhs: Reg, signed: bool, remainder: bool) {
-        let opcode = if signed { 0x9AC0_0C00 } else { 0x9AC0_0800 };
+        let insn = if signed { SDIV } else { UDIV };
         let (rd, lhs, rhs) = (number(rd), number(lhs), number(rhs));
         if remainder {
-            self.emit(three(opcode, SCRATCH, lhs, rhs));
-            // MSUB rd, quotient, rhs, lhs
-            self.emit(three(0x9B00_8000 | lhs << 10, rd, SCRATCH, rhs));
+            self.emit(insn, THREE, &[x(SCRATCH), x(lhs), x(rhs)]);
+            // rd = lhs - quotient * rhs
+            self.emit(MSUB, "{}, {}, {}, {}", &[x(rd), x(SCRATCH), x(rhs), x(lhs)]);
         } else {
-            self.emit(three(opcode, rd, lhs, rhs));
+            self.emit(insn, THREE, &[x(rd), x(lhs), x(rhs)]);
         }
     }
 
     fn compare(&mut self, cmp: Cmp, rd: Reg, lhs: Reg, rhs: Reg) {
-        // SUBS XZR, lhs, rhs
-        self.emit(three(0xEB00_0000, XZR, number(lhs), number(rhs)));
-        let condition: u32 = match cmp {
-            Cmp::Eq => 0,
-            Cmp::Ne => 1,
-            Cmp::Lt => 11,
-            Cmp::Ltu => 3,
-            Cmp::Le => 13,
-            Cmp::Leu => 9,
+        self.emit(CMP, TWO, &[x(number(lhs)), x(number(rhs))]);
+        // The condition is part of the syntax, not an operand.
+        let syntax = match cmp {
+            Cmp::Eq => "{}, eq",
+            Cmp::Ne => "{}, ne",
+            Cmp::Lt => "{}, lt",
+            Cmp::Ltu => "{}, cc",
+            Cmp::Le => "{}, le",
+            Cmp::Leu => "{}, ls",
         };
-        // CSET rd, cond is CSINC rd, XZR, XZR, !cond
-        self.emit(0x9A9F_07E0 | (condition ^ 1) << 12 | number(rd));
+        self.emit(CSET, syntax, &[x(number(rd))]);
     }
 
     fn jump(&mut self, label: Label) {
-        self.code.emit_branch(Pending::Word(B), label);
+        let branch = Pending {
+            insn: B,
+            syntax: "{}",
+            operands: Vec::new(),
+        };
+        self.code.emit_branch(branch, label);
     }
 
     // `CBZ`/`CBNZ` reach ±1 MiB, so they only ever skip a `B`.
     fn branch_if_zero(&mut self, reg: Reg, label: Label) {
-        self.emit(CBNZ | 2 << 5 | number(reg));
+        let next = Operand::Address(self.code.offset() + 8);
+        self.emit(CBNZ, TWO, &[x(number(reg)), next]);
         self.jump(label);
     }
 
     fn branch_if_nonzero(&mut self, reg: Reg, label: Label) {
-        self.emit(CBZ | 2 << 5 | number(reg));
+        let next = Operand::Address(self.code.offset() + 8);
+        self.emit(CBZ, TWO, &[x(number(reg)), next]);
         self.jump(label);
     }
 
     fn trap(&mut self) {
-        self.emit(BRK);
+        self.emit(BRK, "#{}", &[immediate(1)]);
     }
 
     fn call(&mut self, symbol: &str) {
         self.code.relocate(R_AARCH64_CALL26, symbol);
-        self.emit(BL);
+        // A zero displacement, for the linker to fill in.
+        let here = Operand::Address(self.code.offset());
+        self.emit(BL, "{}", &[here]);
     }
 
     fn call_register(&mut self, reg: Reg) {
-        self.emit(BLR | number(reg) << 5);
+        self.emit(BLR, "{}", &[x(number(reg))]);
     }
 
     fn symbol_address(&mut self, rd: Reg, symbol: &str) {
         let rd = number(rd);
+        // Both fields stay zero for the linker: this page, and `#0`.
         self.code.relocate(R_AARCH64_ADR_PREL_PG_HI21, symbol);
-        self.emit(ADRP | rd);
+        let page = Operand::Address(self.code.offset() & !0xFFF);
+        self.emit(ADRP, TWO, &[x(rd), page]);
         self.code.relocate(R_AARCH64_ADD_ABS_LO12_NC, symbol);
-        self.emit(ADD_IMMEDIATE | rd << 5 | rd);
+        self.emit(ADD, WITH_IMMEDIATE, &[x(rd), x(rd), immediate(0)]);
     }
 
     fn prologue(&mut self, frame: u64) {
-        self.move_stack_pointer(SUB_IMMEDIATE, SUB_EXTENDED, frame);
+        self.move_stack_pointer(SUB, frame);
         self.stack_access(STR, LR, frame - 8);
     }
 
     fn epilogue(&mut self, frame: u64) {
         self.stack_access(LDR, LR, frame - 8);
-        self.move_stack_pointer(ADD_IMMEDIATE, ADD_EXTENDED, frame);
-        self.emit(RET);
+        self.move_stack_pointer(ADD, frame);
+        self.emit(RET, "", &[]);
     }
 
     fn finish(mut self) -> Result<CodeBuffer, String> {
-        self.code.resolve(|pending, address, target| {
-            let Pending::Word(word) = pending else {
-                return Err(format!("no branch word at {address:#x}"));
-            };
-            let distance = target as i64 - address as i64;
-            (-(1 << 27)..1 << 27)
-                .contains(&distance)
-                .then(|| word | (distance >> 2) as u32 & 0x03FF_FFFF)
-                .ok_or_else(|| format!("branch at {address:#x} is out of range"))
-        })?;
+        let sleigh = self.sleigh;
+        self.code
+            .resolve(|branch, address, target| sleigh.branch(branch, address, target))?;
         Ok(self.code)
     }
 }
