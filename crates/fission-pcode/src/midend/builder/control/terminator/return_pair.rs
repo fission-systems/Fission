@@ -17,15 +17,18 @@ pub(super) fn either_half_is_scratch(
     low: &ReturnHalf,
     high: &ReturnHalf,
 ) -> bool {
+    if [low, high]
+        .iter()
+        .any(|half| is_pointer_write_back(ops, half.0))
+    {
+        return true;
+    }
     let low_is_read = (low.0 + 1..term_idx)
         .any(|idx| reads(&ops[idx], &low.1) && !is_carry_into(ops, low, idx, high.0));
-    let high_is_read = ops[high.0 + 1..term_idx]
-        .iter()
-        .any(|op| reads(op, &high.1));
     low_is_read
-        || high_is_read
-        || is_pointer_write_back(ops, low.0)
-        || is_pointer_write_back(ops, high.0)
+        || ops[high.0 + 1..term_idx]
+            .iter()
+            .any(|op| reads(op, &high.1))
 }
 
 fn overlaps(a: &Varnode, b: &Varnode) -> bool {
@@ -79,26 +82,33 @@ fn reaches_through_arithmetic(ops: &[PcodeOp], from: usize, to: usize) -> bool {
         return false;
     }
     // Each value that depends on `start`, and whether arithmetic used it.
-    let mut live = vec![(start, false)];
+    let mut dependents = vec![(start, false)];
     for op in &ops[from + 1..=to] {
-        let Some(output) = op.output.as_ref() else {
-            continue;
-        };
-        let used = live
-            .iter()
-            .filter(|(vn, _)| reads(op, vn))
-            .map(|&(_, summed)| summed)
-            .reduce(|a, b| a || b);
-        live.retain(|(vn, _)| !overlaps(vn, output));
-        if let Some(summed) = used {
-            let arithmetic = matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub);
-            live.push((output.clone(), summed || arithmetic));
-        }
+        propagate(&mut dependents, op);
     }
     ops[to].output.as_ref().is_some_and(|high| {
-        live.iter()
+        dependents
+            .iter()
             .any(|(vn, summed)| *summed && same_value(vn, high))
     })
+}
+
+/// Carry the dependents across `op`: its output replaces what it overwrites,
+/// and depends on the compare where one of its inputs does.
+fn propagate(dependents: &mut Vec<(Varnode, bool)>, op: &PcodeOp) {
+    let Some(output) = op.output.as_ref() else {
+        return;
+    };
+    let used = dependents
+        .iter()
+        .filter(|(vn, _)| reads(op, vn))
+        .map(|&(_, summed)| summed)
+        .max();
+    dependents.retain(|(vn, _)| !overlaps(vn, output));
+    if let Some(summed) = used {
+        let arithmetic = matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub);
+        dependents.push((output.clone(), summed || arithmetic));
+    }
 }
 
 /// Whether the register defined at `def_idx` holds the address its own
