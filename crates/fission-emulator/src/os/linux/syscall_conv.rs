@@ -259,7 +259,8 @@ const ALPHA: SyscallAbi = SyscallAbi {
 };
 
 /// Generic errno -> Alpha errno, for every number where they differ
-/// (`asm/errno.h` against `asm-generic/errno.h`). The rest up to 133 agree.
+/// (`asm/errno.h` against `asm-generic/errno.h`). The other assigned numbers up
+/// to 133 agree.
 #[rustfmt::skip]
 const ALPHA_ERRNO: [(u64, u64); 93] = [
     (11, 35), (35, 11), (36, 63), (37, 77), (38, 78), (39, 66), (40, 62), (42, 80), (43, 81),
@@ -444,7 +445,8 @@ impl SyscallAbi {
                 .iter()
                 .find(|(generic, _)| *generic == errno)
                 .map(|&(_, guest)| guest),
-            SyscallTable::Alpha if errno <= 133 => Some(
+            // 41 and 58 are unassigned in the generic numbering.
+            SyscallTable::Alpha if errno <= 133 && !matches!(errno, 41 | 58) => Some(
                 ALPHA_ERRNO
                     .iter()
                     .find(|(generic, _)| *generic == errno)
@@ -1041,7 +1043,7 @@ mod tests {
     #[test]
     fn unregistered_architectures_do_not_fall_back_to_x86() {
         assert!(SyscallAbi::try_for_arch(&ArchInfo::hexagon()).is_none());
-        assert!(SyscallAbi::try_for_arch(&ArchInfo::alpha_unix()).is_none());
+        assert!(SyscallAbi::try_for_arch(&ArchInfo::alpha_vms()).is_none());
         assert!(SyscallAbi::try_for_arch(&ArchInfo::evm()).is_none());
     }
 
@@ -1186,7 +1188,7 @@ mod tests {
         assert_eq!(abi.errno_to_guest(38), Some(78)); // ENOSYS
         assert_eq!(abi.errno_to_guest(9), Some(9)); // EBADF
         assert_eq!(abi.errno_to_guest(4000), None);
-        for errno in 1..=133 {
+        for errno in (1..=133).filter(|errno| ![41, 58].contains(errno)) {
             let guest = abi.errno_to_guest(errno).unwrap();
             assert_eq!(abi.errno_from_guest(guest), errno);
         }
