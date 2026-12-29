@@ -1387,7 +1387,7 @@ fn an_incomplete_jump_table_dispatches_on_the_jump_target() {
             };
             match returned {
                 PreHirExpr::Call { args, .. } if bare_surface => {
-                    assert_eq!(args[..], [target.clone()]);
+                    assert_eq!(args[..], std::slice::from_ref(&target)[..]);
                 }
                 value => assert_eq!(value, &target),
             }
