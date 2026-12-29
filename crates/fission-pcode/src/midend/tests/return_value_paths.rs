@@ -628,3 +628,51 @@ fn a_value_user_operation_does_not_end_the_argument_scan() {
     let code = render("mystery_op", false);
     assert_ne!(passed_arguments(&code), ["5", "7"], "{code}");
 }
+
+/// o32 and PPC32 hand a 64-bit result back in two registers. Two definitions
+/// that reach the `ret` unread are both halves; a second register that fed the
+/// first was scratch.
+#[test]
+fn a_32_bit_abi_composes_the_result_of_two_return_registers() {
+    for abi in [CallingConvention::Mips32, CallingConvention::PowerPc32] {
+        let mut options = preview_options_for(abi);
+        let (first, second) = (0x8, 0xc);
+        options.cspec_return_offset = Some(first);
+        options.cspec_return_second_offset = Some(second);
+        let params = int_params_for(abi);
+        let render = |second_is_scratch: bool| {
+            let low = if second_is_scratch {
+                reg(second, 4)
+            } else {
+                reg(params[1], 4)
+            };
+            let func = PcodeFunction {
+                blocks: vec![PcodeBasicBlock {
+                    index: 0,
+                    start_address: BASE,
+                    successors: vec![],
+                    ops: vec![
+                        op(
+                            0,
+                            BASE,
+                            PcodeOpcode::Copy,
+                            Some(reg(second, 4)),
+                            vec![reg(params[0], 4)],
+                        ),
+                        op(1, BASE, PcodeOpcode::Copy, Some(reg(first, 4)), vec![low]),
+                        op(2, BASE, PcodeOpcode::Return, None, vec![cst(0, 4)]),
+                    ],
+                }],
+            };
+            crate::midend::render_mechanical_preview(&func, "f", BASE, &options)
+                .expect("preview render")
+        };
+        let pair = render(false);
+        assert!(pair.contains("unsigned long long f("), "{abi:?}:\n{pair}");
+        let scratch = render(true);
+        assert!(
+            !scratch.contains("unsigned long long f("),
+            "{abi:?}:\n{scratch}"
+        );
+    }
+}

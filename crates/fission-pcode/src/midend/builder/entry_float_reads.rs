@@ -100,6 +100,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options.cspec_float_param_offsets.clone(),
             self.options.cspec_float_shares_int_slots,
         )
+        .with_float_param_regs(self.options.cspec_float_param_regs.clone())
     }
 
     fn entry_float_register(&self, vn: &Varnode) -> Option<std::rc::Rc<EntryFloatRegister>> {

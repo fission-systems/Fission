@@ -1224,10 +1224,22 @@ impl RegisterNamer {
         let Some(offset) = self.float_return_offset else {
             return false;
         };
-        if !is_register_space_id(vn.space_id) || vn.offset != offset {
+        if !is_register_space_id(vn.space_id) {
             return false;
         }
         let expected_size = self.float_return_register_size(offset);
+        // A single in a big-endian double register is its low-order half,
+        // at the higher address (MIPS `f0` in `f0_1`).
+        if self.is_big_endian
+            && expected_size == 8
+            && vn.size == 4
+            && vn.offset == offset.saturating_add(4)
+        {
+            return true;
+        }
+        if vn.offset != offset {
+            return false;
+        }
         if expected_size > 8 {
             vn.size == expected_size
         } else {
@@ -2340,6 +2352,49 @@ mod preparation_cache_tests {
                 namer.hw_name(&vn).as_deref()
             );
         }
+    }
+
+    fn elf_options(lang_id: &str, is_64bit: bool) -> crate::NirRenderOptions {
+        use fission_core::architecture::BinaryLoadSpec;
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+        let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+            .format("ELF")
+            .is_64bit(is_64bit)
+            .arch_spec(lang_id)
+            .load_spec(load_spec)
+            .build()
+            .expect("binary");
+        let mut options = crate::seed_nir_render_options(&binary);
+        crate::test_maps::sync_preview_cspec(&mut options);
+        options
+    }
+
+    #[test]
+    fn ppc64_elfv2_stack_arguments_follow_the_parameter_save_area() {
+        let le = elf_options("PowerPC:LE:64:default", true);
+        assert_eq!(le.cspec_stack_arg_base, Some(96));
+        let be = elf_options("PowerPC:BE:64:default", true);
+        assert_eq!(be.cspec_stack_arg_base, Some(112));
+    }
+
+    #[test]
+    fn mips32_returns_a_wide_result_in_v0_v1_and_a_single_in_f0() {
+        let options = elf_options("MIPS:BE:32:default", false);
+        let namer = RegisterNamer::from_options(&options);
+        let second = options.cspec_return_second_offset.expect("v1");
+        assert_eq!(namer.hw_name_at(second, 4).as_deref(), Some("v1"));
+        let double = namer.float_return_offset.expect("f0_1");
+        let single = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: double + 4,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        assert_eq!(namer.hw_name(&single).as_deref(), Some("f0"));
+        assert!(namer.is_float_return_register(&single));
     }
 
     #[test]

@@ -1,14 +1,46 @@
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
+    /// The two registers, in ABI order, of a result twice the register width.
+    fn return_pair_offsets(&self) -> Option<(u64, u64)> {
+        match self.options.calling_convention {
+            CallingConvention::Arm32 => Some((0x20, 0x24)),
+            CallingConvention::Mips32 | CallingConvention::PowerPc32 => Some((
+                self.options.cspec_return_offset?,
+                self.options.cspec_return_second_offset?,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether what the definition at `def_idx` leaves in `vn` is read again
+    /// for anything but a carry or borrow. A register that feeds later
+    /// arithmetic or a store was a scratch value, not half of the result.
+    fn return_half_is_consumed(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        def_idx: usize,
+        term_idx: usize,
+        vn: &Varnode,
+    ) -> bool {
+        block.ops[def_idx + 1..term_idx].iter().any(|op| {
+            !matches!(
+                op.opcode,
+                PcodeOpcode::IntLess | PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry
+            ) && op.inputs.iter().any(|input| {
+                !input.is_constant
+                    && input.space_id == vn.space_id
+                    && Self::varnode_ranges_overlap(input.offset, input.size, vn.offset, vn.size)
+            })
+        })
+    }
+
     fn arm32_return_pair_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Option<((usize, Varnode), (usize, Varnode))> {
-        if self.options.calling_convention != CallingConvention::Arm32 {
-            return None;
-        }
+        let (first, second) = self.return_pair_offsets()?;
         let start = block
             .ops
             .iter()
@@ -35,13 +67,17 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             match output.offset {
-                0x20 if low.is_none() && !self.is_return_target_copy(op, output) => {
+                offset
+                    if offset == first
+                        && low.is_none()
+                        && !self.is_return_target_copy(op, output) =>
+                {
                     if self.arm32_return_pair_def_materializes_address(op) {
                         return None;
                     }
                     low = Some((op_idx, output.clone()));
                 }
-                0x24 if high.is_none() => {
+                offset if offset == second && high.is_none() => {
                     if self.arm32_return_pair_def_materializes_address(op) {
                         return None;
                     }
@@ -53,7 +89,16 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
-        Some((low?, high?))
+        let (low, high) = (low?, high?);
+        // ARM keeps its own, older evidence rule.
+        if self.options.calling_convention != CallingConvention::Arm32
+            && [&low, &high]
+                .iter()
+                .any(|(idx, vn)| self.return_half_is_consumed(block, *idx, term_idx, vn))
+        {
+            return None;
+        }
+        Some((low, high))
     }
 
     fn arm32_return_pair_def_materializes_address(&self, op: &PcodeOp) -> bool {

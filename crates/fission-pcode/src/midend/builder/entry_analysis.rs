@@ -521,6 +521,32 @@ fn is_frame_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
     is_register_varnode(vn) && namer.is_frame_pointer_varnode(vn)
 }
 
+/// Whether the register that can serve as a frame pointer serves as one:
+/// some write copies the stack pointer into it, and every other write is a
+/// reload of the saved value. A callee-saved register (PowerPC `r31`) holds
+/// any value in a function that does not set it up this way.
+fn frame_pointer_is_stack_pointer_copy(pcode: &PcodeFunction, namer: &RegisterNamer) -> bool {
+    let mut copied = false;
+    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
+        if !op
+            .output
+            .as_ref()
+            .is_some_and(|out| is_frame_pointer(namer, out))
+        {
+            continue;
+        }
+        if op
+            .identity_copy_input()
+            .is_some_and(|input| is_stack_pointer(namer, &op.inputs[input]))
+        {
+            copied = true;
+        } else if op.opcode != PcodeOpcode::Load {
+            return false;
+        }
+    }
+    copied
+}
+
 /// Whether the x86 frame pointer holds this function's frame wherever it is
 /// read: every write to it sets it from the stack pointer (`mov ebp, esp`,
 /// `lea ebp, [esp+k]`) or restores the saved one from the stack top (`pop
@@ -559,6 +585,12 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
     options: &MlilPreviewOptions,
     namer: &RegisterNamer,
 ) -> bool {
+    if matches!(
+        options.calling_convention,
+        CallingConvention::PowerPc32 | CallingConvention::PowerPc64
+    ) {
+        return frame_pointer_is_stack_pointer_copy(pcode, namer);
+    }
     let loongarch = matches!(
         options.calling_convention,
         CallingConvention::LoongArch32 | CallingConvention::LoongArch64
@@ -3653,6 +3685,36 @@ mod tests {
     /// frame writes: a frame-pointer function with one stray write. It loses
     /// the frame everywhere, the decision [`frame_pointer_holds_frame`]
     /// documents.
+    /// PowerPC `r31` is a callee-saved register until `mr r31,r1` (`or
+    /// r31,r1,r1`) makes it the frame pointer.
+    #[test]
+    fn powerpc_r31_holds_the_frame_only_as_a_copy_of_the_stack_pointer() {
+        let r1 = reg(0x8, 8);
+        let r31 = reg(0xf8, 8);
+        let set_up = op(
+            0,
+            PcodeOpcode::IntOr,
+            Some(r31.clone()),
+            vec![r1.clone(), r1.clone()],
+        );
+        let restore = op(1, PcodeOpcode::Load, Some(r31.clone()), vec![imm(3, 8), r1]);
+        let pointer = op(2, PcodeOpcode::Copy, Some(r31.clone()), vec![reg(0x18, 8)]);
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::PowerPc64,
+            is_64bit: true,
+            is_big_endian: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let holds = |ops: Vec<PcodeOp>| {
+            frame_pointer_holds_frame(&function(vec![ops], &[vec![]]), &options)
+        };
+        assert!(holds(vec![set_up.clone(), restore.clone()]));
+        assert!(!holds(vec![pointer.clone(), restore.clone()]));
+        assert!(!holds(vec![set_up, pointer, restore]));
+    }
+
     #[test]
     fn the_frame_pointer_holds_the_frame_only_without_a_non_frame_write() {
         let esp = reg(0x10, 4);

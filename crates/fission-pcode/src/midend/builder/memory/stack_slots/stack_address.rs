@@ -268,12 +268,16 @@ impl<'a> PreviewBuilder<'a> {
                     0x4c => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
+                // `r31` is `r1` itself where the prologue made it the frame
+                // pointer (`mr r31,r1`), so it names the same slots.
                 CallingConvention::PowerPc32 => match ptr.offset {
                     0x04 => Some((StackBase::Rsp, 0)),
+                    0x7c if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
                     _ => None,
                 },
                 CallingConvention::PowerPc64 => match ptr.offset {
                     0x08 => Some((StackBase::Rsp, 0)),
+                    0xf8 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
