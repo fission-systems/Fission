@@ -247,6 +247,100 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The stack base a register names by the ABI's own convention.
+    fn abi_stack_base_register(
+        &self,
+        ptr: &Varnode,
+        use_site: Option<LoweringSite>,
+    ) -> Option<(StackBase, i64)> {
+        match self.options.calling_convention {
+            CallingConvention::Arm32 => match ptr.offset {
+                0x54 => Some((StackBase::Rsp, 0)),
+                0x4c => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            // `r31` is `r1` itself where the prologue made it the frame
+            // pointer (`mr r31,r1`), so it names the same slots.
+            CallingConvention::PowerPc32 => match ptr.offset {
+                0x04 => Some((StackBase::Rsp, 0)),
+                0x7c if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
+                _ => None,
+            },
+            CallingConvention::PowerPc64 => match ptr.offset {
+                0x08 => Some((StackBase::Rsp, 0)),
+                0xf8 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
+                _ => None,
+            },
+            CallingConvention::LoongArch32 => match ptr.offset {
+                0x10c => Some((StackBase::Rsp, 0)),
+                0x158 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::LoongArch64 => match ptr.offset {
+                0x118 => Some((StackBase::Rsp, 0)),
+                0x1b0 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::Mips32 => match ptr.offset {
+                0x74 => Some((StackBase::Rsp, 0)),
+                0x78 => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::Mips64 => match ptr.offset {
+                0xe8 => Some((StackBase::Rsp, 0)),
+                0xf0 => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::RiscV32 => match ptr.offset {
+                0x2008 => Some((StackBase::Rsp, 0)),
+                0x2020 => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::RiscV64 => match ptr.offset {
+                0x2010 => Some((StackBase::Rsp, 0)),
+                0x2040 => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::AArch64 => match ptr.offset {
+                0x08 => Some((StackBase::Rsp, 0)),
+                0x40e8 => Some((StackBase::Rbp, 0)),
+                _ => None,
+            },
+            CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 => match ptr.offset {
+                0x20 => self
+                    .rsp_register_space_offset_at(use_site)
+                    .map(|off| (StackBase::Rsp, off)),
+                0x28 if self.frame.frame_pointer_holds_frame => {
+                    Some((StackBase::Rbp, self.frame.rbp_frame_bias))
+                }
+                0x10 if !self.options.is_64bit => self
+                    .rsp_register_space_offset_at(use_site)
+                    .map(|off| (StackBase::Rsp, off)),
+                0x14 if !self.options.is_64bit && self.frame.frame_pointer_holds_frame => {
+                    Some((StackBase::Rbp, self.frame.rbp_frame_bias))
+                }
+                _ => None,
+            },
+            CallingConvention::X86_32 => match ptr.offset {
+                0x10 => self
+                    .rsp_register_space_offset_at(use_site)
+                    .map(|off| (StackBase::Rsp, off)),
+                // `ebp` is a frame base only where nothing but the
+                // frame writes it; elsewhere `[ebp]` reads through an
+                // ordinary pointer.
+                0x14 if self.frame.frame_pointer_holds_frame => {
+                    Some((StackBase::Rbp, self.frame.rbp_frame_bias))
+                }
+                _ => None,
+            },
+            CallingConvention::Generic => self
+                .options
+                .cspec_stack_pointer_offset
+                .filter(|&off| ptr.offset == off)
+                .map(|_| (StackBase::Rsp, 0)),
+        }
+    }
+
     fn resolve_stack_address_inner_at(
         &self,
         ptr: &Varnode,
@@ -262,93 +356,7 @@ impl<'a> PreviewBuilder<'a> {
             // p-code. So a miss here falls through to the def-site recursion
             // instead of giving up, and a register that genuinely holds a
             // stack address resolves whatever its number.
-            let whitelisted = match self.options.calling_convention {
-                CallingConvention::Arm32 => match ptr.offset {
-                    0x54 => Some((StackBase::Rsp, 0)),
-                    0x4c => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                // `r31` is `r1` itself where the prologue made it the frame
-                // pointer (`mr r31,r1`), so it names the same slots.
-                CallingConvention::PowerPc32 => match ptr.offset {
-                    0x04 => Some((StackBase::Rsp, 0)),
-                    0x7c if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
-                    _ => None,
-                },
-                CallingConvention::PowerPc64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, 0)),
-                    0xf8 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rsp, 0)),
-                    _ => None,
-                },
-                CallingConvention::LoongArch32 => match ptr.offset {
-                    0x10c => Some((StackBase::Rsp, 0)),
-                    0x158 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::LoongArch64 => match ptr.offset {
-                    0x118 => Some((StackBase::Rsp, 0)),
-                    0x1b0 if self.frame.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::Mips32 => match ptr.offset {
-                    0x74 => Some((StackBase::Rsp, 0)),
-                    0x78 => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::Mips64 => match ptr.offset {
-                    0xe8 => Some((StackBase::Rsp, 0)),
-                    0xf0 => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::RiscV32 => match ptr.offset {
-                    0x2008 => Some((StackBase::Rsp, 0)),
-                    0x2020 => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::RiscV64 => match ptr.offset {
-                    0x2010 => Some((StackBase::Rsp, 0)),
-                    0x2040 => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::AArch64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, 0)),
-                    0x40e8 => Some((StackBase::Rbp, 0)),
-                    _ => None,
-                },
-                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 => match ptr.offset
-                {
-                    0x20 => self
-                        .rsp_register_space_offset_at(use_site)
-                        .map(|off| (StackBase::Rsp, off)),
-                    0x28 if self.frame.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
-                    }
-                    0x10 if !self.options.is_64bit => self
-                        .rsp_register_space_offset_at(use_site)
-                        .map(|off| (StackBase::Rsp, off)),
-                    0x14 if !self.options.is_64bit && self.frame.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
-                    }
-                    _ => None,
-                },
-                CallingConvention::X86_32 => match ptr.offset {
-                    0x10 => self
-                        .rsp_register_space_offset_at(use_site)
-                        .map(|off| (StackBase::Rsp, off)),
-                    // `ebp` is a frame base only where nothing but the
-                    // frame writes it; elsewhere `[ebp]` reads through an
-                    // ordinary pointer.
-                    0x14 if self.frame.frame_pointer_holds_frame => {
-                        Some((StackBase::Rbp, self.frame.rbp_frame_bias))
-                    }
-                    _ => None,
-                },
-                CallingConvention::Generic => self
-                    .options
-                    .cspec_stack_pointer_offset
-                    .filter(|&off| ptr.offset == off)
-                    .map(|_| (StackBase::Rsp, 0)),
-            };
+            let whitelisted = self.abi_stack_base_register(ptr, use_site);
             if whitelisted.is_some() {
                 return whitelisted;
             }
