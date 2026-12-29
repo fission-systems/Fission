@@ -793,6 +793,11 @@ pub struct NirBuildStats {
     /// Edges virtualized via iterative select-bad-edge during collapse loop.
     #[serde(default)]
     pub structuring_select_bad_edge_count: usize,
+    /// `FISSION_FCS=only`: what became of each body of several blocks, keyed
+    /// by `emitted`, `early-return`, or why FCS emitted none (that body prints
+    /// its gotos). Empty, and not serialized, in every other run.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fcs_only_outcome_counts: std::collections::BTreeMap<String, usize>,
     /// Functions whose HIR presentation polish failed the structural firewall
     /// and was rolled back to the pre-polish tree.
     #[serde(default)]
