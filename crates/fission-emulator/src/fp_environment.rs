@@ -115,6 +115,12 @@ impl FpEnvironment {
         Ok(sign_only(size, bits))
     }
 
+    /// An exact tiny x87 result sets no flag, but still traps when the
+    /// underflow exception is unmasked.
+    pub(crate) fn x87_underflow_is_masked(self) -> bool {
+        self.control & (1 << 4) != 0
+    }
+
     pub(crate) fn context(self) -> FpContext {
         FpContext {
             rounding: self.rounding,
@@ -181,13 +187,12 @@ impl FpEnvironment {
     }
 }
 
-/// Canonical ext80 finite normal or signed zero; all other encodings
-/// require exception/denormal/stack handling beyond the admitted domain.
-pub(crate) fn is_x87_normal_or_zero(bits: u128) -> bool {
+/// Canonical ext80 signed zero, normal, infinity or NaN. Denormals need the
+/// denormal-operand exception and the other encodings are unsupported.
+pub(crate) fn is_x87_modelled(bits: u128) -> bool {
     let exponent = (bits >> 64) & 0x7fff;
     let significand = bits as u64;
-    (exponent == 0 && significand == 0)
-        || (exponent != 0 && exponent != 0x7fff && significand & (1 << 63) != 0)
+    (exponent == 0 && significand == 0) || (exponent != 0 && significand & (1 << 63) != 0)
 }
 
 fn sign_only(size: u32, bits: u128) -> u128 {

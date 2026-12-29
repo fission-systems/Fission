@@ -932,6 +932,55 @@ pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
     }
 }
 
+/// FIST(P)/FRNDINT on an ext80 value: integral by the context's rounding
+/// direction, with invalid for a signaling NaN, inexact when the value
+/// changes and `rounded_up` when its magnitude grew (C1).
+pub(crate) fn x87_round_integral(a: u128, ctx: &mut FpContext) -> u128 {
+    let mode = match ctx.rounding {
+        RoundingMode::NearestEven => IntegralRound::NearestEven,
+        RoundingMode::TowardNegative => IntegralRound::Floor,
+        RoundingMode::TowardPositive => IntegralRound::Ceil,
+        RoundingMode::TowardZero => IntegralRound::Truncate,
+    };
+    ctx.flags.invalid |= is_snan(Format::X87, a);
+    let result = round_integral(Format::X87, mode, a);
+    let changed = !is_nan(Format::X87, a) && result != a;
+    ctx.flags.inexact |= changed;
+    let magnitude = (1u128 << 79) - 1;
+    ctx.rounded_up = changed && (result & magnitude) > (a & magnitude);
+    result
+}
+
+/// The x87 NaN result of a two-operand instruction (Intel SDM vol. 1,
+/// "Rules for handling NaNs"): a lone NaN is quieted; of a signaling and a
+/// quiet one the quiet one wins; otherwise the larger significand. `None`
+/// when neither operand is a NaN.
+pub(crate) fn x87_propagated_nan(a: u128, b: u128, ctx: &mut FpContext) -> Option<u128> {
+    let fmt = Format::X87;
+    let chosen = match (is_nan(fmt, a), is_nan(fmt, b)) {
+        (false, false) => return None,
+        (true, false) => a,
+        (false, true) => b,
+        (true, true) if is_snan(fmt, a) != is_snan(fmt, b) => {
+            if is_snan(fmt, a) {
+                b
+            } else {
+                a
+            }
+        }
+        (true, true) => {
+            if (b as u64) > (a as u64) {
+                b
+            } else {
+                a
+            }
+        }
+    };
+    ctx.flags.invalid |= is_snan(fmt, a) || is_snan(fmt, b);
+    ctx.rounded_up = false;
+    Some(quiet(fmt, chosen))
+}
+
 // ── Conversions ─────────────────────────────────────────────────────────────
 
 /// Convert between formats. A NaN keeps its sign and the top bits of its

@@ -1411,6 +1411,143 @@ fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
     }
 }
 
+/// Intel SDM vol. 1 table 4-8: FIST(P) and FRNDINT round by FCW.RC.
+#[test]
+fn x87_integer_rounding_follows_the_control_word() {
+    // (value, result by RC: nearest-even, down, up, toward zero)
+    let cases: [(f64, [i64; 4]); 4] = [
+        (2.5, [2, 2, 3, 2]),
+        (-2.5, [-2, -3, -2, -2]),
+        (2.7, [3, 2, 3, 2]),
+        (0.3, [0, 0, 1, 0]),
+    ];
+    for (value, expected) in cases {
+        for (rc, &want) in expected.iter().enumerate() {
+            // FISTP m64 [rax], then FRNDINT.
+            for code in [[0xdfu8, 0x38], [0xd9, 0xfc]] {
+                let mut emu = x64_machine(&code, 1);
+                emu.write_register_u64("RAX", DATA).unwrap();
+                emu.write_register_u64("FPUControlWord", 0x037f | ((rc as u64) << 10))
+                    .unwrap();
+                emu.write_register_u64("FPUStatusWord", 0).unwrap();
+                write_reg(&mut emu, "ST0", &ext_from_f64(value));
+                emu.run().unwrap();
+                if code[0] == 0xdf {
+                    let ram = emu.state.ram_space();
+                    let got = emu.state.read_space(ram, DATA, 8).unwrap();
+                    assert_eq!(got, want.to_le_bytes(), "fistp {value} rc={rc}");
+                } else {
+                    let want = (want as f64).copysign(value);
+                    assert_eq!(
+                        read_reg(&mut emu, "ST0", 10),
+                        ext_from_f64(want),
+                        "frndint {value} rc={rc}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// FPREM1's quotient is rounded to nearest-even whatever FCW.RC says:
+/// 5 rem 2 is 5 - 2*2.
+#[test]
+fn x87_fprem1_quotient_ignores_the_rounding_control() {
+    for rc in 0u64..4 {
+        let mut emu = x64_machine(&[0xd9, 0xf5], 1);
+        emu.write_register_u64("FPUControlWord", 0x037f | (rc << 10))
+            .unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", &ext_from_f64(5.0));
+        write_reg(&mut emu, "ST1", &ext_from_f64(2.0));
+        emu.run().unwrap();
+        assert_eq!(read_reg(&mut emu, "ST0", 10), ext_from_f64(1.0), "rc={rc}");
+    }
+}
+
+/// The masked responses of Intel SDM vol. 1 section 4.9: the real indefinite
+/// for invalid, a signed infinity for divide-by-zero, NaN propagation.
+#[test]
+fn x87_masked_exceptions_deliver_the_default_response() {
+    let ext = |se: u16, significand: u64| {
+        let mut bytes = significand.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&se.to_le_bytes());
+        bytes
+    };
+    let one = ext(0x3fff, 1 << 63);
+    let zero = ext(0, 0);
+    let inf = ext(0x7fff, 1 << 63);
+    let indefinite = ext(0xffff, 0xc000_0000_0000_0000);
+    let quiet = ext(0x7fff, 0xc000_0000_0000_0001);
+    let signaling = ext(0x7fff, 0x8000_0000_0000_0002);
+    let big = ext(0x7ffe, 1 << 63);
+    let negative_one = ext(0xbfff, 1 << 63);
+    // (code, ST0, ST1, result, status)
+    for (code, a, b, want, status) in [
+        ([0xd8, 0xf1], &zero, &zero, &indefinite, 0x01u64), // fdiv 0/0
+        ([0xd8, 0xf1], &one, &zero, &inf, 0x04),            // fdiv 1/0
+        ([0xd9, 0xfa], &negative_one, &zero, &indefinite, 0x01), // fsqrt -1
+        ([0xd8, 0xc9], &big, &big, &inf, 0x28),             // fmul overflow
+        ([0xd8, 0xc1], &one, &quiet, &quiet, 0x00),         // fadd qNaN
+        ([0xd8, 0xc1], &signaling, &quiet, &quiet, 0x01),   // fadd sNaN, qNaN
+    ] {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("FPUControlWord", 0x037f).unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", a);
+        write_reg(&mut emu, "ST1", b);
+        emu.run().unwrap();
+        assert_eq!(&read_reg(&mut emu, "ST0", 10), want, "{code:x?}");
+        let got = emu.read_register_u64("FPUStatusWord").unwrap();
+        assert_eq!(got & !(1 << 9), status, "{code:x?}");
+    }
+
+    // FST m32fp [rax] of a NaN, an infinity and a value too large.
+    let large = ext(0x3fff + 200, 1 << 63);
+    for (value, rc, want, status) in [
+        (&quiet, 0u64, 0x7fc0_0000u32, 0x00u64),
+        (&inf, 0, 0x7f80_0000, 0x00),
+        (&large, 0, 0x7f80_0000, 0x28),
+        (&large, 3, 0x7f7f_ffff, 0x28),
+    ] {
+        let mut emu = x64_machine(&[0xd9, 0x10], 1);
+        emu.write_register_u64("RAX", DATA).unwrap();
+        emu.write_register_u64("FPUControlWord", 0x037f | (rc << 10))
+            .unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", value);
+        emu.run().unwrap();
+        let ram = emu.state.ram_space();
+        let got = emu.state.read_space(ram, DATA, 4).unwrap();
+        assert_eq!(got, want.to_le_bytes());
+        let got = emu.read_register_u64("FPUStatusWord").unwrap();
+        assert_eq!(got & !(1 << 9), status);
+    }
+
+    // With the zero-divide exception unmasked the run still stops.
+    let mut emu = x64_machine(&[0xd8, 0xf1], 1);
+    emu.write_register_u64("FPUControlWord", 0x037b).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0).unwrap();
+    write_reg(&mut emu, "ST0", &one);
+    write_reg(&mut emu, "ST1", &zero);
+    assert!(emu.run().is_err());
+    assert_eq!(read_reg(&mut emu, "ST0", 10), one);
+}
+
+/// The ext80 encoding of a zero or normal `f64`.
+fn ext_from_f64(v: f64) -> Vec<u8> {
+    let bits = v.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as u16;
+    let (significand, biased) = if v == 0.0 {
+        (0, 0)
+    } else {
+        ((1u64 << 63) | (bits << 11), exponent + 16383 - 1023)
+    };
+    let mut out = significand.to_le_bytes().to_vec();
+    out.extend_from_slice(&(biased | (((bits >> 63) as u16) << 15)).to_le_bytes());
+    out
+}
+
 #[test]
 fn x87_stack_top_tags_and_logical_views_follow_native_transitions() {
     // FNINIT, FLD1, FLDZ, FXCH ST1, FSTP ST1, FINCSTP, FDECSTP, FFREE ST0.

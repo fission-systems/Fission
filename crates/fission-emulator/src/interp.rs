@@ -794,7 +794,10 @@ impl Emulator {
                 | PcodeOpcode::FloatDiv,
                 [a, b],
             ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
-            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+            // `round` is FIST(P)/FRNDINT (and FPREM1's quotient) on x87.
+            (PcodeOpcode::FloatSqrt | PcodeOpcode::FloatRound, [a])
+                if out.size == 10 && a.size == 10 =>
+            {
                 Some(FpRegisters::X87Arithmetic)
             }
             _ => None,
@@ -807,7 +810,15 @@ impl Emulator {
             let control = self.read_register_u64("FPUControlWord")?;
             let status = self.read_register_u64("FPUStatusWord")?;
             self.read_register_u64("C1")?;
-            return Ok(Some(FpEnvironment::new(domain, control, status)?));
+            let mut env = FpEnvironment::new(domain, control, status)?;
+            // FIST(P) and FRNDINT round ST0 itself by RC. FPREM1 rounds a
+            // computed quotient, which is to nearest-even whatever RC says.
+            if op.opcode == PcodeOpcode::FloatRound
+                && op.inputs[0].space_id != self.state.register_space()
+            {
+                env.rounding = crate::softfloat::RoundingMode::NearestEven;
+            }
+            return Ok(Some(env));
         }
         if x86 {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
