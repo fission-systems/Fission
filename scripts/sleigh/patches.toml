@@ -351,3 +351,8 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "68000_integer_and_fpu_semantics"
+form = "in-place"
+args = ["68000/68000.sinc"]
