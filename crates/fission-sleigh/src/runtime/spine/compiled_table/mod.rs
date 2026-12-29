@@ -32,6 +32,7 @@ mod context;
 mod display;
 pub(crate) mod encode;
 mod feature_audit;
+mod forced;
 mod handles;
 mod runtime_index;
 mod selection;
@@ -62,6 +63,7 @@ pub use template_eval::{FlowEmitOptions, RuntimeFlowOverride};
 
 use context::*;
 use display::*;
+use forced::*;
 use handles::*;
 use runtime_index::*;
 use selection::*;
