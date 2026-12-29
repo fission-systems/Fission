@@ -266,10 +266,10 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
 
 /// The NaN an invalid operation produces on the guest.
 fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
-    let payload = if dn == DefaultNan::LegacyMips {
-        fmt.quiet_bit() - 1
-    } else {
-        fmt.quiet_bit()
+    let payload = match dn {
+        DefaultNan::LegacyMips => fmt.quiet_bit() - 1,
+        DefaultNan::AllOnes => (fmt.quiet_bit() << 1) - 1,
+        _ => fmt.quiet_bit(),
     };
     nan(fmt, dn == DefaultNan::Negative, payload)
 }
@@ -1888,6 +1888,7 @@ mod tests {
             (DefaultNan::Negative, 0xffc0_0000u128),
             (DefaultNan::Positive, 0x7fc0_0000),
             (DefaultNan::LegacyMips, 0x7fbf_ffff),
+            (DefaultNan::AllOnes, 0x7fff_ffff),
         ] {
             let run = |op, a, b| binop(op, Format::Single, NanPolicy::FirstOperand, dn, a, b);
             assert_eq!(run(FloatBinOp::Sub, inf, inf), want, "inf - inf");

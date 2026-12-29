@@ -1456,7 +1456,11 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
+                    // `__m68k_fround` reads an 80-bit float, so it is wide
+                    // without being a vector operation.
+                    if self.userop_map.get(&userop_id).map(String::as_str) != Some("__m68k_fround")
+                        && crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map)
+                    {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
@@ -1690,6 +1694,32 @@ impl Emulator {
             self.callother_result = sparc_align_data(first, second, gsr);
             return Ok(());
         }
+        // m68k `FMOVE FPn,<integer>` and `FINT`: round by FPCR's RND field
+        // (M68000 PRM, FPCR mode control byte), then saturate at the
+        // destination width.
+        if userop_name == "__m68k_fround" {
+            let (Some(source), Some(&mode)) = (op.inputs.get(1), input_vals.get(1)) else {
+                bail!("__m68k_fround takes a float and FPCR");
+            };
+            let fmt = Format::from_size(source.size)
+                .ok_or_else(|| anyhow::anyhow!("__m68k_fround: not a float"))?;
+            let bits =
+                Evaluator::concrete(&mut self.state, &mut self.solver).read_varnode_u128(source)?;
+            anyhow::ensure!(
+                !crate::softfloat::is_nan(fmt, bits),
+                "__m68k_fround: the integer a NaN converts to is not modelled"
+            );
+            let round = match (mode >> 4) & 3 {
+                0 => crate::softfloat::IntegralRound::NearestEven,
+                1 => crate::softfloat::IntegralRound::Truncate,
+                2 => crate::softfloat::IntegralRound::Floor,
+                _ => crate::softfloat::IntegralRound::Ceil,
+            };
+            let rounded = crate::softfloat::round_integral(fmt, round, bits);
+            self.callother_result =
+                crate::float_ops::float_trunc(fmt, rounded, output_size, self.arch.trunc_overflow);
+            return Ok(());
+        }
         // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
         // operator for. Out of range is the architecture's rule.
         if userop_name == FLOAT_TO_UNSIGNED {
@@ -1762,7 +1792,7 @@ impl Emulator {
     /// Whether this `CALLOTHER` is the guest entering the Linux kernel.
     ///
     /// Most architectures name a dedicated userop ([`is_syscall_userop`]).
-    /// Two lift their kernel entry through a general trap instruction and so
+    /// Some lift their kernel entry through a general trap instruction and so
     /// only count when the trap is the Linux syscall one: s390x `svc 0` (the
     /// number is in `r1`; `svc N` with N != 0 passes it as the immediate, which
     /// this does not model) and SPARC `ta 0x10` (32-bit) / `ta 0x6d` (64-bit).
@@ -1775,6 +1805,8 @@ impl Emulator {
         }
         let first = input_vals.first().copied();
         match name {
+            // `trap #0` is the Linux entry; the other vectors are not.
+            "__m68k_trap" => self.arch.name.starts_with("68000") && first == Some(0),
             "supervisor_call" => self.arch.name.starts_with("s390x") && first == Some(0),
             "sw_trap" => {
                 let linux_trap = if self.arch.pointer_size == 8 {

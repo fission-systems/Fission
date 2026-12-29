@@ -63,6 +63,10 @@ pub enum DefaultNan {
     /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
     /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
     LegacyMips,
+    /// Sign bit clear and every fraction bit set (binary32 0x7fffffff;
+    /// extended 7fff ffffffff ffffffff): the NaN the m68k FPU creates
+    /// (M68000 Family PRM, "Not-a-Numbers").
+    AllOnes,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be

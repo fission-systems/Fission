@@ -1033,6 +1033,45 @@ impl SimProcedure for SysUname {
     }
 }
 
+/// The m68k calls with no counterpart elsewhere (`arch/m68k/kernel/sys_m68k.c`).
+fn m68k_private_syscall(emu: &mut Emulator, raw: u64) -> Result<HleResult> {
+    let result = match raw {
+        // get_thread_area()
+        333 => emu.fs_base,
+        // set_thread_area(tp)
+        334 => {
+            let pointer = emu.syscall_arg(0);
+            emu.set_fs_base(pointer);
+            0
+        }
+        // atomic_cmpxchg_32(newval, oldval, _, _, _, addr): the previous value.
+        335 => {
+            let new = emu.syscall_arg(0);
+            let old = emu.syscall_arg(1);
+            let address = emu.syscall_arg(5);
+            match copy_from_guest_exact(emu, address, 4) {
+                Ok(bytes) => {
+                    let current = super::guest_load(emu, &bytes) & 0xffff_ffff;
+                    if current == old & 0xffff_ffff {
+                        let bytes = super::guest_bytes(emu, new, 4);
+                        match copy_to_guest_exact(emu, address, &bytes) {
+                            Ok(()) => current,
+                            Err(errno) => (-errno) as u64,
+                        }
+                    } else {
+                        current
+                    }
+                }
+                Err(errno) => (-errno) as u64,
+            }
+        }
+        // atomic_barrier()
+        _ => 0,
+    };
+    emu.set_syscall_return(result)?;
+    Ok(HleResult::Continue)
+}
+
 pub struct SysArchPrctl;
 impl SimProcedure for SysArchPrctl {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -1044,6 +1083,9 @@ impl SimProcedure for SysArchPrctl {
             emu.set_syscall_return(0)?;
             tracing::info!("sys_set_tls(0x{pointer:X})");
             return Ok(HleResult::Continue);
+        }
+        if emu.arch.name.starts_with("68000") {
+            return m68k_private_syscall(emu, raw);
         }
         if emu.arch.name.starts_with("x86:LE:32") && matches!(raw, 243 | 244) {
             let ptr = emu.syscall_arg(0);

@@ -34,6 +34,13 @@ pub trait CallingConvention: Send + Sync {
     /// Name of the register that holds the integer return value.
     fn return_reg(&self) -> &'static str;
 
+    /// Other registers an integer result is also returned in. m68k Linux GCC
+    /// returns a pointer in `A0` and an integer in `D0`, and a stand-in does
+    /// not know which its caller reads.
+    fn return_reg_mirrors(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Name of the register that holds the return address, if the architecture
     /// stores it in a link register (ARM lr, MIPS ra). Returns `None` for
     /// stack-based return (x86 call/ret).

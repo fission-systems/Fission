@@ -1,6 +1,34 @@
 use super::*;
 
 impl ArchInfo {
+    // ── Motorola 68000 ───────────────────────────────────────────────────────
+
+    /// m68k Linux (68020 and later with 68881/68040 FPU).
+    pub fn m68k() -> Self {
+        Self {
+            name: "68000:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            // M68000 PRM, "Not-a-Numbers": of two NaN operands the destination
+            // one is returned (p-code's first operand), and a created NaN has
+            // an all-ones mantissa. qemu-m68k 8.2.2 returns the source NaN of
+            // two instead.
+            nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::AllOnes,
+            // M68000 PRM 1.6.2: an out-of-range or infinite integer conversion
+            // stores the largest integer of the sign.
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A0", "A1", "A2", "A3", "A4", "A5",
+                "A6",
+            ],
+            cc: Box::new(M68kCc),
+        }
+    }
+
     // ── x86 ──────────────────────────────────────────────────────────────────
 
     /// x86-64, Windows (Win64 ABI)

@@ -55,6 +55,7 @@ impl ArchInfo {
             s if s.contains("PowerPC:BE:64") => ArchInfo::ppc64(),
             s if s.contains("PowerPC:LE:32") => ArchInfo::ppc32le(),
             s if s.contains("PowerPC:LE:64") => ArchInfo::ppc64le(),
+            s if s.starts_with("68000:BE:32") => ArchInfo::m68k(),
             s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
             s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
             s if s.starts_with("Hexagon:LE:32") => ArchInfo::hexagon(),

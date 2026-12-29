@@ -414,6 +414,32 @@ impl CallingConvention for Sparc64Cc {
     }
 }
 
+/// m68k System V ABI: every argument on the stack above the return address.
+pub struct M68kCc;
+impl CallingConvention for M68kCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["D0", "D1", "A0", "A1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D0"
+    }
+    fn return_reg_mirrors(&self) -> &'static [&'static str] {
+        &["A0"]
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + (n as u64) * 4
+    }
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        (endian == Endianness::Big).then_some(["D1", "D0"])
+    }
+}
+
 /// SPARC 32-bit V8/V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
 pub struct Sparc32Cc;
 impl CallingConvention for Sparc32Cc {
