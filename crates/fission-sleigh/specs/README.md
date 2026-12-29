@@ -854,3 +854,5 @@ Regenerate `ghidra_language_manifest.json` with
   return the canonical NaN for two NaNs. `scripts/sleigh/apply_sparc_muldiv32_and_fsr.py`:
   `umulcc`/`smulcc` set xcc from the 64-bit product, the 32-bit divides saturate on overflow
   (V9 A.10), and `%fsr` loads and stores move 4 or 8 bytes, so `FSR.RD` can be set.
+  On PowerPC `mtfsfi` also read its U field one bit off, and `mffscrni` swapped the two bits
+  of RM, so neither set `FPSCR.RN`.

@@ -161,10 +161,9 @@ impl FpEnvironment {
     pub(crate) fn finish(self, flags: FpFlags, denormal_operand: bool) -> Result<u64> {
         let bit = |flag: bool, shift: u32| u64::from(flag) << shift;
         match self.registers {
-            FpRegisters::Riscv
-            | FpRegisters::PowerPc
-            | FpRegisters::Sparc
-            | FpRegisters::S390 => Ok(self.status),
+            FpRegisters::Riscv | FpRegisters::PowerPc | FpRegisters::Sparc | FpRegisters::S390 => {
+                Ok(self.status)
+            }
             FpRegisters::Mxcsr => {
                 let raised = bit(flags.invalid, 0)
                     | bit(denormal_operand, 1)

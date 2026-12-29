@@ -2333,7 +2333,15 @@ mod ppc_single_format_tests {
         assert_eq!(ppc_double_from_single(0x7f80_0001), 0x7ff0_0000_2000_0000);
         assert_eq!(ppc_single_from_double(0x7ff0_0000_2000_0000), 0x7f80_0001);
         // Every single survives the round trip, denormals included.
-        for word in [0, 0x8000_0000, 1, 0x007f_ffff, 0x0080_0000, 0x3f80_0000, 0xff80_0000] {
+        for word in [
+            0,
+            0x8000_0000,
+            1,
+            0x007f_ffff,
+            0x0080_0000,
+            0x3f80_0000,
+            0xff80_0000,
+        ] {
             assert_eq!(ppc_single_from_double(ppc_double_from_single(word)), word);
         }
         // Extra fraction bits are dropped, not rounded.
