@@ -105,6 +105,9 @@ pub fn encode(&self, request: &InstructionRequest, address: u64)
     -> Result<Encoded, EncodeError>;
 ```
 
+An operand may also be written out in `syntax` instead of left as `{}`, so the
+decoder's own text is a request.
+
 `Encoded` carries the bytes and the decoder's reading of them. `EncodeError`
 distinguishes unknown mnemonic, no matching operand shape, value not
 representable (out of range or misaligned), shadowed by another constructor, and

@@ -42,6 +42,32 @@ Supporting types/functions:
 - `build_cfg_blocks`
 - `is_terminal_control_flow`
 
+## Encoding
+
+`runtime::Encoder` writes one instruction's bytes from the same tables the decoder
+reads: a mnemonic, the operand syntax as the decoder prints it (`{}` where an
+`Operand` goes, or the operand written out) and an address. It never returns bytes
+it did not decode back as the request, and it has no per-ISA code.
+
+```rust
+let frontend = RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default")?;
+let encoder = Encoder::new(&frontend)?;
+let request = InstructionRequest {
+    mnemonic: "addi",
+    syntax: "{}, {}, {}",
+    operands: &[
+        Operand::Register("a0".to_string()),
+        Operand::Register("a1".to_string()),
+        Operand::Immediate(16),
+    ],
+    accept_aliases: &[],
+};
+let bytes = encoder.encode(&request, 0x1000)?.bytes;
+```
+
+`cargo run -p fission-sleigh --profile quick-release --example encode_sweep`
+reports, for each language, how much of the decoder's output encodes back.
+
 ## Current structure
 
 ```text
