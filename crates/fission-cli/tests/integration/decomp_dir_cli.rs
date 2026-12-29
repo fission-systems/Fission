@@ -154,6 +154,44 @@ fn each_output_equals_the_single_file_command() {
     }
 }
 
+/// `lib/Foo.so` and `lib/foo.so` would be one output where case is ignored.
+#[test]
+fn names_that_differ_only_in_case_keep_both_outputs() {
+    const PAIR: [&str; 2] = ["lib/Foo.so", "lib/foo.so"];
+    let (folder, out) = (tempdir().unwrap(), tempdir().unwrap());
+    let dir = folder.path();
+    write(dir, PAIR[0], &typedb());
+    // A folder that ignores case cannot hold both; the naming has unit tests.
+    if dir.join(PAIR[1]).exists() {
+        return;
+    }
+    let csel = fixture("../fission-sleigh/fixtures/a64_csel_select.so");
+    write(dir, PAIR[1], &csel);
+    ok(&decomp_dir(dir, out.path(), &[]));
+    let outputs = PAIR.map(|rel| row(out.path(), rel)["output"].as_str().unwrap().to_string());
+    assert_ne!(outputs[0].to_lowercase(), outputs[1].to_lowercase());
+    for (rel, output) in PAIR.iter().zip(&outputs) {
+        let alone = out.path().join("alone.c");
+        ok(&run(&[
+            "--no-db",
+            "decomp",
+            str(&dir.join(rel)),
+            "--project",
+            "-o",
+            str(&alone),
+        ]));
+        assert_eq!(
+            text(&std::fs::read(out.path().join(output)).unwrap()),
+            text(&std::fs::read(&alone).unwrap()),
+            "{rel}"
+        );
+    }
+    // The same names again, so the results are reused.
+    let first = rows(out.path());
+    ok(&decomp_dir(dir, out.path(), &[]));
+    assert_eq!(rows(out.path()), first);
+}
+
 #[test]
 fn json_output_equals_decomp_all_json() {
     let (folder, out) = (corpus(), tempdir().unwrap());

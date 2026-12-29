@@ -603,7 +603,7 @@ fn interrupt(run: &Run, args: &DecompDirArgs, entries: &[&ScanEntry]) -> ! {
     }
     run.end(RunEndReason::Interrupted);
     for entry in entries {
-        let output = output_path(&args.output, &entry.rel, args.json);
+        let output = output_path(&args.output, &entry.name, args.json);
         let _ = std::fs::remove_file(temporary_path(&output));
     }
     let _ = std::fs::remove_file(probe_output(args));
@@ -695,7 +695,7 @@ fn one_file(
 ) -> Result<FileRow> {
     run.check()?;
     let file = label(&entry.rel);
-    let output = output_path(&args.output, &entry.rel, args.json);
+    let output = output_path(&args.output, &entry.name, args.json);
     let database = database_digest(args, &entry.path);
     // The file on disk must still be the one this row describes: a later run
     // over other content or options writes to the same path. A file the
@@ -784,7 +784,7 @@ fn one_file(
                 };
                 row.output = Some(format!(
                     "files/{}.{}",
-                    row.path,
+                    label(&entry.name),
                     if args.json { "json" } else { "c" }
                 ));
                 row.output_sha256 = Some(sha256);
