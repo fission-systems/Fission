@@ -16,6 +16,7 @@ mod debug_decomp;
 mod debug_provider;
 #[cfg(feature = "debugger")]
 mod debug_session;
+mod decomp_dir;
 mod disasm;
 pub mod embed;
 mod evidence;
@@ -66,6 +67,7 @@ use patch::run_patch;
 use pcode_stages::emit_pcode_stages;
 use pcode_topology::emit_pcode_topology;
 use raw_pcode::emit_raw_pcode;
+use rust_decomp::hooks::{Hooks, Phase, say};
 use rust_decomp::run_decompilation_rust_sleigh;
 pub use search::SearchQuery;
 use search::run_search;
@@ -110,7 +112,10 @@ fn command_needs_packer_warning(cli: &OneShotArgs) -> bool {
     true
 }
 
-fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::DetectionResult {
+fn warn_if_packed_or_protected(
+    binary: &LoadedBinary,
+    hooks: &Hooks,
+) -> fission_loader::DetectionResult {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
         .detections
@@ -134,9 +139,12 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::Detecti
             None => d.name.clone(),
         })
         .collect();
-    eprintln!(
-        "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
-        names.join(", ")
+    say(
+        hooks,
+        &format!(
+            "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
+            names.join(", ")
+        ),
     );
     let statically_unpackable = binary
         .packing
@@ -146,8 +154,9 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::Detecti
             p.unpack_support == fission_loader::loader::packers::UnpackSupport::Static
         });
     if statically_unpackable && binary.unpacked_from.is_none() {
-        eprintln!(
-            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
+        say(
+            hooks,
+            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program.",
         );
     }
     detection
@@ -281,6 +290,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         }
         ParsedInvocation::Sandbox(args) => run_sandbox(args),
         ParsedInvocation::Verify(args) => run_verify(args),
+        ParsedInvocation::DecompDir(args) => decomp_dir::run_decomp_dir(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
@@ -2072,6 +2082,11 @@ fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
 }
 
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
+    execute_command_with(cli, None)
+}
+
+/// [`execute_command`] inside a process that runs several of them.
+fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     if cli.verbose {
         eprintln!(
             "[*] Analysis cache: {}",
@@ -2081,6 +2096,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     }
 
     let needs_discovery = command_needs_function_discovery(cli);
+    let loading = hooks.as_ref().map(|hooks| hooks.phase(Phase::Load));
     let program = match load::load_program(&load::LoadRequest {
         path: &cli.binary,
         flags: &cli.load_flags(),
@@ -2114,6 +2130,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         archive_member,
         loaded_bytes_are_the_file,
     } = program;
+    drop(loading);
 
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
@@ -2135,7 +2152,9 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             );
         }
     } else {
+        let discovering = hooks.as_ref().map(|hooks| hooks.phase(Phase::Discover));
         let report = discover_functions_with_runtime(&mut binary);
+        drop(discovering);
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
@@ -2158,14 +2177,31 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         );
     }
 
+    // Reading what is beside the program and checking it can hang or die like
+    // loading it, so a host hears of this stage too.
+    let preparing = hooks.as_ref().map(|hooks| hooks.phase(Phase::Load));
+
     // Decisions someone made about this binary, put back onto it before
     // anything reads it. Everything downstream -- listing, decompiling,
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
+    // Caches that outlive one binary are keyed by its content hash, but what
+    // is beside a file (saved decisions, a debug companion) also changes what
+    // is recovered. A process that loads several gives each file entries of
+    // its own. Set only now: the database is matched against the unchanged
+    // hash.
+    if let Some(tag) = hooks.as_ref().and_then(|hooks| hooks.cache_tag()) {
+        binary.hash = rust_decomp::hooks::tagged_hash(&binary.hash, &tag);
+    }
+
+    if let Some(hooks) = &hooks {
+        hooks.loaded(&binary);
+    }
 
     let cached_detection =
-        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary));
+        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary, &hooks));
+    drop(preparing);
 
     if cli.info {
         return Ok(print_binary_info(
@@ -2377,7 +2413,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             );
         }
 
-        run_decompilation_rust_sleigh(cli, &binary, &binary_data)?;
+        run_decompilation_rust_sleigh(cli, &binary, &binary_data, hooks)?;
         return Ok(());
     }
 
