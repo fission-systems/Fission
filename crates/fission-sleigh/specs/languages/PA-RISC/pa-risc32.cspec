@@ -30,6 +30,9 @@
       </input>
 
       <output>
+        <pentry minsize="5" maxsize="8">
+          <addr space="join" piece1="r28" piece2="r29"/>
+        </pentry>
         <pentry minsize="1" maxsize="4">
           <register name="r28"/>
         </pentry>
@@ -37,8 +40,6 @@
       
       <unaffected>
         <register name="r0"/>
-        <register name="r1"/>
-        <register name="rp"/>
         <register name="r3"/>
         <register name="r4"/>
         <register name="r5"/>
@@ -55,13 +56,8 @@
         <register name="r16"/>
         <register name="r17"/>
         <register name="r18"/>
-        <register name="r19"/>
-        <register name="r20"/>
-        <register name="r21"/>
-        <register name="r22"/>
         <register name="dp"/>
         <register name="sp"/>
-        <register name="r31"/>
       </unaffected>
       
     </prototype>

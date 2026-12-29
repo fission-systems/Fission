@@ -142,43 +142,30 @@ with : phase=1 {
 
 # This is the "begin" version for big endian. I am not doing the little endian version.
 :STBYS^storeBytesShortCmplt^storeCC RR,lse5^SRRB 		is opfam=0x03 & subop=0xC & one=1 & storeBytesShortCmplt & storeCC & lse5 & SRRB & RR & u=0 {
-	# get the address, which is most likely not word aligned
 	addr:$(ADDRSIZE) = storeBytesShortCmplt;
-	# figure out how many bytes need to be written
-	local numBytes = 4 - (addr & 0x3);
-	# this is the address where we stop (one byte past the last address to which we write)
-	local finalAddr = addr + numBytes;
-	# copy the contents of RR
-	data:$(REGSIZE) = RR >> ((4 - numBytes) * 8);
-	# use a for loop to write out the 1,2,3, or 4 bytes
+	data:$(REGSIZE) = RR;
+	local finalAddr = (addr & 0xfffffffc) + 4;
 	<LOOP>
-	if (addr == finalAddr) goto <DONE>;
-	*[ram]:1 addr = data:1;
+	if (finalAddr == addr) goto <DONE>;
+	finalAddr = finalAddr - 1;
+	*[ram]:1 finalAddr = data:1;
 	data = data >> 8;
-	addr = addr + 1;
 	goto <LOOP>;
 	<DONE>
 }
 
 # This is the "end" version for big endian. I am not doing the little endian version.
 :STBYS^storeBytesShortCmplt^storeCC RR,lse5^SRRB 		is opfam=0x03 & subop=0xC & one=1 & storeBytesShortCmplt & storeCC & lse5 & SRRB & RR & u=1 {
-	# get the address, which is most likely not word aligned
 	addr:$(ADDRSIZE) = storeBytesShortCmplt;
-	# figure out how many bytes need to be written
-	local numBytes = (addr & 0x3);
-	# now make a word aligned address
-	addr = addr & 0x3;
-	# this is the address where we stop (one byte past the last address to which we write)
-	local finalAddr = addr + numBytes;
-	# copy the contents of RR
+	local numBytes = addr & 0x3;
 	data:$(REGSIZE) = RR >> ((4 - numBytes) * 8);
-
-	# use a for loop to write out the 1,2,3, or 4 bytes
+	addr = addr & 0xfffffffc;
+	local finalAddr = addr + numBytes;
 	<LOOP>
-	if (addr == finalAddr) goto <DONE>;
-	*[ram]:1 addr = data:1;
+	if (finalAddr == addr) goto <DONE>;
+	finalAddr = finalAddr - 1;
+	*[ram]:1 finalAddr = data:1;
 	data = data >> 8;
-	addr = addr + 1;
 	goto <LOOP>;
 	<DONE>
 }
@@ -444,7 +431,7 @@ with : phase=1 {
 
 # this is the idiom for return from subroutine
 # currently we pull it out so we don't print out the R0, but we could modify this to do a return...
-:BV^nullifyForBranch (RB)									is opfam=0x3A & c=0x6 & RB & nullifyForBranch & reg1=0 & ReturnTarget & bit0=0 & n=1 & $(COMMON)
+:BV^nullifySymForBranch (RB)									is opfam=0x3A & c=0x6 & RB & nullifySymForBranch & reg1=0 & ReturnTarget & bit0=0 & n=1 & $(COMMON)
 {
 	return [branchIndDest];
 }
@@ -490,7 +477,7 @@ with : phase=1 {
 
 #### MOVIB
 
-:MOVIB^SEDCondSym^nullifyForBranch im5,R2dst,branchTarget2W		is opfam=0x33 & R2dst & im5 & nullifyForBranch & branchTarget2W & DepCond & SEDCondSym & n=0 & $(COMMON)
+:MOVIB^SEDCondSym^nullifyForBranch highlse5,R2dst,branchTarget2W		is opfam=0x33 & R2dst & highlse5 & nullifyForBranch & branchTarget2W & DepCond & SEDCondSym & n=0 & $(COMMON)
  	[ branchEnable = 1;
 	  globalset(inst_next, branchEnable);
 	  branchType = 2; # conditional imm branch
@@ -499,14 +486,14 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
-	R2dst = sext(im5:1);
-	nullifyCondResult = sext(im5:1);
+	R2dst = sext(highlse5);
+	nullifyCondResult = sext(highlse5);
 	build DepCond; # force the condition evaluation after the move
 	branchExecuted = 1;
 	branchCond = DepCond;
 }
 
-:MOVIB^SEDCondSym^nullifyForBranch im5,R2dst,branchTarget2W		is opfam=0x33 & R2dst & im5 & nullifyForBranch & branchTarget2W & displacement2W & DepCond & SEDCondSym & n=1 & $(COMMON)
+:MOVIB^SEDCondSym^nullifyForBranch highlse5,R2dst,branchTarget2W		is opfam=0x33 & R2dst & highlse5 & nullifyForBranch & branchTarget2W & displacement2W & DepCond & SEDCondSym & n=1 & $(COMMON)
  	[ branchEnable = 1;
 	  globalset(inst_next, branchEnable);
 	  branchType = 2; # conditional imm branch
@@ -515,8 +502,8 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
-	R2dst = sext(im5:1);
-	nullifyCondResult = sext(im5:1);
+	R2dst = sext(highlse5);
+	nullifyCondResult = sext(highlse5);
 	build DepCond; # force the condition evaluation after the move
 	branchCond = DepCond;
 	branchExecuted = 1;
@@ -533,6 +520,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	build RegAddCond; # force the condition evaluation before the move
 	branchCond = RegAddCond;
 	branchExecuted = 1;
@@ -548,6 +536,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	build RegAddCond; # force the condition evaluation before the move
 	branchCond = RegAddCond;
 	branchExecuted = 1;
@@ -566,6 +555,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	build RegAddCond; # force the condition evaluation before the move
 	branchCond = !RegAddCond;
 	branchExecuted = 1;
@@ -581,6 +571,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	build RegAddCond; # force the condition evaluation before the move
 	branchCond = !RegAddCond;
 	branchExecuted = 1;
@@ -598,6 +589,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = sext(highlse5); addCondB = R2; addCondC = 0;
 	build RegAddCondI; # force the condition evaluation before the move
 	branchCond = RegAddCondI;
 	branchExecuted = 1;
@@ -613,6 +605,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = sext(highlse5); addCondB = R2; addCondC = 0;
 	build RegAddCondI; # force the condition evaluation before the move
 	branchCond = RegAddCondI;
 	branchExecuted = 1;
@@ -629,6 +622,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = sext(highlse5); addCondB = R2; addCondC = 0;
 	build RegAddCondI; # force the condition evaluation before the move
 	branchCond = ! RegAddCondI;
 	branchExecuted = 1;
@@ -644,6 +638,7 @@ with : phase=1 {
 	  globalset(inst_next, branchCouldBeNullified);
 	]
 {
+	addCondA = sext(highlse5); addCondB = R2; addCondC = 0;
 	build RegAddCondI; # force the condition evaluation before the move
 	branchCond = ! RegAddCondI;
 	branchExecuted = 1;
@@ -728,7 +723,7 @@ define pcodeop getCurrentSpace;
 	branchExecuted = 1;
 }
 
-:BE^nullifyForBranch externalTarget		is opfam=0x38 & nullifyForBranch & externalTarget & SR3bit & n=1 & $(COMMON)
+:BE^nullifySymForBranch externalTarget		is opfam=0x38 & nullifySymForBranch & externalTarget & SR3bit & n=1 & $(COMMON)
 {
 	iasq_front = SR3bit; # set the space ID to the new space ID
 	goto [externalTarget];
@@ -751,7 +746,7 @@ define pcodeop getCurrentSpace;
 	branchExecuted = 1;
 }
 
-:BE^",L"^nullifyForBranch externalTarget,SR0,R31	is opfam=0x39 & nullifyForBranch & SR0 & R31 & SR3bit & externalTarget & n=1 & $(COMMON)
+:BE^",L"^nullifySymForBranch externalTarget,SR0,R31	is opfam=0x39 & nullifySymForBranch & SR0 & R31 & SR3bit & externalTarget & n=1 & $(COMMON)
 {
 	r31 = inst_next+4; # store the link/return address
 	sr0 = iasq_front; # store the link/return space ID 
@@ -773,7 +768,7 @@ define pcodeop getCurrentSpace;
 	branchExecuted = 1;
 }
 
-:B^",GATE"^nullifyForBranch branchTarget3W,R2dst					is opfam=0x3A & c=0x1 & R2dst & nullifyForBranch & branchTarget3W & n=1 & $(COMMON)
+:B^",GATE"^nullifySymForBranch branchTarget3W,R2dst					is opfam=0x3A & c=0x1 & R2dst & nullifySymForBranch & branchTarget3W & n=1 & $(COMMON)
 {
 	R2dst = changePrivLevel();
 	goto [branchTarget3W];
@@ -788,6 +783,7 @@ define pcodeop getCurrentSpace;
 define pcodeop trap;
 
 :ADD^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x18 & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	pswCB = carry(R1,R2);
 	RT = R1 + R2;
 	build AddCondNullify;
@@ -795,11 +791,13 @@ define pcodeop trap;
 
 # this version intentionally does not set the carry bits
 :ADD^",L"^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x28 & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	RT = R1 + R2;
 	build AddCondNullify;
 }
 
 :ADDO^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x38 & m=0 & R1 & R2 & RT & AddCondSym & AddCondNullify {
+	addCondA = R1; addCondB = R2; addCondC = 0;
 	if (scarry(R1,R2)) goto <TRAP>;
 	pswCB = carry(R1,R2);
 	RT = R1 + R2;
@@ -811,14 +809,16 @@ define pcodeop trap;
 }
 
 :ADD^",C"^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x1C & m=0 & R1 & R2 & RT & AddCondSym & AddCondNullify {
-	local partialSum = R2 + zext(pswCB);
-	pswCB = carry(partialSum, R1);
-	RT = partialSum + R1;
+	addCondA = R1; addCondB = R2; addCondC = zext(pswCB);
+	wide:8 = zext(addCondA) + zext(addCondB) + zext(addCondC);
+	RT = wide:4;
+	pswCB = wide(4);
 	build AddCondNullify;
 }
 
 # TODO This may need some work
 :ADD^",CO"^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x3C & m=0 & R1 & R2 & RT & AddCondSym & AddCondNullify {
+	addCondA = R1; addCondB = R2; addCondC = zext(pswCB);
 	local partialSum = R2 + zext(pswCB);
 	partialCarry:1 = carry(R2, zext(pswCB));
 	partialOverflow:1 = scarry(R2, zext(pswCB));
@@ -838,6 +838,7 @@ define pcodeop trap;
 }
 
 :SH1ADD^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x19 & m=0 & R1 & R2 & RT & AddCond & AddCondSym & AddCondNullify {
+	addCondA = R1 << 1; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 1;
 	pswCB = carry(shiftedR1,R2);
 	RT = shiftedR1 + R2;
@@ -845,12 +846,14 @@ define pcodeop trap;
 }
 
 :SH1ADDL^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x29 & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 1; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 1;
 	RT = shiftedR1 + R2;
 	build AddCondNullify;
 }
 
 :SH1ADDO^SEDCondSym R1,R2,RT	is opfam=0x02 & op=0x39 & m=0 & R1 & R2 & RT & AddCondNullify & SEDCondSym {
+	addCondA = R1 << 1; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 1;
 	if (scarry(shiftedR1, R2)) goto <TRAP>;
 	pswCB = carry(shiftedR1,R2);
@@ -863,6 +866,7 @@ define pcodeop trap;
 }
 
 :SH2ADD^SEDCondSym R1,R2,RT	is opfam=0x02 & op=0x1A & m=0 & R1 & R2 & RT & AddCondNullify & SEDCondSym {
+	addCondA = R1 << 2; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 2;
 	pswCB = carry(shiftedR1,R2);
 	RT = shiftedR1 + R2;
@@ -870,12 +874,14 @@ define pcodeop trap;
 }
 
 :SH2ADDL^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x2A & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 2; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 2;
 	RT = shiftedR1 + R2;
 	build AddCondNullify;
 }
 
 :SH2ADDO^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x3A & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 2; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 2;
 	if (scarry(shiftedR1, R2)) goto <TRAP>;
 	pswCB = carry(shiftedR1,R2);
@@ -888,6 +894,7 @@ define pcodeop trap;
 }
 
 :SH3ADD^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x1B & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 3; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 3;
 	pswCB = carry(shiftedR1,R2);
 	RT = shiftedR1 + R2;
@@ -895,12 +902,14 @@ define pcodeop trap;
 }
 
 :SH3ADDL^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x2B & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 3; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 3;
 	RT = shiftedR1 + R2;
 	build AddCondNullify;
 }
 
 :SH3ADDO^AddCondSym R1,R2,RT	is opfam=0x02 & op=0x3B & m=0 & R1 & R2 & RT & AddCondNullify & AddCondSym {
+	addCondA = R1 << 3; addCondB = R2; addCondC = 0;
 	local shiftedR1 = R1 << 3;
 	if (scarry(shiftedR1, R2)) goto <TRAP>;
 	pswCB = carry(shiftedR1,R2);
@@ -914,34 +923,37 @@ define pcodeop trap;
 
 :SUB^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x10 & m=0 & R1 & R2 & RT & CSCondSym & CSCondNullify {
 	pswCB = ! (R1 < R2);
-	RT = R1 - R2;
 	build CSCondNullify;
+	RT = R1 - R2;
 }
 
 :SUB",O"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x30 & m=0 & R1 & R2 & RT & CSCondSym & CSCondNullify {
 	if (sborrow(R1,R2)) goto <TRAP>;
 	pswCB = ! (R1 < R2);
-	RT = R1 - R2;
 	build CSCondNullify;
+	RT = R1 - R2;
 	goto <DONE>;
 	<TRAP>
 	trap();
 	<DONE>
 }
 
-:SUB",B"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x14 & m=0 & R1 & R2 & RT & CSCondSym & CSCondNullify {
-	right:$(REGSIZE) = ~R2 + zext(pswCB);
-	pswCB =  ! (R1 < right); #! carry(R1, right);
-	RT = R1 + right;
-	build CSCondNullify;
+:SUB",B"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x14 & m=0 & R1 & R2 & RT & CSCondSym & SubbCondNullify {
+	addCondA = R1; addCondB = ~R2; addCondC = zext(pswCB);
+	wide:8 = zext(addCondA) + zext(addCondB) + zext(addCondC);
+	build SubbCondNullify;
+	RT = wide:4;
+	pswCB = wide(4);
 }
 
-:SUB",BO"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x34 & m=0 & R1 & R2 & RT & CSCondSym & CSCondNullify {
-	right:$(REGSIZE) = ~R2 + zext(pswCB);
-	if (sborrow(R1,right)) goto <TRAP>;
-	pswCB =  ! (R1 < right);
-	RT = R1 + right;
-	build CSCondNullify;
+:SUB",BO"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x34 & m=0 & R1 & R2 & RT & CSCondSym & SubbCondNullify {
+	addCondA = R1; addCondB = ~R2; addCondC = zext(pswCB);
+	wide:8 = zext(addCondA) + zext(addCondB) + zext(addCondC);
+	signedWide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC);
+	if (signedWide != sext(wide:4)) goto <TRAP>;
+	build SubbCondNullify;
+	RT = wide:4;
+	pswCB = wide(4);
 	goto <DONE>;
 	<TRAP>
 	trap();
@@ -952,8 +964,8 @@ define pcodeop trap;
 # this instruction does not have a nullify form
 :SUB",T"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x13 & m=0 & R1 & R2 & RT & CSCondSym & CSCond {
 	pswCB = ! (R1 < R2);
-	RT = R1 - R2;
 	build CSCond;
+	RT = R1 - R2;
 	if (CSCond) goto <TRAP>;
 	goto <DONE>;
 	<TRAP>
@@ -964,8 +976,8 @@ define pcodeop trap;
 :SUB",TO"^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x33 & m=0 & R1 & R2 & RT & CSCondSym & CSCond {
 	if (sborrow(R1,R2)) goto <TRAP>;
 	pswCB = ! (R1<R2);
-	RT = R1 - R2;
 	build CSCond;
+	RT = R1 - R2;
 	if (CSCond) goto <TRAP>;
 	goto <DONE>;
 	<TRAP>
@@ -977,16 +989,17 @@ define pcodeop trap;
 :DS^CSCondSym R1,R2,RT	is opfam=0x02 & op=0x11 & m=0 & R1 & R2 & RT & CSCondSym & CSCondNullify {
 	local origR2 = R2;
 	left:$(REGSIZE) =  (R1 << 1) | zext(pswCB);
-	if (pswV) goto <MINUS>;
-		right:$(REGSIZE) = R2;
-		goto <CONTINUE>;
-	<MINUS>
-		right = ~R2 + 1;
-	<CONTINUE>	
+	right:$(REGSIZE) = R2;
+	carryIn:8 = 0;
+	if (!pswV) goto <CONTINUE>;
+		right = ~R2;
+		carryIn = 1;
+	<CONTINUE>
 
-	RT = left + right;
+	wide:8 = zext(left) + zext(right) + carryIn;
+	RT = wide:4;
 
-	pswCB = carry(left,right);
+	pswCB = wide(4);
 
 # handle pswV -- I'm using R2 here, the book says R2, but non-restoring algorithms usually use R1, so
 # this could be the error.
@@ -1052,6 +1065,7 @@ define pcodeop trap;
 }
 
 :ADDI^AddCondSym lse11,R2,R1dst	is opfam=0x2D & bit11=0 & lse11 & R2 & R1dst & AddCondSym & AddCondI11Nullify {
+	addCondA = sext(lse11); addCondB = R2; addCondC = 0;
 	tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
 	R1dst = R2 + lse11;
 	pswCB = carry(tmp,lse11);
@@ -1060,6 +1074,7 @@ define pcodeop trap;
 
 # PA1.1 this is ADDIO, PA2.0 is ADDI,TSV (trap on signed overflow)
 :ADDI^",TSV"^AddCondSym lse11,R2,R1dst	is opfam=0x2D & bit11=1 & lse11 & R2 & R1dst & AddCondSym & AddCondI11Nullify {
+	addCondA = sext(lse11); addCondB = R2; addCondC = 0;
         tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
 	if (scarry(R2, lse11) == 1:1) goto <TRAP>;
 	R1dst = R2 + lse11;
@@ -1073,6 +1088,7 @@ define pcodeop trap;
 
 # PA11 this is ADDIT, PA2.0 this is ADDI,TC
 :ADDI^",TC"^AddCondSym lse11,R2,R1dst	is opfam=0x2C & bit11=0 & lse11 & R2 & R1dst & AddCondSym & AddCondI11 {
+	addCondA = sext(lse11); addCondB = R2; addCondC = 0;
         tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
 	R1dst = R2 + lse11;
 	build AddCondI11;
@@ -1086,6 +1102,7 @@ define pcodeop trap;
 
 # PA11 this is ADDITO, PA2.0 this is ADDI,TC,TSV
 :ADDI^",TC,TSV"^AddCondSym lse11,R2,R1dst	is opfam=0x2C & bit11=1 & lse11 & R2 & R1dst & AddCondSym & AddCondI11 {
+	addCondA = sext(lse11); addCondB = R2; addCondC = 0;
         tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
 	R1dst = R2 + lse11;
 	build AddCondI11;
@@ -1100,21 +1117,21 @@ define pcodeop trap;
 
 :SUBI^CSCondSym lse11,R2,R1dst		is opfam=0x25 & bit11=0 & lse11 & R2 & R1dst & CSCondI11Nullify & CSCondSym {
         tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
+	build CSCondI11Nullify;
 	R1dst = lse11 - R2;
 	pswCB = !(lse11 < tmp);
-	build CSCondI11Nullify;
 }
 
 :SUBI^",TSV"^CSCondSym lse11,R2,R1dst	is opfam=0x25 & bit11=1 & lse11 & R2 & R1dst & CSCondI11 & CSCondSym & CSCondI11Nullify {
         tmp:$(REGSIZE) = R2; # Don't clobber the original value, when R1 is the same as R2
 	if (sborrow(lse11, R2) == 1:1) goto <TRAP>;
+	build CSCondI11Nullify;
 	R1dst = lse11 - R2;
 	pswCB = !(lse11 < tmp);
 	goto <DONE>;
 	<TRAP>
 	trap();
 	<DONE>
-	build CSCondI11Nullify;
 }
 
 :CMPICLR^CSCondSym lse11,R2,R1dst	is opfam=0x24 & bit11=0 & lse11 & R2 & R1dst & CSCondI11Nullify & CSCondSym
@@ -1473,171 +1490,167 @@ define pcodeop diag;
 
 # Floating Point Loads, 32 bit, indirect/indexed
 :FLDW^indexedWordAccessCmplt^loadCC RX^SRRB,FPRT32		is opfam=0x09 & zero=0 & bit9=0 & bits78=0 & indexedWordAccessCmplt & loadCC & SRRB & RX & FPRT32 & SPCBASE & u=0 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
     FPRT32 = zext(*:4 addr);
 } 
 
 :FLDW^indexedWordAccessCmplt^loadCC RX^SRRB,FPRT32		is opfam=0x09 & zero=0 & bit9=0 & bits78=0 & indexedWordAccessCmplt & loadCC & SRRB & RX & FPRT32 & SPCBASE & u=1 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
     FPRT32 = zext(*:4 addr);
 } 
 
 :FLDW^indexedWordAccessCmplt^loadCC RX^SRRB,FPRT32		is opfam=0x09 & zero=0 & bit9=0 & bits78=0 & indexedWordAccessCmplt & loadCC & SRRB & RX & RB & FPRT32 & SPCBASE & u=0 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
     FPRT32 = zext(*:4 addr);
-    RB = RB + RX;
 } 
 
 :FLDW^indexedWordAccessCmplt^loadCC RX^SRRB,FPRT32		is opfam=0x09 & zero=0 & bit9=0 & bits78=0 & indexedWordAccessCmplt & loadCC & SRRB & RB & RX & FPRT32 & SPCBASE & u=1 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
     FPRT32 = zext(*:4 addr);
-    RB = RB + RX;
 } 
 
 # Floating Point Loads, 64 bit, indirect/indexed
 :FLDD^indexedDoublewordAccessCmplt^loadCC RX^SRRB,FPRT64		is opfam=0x0B & zero=0 & bit9=0 & sfu=0 & indexedDoublewordAccessCmplt & loadCC & SRRB & RX & FPRT64 & SPCBASE & u=0 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
     FPRT64 = zext(*:8 addr);
 } 
 
 :FLDD^indexedDoublewordAccessCmplt^loadCC RX^SRRB,FPRT64		is opfam=0x0B & zero=0 & bit9=0 & sfu=0 & indexedDoublewordAccessCmplt & loadCC & SRRB & RX & FPRT64 & SPCBASE & u=1 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
     FPRT64 = zext(*:8 addr);
 } 
 
 :FLDD^indexedDoublewordAccessCmplt^loadCC RX^SRRB,FPRT64		is opfam=0x0B & zero=0 & bit9=0 & sfu=0 & indexedDoublewordAccessCmplt & loadCC & SRRB & RX & RB & FPRT64 & SPCBASE & u=0 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
     FPRT64 = zext(*:8 addr);
-    RB = RB + RX;
 } 
 
 :FLDD^indexedDoublewordAccessCmplt^loadCC RX^SRRB,FPRT64		is opfam=0x0B & zero=0 & bit9=0 & sfu=0 & indexedDoublewordAccessCmplt & loadCC & SRRB & RB & RX & FPRT64 & SPCBASE & u=1 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 3);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
     FPRT64 = zext(*:8 addr);
-    RB = RB + RX;
 } 
 
 
 # Floating Point Stores -- 32 and 64 bits
 :FSTW^indexedWordAccessCmplt^storeCC FPRT32,RX^SRRB		is opfam=0x09 & zero=0 & bit9=1 & bits78=0 & indexedWordAccessCmplt & storeCC & SRRB & RX & FPRT32 & SPCBASE & u=0 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
 	*addr = FPRT32:4; 
 }
 
 :FSTW^indexedWordAccessCmplt^storeCC FPRT32,RX^SRRB		is opfam=0x09 & zero=0 & bit9=1 & bits78=0 & indexedWordAccessCmplt & storeCC & SRRB & RX & FPRT32 & SPCBASE & u=1 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
 	*addr = FPRT32:4; 
 }
 
 :FSTW^indexedWordAccessCmplt^storeCC FPRT32,RX^SRRB		is opfam=0x09 & zero=0 & bit9=1 & bits78=0 & indexedWordAccessCmplt & storeCC & SRRB & RX & RB & FPRT32 & SPCBASE & u=0 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
 	*addr = FPRT32:4; 
-    RB = RB + RX;
 }
 
 :FSTW^indexedWordAccessCmplt^storeCC FPRT32,RX^SRRB		is opfam=0x09 & zero=0 & bit9=1 & bits78=0 & indexedWordAccessCmplt & storeCC & SRRB & RX & RB & FPRT32 & SPCBASE & u=1 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedWordAccessCmplt;
 	*addr = FPRT32:4; 
-    RB = RB + RX;
 }
 
 :FSTD^indexedDoublewordAccessCmplt^storeCC FPRT64,RX^SRRB		is opfam=0x0B & zero=0 & bit9=1 & bits78=0 & indexedDoublewordAccessCmplt & storeCC & SRRB & RX & FPRT64 & SPCBASE & u=0 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
 	*addr = FPRT64:8; 
 }
 
 :FSTD^indexedDoublewordAccessCmplt^storeCC FPRT64,RX^SRRB		is opfam=0x0B & zero=0 & bit9=1 & bits78=0 & indexedDoublewordAccessCmplt & storeCC & SRRB & RX & FPRT64 & SPCBASE & u=1 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 3);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
 	*addr = FPRT64:8; 
 }
 
 :FSTD^indexedDoublewordAccessCmplt^storeCC FPRT64,RX^SRRB		is opfam=0x0B & zero=0 & bit9=1 & bits78=0 & indexedDoublewordAccessCmplt & storeCC & SRRB & RX & RB & FPRT64 & SPCBASE & u=0 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(RX);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
 	*addr = FPRT64:8; 
-    RB = RB + RX;
 }
 
 :FSTD^indexedDoublewordAccessCmplt^storeCC FPRT64,RX^SRRB		is opfam=0x0B & zero=0 & bit9=1 & bits78=0 & indexedDoublewordAccessCmplt & storeCC & SRRB & RX & RB & FPRT64 & SPCBASE & u=1 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + (sext(RX) << 2);
+	addr:$(ADDRSIZE) = indexedDoublewordAccessCmplt;
 	*addr = FPRT64:8; 
-    RB = RB + RX;
 }
 
 
 # Floating Point Load Word with Short Displacement, no modification to RB
 :FLDW^shortDispCmplt^loadCC highlse5^SRRB,FPRT32	is opfam=0x09 & one=1 & bit9=0 & bits78=0 & shortDispCmplt & loadCC & SRRB & SPCBASE & FPRT32 & highlse5 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT32 = zext(*:4 addr);
 }
 
 # Floating Point Load Word with Short Displacement, post-modification to RB
 :FLDW^shortDispCmplt^loadCC highlse5^SRRB,FPRT32	is opfam=0x09 & one=1 & bit9=0 & bits78=0 & shortDispCmplt & loadCC & SRRB & SPCBASE & FPRT32 & RB & highlse5 & m=1 & u=0 {
-	addr:$(ADDRSIZE) = SPCBASE;
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT32 = zext(*:4 addr);
-    RB = RB + sext(highlse5);
 }
 
 # Floating Point Load Word with Short Displacement, pre-modification to RB
 :FLDW^shortDispCmplt^loadCC highlse5^SRRB,FPRT32	is opfam=0x09 & one=1 & bit9=0 & bits78=0 & shortDispCmplt & loadCC & SRRB & RB & SPCBASE & FPRT32 & highlse5 & m=1 & u=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT32 = zext(*:4 addr);
-    RB = RB + sext(highlse5);
 }
 
 :FLDD^shortDispCmplt^loadCC highlse5^SRRB,FPRT64	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=0 & shortDispCmplt & loadCC & SRRB & SPCBASE & FPRT64 & highlse5 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT64 = zext(*:8 addr);
 }
 
 :FLDD^shortDispCmplt^loadCC highlse5^SRRB,FPRT64	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=0 & shortDispCmplt & loadCC & SRRB & RB & SPCBASE & FPRT64 & highlse5 & m=1 & u=0 {
-	addr:$(ADDRSIZE) = SPCBASE;
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT64 = zext(*:8 addr);
-    RB = RB + sext(highlse5);
 }
 
 :FLDD^shortDispCmplt^loadCC highlse5^SRRB,FPRT64	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=0 & shortDispCmplt & loadCC & SRRB & RB & SPCBASE & FPRT64 & highlse5 & m=1 & u=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
     FPRT64 = zext(*:8 addr);
-    RB = RB + sext(highlse5);
 }
 
 :FSTW^shortDispCmplt^storeCC FPRT32,highlse5^SRRB	is opfam=0x09 & one=1 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & SPCBASE & FPRT32 & highlse5 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT32:4; 
 }
 
 :FSTW^shortDispCmplt^storeCC FPRT32,highlse5^SRRB	is opfam=0x09 & one=1 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & SPCBASE & RB & FPRT32 & highlse5 & m=1 & u=0 {
-	addr:$(ADDRSIZE) = SPCBASE;
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT32:4;
-	RB = RB + sext(highlse5);
 }
 
 :FSTW^shortDispCmplt^storeCC FPRT32,highlse5^SRRB	is opfam=0x09 & one=1 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & SPCBASE & RB & FPRT32 & highlse5 & m=1 & u=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT32:4;
-	RB = RB + sext(highlse5);
 }
 
 :FSTD^shortDispCmplt^storeCC FPRT64,highlse5^SRRB	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & SPCBASE & FPRT64 & highlse5 & m=0 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT64:8; 
 }
 
 :FSTD^shortDispCmplt^storeCC FPRT64,highlse5^SRRB	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & RB & SPCBASE & FPRT64 & highlse5 & u=0 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE;
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT64:8;
-	RB = RB + sext(highlse5);
 }
 
 :FSTD^shortDispCmplt^storeCC FPRT64,highlse5^SRRB	is opfam=0x0B & one=1 & bit6=0 & bits78=0 & bit9=1 & shortDispCmplt & storeCC & SRRB & RB & SPCBASE & FPRT64 & highlse5 & u=1 & m=1 {
-	addr:$(ADDRSIZE) = SPCBASE + sext(highlse5);
+	addr:$(ADDRSIZE) = shortDispCmplt;
 	*addr = FPRT64:8;
-	RB = RB + sext(highlse5);
 }
 
 # Floating Point Format Conversion Instructions
-:FCNV^fpsf^fpdf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf {
+:FCNV^fpsf^fpdf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=0 & fpdfraw=0 {
 	FPRT32 = float2float(FPR232);
+}
+
+:FCNV^fpsf^fpdf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=0 & fpdfraw=1 & FPRT64 & fptx=0 {
+	FPRT64 = float2float(FPR232);
+}
+
+:FCNV^fpsf^fpdf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=1 & fpdfraw=0 & FPR264 & fpr2x=0 {
+	FPRT32 = float2float(FPR264);
+}
+
+:FCNV^fpsf^fpdf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=1 & fpdfraw=1 & FPR264 & fpr2x=0 & FPRT64 & fptx=0 {
+	FPRT64 = float2float(FPR264);
 }
  
 :FCNV^fpsf^fpdf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=0 & fpc1sub2=0 & sfu=0 & bit5=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fpdf & freg2sgl & fptsgl {
@@ -1656,8 +1669,20 @@ define pcodeop diag;
 	fptsgl = float2float(FPR264);
 }
  
-:FCNVXF^fpsf^fpdf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=1 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf {
+:FCNVXF^fpsf^fpdf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=1 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=0 & fpdfraw=0 {
 	FPRT32 = int2float(FPR232);
+}
+
+:FCNVXF^fpsf^fpdf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=1 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=0 & fpdfraw=1 & FPRT64 & fptx=0 {
+	FPRT64 = int2float(FPR232);
+}
+
+:FCNVXF^fpsf^fpdf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=1 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=1 & fpdfraw=0 & FPR264 & fpr2x=0 {
+	FPRT32 = int2float(FPR264);
+}
+
+:FCNVXF^fpsf^fpdf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=1 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fpdf & fpsfraw=1 & fpdfraw=1 & FPR264 & fpr2x=0 & FPRT64 & fptx=0 {
+	FPRT64 = int2float(FPR264);
 } 
 
 # int2float -- support single/double size ints and single/double floats
@@ -1678,35 +1703,88 @@ define pcodeop diag;
 	FPRT64 = int2float(FPR264);
 }
 
-:FCNVFX^fpsf^fixeddf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf {
-	temp:4 = round(FPR232);
-	FPRT32 = trunc(temp);
+:FCNVFX^fpsf^fixeddf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=0 & fpdfraw=0 {
+	local value = FPR232;
+	value = round(value);
+	FPRT32 = trunc(value);
 }
 
-:FCNVFX^fpsf^fixeddf FPR264,FPRT64							is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fptsgl & freg2sgl {
-	local temp:8 = FPR264; 
-	temp = round(temp);
-	FPRT64 = trunc(temp);
-} 
+:FCNVFX^fpsf^fixeddf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=0 & fpdfraw=1 & FPRT64 & fptx=0 {
+	local value = FPR232;
+	value = round(value);
+	FPRT64 = trunc(value);
+}
 
-:FCNVFX^fpsf^fixeddf FPR264,FPRT64							is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fptsgl & freg2sgl {
-	local temp:8 = float2float(freg2sgl); # convert single precision to double
-	temp = round(temp);
-	FPRT64 = trunc(temp);
+:FCNVFX^fpsf^fixeddf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=1 & fpdfraw=0 & FPR264 & fpr2x=0 {
+	local value = FPR264;
+	value = round(value);
+	FPRT32 = trunc(value);
+}
+
+:FCNVFX^fpsf^fixeddf FPR232,FPRT32							is opfam=0x0E & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=1 & fpdfraw=1 & FPR264 & fpr2x=0 & FPRT64 & fptx=0 {
+	local value = FPR264;
+	value = round(value);
+	FPRT64 = trunc(value);
+}
+
+:FCNVFX^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fpdfraw=0 & fptsgl & freg2sgl {
+	local value = freg2sgl;
+	value = round(value);
+	fptsgl = trunc(value);
+}
+
+:FCNVFX^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fpdfraw=1 & fptsgl & freg2sgl {
+	local value = freg2sgl;
+	value = round(value);
+	FPRT64 = trunc(value);
+}
+
+:FCNVFX^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fpdfraw=0 & fptsgl & freg2sgl {
+	local value = FPR264;
+	value = round(value);
+	fptsgl = trunc(value);
+}
+
+:FCNVFX^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=2 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fpdfraw=1 & fptsgl & freg2sgl {
+	local value = FPR264;
+	value = round(value);
+	FPRT64 = trunc(value);
 }
  
-:FCNVFXT^fpsf^fixeddf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf {
+:FCNVFXT^fpsf^fixeddf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=0 & fpdfraw=0 {
 	FPRT32 = trunc(FPR232);
+}
+
+:FCNVFXT^fpsf^fixeddf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=0 & fpdfraw=1 & FPRT64 & fptx=0 {
+	FPRT64 = trunc(FPR232);
+}
+
+:FCNVFXT^fpsf^fixeddf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=1 & fpdfraw=0 & FPR264 & fpr2x=0 {
+	FPRT32 = trunc(FPR264);
+}
+
+:FCNVFXT^fpsf^fixeddf FPR232,FPRT32						is opfam=0x0E & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & FPR232 & FPRT32 & fpsf & fixeddf & fpsfraw=1 & fpdfraw=1 & FPR264 & fpr2x=0 & FPRT64 & fptx=0 {
+	FPRT64 = trunc(FPR264);
 } 
 
-:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fpsfraw & fptsgl & freg2sgl {
-	local value:4 = float2float(FPR264); # convert double precision to single
+:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fpdfraw=0 & fptsgl & freg2sgl {
+	local value = freg2sgl;
 	fptsgl = trunc(value);
 }
 
-:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fpsfraw & fptsgl & freg2sgl {
-	local value:4 = freg2sgl; # get single precision value from left half of 64 bit register
+:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=0 & fixeddf & fpdfraw=1 & fptsgl & freg2sgl {
+	local value = freg2sgl;
+	FPRT64 = trunc(value);
+}
+
+:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fpdfraw=0 & fptsgl & freg2sgl {
+	local value = FPR264;
 	fptsgl = trunc(value);
+}
+
+:FCNVFXT^fpsf^fixeddf FPR264,FPRT64						is opfam=0x0C & fpclass=1 & fpc1sub=3 & fpc1sub2=0 & sfu=0 & FPR264 & FPRT64 & fpsf & fpsfraw=1 & fixeddf & fpdfraw=1 & fptsgl & freg2sgl {
+	local value = FPR264;
+	FPRT64 = trunc(value);
 }
 
  # Floating Point Functions
@@ -1715,25 +1793,33 @@ define pcodeop diag;
 } 
 
 :FCPY^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=2 & freg1=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=1 & fptsgl & freg2sgl {
-	fptsgl = freg2sgl;
+	FPRT64 = FPR264;
 }
 
 :FCPY^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=2 & freg1=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=0 & fptsgl & freg2sgl {
-	FPRT64 = FPR264;
+	fptsgl = freg2sgl;
 }
 
 :FABS^fpfmt FPR232,FPRT32								is opfam=0x0E & fpclass=0 & fpsub=3 & freg1=0 & bit5=0 & bit8=0 & FPR232 & FPRT32 & fpfmt {
 	FPRT32 = abs(FPR232);
 } 
 
-:FABS^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=3 & freg1=0 & bits59=0 & bit10=0 & FPR264 & FPRT64 & fpfmt {
+:FABS^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=3 & freg1=0 & bits59=0 & bit10=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=0 & fptsgl & freg2sgl {
+	fptsgl = abs(freg2sgl);
+}
+
+:FABS^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=3 & freg1=0 & bits59=0 & bit10=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=1 {
 	FPRT64 = abs(FPR264);
 }
 
 :FSQRT^fpfmt FPR232,FPRT32								is opfam=0x0E & fpclass=0 & fpsub=4 & freg1=0 & FPR232 & FPRT32 & fpfmt {
 	FPRT32 = sqrt(FPR232);
 } 
-:FSQRT^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=4 & freg1=0 & FPR264 & FPRT64 & fpfmt {
+:FSQRT^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=4 & freg1=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=0 & fptsgl & freg2sgl {
+	fptsgl = sqrt(freg2sgl);
+}
+
+:FSQRT^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=4 & freg1=0 & FPR264 & FPRT64 & fpfmt & fpsfraw=1 {
 	FPRT64 = sqrt(FPR264);
 }
 
@@ -1741,7 +1827,11 @@ define pcodeop diag;
 	FPRT32 = round(FPR232);
  } 
 
-:FRND^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=5 & FPR264 & FPRT64 & fpfmt {
+:FRND^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=5 & FPR264 & FPRT64 & fpfmt & fpsfraw=0 & fptsgl & freg2sgl {
+	fptsgl = round(freg2sgl);
+}
+
+:FRND^fpfmt FPR264,FPRT64								is opfam=0x0C & fpclass=0 & fpsub=5 & FPR264 & FPRT64 & fpfmt & fpsfraw=1 {
 	FPRT64 = round(FPR264);
 }
 

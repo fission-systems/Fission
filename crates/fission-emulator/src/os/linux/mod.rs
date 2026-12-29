@@ -4,6 +4,7 @@ pub mod image_info;
 pub mod irelative;
 pub mod libc;
 pub mod loader;
+pub(crate) mod parisc;
 pub mod process_io;
 pub mod signal;
 pub mod stdio;

@@ -59,6 +59,7 @@ impl ArchInfo {
             s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
             s if s.starts_with("Hexagon:LE:32") => ArchInfo::hexagon(),
             s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
+            s if s.starts_with("pa-risc:BE:32") => ArchInfo::parisc32(),
             s if (s.starts_with("21064:LE:64")
                 || s.starts_with("21164:LE:64")
                 || s.starts_with("21264:LE:64")

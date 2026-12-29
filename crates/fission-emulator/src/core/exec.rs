@@ -721,7 +721,8 @@ impl Emulator {
             }
 
             // ── HLE Trap Check (before fetch/compile — magic is not code) ────
-            if self.pc >= self.magic_range.0 && self.pc < self.magic_range.1 {
+            let gateway = crate::os::linux::parisc::is_gateway_entry(self);
+            if gateway || (self.pc >= self.magic_range.0 && self.pc < self.magic_range.1) {
                 // A seek whose budget is spent keeps dispatching the stubs it
                 // stands on (see the budget check above); bound the chain.
                 if self.ttd_seek_run && self.max_inst.is_some_and(|l| self.inst_count >= l) {
@@ -736,7 +737,9 @@ impl Emulator {
                     }
                 }
                 let magic = self.pc;
-                let func_name = {
+                let func_name = if gateway {
+                    "gateway".to_string()
+                } else {
                     let opt = self.os.resolve_stub(&self.binary, magic);
                     opt.unwrap_or_else(|| format!("Unknown@0x{:X}", magic))
                 };
@@ -748,7 +751,11 @@ impl Emulator {
                 // A seek settling on this stub ends at its step whatever the
                 // stub touches, as a block's hit does not end it either.
                 let settling = self.seek_is_settling();
-                let result = self.dispatch_hle_observed(magic, &func_name)?;
+                let result = if gateway {
+                    crate::os::linux::parisc::enter_gateway(self)?
+                } else {
+                    self.dispatch_hle_observed(magic, &func_name)?
+                };
 
                 match result {
                     HleResult::Deadlock => {

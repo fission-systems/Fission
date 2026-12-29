@@ -1298,6 +1298,24 @@ mod tests {
     }
 
     #[test]
+    fn pa_risc_prototype_has_no_preserved_scratch_and_returns_a_pair() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-sleigh/specs/languages/PA-RISC/pa-risc32.cspec");
+        let doc = CspecDocument::parse_file(&path).expect("parse pa-risc32.cspec");
+        let proto = doc.default_proto.expect("default prototype");
+        for scratch in ["r1", "rp", "r19", "r20", "r21", "r22", "r31"] {
+            assert!(
+                !proto.unaffected.iter().any(|name| name == scratch),
+                "{scratch} is caller-saved"
+            );
+        }
+        assert!(proto.output.iter().any(|entry| matches!(
+            entry,
+            CspecPentry::OutputJoin { register_names } if register_names == &["r28", "r29"]
+        )));
+    }
+
+    #[test]
     fn upstream_decoder_only_userops_resolve_as_decompiler_noops() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../fission-sleigh/specs/languages");
