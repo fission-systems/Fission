@@ -30,6 +30,7 @@ mod root_bindings;
 pub(crate) use constructor_trace::{constructor_trace, leaf_patterns, ConstructorIndex};
 mod context;
 mod display;
+pub(crate) mod encode;
 mod feature_audit;
 mod handles;
 mod runtime_index;
