@@ -19,7 +19,7 @@
 //! `cargo nextest` alone.
 
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
@@ -43,6 +43,7 @@ const COVERED: &[&str] = &[
     "api",
     "call",
     "compile",
+    "decomp-dir",
     "evidence",
     "fuzz",
     "identify",
@@ -440,6 +441,23 @@ fn list_discovered_functions_allow_unknown_metadata() {
             .any(|row| row["origin"].is_null() && row["kind"].is_null()),
         "fixture should cover discovered rows with unknown metadata: {rows:?}"
     );
+}
+
+#[test]
+fn decomp_dir() {
+    let scratch = Scratch::new("decomp-dir");
+    let input = scratch.path("in");
+    std::fs::create_dir_all(&input).expect("create the input folder");
+    std::fs::copy(
+        repo_root().join(STATIC_STRIPPED),
+        Path::new(&input).join("program"),
+    )
+    .expect("copy the program");
+    std::fs::write(Path::new(&input).join("notes.txt"), "text\n").expect("write a text file");
+    let out = scratch.path("out");
+    let run = check("decomp-dir", &["decomp-dir", &input, "-o", &out, "--json"]);
+    assert_eq!(run["results"][0]["path"], "program");
+    assert_eq!(run["skipped"][0]["path"], "notes.txt");
 }
 
 #[test]

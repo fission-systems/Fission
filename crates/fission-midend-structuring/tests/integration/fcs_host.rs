@@ -12,15 +12,14 @@ use std::collections::HashMap;
 use fission_midend_core::ir::{
     IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
 };
-use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp, negate_expr};
+use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
-use fission_midend_structuring::fcs::chart::{Config, LastPlan, Mode};
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::Original;
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostDecline, HostOutcome, commit_by_fcs, preview_by_fcs,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, HostPlan, commit_by_fcs, preview_by_fcs,
     structure_by_fcs, structure_by_fcs_detailed,
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
@@ -87,13 +86,36 @@ fn config() -> HostConfig {
 #[derive(Debug, PartialEq)]
 enum Flow {
     Done,
+    Break,
+    Continue,
     Ret,
     Goto(String),
 }
 
-fn eval(e: &PreHirExpr, vals: &HashMap<String, bool>) -> bool {
+/// Where a run that goes on for ever is cut off. A graph without loops visits
+/// no block twice and none here has this many, so none of its runs is cut off.
+const LONGEST: usize = 200;
+
+fn visit(name: &str, trace: &mut Vec<String>) -> Flow {
+    if trace.len() == LONGEST {
+        return Flow::Ret;
+    }
+    trace.push(name.into());
+    Flow::Done
+}
+
+/// What the condition of a block is now. It is the other way round the next
+/// time, so that a loop is not either left at once or never.
+fn ask(name: &str, vals: &mut HashMap<String, bool>) -> bool {
+    let value = vals.get_mut(name).expect("a condition of the graph");
+    *value = !*value;
+    !*value
+}
+
+fn eval(e: &PreHirExpr, vals: &mut HashMap<String, bool>) -> bool {
     match e {
-        PreHirExpr::Var(v) => vals[v],
+        PreHirExpr::Var(v) => ask(v, vals),
+        PreHirExpr::Const(value, _) => *value != 0,
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
             expr,
@@ -106,7 +128,7 @@ fn eval(e: &PreHirExpr, vals: &HashMap<String, bool>) -> bool {
 /// Run one statement; a nested list is run to its own end first.
 fn step(
     stmt: &PreHirStmt,
-    vals: &HashMap<String, bool>,
+    vals: &mut HashMap<String, bool>,
     trace: &mut Vec<String>,
     fuel: &mut u32,
 ) -> Flow {
@@ -115,10 +137,14 @@ fn step(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             ..
-        } => {
-            trace.push(name.clone());
-            Flow::Done
-        }
+        } => visit(name, trace),
+        PreHirStmt::While { cond, body, .. } => match eval(cond, vals) {
+            true => repeat(cond, body, (vals, trace, fuel)),
+            false => Flow::Done,
+        },
+        PreHirStmt::DoWhile { cond, body, .. } => repeat(cond, body, (vals, trace, fuel)),
+        PreHirStmt::Break => Flow::Break,
+        PreHirStmt::Continue => Flow::Continue,
         PreHirStmt::If {
             cond,
             then_body,
@@ -143,6 +169,21 @@ fn step(
     }
 }
 
+/// `do body while (cond);`.
+fn repeat(
+    cond: &PreHirExpr,
+    body: &[PreHirStmt],
+    (vals, trace, fuel): (&mut HashMap<String, bool>, &mut Vec<String>, &mut u32),
+) -> Flow {
+    loop {
+        match exec(body, vals, trace, fuel) {
+            Flow::Done | Flow::Continue if eval(cond, vals) => {}
+            Flow::Done | Flow::Continue | Flow::Break => return Flow::Done,
+            leaves => return leaves,
+        }
+    }
+}
+
 /// How a trace states the value a `return` gives.
 fn returns(value: &PreHirExpr) -> String {
     format!("return {value:?}")
@@ -156,7 +197,7 @@ fn label_position(list: &[PreHirStmt], l: &str) -> Option<usize> {
 
 fn exec(
     list: &[PreHirStmt],
-    vals: &HashMap<String, bool>,
+    vals: &mut HashMap<String, bool>,
     trace: &mut Vec<String>,
     fuel: &mut u32,
 ) -> Flow {
@@ -171,7 +212,7 @@ fn exec(
                 Some(at) => pc = at,
                 None => return Flow::Goto(l),
             },
-            Flow::Ret => return Flow::Ret,
+            leaves => return leaves,
         }
     }
     Flow::Done
@@ -180,21 +221,28 @@ fn exec(
 fn run(body: &[PreHirStmt], vals: &HashMap<String, bool>) -> Vec<String> {
     let mut trace = Vec::new();
     let mut fuel = 10_000;
+    let vals = &mut vals.clone();
     assert_eq!(exec(body, vals, &mut trace, &mut fuel), Flow::Ret);
     trace
 }
 
 fn cfg_trace(terms: &[T], vals: &HashMap<String, bool>) -> Vec<String> {
+    trace_without(terms, vals, None)
+}
+
+/// The blocks a run visits, but for one that leaves no trace.
+fn trace_without(terms: &[T], vals: &HashMap<String, bool>, silent: Option<usize>) -> Vec<String> {
     let mut out = Vec::new();
     let mut b = 0;
-    loop {
-        out.push(format!("b{b}"));
-        match terms[b] {
-            T::Br(x) => b = x,
-            T::Cond(t, f) => b = if vals[&format!("c{b}")] { t } else { f },
-            T::Ret => return out,
-        }
+    let vals = &mut vals.clone();
+    while Some(b) == silent || visit(&format!("b{b}"), &mut out) != Flow::Ret {
+        b = match terms[b] {
+            T::Br(x) => x,
+            T::Cond(t, f) => [f, t][usize::from(ask(&format!("c{b}"), vals))],
+            T::Ret => break,
+        };
     }
+    out
 }
 
 fn every_valuation(n: usize) -> impl Iterator<Item = HashMap<String, bool>> {
@@ -224,13 +272,12 @@ fn has_goto(list: &[PreHirStmt]) -> bool {
 fn diamond_emits_a_goto_free_body_that_follows_the_cfg() {
     let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
     let mut host = host_of(&terms);
-    let HostOutcome::Emitted { plan, body } =
+    let HostOutcome::Emitted { body, .. } =
         structure_by_fcs_detailed(&mut host, &config()).unwrap()
     else {
         panic!("diamond must be emitted");
     };
-    assert_eq!(plan.cost.g, 0, "the diamond needs no goto");
-    assert!(!has_goto(&body));
+    assert!(!has_goto(&body), "the diamond needs no goto");
     for vals in every_valuation(terms.len()) {
         assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
     }
@@ -263,23 +310,63 @@ fn a_switch_terminator_is_declined() {
     );
 }
 
-#[test]
-fn a_cyclic_cfg_is_declined_by_admission() {
-    let mut host = host_of(&[T::Cond(1, 2), T::Br(0), T::Ret]);
-    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::Cyclic)) => {}
-        other => panic!("expected a cyclic decline, got {other:?}"),
+fn body_for(terms: &[T], bodies: &[(usize, Vec<PreHirStmt>)]) -> Vec<PreHirStmt> {
+    let mut host = host_of(terms);
+    for (block, body) in bodies {
+        host.stmts[*block] = body.clone();
     }
+    let body = structure_by_fcs(&mut host, &config()).unwrap();
+    body.unwrap_or_else(|| panic!("{terms:?} is planned"))
 }
 
-/// The graph has no limit any more; what the host asks FCS for still has.
+/// A test in front of the round, at its end, and behind other work.
 #[test]
-fn a_function_over_the_host_limit_is_still_declined() {
+fn a_loop_is_written_after_where_its_test_stands() {
+    let top = [T::Cond(1, 2), T::Br(0), T::Ret];
+    let nothing_first = body_for(&top, &[(0, Vec::new())]);
+    assert!(
+        matches!(&nothing_first[0], PreHirStmt::While { cond, .. } if *cond == cond_var(0)),
+        "{nothing_first:?}"
+    );
+    let work_first = body_for(&top, &[]);
+    assert!(
+        matches!(&work_first[0], PreHirStmt::While { cond, .. } if matches!(cond, PreHirExpr::Const(1, _))),
+        "{work_first:?}"
+    );
+    let bottom = body_for(&[T::Br(1), T::Cond(0, 2), T::Ret], &[]);
+    assert!(
+        matches!(&bottom[0], PreHirStmt::DoWhile { cond, .. } if *cond == cond_var(1)),
+        "{bottom:?}"
+    );
+}
+
+/// The answers that the bits of `seed`, repeated, give to `n` tests.
+fn answers(n: usize, seed: u64) -> HashMap<String, bool> {
+    (0..n)
+        .map(|b| (format!("c{b}"), seed >> (b % 64) & 1 == 1))
+        .collect()
+}
+
+/// Nothing stops at 64 blocks: 65 in a row, and 40 diamonds in a row.
+#[test]
+fn a_function_of_any_size_is_planned() {
     let next = |b: usize| if b == 64 { T::Ret } else { T::Br(b + 1) };
-    let mut host = host_of(&(0..65).map(next).collect::<Vec<_>>());
-    match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
-        other => panic!("expected a size decline, got {other:?}"),
+    let row: Vec<T> = (0..65).map(next).collect();
+    let diamond = |i: usize| {
+        let b = 3 * i;
+        [T::Cond(b + 1, b + 2), T::Br(b + 3), T::Br(b + 3)]
+    };
+    let diamonds: Vec<T> = (0..40).flat_map(diamond).chain([T::Ret]).collect();
+    for terms in [row, diamonds] {
+        let outcome = structure_by_fcs_detailed(&mut host_of(&terms), &config()).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("{} blocks: {outcome:?}", terms.len());
+        };
+        assert!(!has_goto(&body));
+        for seed in [0, u64::MAX, 0x9249_2492_4924_9249, 0x5DEE_CE66_D1CE_4E5B] {
+            let vals = answers(terms.len(), seed);
+            assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals));
+        }
     }
 }
 
@@ -290,26 +377,6 @@ fn virtualized_edges_are_declined() {
     match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
         HostOutcome::Declined(HostDecline::VirtualOrIrreducible) => {}
         other => panic!("expected a virtual-edge decline, got {other:?}"),
-    }
-}
-
-/// An Exact run that exhausts its own budget gives no output (RFC §5.3), and
-/// is reported as inconclusive rather than as best-so-far.
-#[test]
-fn an_exhausted_exact_budget_is_inconclusive() {
-    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
-    let mut host = host_of(&terms);
-    let cfg = HostConfig {
-        fcs: Config {
-            mode: Mode::Exact,
-            exact_budget: Some(1),
-            ..Config::default()
-        },
-        ..HostConfig::default()
-    };
-    match structure_by_fcs_detailed(&mut host, &cfg).unwrap() {
-        HostOutcome::Inconclusive { .. } => {}
-        other => panic!("expected inconclusive, got {other:?}"),
     }
 }
 
@@ -427,10 +494,131 @@ fn emitted_bodies_follow_the_cfg_on_every_valuation() {
     assert!(emitted == 400 && with_goto >= 1);
 }
 
+/// Give some blocks an edge to themselves or to a block before them.
+fn turn_some_back(terms: &mut [T], rng: &mut u64) {
+    for (b, term) in terms.iter_mut().enumerate() {
+        let back = (next(rng) % (b as u64 + 1)) as usize;
+        match *term {
+            T::Br(to) if next(rng) % 2 == 0 => *term = T::Cond(to, back),
+            T::Cond(_, to) if next(rng) % 4 == 0 => *term = T::Cond(back, to),
+            _ => {}
+        }
+    }
+}
+
+/// Count the `while (1)`, tested `while` and `do` loops of `list`.
+fn count_loops(list: &[PreHirStmt], seen: &mut [usize; 3]) {
+    for s in list {
+        match s {
+            PreHirStmt::While { cond, body, .. } => {
+                let is_tested = !matches!(cond, PreHirExpr::Const(..));
+                seen[usize::from(is_tested)] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::DoWhile { body, .. } => {
+                seen[2] += 1;
+                count_loops(body, seen);
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                count_loops(then_body, seen);
+                count_loops(else_body, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Random CFGs with edges in both directions, from the same generator as the
+/// loop-free ones. A graph the turned edge cut a block off is skipped.
+fn random_loopy_graphs(seed: u64, graphs: usize) -> Vec<Vec<T>> {
+    let mut rng = seed;
+    let mut out = Vec::new();
+    for _ in 0..graphs {
+        let mut terms = random_terms(&mut rng, 6);
+        turn_some_back(&mut terms, &mut rng);
+        let outcome = structure_by_fcs_detailed(&mut host_of(&terms), &config()).unwrap();
+        match outcome {
+            HostOutcome::Emitted { .. } => out.push(terms),
+            HostOutcome::Declined(HostDecline::Admission(Decline::Unreachable)) => {}
+            other => panic!("{terms:?}: {other:?}"),
+        }
+    }
+    out
+}
+
+/// The same with edges in both directions. One block has no statements, which
+/// makes a loop whose first statement is its test.
+#[test]
+fn loops_follow_the_cfg_on_every_valuation() {
+    let mut rng = 0x9a8b_7c6d_5e4f_3021u64;
+    let mut seen = [0usize; 3];
+    for terms in random_loopy_graphs(0x0fed_cba9_8765_4321, 400) {
+        let silent = (next(&mut rng) % 6) as usize;
+        let body = body_for(&terms, &[(silent, Vec::new())]);
+        count_loops(&body, &mut seen);
+        for vals in every_valuation(terms.len()) {
+            assert_eq!(
+                run(&body, &vals),
+                trace_without(&terms, &vals, Some(silent)),
+                "trace differs for {terms:?}: {body:#?}"
+            );
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 15), "{seen:?}");
+}
+
+/// The control of the stop rule on loops: every edge a jump, no loop statement.
+#[test]
+fn a_loop_as_jumps_follows_the_cfg() {
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    let mut fixed = vec![
+        // A test at the top, at the bottom, and a block that leads to itself.
+        vec![T::Cond(1, 2), T::Br(0), T::Ret],
+        vec![T::Br(1), T::Cond(0, 2), T::Ret],
+        vec![T::Cond(0, 1), T::Ret],
+        // A cycle entered at two blocks.
+        vec![T::Cond(1, 2), T::Br(2), T::Cond(1, 3), T::Ret],
+    ];
+    fixed.extend(random_loopy_graphs(0x1f2e_3d4c_5b6a_7988, 100));
+    let mut backward = 0;
+    for terms in fixed {
+        let mut host = host_of(&terms);
+        let outcome = structure_by_fcs_detailed(&mut host, &seed).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("{terms:?}: {outcome:?}");
+        };
+        let mut loops = [0usize; 3];
+        count_loops(&body, &mut loops);
+        assert_eq!(loops, [0; 3], "{body:#?}");
+        let goes_back = |(b, t): (usize, &T)| match *t {
+            T::Br(x) => x <= b,
+            T::Cond(x, y) => x <= b || y <= b,
+            T::Ret => false,
+        };
+        backward += usize::from(terms.iter().enumerate().any(goes_back));
+        for vals in every_valuation(terms.len()) {
+            assert_eq!(
+                run(&body, &vals),
+                cfg_trace(&terms, &vals),
+                "trace differs for {terms:?}: {body:#?}"
+            );
+        }
+    }
+    assert!(backward > 50, "too few loops to mean anything: {backward}");
+}
+
 /// The outcome names the first failed check; the census names every one.
 #[test]
 fn the_census_reports_every_reason_not_only_the_first() {
-    // 0 -> {1, 2}; 1 -> 1 (loop); 2: switch; 3: unreachable return.
+    // 0 -> {1, 2}; 1 -> 1 (a loop, which is no reason); 2: a switch without a
+    // table; 3: unreachable return.
     let mut host = host_of(&[T::Cond(1, 2), T::Br(1), T::Ret, T::Ret]);
     host.replace_terminator(
         2,
@@ -446,7 +634,7 @@ fn the_census_reports_every_reason_not_only_the_first() {
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     assert_eq!(outcome.reason(), "unsupported-terminator");
     let reasons: Vec<_> = decline_reasons(&mut host).into_iter().collect();
-    assert_eq!(reasons, ["cyclic", "switch", "unreachable"]);
+    assert_eq!(reasons, ["switch", "unreachable"]);
 }
 
 /// Admission declines all of these as an unsupported terminator.
@@ -594,8 +782,16 @@ fn host_with_values(terms: &[T], own: &[(usize, usize)]) -> MockVirtualGotoHost 
 }
 
 fn assert_follows_with_values(terms: &[T], own: &[(usize, usize)]) -> Vec<PreHirStmt> {
+    assert_plan_follows(terms, own, &config())
+}
+
+fn assert_plan_follows(
+    terms: &[T],
+    own: &[(usize, usize)],
+    config: &HostConfig,
+) -> Vec<PreHirStmt> {
     let mut host = host_with_values(terms, own);
-    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let outcome = structure_by_fcs_detailed(&mut host, config).unwrap();
     let HostOutcome::Emitted { body, .. } = outcome else {
         panic!("{terms:?} with {own:?}: {outcome:?}");
     };
@@ -681,6 +877,22 @@ fn a_value_that_cannot_replace_the_join_is_declined() {
     }
 }
 
+/// A random subset of the edges into the returns of `terms` with several ways
+/// in.
+fn some_edges_into_shared_returns(terms: &[T], rng: &mut u64) -> Vec<(usize, usize)> {
+    let edges = terms.iter().enumerate().flat_map(|(b, t)| match *t {
+        T::Br(x) => vec![(b, x)],
+        T::Cond(x, y) => vec![(b, x), (b, y)],
+        T::Ret => vec![],
+    });
+    let edges: Vec<(usize, usize)> = edges.collect();
+    let shared =
+        |j: usize| matches!(terms[j], T::Ret) && edges.iter().filter(|(_, x)| *x == j).count() >= 2;
+    let mut own = edges.clone();
+    own.retain(|&(_, j)| shared(j) && next(rng) % 3 != 0);
+    own
+}
+
 /// Random CFGs, random subsets of the edges into shared returns.
 #[test]
 fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
@@ -688,23 +900,70 @@ fn values_on_random_edges_reach_the_reader_on_those_edges_only() {
     let (mut split, mut with_goto) = (0, 0);
     for _ in 0..300 {
         let terms = random_terms(&mut rng, 6);
-        let edges = terms.iter().enumerate().flat_map(|(b, t)| match *t {
-            T::Br(x) => vec![(b, x)],
-            T::Cond(x, y) => vec![(b, x), (b, y)],
-            T::Ret => vec![],
-        });
-        let edges: Vec<(usize, usize)> = edges.collect();
-        let shared = |j: usize| {
-            matches!(terms[j], T::Ret) && edges.iter().filter(|(_, x)| *x == j).count() >= 2
-        };
-        let mut own = edges.clone();
-        own.retain(|&(_, j)| shared(j) && next(&mut rng) % 3 != 0);
+        let own = some_edges_into_shared_returns(&terms, &mut rng);
         let body = assert_follows_with_values(&terms, &own);
         split += !own.is_empty() as usize;
         with_goto += has_goto(&body) as usize;
     }
     eprintln!("300 CFGs, {split} with values on edges, {with_goto} with goto");
     assert!(split >= 100 && with_goto >= 1);
+}
+
+/// Whether some way from `b` comes back to it.
+fn is_on_a_cycle(terms: &[T], b: usize) -> bool {
+    let targets = |b: usize| match terms[b] {
+        T::Br(x) => vec![x],
+        T::Cond(x, y) => vec![x, y],
+        T::Ret => vec![],
+    };
+    let mut seen = vec![false; terms.len()];
+    let mut work = targets(b);
+    while let Some(x) = work.pop() {
+        if !std::mem::replace(&mut seen[x], true) {
+            work.extend(targets(x));
+        }
+    }
+    seen[b]
+}
+
+/// The same with loops, under both plans. A value on an edge out of a loop, or
+/// into a return behind it, makes a `return` that the view gives no label.
+#[test]
+fn values_on_edges_of_loops_reach_the_reader_on_those_edges_only() {
+    // `for (..) { if (c2) return v2_5; } return v4_5;`
+    let early_return = vec![
+        T::Br(1),
+        T::Cond(2, 4),
+        T::Cond(5, 3),
+        T::Br(1),
+        T::Br(5),
+        T::Ret,
+    ];
+    let mut graphs = vec![(early_return, vec![(2, 5), (4, 5)])];
+    let mut rng = 0x6c62_272e_07bb_0142u64;
+    for terms in random_loopy_graphs(0x2b99_2ddf_a232_49d6, 600) {
+        let own = some_edges_into_shared_returns(&terms, &mut rng);
+        graphs.push((terms, own));
+    }
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    let mut from_loops = 0;
+    for (terms, own) in &graphs {
+        from_loops += usize::from(own.iter().any(|&(b, _)| is_on_a_cycle(terms, b)));
+        for config in [config(), seed] {
+            assert_plan_follows(terms, own, &config);
+        }
+    }
+    eprintln!(
+        "{} CFGs, {from_loops} with values on edges from a loop",
+        graphs.len()
+    );
+    assert!(
+        from_loops > 50,
+        "too few values on the edges of loops: {from_loops}"
+    );
 }
 
 fn returning(v: &str) -> HostTerm {
@@ -730,30 +989,37 @@ fn joined_return() -> (Cfg, HostTables) {
     (Cfg::new(terms).unwrap(), tables)
 }
 
-/// `if (cond) return value;` in place of the one the view's block 1 ends with.
-fn guard(view: &mut View, cond: PreHirExpr, value: &str) {
-    let leaf = PreHirStmt::Return(Some(PreHirExpr::Var(value.into())), StmtOrigin::NONE);
-    *view.tables.bodies[1].last_mut().unwrap() = PreHirStmt::If {
-        cond,
-        then_body: vec![leaf].into(),
-        else_body: vec![].into(),
-        origin: StmtOrigin::NONE,
-    };
+/// The graph of `view` with another terminator for `node`.
+fn rewire(view: &mut View, node: usize, term: Term) {
+    let mut terms: Vec<Term> = (0..view.cfg.n()).map(|b| view.cfg.term(b)).collect();
+    terms[node] = term;
+    view.cfg = Cfg::new(terms).unwrap();
 }
 
-/// What each says of [`joined_return`] that the host did not.
-const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
-    ("one edge's value on another", Clause::Edge, |v| {
-        guard(v, cond_var(1), "v2")
+/// What each says of [`joined_return`] that the host did not. Nodes 0 to 4 are
+/// the blocks; node 5 is the `return` of block 1's true arm.
+const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 13] = [
+    ("another edge's value on an arm", Clause::Edge, |v| {
+        v.tables.terms[5] = Some(returning("v2"))
+    }),
+    ("the join's value on an arm", Clause::Edge, |v| {
+        v.tables.terms[5] = Some(returning("r"))
     }),
     ("the wrong arm leaves", Clause::Edge, |v| {
-        guard(v, negate_expr(cond_var(1)), "v1")
+        rewire(v, 1, Term::Cond(3, 5))
+    }),
+    ("a second edge to an arm's return", Clause::Own, |v| {
+        rewire(v, 3, Term::Cond(4, 5))
+    }),
+    ("an arm's return with a body", Clause::Own, |v| {
+        v.tables.bodies[5].push(assign_const("b", 5));
+        v.tables.empty[5] = false;
+    }),
+    ("an arm's return that goes on", Clause::Own, |v| {
+        rewire(v, 5, Term::Br(4))
     }),
     ("another block's test", Clause::Edge, |v| {
-        guard(v, cond_var(0), "v1")
-    }),
-    ("a guard that is gone", Clause::Edge, |v| {
-        v.tables.bodies[1].pop();
+        v.tables.terms[1] = v.tables.terms[0].clone()
     }),
     ("the join's value on an edge", Clause::Edge, |v| {
         v.tables.terms[2] = Some(returning("r"))
@@ -769,9 +1035,7 @@ const WRONG_VIEWS: [(&str, Clause, fn(&mut View)); 10] = [
         v.tables.empty.pop();
     }),
     ("swapped arms", Clause::Edge, |v| {
-        let mut terms: Vec<Term> = (0..v.cfg.n()).map(|b| v.cfg.term(b)).collect();
-        terms[0] = Term::Cond(2, 1);
-        v.cfg = Cfg::new(terms).unwrap();
+        rewire(v, 0, Term::Cond(2, 1))
     }),
     ("a block that stands twice", Clause::Own, |v| {
         v.blocks[3] = 0
@@ -806,42 +1070,122 @@ fn the_checker_rejects_a_view_that_changes_the_function() {
     assert_eq!(clause_of(&view), Err(Clause::Edge));
 }
 
-/// A commit takes the plan its preview made. One `LastPlan` carried through
-/// many functions never gives one the plan of another: every body is the one a
-/// caller without it gets.
+/// The view of blocks without a table, with these edge returns, and what the
+/// check says of it after `change`.
+fn view_of(terms: &[Term], own: &EdgeReturns, change: fn(&mut View)) -> (View, Result<(), Clause>) {
+    let n = terms.len();
+    let leaf = |b: usize| match terms[b] {
+        Term::Cond(..) => Some(HostTerm::Cond(cond_var(b), StmtOrigin::NONE)),
+        Term::Ret => Some(returning("r")),
+        _ => None,
+    };
+    let tables = Tables {
+        bodies: (0..n).map(|b| vec![assign_const("b", b as i64)]).collect(),
+        terms: (0..n).map(leaf).collect(),
+        cases: vec![None; n],
+        empty: vec![false; n],
+    };
+    let from = Original {
+        cfg: &Cfg::new(terms.to_vec()).unwrap(),
+        tables: &tables,
+        own,
+        computes_only: &vec![false; n],
+        widths: &Default::default(),
+    };
+    let mut view = rewrite(from).unwrap();
+    change(&mut view);
+    let said = check_view(from, &view).map_err(|e| e.clause);
+    (view, said)
+}
+
+/// `if (c0) { b1 } else return v;`: the `return` is a node, and the block that
+/// tests stays as it was.
 #[test]
-fn a_commit_reuses_the_plan_of_its_preview_and_of_nothing_else() {
+fn an_arms_own_return_is_a_node() {
+    let terms = [Term::Cond(1, 2), Term::Br(2), Term::Ret];
+    let own = EdgeReturns::from([((0, 2), returning("v"))]);
+    let (view, said) = view_of(&terms, &own, |_| {});
+    assert_eq!(said, Ok(()));
+    assert_eq!(view.blocks, [0, 1, 2]);
+    assert_eq!(view.cfg.n(), view.blocks.len() + 1);
+    assert_eq!(view.cfg.term(0), Term::Cond(1, 3));
+    assert_eq!(view.tables.terms[3], Some(returning("v")));
+    assert!(view.tables.bodies[3].is_empty());
+    let is_if = |s: &PreHirStmt| matches!(s, PreHirStmt::If { .. });
+    assert!(!view.tables.bodies.iter().flatten().any(is_if));
+}
+
+/// Two arms with a `return` each: exchanged, each is some edge's, but not its
+/// own.
+#[test]
+fn two_arms_own_returns_are_not_exchanged() {
+    let terms = [Term::Cond(1, 3), Term::Cond(2, 3), Term::Br(3), Term::Ret];
+    let own = EdgeReturns::from([((0, 3), returning("v0")), ((1, 3), returning("v1"))]);
+    let (view, said) = view_of(&terms, &own, |_| {});
+    assert_eq!((view.blocks.len(), view.cfg.n(), said), (4, 6, Ok(())));
+    let (_, said) = view_of(&terms, &own, |v| v.tables.terms.swap(4, 5));
+    assert_eq!(said, Err(Clause::Edge));
+}
+
+/// Every label that a list has or jumps to, nested ones included.
+fn labels(list: &[PreHirStmt], placed: &mut Vec<String>, wanted: &mut Vec<String>) {
+    for s in list {
+        match s {
+            PreHirStmt::Label(l) => placed.push(l.clone()),
+            PreHirStmt::Goto(l) => wanted.push(l.clone()),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                labels(then_body, placed, wanted);
+                labels(else_body, placed, wanted);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The control of the stop rule. An arm's own `return` has no block and no
+/// label, so it stands in the arm.
+#[test]
+fn the_seed_jumps_along_every_edge_it_can() {
+    type Function<'a> = (&'a [T], &'a [(usize, usize)], usize);
+    let functions: [Function; 3] = [
+        (&[T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret], &[], 4),
+        (&[T::Cond(1, 2), T::Br(2), T::Ret], &[(0, 2)], 2),
+        // Both ways out of block 1 return.
+        (
+            &[T::Cond(1, 2), T::Cond(2, 3), T::Ret, T::Ret],
+            &[(0, 2), (1, 2)],
+            2,
+        ),
+    ];
+    let seed = HostConfig {
+        plan: HostPlan::AllGotos,
+        ..config()
+    };
+    for (terms, own, jumps) in functions {
+        let body = assert_plan_follows(terms, own, &seed);
+        let (mut placed, mut wanted) = (Vec::new(), Vec::new());
+        labels(&body, &mut placed, &mut wanted);
+        assert_eq!(wanted.len(), jumps, "{body:#?}");
+        assert!(wanted.iter().all(|l| placed.contains(l)), "{body:#?}");
+    }
+}
+
+/// A preview shows what the commit after it on the same host gives.
+#[test]
+fn a_commit_gives_what_its_preview_showed() {
     let mut rng = 0x0f1e_2d3c_4b5a_6978u64;
-    let mut shared = LastPlan::default();
     for i in 0..60 {
-        // Few blocks, so that equal graphs come up as well.
         let terms = random_terms(&mut rng, 3 + i % 4);
         let fresh = structure_by_fcs(&mut host_of(&terms), &config()).unwrap();
         assert!(fresh.is_some(), "{terms:?}");
-        let before = shared.planned();
         let mut host = host_of(&terms);
-        let preview = preview_by_fcs(&mut host, &config(), &mut shared).unwrap();
-        let previewed = shared.planned();
-        let body = commit_by_fcs(&mut host, &config(), &mut shared).unwrap();
+        let preview = preview_by_fcs(&mut host, &config()).unwrap();
+        let body = commit_by_fcs(&mut host, &config()).unwrap();
         assert_eq!(preview, fresh, "{terms:?}");
         assert_eq!(body, fresh, "{terms:?}");
-        assert!(previewed <= before + 1);
-        assert_eq!(shared.planned(), previewed, "planned twice: {terms:?}");
     }
-    assert!(shared.planned() > 30, "{}", shared.planned());
-
-    // The same graph with another budget is another plan.
-    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
-    let starved = HostConfig {
-        fcs: Config {
-            exact_budget: Some(1),
-            ..Config::default()
-        },
-        ..HostConfig::default()
-    };
-    let mut plans = LastPlan::default();
-    let preview = preview_by_fcs(&mut host_of(&terms), &config(), &mut plans);
-    assert!(preview.unwrap().is_some());
-    let commit = commit_by_fcs(&mut host_of(&terms), &starved, &mut plans);
-    assert!(commit.unwrap().is_none());
 }

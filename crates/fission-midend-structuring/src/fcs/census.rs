@@ -1,8 +1,9 @@
 //! Every reason FCS has for not planning a function, not only the first.
 //!
 //! Diagnostics (`FISSION_PREVIEW_DIAG=1`), never consulted by admission: a
-//! decline reason names the first check that failed, so a function with a loop
-//! and a `switch` counts once, under whichever is tested first. This answers
+//! decline reason names the first check that failed, so a function with a
+//! landing pad and a jump table that is not whole counts once, under whichever is
+//! tested first. This answers
 //! "what would have to be supported before FCS could plan this function"
 //! (coverage proposal, stage 0).
 
@@ -10,7 +11,7 @@ use std::collections::BTreeSet;
 
 use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
-use super::host::{HOST_MAX_BLOCKS, has_out_of_band_entry, has_virtual_or_irreducible};
+use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
 use super::view::{case_table, edges_with_own_return, falls_off_end, host_term, leaves_function};
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
@@ -34,24 +35,6 @@ fn terminator_reason(t: &LoweredTerminator) -> Option<&'static str> {
         | LoweredTerminator::Cond { .. }
         | LoweredTerminator::Return(..) => None,
     }
-}
-
-/// Kahn's algorithm leaves a block over exactly when there is a cycle.
-fn is_cyclic(succ: &[Vec<usize>]) -> bool {
-    let mut indegree = vec![0usize; succ.len()];
-    succ.iter().flatten().for_each(|&t| indegree[t] += 1);
-    let mut ready: Vec<usize> = (0..succ.len()).filter(|&b| indegree[b] == 0).collect();
-    let mut ordered = 0;
-    while let Some(b) = ready.pop() {
-        ordered += 1;
-        for &t in &succ[b] {
-            indegree[t] -= 1;
-            if indegree[t] == 0 {
-                ready.push(t);
-            }
-        }
-    }
-    ordered < succ.len()
 }
 
 fn has_unreachable(succ: &[Vec<usize>]) -> bool {
@@ -108,8 +91,7 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
     .unwrap_or_else(|_| BTreeSet::from(["lowering-failed"]))
 }
 
-/// Every reason that applies, sorted. Empty when nothing above the planner
-/// stands in the way (the planner's own budget may still run out).
+/// Every reason that applies, sorted. Empty when nothing stands in the way.
 pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str> {
     if host.block_count() == 0 {
         return BTreeSet::from(["empty"]);
@@ -117,8 +99,6 @@ pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static st
     let mut out = terminator_reasons(host);
     let succ = host.successors();
     let structural = [
-        ("too-many-blocks", host.block_count() > HOST_MAX_BLOCKS),
-        ("cyclic", is_cyclic(succ)),
         ("unreachable", has_unreachable(succ)),
         ("virtual-or-irreducible", has_virtual_or_irreducible(host)),
         ("out-of-band-entry", has_out_of_band_entry(host)),

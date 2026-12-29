@@ -696,17 +696,19 @@ impl<'a> PreviewBuilder<'a> {
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+        self.build_hir_pass_with_checkpoint(name, address, &mut None, &mut None)
     }
 
     /// One full lowering of the function. When the function can have a join
     /// web, `checkpoint` receives the builder as it stands once the prelude is
-    /// done, so a rebuild can resume there.
+    /// done, so a rebuild can resume there; when register reads are followed,
+    /// `stale_reads` receives it too, for the repair of stale ones.
     fn build_hir_pass_with_checkpoint(
         &mut self,
         name: &str,
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
+        stale_reads: &mut Option<stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         let _build = trace_span!(
             "preview_build_hir",
@@ -715,26 +717,41 @@ impl<'a> PreviewBuilder<'a> {
             blocks = self.pcode.blocks.len()
         )
         .entered();
+        let meter = fission_core::work_budget::current_work_meter();
+        let units = || meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let units_before = units();
         self.run_prelude(name, address)?;
+        if self.join_web.follows_reads {
+            let charged = units() - units_before;
+            *stale_reads = Some(stale_reads::PreludeResume::new(self, charged));
+        }
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
             && self.join_web_may_apply()
         {
-            let mut builder = self.clone();
-            // A clone shares these two with its original. The rebuild
-            // resumes from here as a fresh builder would, so it gets its own
-            // counters at the values the prelude left.
-            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
-                self.structuring_total_work_units.get(),
-            ));
-            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            let builder = self.resume_point();
             *checkpoint = Some(join_web::JoinWebCheckpoint { builder });
         }
         self.build_hir_after_prelude(name, address)
     }
 
+    /// A copy of this builder that a later lowering resumes from as a fresh
+    /// builder would.
+    fn resume_point(&self) -> Self {
+        let mut builder = self.clone();
+        // A clone shares these two with its original, so it gets its own
+        // counters at the values this builder has now.
+        builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+            self.structuring_total_work_units.get(),
+        ));
+        builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+        builder
+    }
+
     /// Everything a lowering does before it plans join webs and lowers a body.
     fn run_prelude(&mut self, name: &str, address: u64) -> Result<(), MlilPreviewError> {
+        #[cfg(test)]
+        join_web::PRELUDE_RUNS.with(|runs| runs.set(runs.get() + 1));
         self.current_function_name = Some(name.to_string());
         if self.should_suppress_entry_register_params(name, address) {
             self.register_param_aliases.clear();
