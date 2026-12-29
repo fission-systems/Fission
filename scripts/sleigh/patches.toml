@@ -351,3 +351,18 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "ppc_fnm_nan_and_single_format"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "riscv_fmin_fmax_zero_nan"
+form = "in-place"
+args = ["RISCV"]
+
+[[patch]]
+id = "sparc_muldiv32_and_fsr"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]

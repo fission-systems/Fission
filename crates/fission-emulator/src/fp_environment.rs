@@ -12,6 +12,16 @@ pub(crate) enum FpRegisters {
     /// Narrowing an ext80 register value into an IEEE memory format.
     X87Store,
     X87Arithmetic,
+    /// A guest whose control register is read for the rounding direction
+    /// alone; its exception flags are not modelled, so status is unchanged.
+    /// RISC-V `frm` (unprivileged ISA, "F", rounding mode encoding).
+    Riscv,
+    /// Power ISA `FPSCR.RN` (Book I, 4.2.2).
+    PowerPc,
+    /// SPARC V9 `FSR.RD` (5.1.7), the value of bits 31:30.
+    Sparc,
+    /// z/Architecture BFP rounding mode, FPC bits 29-31.
+    S390,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +67,20 @@ impl FpEnvironment {
                     _ => RoundingMode::TowardZero,
                 }
             }
+            FpRegisters::Riscv => match control {
+                0 => RoundingMode::NearestEven,
+                1 => RoundingMode::TowardZero,
+                2 => RoundingMode::TowardNegative,
+                3 => RoundingMode::TowardPositive,
+                _ => anyhow::bail!("RISC-V rounding mode {control} not implemented"),
+            },
+            FpRegisters::PowerPc | FpRegisters::Sparc | FpRegisters::S390 => match control {
+                0 => RoundingMode::NearestEven,
+                1 => RoundingMode::TowardZero,
+                2 => RoundingMode::TowardPositive,
+                3 => RoundingMode::TowardNegative,
+                _ => anyhow::bail!("{registers:?} rounding mode {control} not implemented"),
+            },
             FpRegisters::Arm => {
                 // Conservatively refuse non-IEEE extensions and default-NaN,
                 // half-format and flush modes until they have their own model.
@@ -137,6 +161,10 @@ impl FpEnvironment {
     pub(crate) fn finish(self, flags: FpFlags, denormal_operand: bool) -> Result<u64> {
         let bit = |flag: bool, shift: u32| u64::from(flag) << shift;
         match self.registers {
+            FpRegisters::Riscv
+            | FpRegisters::PowerPc
+            | FpRegisters::Sparc
+            | FpRegisters::S390 => Ok(self.status),
             FpRegisters::Mxcsr => {
                 let raised = bit(flags.invalid, 0)
                     | bit(denormal_operand, 1)

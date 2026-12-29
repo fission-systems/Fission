@@ -812,8 +812,13 @@ impl Emulator {
         if x86 {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
         }
+        let riscv = self.arch.name.starts_with("RISCV");
+        let directed_guest = riscv
+            || self.arch.name.starts_with("PowerPC")
+            || self.arch.name.starts_with("sparc")
+            || self.arch.name.starts_with("s390x");
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
-        if !(x86 || arm) || !ieee_size(out.size) {
+        if !(x86 || arm || directed_guest) || !ieee_size(out.size) {
             return Ok(None);
         }
         let admitted = match (op.opcode, op.inputs.as_slice()) {
@@ -832,6 +837,9 @@ impl Emulator {
         if !admitted {
             return Ok(None);
         }
+        if directed_guest {
+            return self.directed_fp_environment();
+        }
         let env = if x86 {
             let mxcsr = self.read_register_u64("MXCSR")?;
             FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
@@ -848,6 +856,36 @@ impl Emulator {
             "symbolic FP dynamic rounding not implemented"
         );
         Ok(Some(env))
+    }
+
+    /// The rounding direction a RISC-V, PowerPC, SPARC or s390x guest has
+    /// selected, for arithmetic, square roots, conversions and fused
+    /// multiply-adds. `None` for round to nearest even, which is what the
+    /// evaluator does without an environment. PowerPC AltiVec arithmetic,
+    /// which ignores `FPSCR.RN`, is not told apart from VSX and is rounded
+    /// by it too; a RISC-V static rounding mode does not reach the p-code.
+    fn directed_fp_environment(&mut self) -> anyhow::Result<Option<FpEnvironment>> {
+        let name = self.arch.name;
+        let (registers, control) = if name.starts_with("RISCV") {
+            (FpRegisters::Riscv, self.read_register_u64("frm")? & 7)
+        } else if name.starts_with("PowerPC") {
+            let high = self.read_register_u64("fp_rn0")? & 1;
+            let low = self.read_register_u64("fp_rn1")? & 1;
+            (FpRegisters::PowerPc, high << 1 | low)
+        } else if name.starts_with("sparc") {
+            let fsr = self.read_register_u64("fsr")?;
+            (FpRegisters::Sparc, (fsr >> 30) & 3)
+        } else {
+            (FpRegisters::S390, self.read_register_u64("fpc")? & 7)
+        };
+        if control == 0 {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(FpEnvironment::new(registers, control, control)?))
     }
 
     /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
@@ -1223,6 +1261,11 @@ impl Emulator {
                         FpRegisters::Mxcsr => "MXCSR",
                         FpRegisters::Arm => "FPSR",
                         FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
+                        // `finish` hands the status back unchanged for these.
+                        FpRegisters::Riscv
+                        | FpRegisters::PowerPc
+                        | FpRegisters::Sparc
+                        | FpRegisters::S390 => unreachable!("rounding-only FP environment"),
                     };
                     self.write_register_u64(name, status)?;
                 }
@@ -1609,14 +1652,36 @@ impl Emulator {
         )? {
             return Ok(());
         }
+        // Power ISA DOUBLE() and SINGLE(): the single-precision memory format.
+        if let "ppc_double_from_single" | "ppc_single_from_double" = userop_name.as_str() {
+            let value = *input_vals
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("{userop_name} takes an operand"))?;
+            self.callother_result = if userop_name == "ppc_double_from_single" {
+                crate::softfloat::ppc_double_from_single(value as u32)
+            } else {
+                u64::from(crate::softfloat::ppc_single_from_double(value))
+            };
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
+            let fp_env = if userop_name.starts_with("fused")
+                && ["RISCV", "PowerPC", "sparc", "s390x"]
+                    .iter()
+                    .any(|prefix| self.arch.name.starts_with(prefix))
+            {
+                self.directed_fp_environment()?
+            } else {
+                None
+            };
             let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                 .with_nan_policy(self.arch.nan_policy)
                 .with_default_nan(self.arch.default_nan)
                 .with_float_arithmetic(self.arch.float_arithmetic);
+            evaluator.fp_environment = fp_env;
             let result = if userop_name.starts_with("fused") {
                 evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
             } else {

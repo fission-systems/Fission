@@ -589,17 +589,28 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     signaling.or_else(|| first([a, b, c], is_nan)).map(Some)
 }
 
-/// `a * b + c` on operands of `src`, rounded once, to nearest even in `dst`
+/// [`fused_multiply_add_with_context`], rounded to nearest even.
+pub fn fused_multiply_add(
+    src: Format,
+    dst: Format,
+    nans: (NanPolicy, DefaultNan),
+    operands: [u128; 3],
+) -> Option<u128> {
+    fused_multiply_add_with_context(src, dst, nans, operands, &mut FpContext::default())
+}
+
+/// `a * b + c` on operands of `src`, rounded once in `ctx`'s direction to `dst`
 /// (PowerPC `fmadds` rounds a sum of doubles to single).
 ///
 /// `nans` says which NaN operand propagates (see `fused_nan`) and which NaN
 /// an invalid operation makes. `None` for the x87 format, whose exact product
 /// needs 128 bits.
-pub fn fused_multiply_add(
+pub fn fused_multiply_add_with_context(
     src: Format,
     dst: Format,
     nans: (NanPolicy, DefaultNan),
     [a, b, c]: [u128; 3],
+    ctx: &mut FpContext,
 ) -> Option<u128> {
     use Class::{Finite, Inf, Zero};
     if src == Format::X87 || dst == Format::X87 {
@@ -628,14 +639,23 @@ pub fn fused_multiply_add(
         _ => None,
     };
     let sum = match (product, addend) {
-        // A sum of zeros is -0 only when both are.
-        (None, None) => return Some(zero(dst, sign && uc.sign)),
+        // A sum of zeros of one sign keeps it; of two signs it is +0, or -0
+        // toward negative.
+        (None, None) => {
+            let negative = if ctx.rounding == RoundingMode::TowardNegative {
+                sign || uc.sign
+            } else {
+                sign && uc.sign
+            };
+            return Some(zero(dst, negative));
+        }
         (Some(p), Some(q)) => add_exact(p, q),
         (one, other) => one.or(other),
     };
     Some(match sum {
-        Some((sign, e, m)) => round_pack(dst, sign, e, m),
-        None => zero(dst, false),
+        Some((sign, e, m)) => round_pack_context(dst, sign, e, m, ctx),
+        // Exact cancellation (IEEE 754-2019 6.3).
+        None => zero(dst, ctx.rounding == RoundingMode::TowardNegative),
     })
 }
 
@@ -933,6 +953,35 @@ pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
 }
 
 // ── Conversions ─────────────────────────────────────────────────────────────
+
+/// Power ISA `DOUBLE()` (Book I 4.6.2): the register format of a single read
+/// from memory. Every finite value is exact and a NaN keeps its fraction, so a
+/// signaling NaN stays signaling.
+pub fn ppc_double_from_single(word: u32) -> u64 {
+    let bits = u128::from(word);
+    if is_nan(Format::Single, bits) {
+        let sign = u64::from(word >> 31) << 63;
+        return sign | (0x7ff << 52) | (u64::from(word & 0x007f_ffff) << 29);
+    }
+    convert(Format::Single, Format::Double, bits) as u64
+}
+
+/// Power ISA `SINGLE()` (Book I 4.6.3): the memory word of a register holding
+/// a single. It takes bits and never rounds; a value below the single range is
+/// denormalized by truncation, and one below a single denormal (undefined in
+/// the manual) is a signed zero.
+pub fn ppc_single_from_double(double: u64) -> u32 {
+    let exponent = (double >> 52) & 0x7ff;
+    if exponent > 896 || double << 1 == 0 {
+        return (((double >> 62) << 30) | ((double >> 29) & 0x3fff_ffff)) as u32;
+    }
+    let sign = ((double >> 63) as u32) << 31;
+    if exponent < 874 {
+        return sign;
+    }
+    let significand = (1 << 52) | (double & ((1 << 52) - 1));
+    sign | (significand >> (926 - exponent)) as u32
+}
 
 /// Convert between formats. A NaN keeps its sign and the top bits of its
 /// payload and is quieted, on x86 and AArch64 alike (Intel SDM `CVTSS2SD`,
@@ -2271,5 +2320,25 @@ mod tests {
         let twice = ((i as f64) as f32).to_bits();
         // The oracle itself says the two-step route is wrong for this input.
         assert_ne!(once, twice);
+    }
+}
+
+#[cfg(test)]
+mod ppc_single_format_tests {
+    use super::{ppc_double_from_single, ppc_single_from_double};
+
+    #[test]
+    fn loads_and_stores_move_bits_without_conversion() {
+        // A signaling NaN stays signaling both ways.
+        assert_eq!(ppc_double_from_single(0x7f80_0001), 0x7ff0_0000_2000_0000);
+        assert_eq!(ppc_single_from_double(0x7ff0_0000_2000_0000), 0x7f80_0001);
+        // Every single survives the round trip, denormals included.
+        for word in [0, 0x8000_0000, 1, 0x007f_ffff, 0x0080_0000, 0x3f80_0000, 0xff80_0000] {
+            assert_eq!(ppc_single_from_double(ppc_double_from_single(word)), word);
+        }
+        // Extra fraction bits are dropped, not rounded.
+        assert_eq!(ppc_single_from_double(0x3ff0_0000_1fff_ffff), 0x3f80_0000);
+        // Below the smallest single denormal (2^-149): a signed zero.
+        assert_eq!(ppc_single_from_double(0xb690_0000_0000_0000), 0x8000_0000);
     }
 }

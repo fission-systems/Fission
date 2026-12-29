@@ -1427,3 +1427,20 @@ tcxb.fff: lxdbr %f0, %f0; tcxb %f0, 4095
 tcxb.aaa: lxdbr %f0, %f0; tcxb %f0, 2730
 tcxb.f: lxdbr %f0, %f0; tcxb %f0, 15
 tcxb.f00: lxdbr %f0, %f0; tcxb %f0, 3840
+
+# More BFP results under the FPC rounding mode
+srnm.ddbr.1: srnm 1; ddbr %f0, %f2; srnm 0
+srnm.sqdbr.1: srnm 1; sqdbr %f0, %f2; srnm 0
+srnm.madbr.1: srnm 1; madbr %f0, %f2, %f4; srnm 0
+srnm.ledbr.1: srnm 1; ledbr %f0, %f2; srnm 0
+srnm.cdgbr.1: srnm 1; cdgbr %f0, %r2; srnm 0
+srnm.ddbr.2: srnm 2; ddbr %f0, %f2; srnm 0
+srnm.sqdbr.2: srnm 2; sqdbr %f0, %f2; srnm 0
+srnm.madbr.2: srnm 2; madbr %f0, %f2, %f4; srnm 0
+srnm.ledbr.2: srnm 2; ledbr %f0, %f2; srnm 0
+srnm.cdgbr.2: srnm 2; cdgbr %f0, %r2; srnm 0
+srnm.ddbr.3: srnm 3; ddbr %f0, %f2; srnm 0
+srnm.sqdbr.3: srnm 3; sqdbr %f0, %f2; srnm 0
+srnm.madbr.3: srnm 3; madbr %f0, %f2, %f4; srnm 0
+srnm.ledbr.3: srnm 3; ledbr %f0, %f2; srnm 0
+srnm.cdgbr.3: srnm 3; cdgbr %f0, %r2; srnm 0

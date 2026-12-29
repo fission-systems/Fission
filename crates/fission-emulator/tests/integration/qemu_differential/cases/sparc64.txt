@@ -236,3 +236,18 @@ faligndata: alignaddr %o0, %o1, %g1; faligndata %f0, %f2, %f4
 faligndata.l: alignaddrl %o0, %o1, %g1; faligndata %f0, %f2, %f4
 faligndata.gsr: wr %o0, 0, %asr19; faligndata %f0, %f2, %f4
 faligndata.twice: alignaddr %o0, %o1, %g1; faligndata %f0, %f0, %f4
+
+# Arithmetic in each FSR.RD rounding direction
+rd1.faddd: sethi %hi(0x40000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; faddd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd1.fdivd: sethi %hi(0x40000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fdivd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd1.fsqrtd: sethi %hi(0x40000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fsqrtd %f0, %f2; stx %g0, [%o4]; ldx [%o4], %fsr
+rd1.fadds single: sethi %hi(0x40000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fadds %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd2.faddd: sethi %hi(0x80000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; faddd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd2.fdivd: sethi %hi(0x80000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fdivd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd2.fsqrtd: sethi %hi(0x80000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fsqrtd %f0, %f2; stx %g0, [%o4]; ldx [%o4], %fsr
+rd2.fadds single: sethi %hi(0x80000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fadds %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd3.faddd: sethi %hi(0xc0000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; faddd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd3.fdivd: sethi %hi(0xc0000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fdivd %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+rd3.fsqrtd: sethi %hi(0xc0000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fsqrtd %f0, %f2; stx %g0, [%o4]; ldx [%o4], %fsr
+rd3.fadds single: sethi %hi(0xc0000000), %o5; stx %o5, [%o4]; ldx [%o4], %fsr; fadds %f0, %f2, %f0; stx %g0, [%o4]; ldx [%o4], %fsr
+ld.fsr.rd: sethi %hi(0x80000000), %o5; st %o5, [%o4]; ld [%o4], %fsr; faddd %f0, %f2, %f0; st %g0, [%o4]; ld [%o4], %fsr

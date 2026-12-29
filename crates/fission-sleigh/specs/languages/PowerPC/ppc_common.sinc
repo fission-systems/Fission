@@ -1432,6 +1432,9 @@ define pcodeop fused_multiply_sub;
 define pcodeop roundeven;
 # mode 0 nearest even, 1 zero, 2 up, 3 down
 define pcodeop round_to_integral;
+# Fission: the single-precision memory format, moved without conversion
+define pcodeop ppc_double_from_single;
+define pcodeop ppc_single_from_double;
 
 @include "ppc_lanes.sinc"
 

@@ -219,6 +219,187 @@ const S390X: Isa = Isa {
     cases: S390X_CASES,
 };
 
+const RV64_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "fdiv.d, frm = rup",
+        code: "73d021005375b51a",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x4008000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3fd5555555555556),
+    },
+    Case {
+        name: "fmadd.d, frm = rup",
+        code: "73d021004375b562",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3ff0000000000000), ("fa2", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000001),
+    },
+    Case {
+        name: "fsub.d, exact zero under frm = rdn",
+        code: "735021005375b50a",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x8000000000000000),
+    },
+    Case {
+        name: "fmax.s orders -0 below +0",
+        code: "5315b528",
+        regs: &[("fa0", 0xffffffff80000000), ("fa1", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff00000000),
+    },
+    Case {
+        name: "fmin.d of two NaNs is canonical",
+        code: "5305b52a",
+        regs: &[("fa0", 0x7ff8000000001234), ("fa1", 0x7ff8000000001234)],
+        mem: 0x0,
+        out: ("fa0", 0x7ff8000000000000),
+    },
+];
+
+const PPC_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "fdiv, RN = +inf",
+        code: "0c2180ff241021fc",
+        regs: &[("f1", 0x3ff0000000000000), ("f2", 0x4008000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x3fd5555555555556),
+    },
+    Case {
+        name: "fmadd, RN = +inf",
+        code: "0c2180ffba1821fc",
+        regs: &[("f1", 0x3ff0000000000000), ("f2", 0x3ff0000000000000), ("f3", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x3ff0000000000001),
+    },
+    Case {
+        name: "fnmadd keeps a QNaN's sign",
+        code: "be1821fc",
+        regs: &[("f1", 0x7ff8000000000000), ("f2", 0x3ff0000000000000), ("f3", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "fnmsubs keeps a QNaN's sign",
+        code: "bc1821ec",
+        regs: &[("f1", 0x7ff8000000000000), ("f2", 0x3ff0000000000000), ("f3", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "xsnmaddadp keeps a QNaN's sign",
+        code: "081d22f0",
+        regs: &[("f1", 0x7ff8000000000000), ("f2", 0x3ff0000000000000), ("f3", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "lfs keeps an SNaN signaling",
+        code: "000024c0",
+        regs: &[("r4", 0x8000)],
+        mem: 0x7f800001,
+        out: ("f1", 0x7ff0000020000000),
+    },
+    Case {
+        name: "stfs keeps an SNaN signaling",
+        code: "000024d000006480",
+        regs: &[("r4", 0x8000), ("f1", 0x7ff0000020000000)],
+        mem: 0x0,
+        out: ("r3", 0x7f800001),
+    },
+    Case {
+        name: "stfs takes bits without rounding",
+        code: "000024d000006480",
+        regs: &[("r4", 0x8000), ("f1", 0x3ff000001fffffff)],
+        mem: 0x0,
+        out: ("r3", 0x3f800000),
+    },
+];
+
+const SPARC_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "ldx %fsr sets RD = +inf",
+        code: "1b200000da730000c30b000081a009c2",
+        regs: &[("o4", 0x8000), ("fd0", 0x3ff0000000000000), ("fd2", 0x4008000000000000)],
+        mem: 0x0,
+        out: ("fd0", 0x3fd5555555555556),
+    },
+    Case {
+        name: "umulcc takes xcc from 64 bits",
+        code: "90d2000991408000",
+        regs: &[("o0", 0x10000), ("o1", 0x10000)],
+        mem: 0x0,
+        out: ("o0", 0x4),
+    },
+    Case {
+        name: "udiv saturates",
+        code: "8180200590720009",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0xffffffff),
+    },
+    Case {
+        name: "sdivcc saturates and sets V",
+        code: "8180200190fa000993408000",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0x7fffffff),
+    },
+    Case {
+        name: "sdivcc overflow icc.V",
+        code: "8180200190fa000993408000",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o1", 0x2),
+    },
+    Case {
+        name: "sdivcc of -2^63 by -1",
+        code: "90fa0009",
+        regs: &[("Y", 0x80000000), ("o0", 0x0), ("o1", 0xffffffffffffffff)],
+        mem: 0x0,
+        out: ("o0", 0x7fffffff),
+    },
+];
+
+const S390X_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "adbr, FPC = +inf",
+        code: "b2990002b31a0002",
+        regs: &[("f0", 0x3ff0000000000000), ("f2", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x3ff0000000000001),
+    },
+    Case {
+        name: "madbr cancellation, FPC = -inf",
+        code: "b2990003b31e0024",
+        regs: &[("f0", 0xbff0000000000000), ("f2", 0x3ff0000000000000), ("f4", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x8000000000000000),
+    },
+];
+
+/// `apply_ppc_fnm_nan_and_single_format.py`, `apply_riscv_fmin_fmax_zero_nan.py`,
+/// `apply_sparc_muldiv32_and_fsr.py`, and the guest rounding mode in the emulator.
+#[test]
+fn float_rounding_modes_nan_formats_and_divide_overflow() {
+    check(&Isa {
+        cases: RV64_FLOAT_CASES,
+        ..RV64
+    });
+    check(&Isa {
+        cases: PPC_FLOAT_CASES,
+        ..PPC
+    });
+    check(&Isa {
+        cases: SPARC_FLOAT_CASES,
+        ..SPARC
+    });
+    check(&Isa {
+        cases: S390X_FLOAT_CASES,
+        ..S390X
+    });
+}
+
 #[test]
 fn sparc_v9_delay_slots_pairs_and_conversions() {
     check(&SPARC);

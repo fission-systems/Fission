@@ -27,10 +27,6 @@
 #   hexagon_hvx  80-N2040-54, Hexagon V73 HVX Programmer's Reference Manual (section titles)
 
 # riscv64
-riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 
 # loongarch64
 loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
@@ -65,14 +61,6 @@ loongarch64_lasx xvflogb.d mem qemu as FLOGB: the exponent of the magnitude; QEM
 loongarch64_lasx xvldi10 mem qemu no manual: mode 1 puts the byte into bits 8 to 15 of each word, as the comment in the source of QEMU 8.2.2 says; its code shifts the second copy by 24 instead of 40
 
 # ppc64le
-ppc64le lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
-ppc64le lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
-ppc64le fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64le fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64le fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64le fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64le xsnmadd* mem fission 7.6.3: a QNaN result is not negated
-ppc64le xsnmsub* mem fission 7.6.3: a QNaN result is not negated
 ppc64le vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64le vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64le vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
@@ -90,16 +78,10 @@ ppc64le vncipher* refused unsupported 6.11.1: AES
 ppc64le vsbox refused unsupported 6.11.1: AES
 ppc64le xscvuxdsp mem qemu 7.6.3: one rounding, to single precision; QEMU rounds to double precision first
 ppc64le divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
+ppc64le rn2.fnmsub f0 qemu 4.6.6.2: the difference is rounded by FPSCR.RN and then negated; QEMU rounds the negated value
+ppc64le rn3.fnmsub f0 qemu 4.6.6.2: the difference is rounded by FPSCR.RN and then negated; QEMU rounds the negated value
 
 # ppc64
-ppc64 lfs f0~nan fission 4.6.2: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
-ppc64 lxsspx mem fission 7.6.3: a NaN is loaded with its fraction bits unchanged; Fission quiets an SNaN
-ppc64 fnmadd f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64 fnmadds f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64 fnmsub f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64 fnmsubs f0~nan fission 4.6.6.2: a QNaN result is not negated
-ppc64 xsnmadd* mem fission 7.6.3: a QNaN result is not negated
-ppc64 xsnmsub* mem fission 7.6.3: a QNaN result is not negated
 ppc64 vexptefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64 vlogefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
 ppc64 vrefp refused unsupported 6.10.5: an estimate, whose value is left to the processor
@@ -116,6 +98,8 @@ ppc64 vcipher* refused unsupported 6.11.1: AES
 ppc64 vncipher* refused unsupported 6.11.1: AES
 ppc64 vsbox refused unsupported 6.11.1: AES
 ppc64 divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
+ppc64 rn2.fnmsub f0 qemu 4.6.6.2: the difference is rounded by FPSCR.RN and then negated; QEMU rounds the negated value
+ppc64 rn3.fnmsub f0 qemu 4.6.6.2: the difference is rounded by FPSCR.RN and then negated; QEMU rounds the negated value
 
 # mips64
 mips64 ins.top r2 fission INS: the 32-bit result is sign-extended
@@ -129,12 +113,8 @@ mips64 rsqrt.d f0 fission RSQRT.fmt: 1.0 / sqrt(fs)
 
 # sparc64
 sparc64 sll r0 qemu A.49: SLL shifts all 64 bits of r[rs1]; QEMU clears the upper 32
-sparc64 sdiv r0 both A.10: the dividend is Y:r[rs1]<31:0>, which QEMU 8.2 does not use here, and overflow gives +-2^31 (table 24), which Fission does not
-sparc64 sdivcc flags,r0 both A.10: as sdiv; icc.V is set on overflow
-sparc64 udiv r0 fission A.10, table 23: overflow gives 2^32-1
-sparc64 udivcc flags,r0 fission A.10, table 23: overflow gives 2^32-1 and sets icc.V; xcc.N is bit 63 of the zero-extended result
-sparc64 umulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
-sparc64 smulcc flags fission A.38: xcc.N and xcc.Z come from the 64-bit product; Fission takes xcc.N from bit 31
+sparc64 sdiv r0 qemu A.10: the dividend is Y:r[rs1]<31:0>, which QEMU 8.2 does not use here
+sparc64 sdivcc flags,r0 qemu A.10: as sdiv
 
 # hexagon: no manual at hand, QEMU alone
 hexagon d_decbin_d_d refused unsupported CABAC decoding, a user operation of its own
@@ -150,7 +130,6 @@ hexagon d_dfmpyll_d_d refused unsupported as above
 s390x stmh mem qemu 7-392: bits 0-31 of each register are stored; QEMU shifts left and stores zeros
 s390x unpk.pad mem qemu 7-422: zero digits extend the second operand once it is used up; QEMU drops its leftmost byte
 s390x tr flags qemu TRANSLATE: "the code remains unchanged"; QEMU leaves a stale one
-s390x srnm.add.* f0 fission 19-8: the result is rounded by the mode in the FPC register; p-code arithmetic rounds to nearest
 s390x ex.mvc refused unsupported EXECUTE: the instruction it runs is modified at run time, which a lift does not see
 s390x exrl.* refused unsupported as above
 s390x axbr error unsupported extended BFP: the emulator has no binary128 format

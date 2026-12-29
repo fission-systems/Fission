@@ -1519,7 +1519,17 @@ impl<'a> Evaluator<'a> {
             .filter(|_| same)
             .and_then(|(src, dst)| {
                 let nans = (self.nan_policy, self.default_nan);
-                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
+                let mut ctx = self
+                    .fp_environment
+                    .map(FpEnvironment::context)
+                    .unwrap_or_default();
+                softfloat::fused_multiply_add_with_context(
+                    src,
+                    dst,
+                    nans,
+                    inputs.map(|i| i.1),
+                    &mut ctx,
+                )
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
