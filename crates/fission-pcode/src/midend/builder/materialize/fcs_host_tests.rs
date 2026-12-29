@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::midend::builder::materialize::test_support::{
-    block_at, constant, op, pcode_function, test_options, varnode,
+    block_at, constant, in_forced_fcs_run, op, pcode_function, test_options, varnode,
 };
 use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
@@ -1290,4 +1290,102 @@ fn a_tail_jump_is_placed_as_the_host_states_it() {
         1,
         "{jump}\nnot once in\n{text}"
     );
+}
+
+/// `do { f(); if (rdx) g++; } while (--n);` -- the loop tests the second
+/// argument register after a call may have written it, so the builder leaves
+/// the test reading the register itself.
+fn loop_testing_a_register_a_call_clobbered() -> PcodeFunction {
+    let (second, count, hits) = (register(0x10), register(0xa0), register(0xa8));
+    let (skip, again) = (varnode(0x900), varnode(0x910));
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(count.clone()),
+            vec![constant(8)],
+        )],
+    );
+    entry.successors = vec![1];
+    let mut test = block_at(
+        0x2000,
+        1,
+        vec![
+            op(1, PcodeOpcode::Call, None, vec![constant(0x9000)]),
+            op(
+                2,
+                PcodeOpcode::IntEqual,
+                Some(skip.clone()),
+                vec![second, constant(0)],
+            ),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x4000), skip]),
+        ],
+    );
+    test.successors = vec![2, 3];
+    let mut hit = block_at(
+        0x3000,
+        2,
+        vec![op(
+            4,
+            PcodeOpcode::IntAdd,
+            Some(hits.clone()),
+            vec![hits.clone(), constant(1)],
+        )],
+    );
+    hit.successors = vec![3];
+    let mut step = block_at(
+        0x4000,
+        3,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntSub,
+                Some(count.clone()),
+                vec![count.clone(), constant(1)],
+            ),
+            op(
+                6,
+                PcodeOpcode::IntNotEqual,
+                Some(again.clone()),
+                vec![count, constant(0)],
+            ),
+            op(7, PcodeOpcode::CBranch, None, vec![constant(0x2000), again]),
+        ],
+    );
+    step.successors = vec![1, 4];
+    let exit = block_at(
+        0x5000,
+        4,
+        vec![op(8, PcodeOpcode::Return, None, vec![hits])],
+    );
+    pcode_function(vec![entry, test, hit, step, exit])
+}
+
+/// The whole pipeline on a loop FCS nests. The builder leaves the test reading
+/// `rdx` itself, and entry-parameter promotion is what names that read; it must
+/// see into the loop as it does on an unstructured body.
+#[test]
+fn a_register_tested_only_in_a_loop_fcs_nests_is_promoted() {
+    let name = concat!(
+        module_path!(),
+        "::a_register_tested_only_in_a_loop_fcs_nests_is_promoted"
+    );
+    if !in_forced_fcs_run(name) {
+        return;
+    }
+    let pcode = loop_testing_a_register_a_call_clobbered();
+    let text =
+        crate::midend::orchestrate::render_mlil_preview(&pcode, "f", 0x1000, &test_options())
+            .expect("render");
+    assert!(
+        text.contains("while (") && !text.contains("goto"),
+        "FCS did not nest the loop:\n{text}"
+    );
+    let signature = text.lines().find(|line| line.contains(" f(")).expect("f");
+    // The one parameter is the register: without it the test reads a variable
+    // nothing gives a value.
+    assert!(signature.ends_with("f(long long a1)"), "{text}");
+    assert!(text.contains("if (a1)"), "{text}");
 }

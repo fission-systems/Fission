@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 
 use fission_midend_core::ir::{
-    IndirectControlSurface, StmtOrigin, UnsupportedControlEvidence, UnsupportedControlFamily,
+    DispatcherCaseMapSource, DispatcherProofScope, DispatcherProofUnit, IndirectControlSurface,
+    ProofFailureFamily, SelectorNormalization, StmtOrigin, UnsupportedControlEvidence,
+    UnsupportedControlFamily,
 };
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
-use fission_midend_structuring::apply_virtual_goto_edge;
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::check_view::check_view;
@@ -24,7 +25,9 @@ use fission_midend_structuring::fcs::host::{
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
 use fission_midend_structuring::fcs::{Cfg, Clause, Tables, Term};
+use fission_midend_structuring::host::StructuringHost;
 use fission_midend_structuring::linear_types::LoweredTerminator;
+use fission_midend_structuring::{apply_virtual_goto_edge, block_label};
 
 use super::virtual_goto_soundness::{MockVirtualGotoHost, assign_const};
 
@@ -1187,5 +1190,252 @@ fn a_commit_gives_what_its_preview_showed() {
         let body = commit_by_fcs(&mut host, &config()).unwrap();
         assert_eq!(preview, fresh, "{terms:?}");
         assert_eq!(body, fresh, "{terms:?}");
+    }
+}
+
+/// The unwinder enters block 4 from a call of block 1. No terminator says it;
+/// the host's successor list does. Block 3 is reached from both entries.
+#[test]
+fn a_landing_pad_is_a_further_entry() {
+    let terms = [T::Cond(1, 2), T::Br(3), T::Ret, T::Ret, T::Br(3)];
+    let mut host = host_of(&terms);
+    host.successors_mut()[1].push(4);
+    host.landing_pads.insert(block_label(addr(4)));
+    // The pad is reached, so the census does not call it unreachable.
+    assert!(!decline_reasons(&mut host).contains("unreachable"));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    let pad = label_position(&body, &block_label(addr(4))).expect("the pad has a label");
+    for vals in every_valuation(terms.len()) {
+        assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals), "{body:#?}");
+        // What is run from the pad is block 4 and then block 3.
+        let mut trace = Vec::new();
+        let (mut vals, mut fuel) = (vals.clone(), 100);
+        let mut left = exec(&body[pad..], &mut vals, &mut trace, &mut fuel);
+        if let Flow::Goto(label) = &left {
+            let at = label_position(&body, label).expect("a label of the body");
+            left = exec(&body[at..], &mut vals, &mut trace, &mut fuel);
+        }
+        assert_eq!(
+            (left, trace.as_slice()),
+            (Flow::Ret, &["b4".to_string(), "b3".to_string()][..])
+        );
+    }
+}
+
+/// A call that does not return, in a `try`: the block has no successor but the
+/// pad, so it falls off the end.
+#[test]
+fn an_edge_to_a_landing_pad_alone_is_no_successor() {
+    let terms = [T::Br(1), T::Ret, T::Ret];
+    let mut host = host_of(&terms);
+    host.replace_terminator(1, LoweredTerminator::Fallthrough(None));
+    host.successors_mut()[1].push(2);
+    host.landing_pads.insert(block_label(addr(2)));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    assert_eq!(outcome.reason(), "emitted", "{outcome:?}");
+}
+
+/// An indirect jump with no successor (`jmp [rax]`, a virtual tail call): the
+/// host's statement alone, as a leaf, provided it ends the path.
+#[test]
+fn an_indirect_jump_with_no_successor_is_a_leaf() {
+    let jump = |target: Option<PreHirExpr>| {
+        let mut t = unsupported(UnsupportedControlFamily::MissingTargets, target);
+        if let LoweredTerminator::Unsupported { evidence, .. } = &mut t {
+            evidence.opcode = "BranchInd".into();
+        }
+        t
+    };
+    let callee = PreHirExpr::Var("callee".into());
+    let terms = [T::Cond(1, 2), T::Ret, T::Ret];
+    let mut host = host_of(&terms);
+    host.replace_terminator(1, jump(Some(callee.clone())));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("expected a body, got {outcome:?}");
+    };
+    for vals in every_valuation(terms.len()) {
+        let mut want = cfg_trace(&terms, &vals);
+        if want.last().is_some_and(|b| b == "b1") {
+            want.push(returns(&callee));
+        }
+        assert_eq!(run(&body, &vals), want);
+    }
+
+    // A statement that does not end the path, and a jump with a successor.
+    let mut unended = host_of(&terms);
+    unended.replace_terminator(1, jump(None));
+    let mut goes_on = host_of(&[T::Cond(1, 2), T::Br(2), T::Ret]);
+    goes_on.replace_terminator(1, jump(Some(callee)));
+    for mut host in [unended, goes_on] {
+        match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(1)) => {}
+            other => panic!("expected a decline, got {other:?}"),
+        }
+    }
+}
+
+/// A conditional jump to the block it would fall into is a plain jump. A call
+/// in its condition still happens.
+#[test]
+fn a_test_with_one_target_is_a_jump() {
+    let terms = [T::Cond(1, 1), T::Ret];
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "probe".into(),
+        args: Vec::new(),
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    for (cond, stays) in [(cond_var(0), false), (call.clone(), true)] {
+        let mut host = host_of(&terms);
+        host.replace_terminator(
+            0,
+            LoweredTerminator::Cond {
+                origin: StmtOrigin::NONE,
+                cond,
+                true_target: addr(1),
+                false_target: Some(addr(1)),
+            },
+        );
+        let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("expected a body, got {outcome:?}");
+        };
+        assert!(
+            !body.iter().any(|s| matches!(s, PreHirStmt::If { .. })),
+            "{body:?}"
+        );
+        let calls = body
+            .iter()
+            .filter(|s| matches!(s, PreHirStmt::Expr(e, _) if *e == call))
+            .count();
+        assert_eq!(calls, usize::from(stays), "{body:?}");
+    }
+}
+
+/// The jump of a table the host did not decode whole: it dispatches on the
+/// jump's target (no index recovered) and its proof is incomplete.
+fn open_table(target: PreHirExpr, to: &[usize]) -> LoweredTerminator {
+    let targets: Vec<u64> = to.iter().map(|&b| addr(b)).collect();
+    let proof = DispatcherProofUnit {
+        selector_expr: "t".into(),
+        rendered_selector_expr: None,
+        candidate_targets: targets.clone(),
+        recovered_cases: vec![(0, targets[0])],
+        selector_cardinality: 1,
+        target_cardinality: 1,
+        case_map_source: DispatcherCaseMapSource::SuccessorOnly,
+        default_target: None,
+        guard_set: vec![],
+        follow_block: None,
+        normalization: None,
+        legality_witness: None,
+        proof_scope: DispatcherProofScope::TerminatorLocal,
+        proof_complete: false,
+        failure_family: Some(ProofFailureFamily::MissingOrdinalCoverage),
+    };
+    LoweredTerminator::Switch {
+        expr: target,
+        targets,
+        default_target: None,
+        min_val: 0,
+        proof: Some(proof),
+        origin: StmtOrigin::NONE,
+    }
+}
+
+/// A `switch` on the jump's target: each successor under its address, and the
+/// host's jump, ended by a `return`, for any other value.
+#[test]
+fn an_incomplete_jump_table_dispatches_on_the_jump_target() {
+    let target = PreHirExpr::Var("t".into());
+    let single = [T::Br(1), T::Ret];
+    let double = [T::Cond(1, 2), T::Ret, T::Ret];
+    for (terms, to) in [(&single[..], &[1][..]), (&double[..], &[1, 2][..])] {
+        for bare_surface in [false, true] {
+            let mut host = host_of(terms);
+            host.bare_surface = bare_surface;
+            host.replace_terminator(0, open_table(target.clone(), to));
+            let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+            let HostOutcome::Emitted { body, .. } = outcome else {
+                panic!("expected a body, got {outcome:?}");
+            };
+            let switch = body.iter().find_map(|s| match s {
+                PreHirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => Some((expr, cases, default)),
+                _ => None,
+            });
+            let Some((expr, cases, default)) = switch else {
+                panic!("no switch in {body:?}");
+            };
+            assert_eq!(expr, &target);
+            let labels: Vec<_> = cases.iter().map(|case| case.values.clone()).collect();
+            let addresses: Vec<_> = to.iter().map(|&b| vec![addr(b) as i64]).collect();
+            assert_eq!(labels, addresses);
+            for (case, &b) in cases.iter().zip(to) {
+                let mark = assign_const(&format!("b{b}"), b as i64);
+                assert_eq!(case.body.first(), Some(&mark), "{body:?}");
+            }
+            let returned = match &default[..] {
+                [PreHirStmt::Return(Some(value), _)] => value,
+                other => panic!("the default does not end the function: {other:?}"),
+            };
+            match returned {
+                PreHirExpr::Call { args, .. } if bare_surface => {
+                    assert_eq!(args[..], std::slice::from_ref(&target)[..]);
+                }
+                value => assert_eq!(value, &target),
+            }
+        }
+    }
+}
+
+/// What the representation cannot state: an index rather than the target, a
+/// selector that calls, a successor the table does not name, and a landing pad
+/// among the targets.
+#[test]
+fn an_incomplete_table_that_cannot_be_stated_is_declined() {
+    let target = PreHirExpr::Var("t".into());
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "next".into(),
+        args: Vec::new(),
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    let mut indexed = open_table(target.clone(), &[1, 2]);
+    if let LoweredTerminator::Switch {
+        proof: Some(proof), ..
+    } = &mut indexed
+    {
+        proof.normalization = Some(SelectorNormalization {
+            base_subtract: None,
+            mask: None,
+            stride: None,
+            width: None,
+            address_space: None,
+            guard_bounds: Vec::new(),
+        });
+    }
+    let terms = [T::Cond(1, 2), T::Ret, T::Ret];
+    for (table, pad) in [
+        (indexed, None),
+        (open_table(call, &[1, 2]), None),
+        (open_table(target.clone(), &[1]), None),
+        (open_table(target, &[1, 2]), Some(2)),
+    ] {
+        let mut host = host_of(&terms);
+        host.replace_terminator(0, table);
+        host.landing_pads.extend(pad.map(|b| block_label(addr(b))));
+        match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(0)) => {}
+            other => panic!("expected a decline, got {other:?}"),
+        }
     }
 }
