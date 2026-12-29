@@ -175,6 +175,7 @@ pub(super) fn run_ground_truth_suite(
     free.dedup();
     free.retain(|name| !grounding.globals.contains_key(name));
     let slot_bits = harness.pointer_bits();
+    let word32_extension = harness.word32_extension(hir.calling_convention);
     let slots = param_slots(hir.params.iter().map(|p| (p.name.as_str(), p.origin)));
     let prehir_slots = param_slots(prehir.params.iter().map(|p| (p.name.as_str(), p.origin)));
     let slot_count = slots
@@ -258,7 +259,7 @@ pub(super) fn run_ground_truth_suite(
     let unextended_param = hir
         .params
         .iter()
-        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, hir.calling_convention));
+        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, word32_extension));
 
     for run_idx in 0..=planned_runs {
         if let Some(pending) = unextended_pending.take() {
@@ -309,7 +310,7 @@ pub(super) fn run_ground_truth_suite(
                             slot,
                             &hir.params[i].ty,
                             slot_bits,
-                            hir.calling_convention,
+                            word32_extension,
                         ),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
