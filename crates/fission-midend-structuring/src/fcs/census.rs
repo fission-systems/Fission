@@ -13,8 +13,8 @@ use fission_midend_core::ir::{MlilPreviewError, UnsupportedControlFamily};
 
 use super::host::{has_out_of_band_entry, has_virtual_or_irreducible};
 use super::view::{
-    case_table, edges_with_own_return, falls_off_end, host_term, landing_pads, leaves_function,
-    open_cases,
+    case_table, edges_with_own_return, falls_off_end, host_term, is_indirect_jump, landing_pads,
+    leaves_function, open_cases,
 };
 use crate::host::StructuringHost;
 use crate::linear_types::LoweredTerminator;
@@ -81,8 +81,10 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
     let pads = landing_pads(host);
     host.lower_observed(|h| {
         let mut out = BTreeSet::new();
+        let mut jumps = false;
         for (b, pred) in preds.iter().enumerate() {
             let t = h.lower_block_terminator(b)?;
+            jumps |= is_indirect_jump(&t);
             let leaves = leaves_function(h, &pads, b, &t) || falls_off_end(h, &pads, b, &t);
             let dispatches =
                 case_table(h, b, &t).is_some() || open_cases(h, &pads, b, &t).is_some();
@@ -95,6 +97,10 @@ fn terminator_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static str
                 out.insert("return-join-carries-value");
             }
         }
+        // Without an indirect jump, a block nothing reaches is left out.
+        if jumps && has_unreachable(h.successors(), pads.clone()) {
+            out.insert("unreachable");
+        }
         Ok(out)
     })
     .unwrap_or_else(|_| BTreeSet::from(["lowering-failed"]))
@@ -106,10 +112,7 @@ pub fn decline_reasons<H: StructuringHost>(host: &mut H) -> BTreeSet<&'static st
         return BTreeSet::from(["empty"]);
     }
     let mut out = terminator_reasons(host);
-    let pads = landing_pads(host);
-    let succ = host.successors();
     let structural = [
-        ("unreachable", has_unreachable(succ, pads)),
         ("virtual-or-irreducible", has_virtual_or_irreducible(host)),
         ("out-of-band-entry", has_out_of_band_entry(host)),
     ];

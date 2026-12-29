@@ -207,17 +207,17 @@ fn are_entries(entries: &[usize], n: usize) -> bool {
 }
 
 /// Whether every one of `n` blocks is reachable from one of `entries`.
-fn all_reachable(n: usize, entries: &[usize], succ: &Lists) -> bool {
-    let mut seen = vec![false; n];
+fn all_reachable(entries: &[usize], succ: &Lists, left_out: &[bool]) -> bool {
+    let mut seen = left_out.to_vec();
     let mut work = entries.to_vec();
-    let mut reached = 0;
+    let mut reached = seen.iter().filter(|&&out| out).count();
     while let Some(b) = work.pop() {
         if !std::mem::replace(&mut seen[b], true) {
             reached += 1;
             work.extend(succ.of(b));
         }
     }
-    reached == n
+    reached == seen.len()
 }
 
 impl Cfg {
@@ -231,18 +231,31 @@ impl Cfg {
         if !pred.of(0).is_empty() {
             return Err(Decline::EntryHasPredecessor);
         }
-        Self::with_adjacency(terms, vec![0], (succ, pred))
+        let none = vec![false; terms.len()];
+        Self::with_adjacency(terms, vec![0], (succ, pred), &none)
     }
 
     /// Admit any graph, cycles and self edges included, or say why not.
     /// `entries[0]` is block 0, which may have predecessors; the entries are
     /// distinct, and every block is reachable from one of them.
     pub fn whole(terms: Vec<Term>, entries: Vec<usize>) -> Result<Cfg, Decline> {
+        let none = vec![false; terms.len()];
+        Self::whole_but(terms, entries, &none)
+    }
+
+    /// [`Cfg::whole`], but the blocks marked in `left_out` need not be reached:
+    /// they are no part of the function that runs. Each must be a `Ret`, so it
+    /// leads nowhere.
+    pub(super) fn whole_but(
+        terms: Vec<Term>,
+        entries: Vec<usize>,
+        left_out: &[bool],
+    ) -> Result<Cfg, Decline> {
         let adjacency = adjacency(&terms, SelfEdges::Allowed)?;
         if !are_entries(&entries, terms.len()) {
             return Err(Decline::BadEntry);
         }
-        Self::with_adjacency(terms, entries, adjacency)
+        Self::with_adjacency(terms, entries, adjacency, left_out)
     }
 
     /// The graph of `terms`, whose successors and predecessors are given.
@@ -250,9 +263,10 @@ impl Cfg {
         terms: Vec<Term>,
         entries: Vec<usize>,
         (succ, pred): (Lists, Lists),
+        left_out: &[bool],
     ) -> Result<Cfg, Decline> {
         let n = terms.len();
-        if !all_reachable(n, &entries, &succ) {
+        if !all_reachable(&entries, &succ, left_out) {
             return Err(Decline::Unreachable);
         }
         let edges: Vec<Edge> = (0..n).flat_map(|b| edges_leaving(&terms, b)).collect();

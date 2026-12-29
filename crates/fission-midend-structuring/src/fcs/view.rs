@@ -643,13 +643,46 @@ pub(super) fn terms_of(
     Ok(terms)
 }
 
+/// Whether `t` jumps to a computed address, which may be any block.
+pub(super) fn is_indirect_jump(t: &LoweredTerminator) -> bool {
+    match t {
+        LoweredTerminator::Switch { .. } => true,
+        LoweredTerminator::Unsupported { evidence, .. } => evidence.opcode == "BranchInd",
+        _ => false,
+    }
+}
+
+/// The blocks no entry reaches. Nothing runs them, so the plan leaves them out
+/// (design section 2.7). A function with an indirect jump keeps all its blocks,
+/// and is refused if one is cut off: the jump may lead there.
+pub(super) fn never_entered(
+    lowered: &[LoweredTerminator],
+    terms: &[Term],
+    entries: &[usize],
+) -> Vec<bool> {
+    let mut out = vec![false; terms.len()];
+    if lowered.iter().any(is_indirect_jump) {
+        return out;
+    }
+    out.fill(true);
+    let mut work = entries.to_vec();
+    while let Some(b) = work.pop() {
+        if out.get(b) == Some(&true) {
+            out[b] = false;
+            work.extend(terms[b].targets());
+        }
+    }
+    out
+}
+
 /// The host's successor lists must say what the terminators say, but for the
-/// edges to the landing pads that a block's calls may unwind to.
-pub(super) fn successors_agree(host: &impl StructuringHost, cfg: &Cfg) -> bool {
+/// edges to the landing pads that a block's calls may unwind to. A block left
+/// out has no terminator in the graph to compare with.
+pub(super) fn successors_agree(host: &impl StructuringHost, cfg: &Cfg, left_out: &[bool]) -> bool {
     let succ = host.successors();
     let pads = &cfg.entries()[1..];
     succ.len() == cfg.n()
-        && (0..cfg.n()).all(|b| {
+        && (0..cfg.n()).filter(|&b| !left_out[b]).all(|b| {
             let said = |s: &usize| cfg.succ(b).contains(s) || !pads.contains(s);
             let mut have: Vec<usize> = succ[b].iter().copied().filter(said).collect();
             have.sort_unstable();
@@ -698,9 +731,18 @@ pub(super) fn host_term<H: StructuringHost>(
     }
 }
 
-/// Whether `b` is a `return` with more than one way in.
-fn is_shared_return(cfg: &Cfg, b: usize) -> bool {
-    cfg.term(b) == Term::Ret && cfg.pred(b).len() >= 2
+/// The `return`s with more than one way in. A block left out is still a way
+/// in here: the host words what the other edges carry as for a shared one.
+fn shared_returns(host: &impl StructuringHost, cfg: &Cfg, left_out: &[bool]) -> Vec<bool> {
+    let mut ways: Vec<usize> = (0..cfg.n()).map(|b| cfg.pred(b).len()).collect();
+    for (succ, _) in (host.successors().iter().zip(left_out)).filter(|(_, out)| **out) {
+        for &s in succ.iter().collect::<BTreeSet<_>>() {
+            ways[s] += 1;
+        }
+    }
+    (0..cfg.n())
+        .map(|b| cfg.term(b) == Term::Ret && ways[b] >= 2)
+        .collect()
 }
 
 /// One lowering of every block.
@@ -720,6 +762,7 @@ pub(super) fn capture<H: StructuringHost>(
     host: &mut H,
     cfg: &Cfg,
     order: CaptureOrder,
+    left_out: &[bool],
 ) -> Result<Capture, MlilPreviewError> {
     let n = cfg.n();
     let mut bodies: Vec<Option<HostBody>> = vec![None; n];
@@ -727,7 +770,16 @@ pub(super) fn capture<H: StructuringHost>(
     let mut terms: Vec<Option<HostTerm>> = vec![None; n];
     let mut cases: Vec<Option<CaseTable>> = vec![None; n];
     let mut values = Vec::new();
+    let is_shared = shared_returns(host, cfg, left_out);
     for b in capture_order(cfg, order) {
+        // A block left out is never run: nothing of it is lowered, and it
+        // stands as the empty `return` the graph has for it.
+        if left_out[b] {
+            bodies[b] = Some(Vec::new());
+            terms[b] = Some(HostTerm::Ret(None, StmtOrigin::NONE));
+            lowered[b] = Some(LoweredTerminator::Return(None, StmtOrigin::NONE));
+            continue;
+        }
         let mut body = host.lower_block_stmts(b)?;
         let t = host.lower_block_terminator(b)?;
         match pointless_test(host, b, &t) {
@@ -743,7 +795,7 @@ pub(super) fn capture<H: StructuringHost>(
         bodies[b] = Some(body);
         cases[b] = case_table(host, b, &t);
         lowered[b] = Some(t);
-        for &join in cfg.succ(b).iter().filter(|&&j| is_shared_return(cfg, j)) {
+        for &join in cfg.succ(b).iter().filter(|&&j| is_shared[j]) {
             if let Some(value) = host.lower_return_join_expr_for_predecessor(b, join)? {
                 values.push((b, join, value));
             }

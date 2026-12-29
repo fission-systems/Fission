@@ -1193,6 +1193,47 @@ fn a_commit_gives_what_its_preview_showed() {
     }
 }
 
+/// Block 2 is reached by no edge. Nothing runs it, so it is left out and the
+/// rest is structured; with an indirect jump in the function, which may lead
+/// there, the function is declined instead.
+#[test]
+fn a_block_nothing_reaches_is_left_out() {
+    let terms = [T::Cond(1, 3), T::Br(3), T::Br(3), T::Ret];
+    let mut host = host_of(&terms);
+    assert!(!decline_reasons(&mut host).contains("unreachable"));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    for vals in every_valuation(terms.len()) {
+        assert_eq!(run(&body, &vals), cfg_trace(&terms, &vals), "{body:#?}");
+    }
+    let printed = format!("{body:?}");
+    assert!(
+        printed.contains("\"b1\"") && !printed.contains("\"b2\""),
+        "{printed}"
+    );
+
+    let mut jump = unsupported(
+        UnsupportedControlFamily::MissingTargets,
+        Some(PreHirExpr::Var("callee".into())),
+    );
+    if let LoweredTerminator::Unsupported { evidence, .. } = &mut jump {
+        evidence.opcode = "BranchInd".into();
+    }
+    let mut host = host_of(&terms);
+    host.replace_terminator(1, jump);
+    host.successors_mut()[1].clear();
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    assert!(
+        matches!(
+            outcome,
+            HostOutcome::Declined(HostDecline::Admission(Decline::Unreachable))
+        ),
+        "{outcome:?}"
+    );
+}
+
 /// The unwinder enters block 4 from a call of block 1. No terminator says it;
 /// the host's successor list does. Block 3 is reached from both entries.
 #[test]

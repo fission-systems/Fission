@@ -22,15 +22,15 @@ use fission_midend_prehir::{PreHirExpr, PreHirStmt, PreHirSwitchCase, negate_exp
 use super::cert::Region;
 use super::cfg::{Cfg, Decline, Term};
 use super::check::{CheckError, check};
-use super::check_view::check_view;
+use super::check_view::{check_left_out, check_view};
 use super::dispatch::Original;
 use super::emit::{Case, LoopTest, Stmt, materialize};
 use super::planner::{self, Nodes};
 use super::seed::all_gotos;
 pub use super::view::{CaptureOrder, HostBody, HostTerm};
 use super::view::{
-    View, capture, drop_jump_targets, edge_returns, landing_pads, rewrite, successors_agree,
-    terms_of,
+    View, capture, drop_jump_targets, edge_returns, landing_pads, never_entered, rewrite,
+    successors_agree, terms_of,
 };
 use crate::helpers::block_label;
 use crate::host::StructuringHost;
@@ -343,8 +343,9 @@ fn to_pre_hir(
 }
 
 /// Read every terminator once on a fork that is thrown away, and admit the
-/// abstract CFG they describe.
-fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
+/// abstract CFG they describe. Also: the blocks nothing runs, which the graph
+/// has as `return`s with no way in and the view leaves out.
+fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<(Cfg, Vec<bool>), HostDecline> {
     let n = host.block_count();
     let observed = host
         .lower_observed(|h| {
@@ -354,23 +355,30 @@ fn read_cfg<H: StructuringHost>(host: &mut H) -> Result<Cfg, HostDecline> {
         })
         .map_err(|_| HostDecline::LoweringFailed)?;
     let pads = landing_pads(host);
-    let terms = terms_of(host, &pads, &observed)?;
-    let entries = std::iter::once(0).chain(pads).collect();
-    let cfg = Cfg::whole(terms, entries).map_err(HostDecline::Admission)?;
-    if !successors_agree(host, &cfg) {
+    let mut terms = terms_of(host, &pads, &observed)?;
+    let entries: Vec<usize> = std::iter::once(0).chain(pads).collect();
+    let left_out = never_entered(&observed, &terms, &entries);
+    for (term, _) in terms.iter_mut().zip(&left_out).filter(|(_, out)| **out) {
+        *term = Term::Ret;
+    }
+    let cfg = Cfg::whole_but(terms, entries, &left_out).map_err(HostDecline::Admission)?;
+    if !successors_agree(host, &cfg, &left_out) {
         return Err(HostDecline::SuccessorMismatch);
     }
-    Ok(cfg)
+    check_left_out(host.successors(), cfg.entries(), &left_out)
+        .map_err(HostDecline::ViewMismatch)?;
+    Ok((cfg, left_out))
 }
 
 /// Lower every block once and build the graph to plan. The committing lowering
 /// must describe the same CFG the function was admitted with.
 fn view_of<H: StructuringHost>(
     host: &mut H,
-    cfg: &Cfg,
+    (cfg, left_out): &(Cfg, Vec<bool>),
     order: CaptureOrder,
 ) -> Result<View, HostDecline> {
-    let mut captured = capture(host, cfg, order).map_err(|_| HostDecline::LoweringFailed)?;
+    let mut captured =
+        capture(host, cfg, order, left_out).map_err(|_| HostDecline::LoweringFailed)?;
     match terms_of(host, &cfg.entries()[1..], &captured.lowered) {
         Ok(t) if (0..cfg.n()).all(|b| t[b] == cfg.term(b)) => {}
         _ => return Err(HostDecline::TableDrift),
@@ -408,8 +416,12 @@ fn certificate(view: &View, plan: HostPlan) -> Vec<Rc<Region>> {
 
 /// View, plan, materialize and check. Pure with respect to the host's commit:
 /// the caller decides.
-fn attempt<H: StructuringHost>(host: &mut H, cfg: &Cfg, config: &HostConfig) -> HostOutcome {
-    let view = match view_of(host, cfg, config.order) {
+fn attempt<H: StructuringHost>(
+    host: &mut H,
+    graph: &(Cfg, Vec<bool>),
+    config: &HostConfig,
+) -> HostOutcome {
+    let view = match view_of(host, graph, config.order) {
         Ok(view) => view,
         Err(d) => return HostOutcome::Declined(d),
     };
@@ -447,15 +459,15 @@ fn run_attempt<H: StructuringHost>(
     if let Err(d) = static_admission(host) {
         return Ok(HostOutcome::Declined(d));
     }
-    let cfg = match read_cfg(host) {
-        Ok(cfg) => cfg,
+    let graph = match read_cfg(host) {
+        Ok(graph) => graph,
         Err(d) => return Ok(HostOutcome::Declined(d)),
     };
     // Everything after admission happens on one fork that commits only if the
     // checker accepts.
     let mut outcome = HostOutcome::Declined(HostDecline::LoweringFailed);
     let lower = |h: &mut H| {
-        outcome = attempt(h, &cfg, config);
+        outcome = attempt(h, &graph, config);
         Ok(matches!(outcome, HostOutcome::Emitted { .. }).then_some(()))
     };
     if commit {

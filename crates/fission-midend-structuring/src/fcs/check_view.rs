@@ -238,6 +238,28 @@ impl Comparison<'_> {
     }
 }
 
+/// The blocks left out of the graph are blocks nothing runs: the checker walks
+/// the host's successor lists, not the graph made from its terminators, and no
+/// walk from an entry may arrive at one.
+pub(super) fn check_left_out(
+    succ: &[Vec<usize>],
+    entries: &[usize],
+    left_out: &[bool],
+) -> Result<(), CheckError> {
+    let mut seen = vec![false; succ.len()];
+    let mut work = entries.to_vec();
+    while let Some(b) = work.pop() {
+        if seen.get(b) == Some(&false) {
+            seen[b] = true;
+            if left_out.get(b) == Some(&true) {
+                return err(Clause::Own, format!("block {b} is left out but entered"));
+            }
+            work.extend(&succ[b]);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `node`, which is no block, is a `return` and nothing else, entered
 /// by one arm of one decision. Which edge it stands for, and so what it has to
 /// return, the check of the block that enters it says.
