@@ -4697,3 +4697,25 @@ fn wave25_tms34020_match_oracle() {
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("A1").unwrap(), 152);
 }
+
+/// An ARM ELF marks a Thumb entry point with the address's low bit
+/// (ELF for the Arm Architecture, `e_entry`). Loading the image starts at the
+/// instruction and decodes Thumb, not ARM at the odd byte.
+#[test]
+fn a_thumb_entry_point_is_aligned_and_decoded_as_thumb() {
+    // movs r0, #7; nop
+    let (mut elf, entry) = make_elf32(40, false, 0x0500_0000, &[0x07, 0x20, 0x00, 0xbf]);
+    elf[24] |= 1; // e_entry
+    let binary = LoadedBinary::from_bytes(elf, "thumb.elf".into()).expect("load ELF bytes");
+    let language = binary
+        .load_spec()
+        .unwrap()
+        .pair
+        .language_id
+        .as_str()
+        .to_owned();
+    let (mut emu, start) = build_emulator_with_spec(binary, &language, 10);
+    assert_eq!(start, entry);
+    emu.run_until_pc(entry + 2).expect("run movs");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 7);
+}
