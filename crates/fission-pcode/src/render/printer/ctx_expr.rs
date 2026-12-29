@@ -40,6 +40,41 @@ fn try_elide_hir_cast(
             }
         }
     }
+    // `(int)` over a 32-bit operation the IR tags unsigned, when C computes it
+    // as `int` already: the conversion changes nothing.
+    if matches!(
+        ty,
+        NirType::Int {
+            bits: 32,
+            signed: true
+        }
+    ) && matches!(
+        expr,
+        HirExpr::Binary {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false
+            },
+            ..
+        } | HirExpr::Unary {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false
+            },
+            ..
+        } | HirExpr::Select {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false
+            },
+            ..
+        }
+    ) {
+        let printed = print_typed(expr, depth + 1, ctx);
+        if printed.scalar.is_some_and(|value| value.c == CInt::INT) {
+            return Some(printed.with(ctx.node_scalar(ty)));
+        }
+    }
     // (T)const when const already typed as T
     if let HirExpr::Const(_, cty) = expr {
         if cty == ty {

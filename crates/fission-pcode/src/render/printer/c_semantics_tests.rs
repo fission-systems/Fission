@@ -1038,3 +1038,30 @@ fn an_implicit_widening_of_a_wide_computation_zero_extends() {
         "w = (uint)((long long)v * 3 + v2);"
     );
 }
+
+#[test]
+fn a_reinterpretation_c_already_made_prints_no_cast() {
+    // `(int)` over an unsigned-tagged sum: C converts it only when the sum is
+    // unsigned there too.
+    let reinterpreted = |lhs| HirExpr::Cast {
+        ty: int(32, true),
+        expr: Box::new(bin(HirBinaryOp::Add, lhs, var("b"), int(32, false))),
+    };
+    let locals = [
+        ("v", int(64, true)),
+        ("a", int(32, true)),
+        ("b", int(32, true)),
+    ];
+    assert_eq!(
+        printed(&locals, assign("v", reinterpreted(var("a")))),
+        "v = a + b;"
+    );
+    let unsigned = HirExpr::Cast {
+        ty: int(32, false),
+        expr: Box::new(var("a")),
+    };
+    assert_eq!(
+        printed(&locals, assign("v", reinterpreted(unsigned))),
+        "v = (int)((uint)a + b);"
+    );
+}
