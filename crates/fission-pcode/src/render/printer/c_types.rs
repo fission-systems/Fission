@@ -1,5 +1,5 @@
-//! What C reads a printed integer expression as, and the casts that make it
-//! compute what the IR operator means.
+//! What C reads a printed integer expression as. The casts that make an
+//! operator compute what the IR means are in `c_operators`.
 //!
 //! The IR's contract (`fission-dir`, `scalar_semantics`): a scalar is a bit
 //! pattern of its width; signedness only decides how it is extended and
@@ -28,25 +28,10 @@ pub(crate) struct CTarget {
 
 impl CTarget {
     pub(crate) fn from_options(options: &crate::midend::MlilPreviewOptions) -> Self {
-        use CallingConvention as Cc;
         let format = options.format.to_ascii_uppercase();
         let windows = format.starts_with("PE") || format.contains("COFF");
-        let convention = options.calling_convention;
-        // Windows and Apple compilers keep `char` signed on every processor.
-        let char_signed = if convention.is_x86() || windows || format.contains("MACH") {
-            Some(true)
-        } else {
-            match convention {
-                Cc::Mips32 | Cc::Mips64 | Cc::LoongArch32 | Cc::LoongArch64 => Some(true),
-                Cc::AArch64
-                | Cc::Arm32
-                | Cc::PowerPc32
-                | Cc::PowerPc64
-                | Cc::RiscV32
-                | Cc::RiscV64 => Some(false),
-                _ => None,
-            }
-        };
+        let vendor_signed = windows || format.contains("MACH");
+        let char_signed = plain_char_signed(options.calling_convention, vendor_signed);
         let pointer_bits = options.pointer_size.saturating_mul(8);
         let pointer_bits = matches!(pointer_bits, 32 | 64).then_some(pointer_bits);
         Self {
@@ -84,6 +69,22 @@ impl CTarget {
                 _ => None,
             },
         }
+    }
+}
+
+/// Whether a plain `char` is signed. `vendor_signed`: Windows and Apple
+/// compilers keep it signed on every processor.
+fn plain_char_signed(convention: CallingConvention, vendor_signed: bool) -> Option<bool> {
+    use CallingConvention as Cc;
+    if vendor_signed || convention.is_x86() {
+        return Some(true);
+    }
+    match convention {
+        Cc::Mips32 | Cc::Mips64 | Cc::LoongArch32 | Cc::LoongArch64 => Some(true),
+        Cc::AArch64 | Cc::Arm32 | Cc::PowerPc32 | Cc::PowerPc64 | Cc::RiscV32 | Cc::RiscV64 => {
+            Some(false)
+        }
+        _ => None,
     }
 }
 
@@ -244,6 +245,11 @@ impl Scalar {
         }
     }
 
+    /// Both readings hold: a value whose sign bit is clear.
+    pub(super) fn non_negative(self) -> bool {
+        self.as_signed && self.as_unsigned
+    }
+
     /// The C value is the IR value, read one way or the other.
     pub(super) fn exact(self) -> bool {
         self.as_signed || self.as_unsigned
@@ -261,7 +267,7 @@ impl Scalar {
             Ordering::Equal => self.reads(signed),
             Ordering::Greater => false,
             // Non-negative and in range: every reading at a wider width.
-            Ordering::Less if self.as_signed && self.as_unsigned => true,
+            Ordering::Less if self.non_negative() => true,
             Ordering::Less if self.own_sign() => signed && self.as_signed,
             Ordering::Less => self.as_unsigned,
         }
@@ -311,7 +317,7 @@ impl Printed {
     }
 
     /// The IR width, or 0 when the text has no integer reading.
-    fn width(&self) -> u32 {
+    pub(super) fn width(&self) -> u32 {
         self.scalar.map_or(0, |value| value.width)
     }
 
@@ -383,7 +389,7 @@ impl Printed {
     }
 
     /// For a cast or a comparison, which asks the IR to extend `node`: the
-    /// signed tag of an arithmetic or bitwise node counts there.
+    /// signed tag of an arithmetic or bitwise node, or a `?:`, counts there.
     pub(super) fn extended_by(mut self, node: &HirExpr) -> Self {
         let signed = matches!(
             node,
@@ -397,6 +403,9 @@ impl Printed {
                     | HirBinaryOp::Shl
                     | HirBinaryOp::Shr
                     | HirBinaryOp::Sar,
+                ty: NirType::Int { signed: true, .. },
+                ..
+            } | HirExpr::Select {
                 ty: NirType::Int { signed: true, .. },
                 ..
             } | HirExpr::Unary {
@@ -426,6 +435,19 @@ impl Printed {
         }
     }
 
+    /// For a conversion to floating point, which reads the signedness of the
+    /// operand. The builder converts from a signed operand (P-code
+    /// `INT2FLOAT`), so an unsigned tag never adds an unsigned reading; a
+    /// signed tag still replaces one.
+    pub(super) fn for_float(self) -> Self {
+        match self.scalar {
+            Some(value) if !value.as_signed && (!value.as_unsigned || value.sign == Some(true)) => {
+                self.converted(true)
+            }
+            _ => self,
+        }
+    }
+
     /// For a consumer that reads the value itself (a condition, an argument).
     pub(super) fn for_value(self) -> Self {
         match self.scalar {
@@ -437,448 +459,22 @@ impl Printed {
     /// For an object of `bits` bits the value is stored in or returned as.
     pub(super) fn for_target(self, bits: u32) -> Self {
         match self.scalar {
-            Some(value) if value.width > 1 && bits > value.width => self.for_widening(),
+            Some(value) if value.width > 1 && bits > value.width => match value.sign {
+                // C computed wider than a 32-bit value that no operand signs:
+                // cut it as a 32-bit register write does, not as its tag says
+                // (see `implicit_sign`). Narrower writes extend nothing.
+                None if value.width == 32 && !value.exact() => self.converted(false),
+                _ => self.for_widening(),
+            },
             _ => self,
         }
     }
 }
 
-/// The signedness an arithmetic or bitwise node extends its result by when C
-/// widens it unasked (an assignment, a store, a return). Its tag says unsigned
-/// on purpose, and signed only when an operand does too: the builder leaves a
-/// signed tag on a 32-bit operation whose zero extension it dropped, so that
-/// tag alone does not change how C extends the value. A cast or a comparison
-/// asks for the extension, and reads the tag ([`Printed::extended_by`]).
-fn implicit_sign(ty: &NirType, operands: &[Scalar]) -> Option<bool> {
-    match ty {
-        NirType::Int { signed: false, .. } => Some(false),
-        _ => (operands
-            .iter()
-            .any(|value| !value.literal && value.sign == Some(true))
-            && operands
-                .iter()
-                .all(|value| value.literal || value.sign == Some(true)))
-        .then_some(true),
-    }
-}
-
-fn int_width(ty: &NirType) -> Option<u32> {
+/// The width of an integer type; a `Bool` or anything else has none.
+pub(super) fn int_width(ty: &NirType) -> Option<u32> {
     match ty {
         NirType::Int { bits, .. } if *bits > 1 => Some(*bits),
         _ => None,
     }
-}
-
-/// The bits of a `ty` value that are read: a consumer that stores, returns or
-/// casts to fewer than its width never sees the rest, so an operator whose low
-/// bits depend only on its operands' low bits need not compute them.
-fn demanded_width(ty: &NirType, demand: Option<u32>) -> Option<u32> {
-    int_width(ty).map(|width| demand.map_or(width, |demand| width.min(demand)))
-}
-
-/// Widen an operand to the width the operator computes in.
-fn widen_operand(operand: Printed, width: u32) -> Printed {
-    match operand.scalar {
-        Some(value) if value.width < width => operand.for_widening(),
-        _ => operand,
-    }
-}
-
-/// `+ - * & | ^`: the low `N` bits of the result depend only on the low `N`
-/// bits of the operands, so C has to compute in at least `N` bits, extend a
-/// narrower operand as the IR does, and leave no one reading above `N`.
-pub(super) fn arithmetic(
-    op: HirBinaryOp,
-    ty: &NirType,
-    demand: Option<u32>,
-    lhs: Printed,
-    rhs: Printed,
-) -> (Printed, Printed, Option<Scalar>) {
-    let (Some(width), Some(_), Some(_)) = (demanded_width(ty, demand), lhs.scalar, rhs.scalar)
-    else {
-        return (lhs, rhs, None);
-    };
-    let mut lhs = widen_operand(lhs, width);
-    let rhs = widen_operand(rhs, width);
-    let (Some(mut left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-        return (lhs, rhs, None);
-    };
-    if left.c.common(right.c).bits < width {
-        lhs = lhs.operand_view(width, matches!(ty, NirType::Int { signed: true, .. }));
-        let Some(viewed) = lhs.scalar else {
-            return (lhs, rhs, None);
-        };
-        left = viewed;
-    }
-    let c = left.c.common(right.c);
-    let sign = implicit_sign(ty, &[left, right]);
-    let bitwise = matches!(op, HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Xor);
-    let mut value = if c.bits == width {
-        Scalar::held(c, width, sign)
-    } else if bitwise && left.width <= width && right.width <= width {
-        Scalar {
-            as_signed: left.as_signed && right.as_signed && c.signed == Some(true),
-            as_unsigned: left.as_unsigned && right.as_unsigned,
-            ..Scalar::dirty(c, width, sign)
-        }
-    } else {
-        Scalar::dirty(c, width, sign)
-    };
-    // A mask is no larger than a non-negative operand of it, so it keeps that
-    // operand's readings whatever the other one is.
-    if op == HirBinaryOp::And {
-        for mask in [left, right] {
-            if mask.as_unsigned && mask.width <= width {
-                value.as_unsigned = true;
-                value.as_signed |= mask.as_signed;
-            }
-        }
-    }
-    (lhs, rhs, Some(value))
-}
-
-/// Unary `-` and `~`.
-pub(super) fn negation(
-    op: HirUnaryOp,
-    ty: &NirType,
-    demand: Option<u32>,
-    operand: Printed,
-) -> (Printed, Option<Scalar>) {
-    let (Some(width), Some(_)) = (demanded_width(ty, demand), operand.scalar) else {
-        return (operand, None);
-    };
-    let mut operand = widen_operand(operand, width);
-    let Some(mut value) = operand.scalar else {
-        return (operand, None);
-    };
-    // `~` commutes with sign extension, so C extends the complement of a
-    // signed operand just as the IR would have extended the operand.
-    let extends_after = op == HirUnaryOp::BitNot
-        && value.as_signed
-        && value.width <= width
-        && value.c.promoted().signed == Some(true);
-    if !extends_after && value.c.promoted().bits < width {
-        operand = operand.operand_view(width, matches!(ty, NirType::Int { signed: true, .. }));
-        let Some(viewed) = operand.scalar else {
-            return (operand, None);
-        };
-        value = viewed;
-    }
-    let c = value.c.promoted();
-    let sign = implicit_sign(ty, &[value]);
-    let result = if c.bits == width {
-        Scalar::held(c, width, sign)
-    } else {
-        Scalar {
-            // `~` commutes with sign extension; `-` of the most negative
-            // value does not fit.
-            as_signed: op == HirUnaryOp::BitNot
-                && value.as_signed
-                && value.width <= width
-                && c.signed == Some(true),
-            ..Scalar::dirty(c, width, sign)
-        }
-    };
-    (operand, Some(result))
-}
-
-/// Whether the shift count is a literal no larger than `limit`.
-pub(super) fn count_below(count: &HirExpr, limit: u32) -> bool {
-    matches!(count, HirExpr::Const(value, _) if (0..i64::from(limit)).contains(value))
-}
-
-/// The left operand of `<<`: C shifts in its promoted type, which has to hold
-/// both the operand and the result.
-pub(super) fn left_shifted(ty: &NirType, demand: Option<u32>, operand: Printed) -> Printed {
-    let (Some(width), Some(value)) = (demanded_width(ty, demand), operand.scalar) else {
-        return operand;
-    };
-    let width = width.max(value.width);
-    let operand = widen_operand(operand, width);
-    match operand.scalar {
-        Some(value) if value.c.promoted().bits < width => operand.operand_view(width, false),
-        _ => operand,
-    }
-}
-
-/// The value of `<<`, whose left operand is `operand`.
-pub(super) fn left_shift_value(
-    ty: &NirType,
-    demand: Option<u32>,
-    operand: Option<Scalar>,
-) -> Option<Scalar> {
-    let width = demanded_width(ty, demand)?;
-    let c = operand?.c.promoted();
-    let sign = match ty {
-        NirType::Int { signed: false, .. } => Some(false),
-        _ => None,
-    };
-    Some(Scalar::held(c, width, sign))
-}
-
-/// The left operand of `>>`: a logical shift reads it unsigned and an
-/// arithmetic one signed, each at its own width, whatever it was declared as.
-pub(super) fn right_shifted(
-    op: HirBinaryOp,
-    ty: &NirType,
-    operand: Printed,
-    count: &HirExpr,
-) -> (Printed, Option<Scalar>) {
-    let arithmetic = op == HirBinaryOp::Sar;
-    let Some(value) = operand.scalar else {
-        return (operand, None);
-    };
-    let own = value.width;
-    let mut operand = if value.reads(arithmetic) {
-        operand
-    } else {
-        operand.operand_view(own, arithmetic)
-    };
-    let (Some(width), Some(mut value)) = (int_width(ty), operand.scalar) else {
-        return (operand, None);
-    };
-    let at = width.max(own);
-    if at > 32 && value.c.promoted().bits < at && !count_below(count, 32) {
-        operand = operand.operand_view(at, arithmetic);
-        let Some(viewed) = operand.scalar else {
-            return (operand, None);
-        };
-        value = viewed;
-    }
-    let c = value.c.promoted();
-    let sign = match ty {
-        NirType::Int { signed, .. } if arithmetic => Some(*signed),
-        NirType::Int { signed: false, .. } => Some(false),
-        _ => None,
-    };
-    let mut result = Scalar::dirty(c, width, sign);
-    if own <= width {
-        if arithmetic {
-            result.as_signed = true;
-            result.as_unsigned = value.as_unsigned && value.as_signed;
-        } else {
-            result.as_unsigned = true;
-            result.as_signed = own < width || matches!(count, HirExpr::Const(by, _) if *by > 0);
-        }
-    }
-    (operand, Some(result))
-}
-
-/// `/` and `%`: C has to divide at the operands' width with the node's
-/// signedness.
-pub(super) fn division(
-    ty: &NirType,
-    lhs: Printed,
-    rhs: Printed,
-) -> (Printed, Printed, Option<Scalar>) {
-    let (Some(width), Some(_), Some(_)) = (int_width(ty), lhs.scalar, rhs.scalar) else {
-        return (lhs, rhs, None);
-    };
-    let signed = matches!(ty, NirType::Int { signed: true, .. });
-    let at = lhs.width().max(rhs.width());
-    let (mut lhs, mut rhs) = (read_at(lhs, at, true), read_at(rhs, at, true));
-    let (Some(left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-        return (lhs, rhs, None);
-    };
-    if at >= 32 {
-        let done = |lhs: &Printed, rhs: &Printed| {
-            let (Some(left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-                return true;
-            };
-            left.c.common(right.c)
-                == CInt {
-                    bits: at,
-                    signed: Some(signed),
-                }
-                && left.faithful(at)
-                && right.faithful(at)
-        };
-        let typed = |value: Scalar| {
-            value.width == at
-                && value.c
-                    == CInt {
-                        bits: at,
-                        signed: Some(signed),
-                    }
-        };
-        if !done(&lhs, &rhs) && !typed(left) {
-            lhs = lhs.operand_view(at, signed);
-        }
-        if !done(&lhs, &rhs) && !typed(right) {
-            rhs = rhs.operand_view(at, signed);
-        }
-    } else {
-        // Both are promoted to `int`, so the values themselves must be right.
-        if !left.reads_at(at, signed) {
-            lhs = lhs.operand_view(at, signed);
-        }
-        if !right.reads_at(at, signed) {
-            rhs = rhs.operand_view(at, signed);
-        }
-    }
-    let (Some(left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-        return (lhs, rhs, None);
-    };
-    let c = left.c.common(right.c);
-    let value = if c.bits == width {
-        Scalar::held(c, width, Some(signed))
-    } else if width >= at {
-        Scalar {
-            as_signed: signed,
-            as_unsigned: !signed,
-            ..Scalar::dirty(c, width, Some(signed))
-        }
-    } else {
-        Scalar::dirty(c, width, Some(signed))
-    };
-    (lhs, rhs, Some(value))
-}
-
-/// An operand before a comparison or a division reads it at `at` bits. A
-/// narrower one is extended as the IR does. One of that width with stray bits
-/// above it is truncated, unless `viewed`: the view the operator then adds
-/// does that itself.
-fn read_at(operand: Printed, at: u32, viewed: bool) -> Printed {
-    match operand.scalar {
-        Some(value) if value.width < at => operand.for_widening(),
-        Some(value) if viewed && !value.exact() => operand,
-        _ => operand.for_value(),
-    }
-}
-
-/// Comparisons: both operands are read at the wider of their widths, unsigned
-/// for `Lt..Ge`, signed for `SLt..SGe`, and either way for `==` and `!=`.
-pub(super) fn comparison(op: HirBinaryOp, lhs: Printed, rhs: Printed) -> (Printed, Printed) {
-    if lhs.scalar.is_none() || rhs.scalar.is_none() {
-        return (lhs, rhs);
-    }
-    let required = match op {
-        HirBinaryOp::Lt | HirBinaryOp::Le | HirBinaryOp::Gt | HirBinaryOp::Ge => Some(false),
-        HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe => Some(true),
-        _ => None,
-    };
-    let at = lhs.width().max(rhs.width());
-    let mut lhs = read_at(lhs, at, required.is_some());
-    let mut rhs = read_at(rhs, at, required.is_some());
-    let (Some(left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-        return (lhs, rhs);
-    };
-    if required == Some(true) {
-        // An operand the IR holds unsigned is shown as signed, even where C's
-        // promotion would already compare it correctly.
-        let needs_view = |value: Scalar| {
-            (value.sign == Some(false) && !value.literal) || !value.reads_at(at, true)
-        };
-        if needs_view(left) {
-            lhs = lhs.operand_view(at, true);
-        }
-        if needs_view(right) {
-            rhs = rhs.operand_view(at, true);
-        }
-    }
-    let correct = |lhs: &Printed, rhs: &Printed, signed: bool| {
-        let (Some(left), Some(right)) = (lhs.scalar, rhs.scalar) else {
-            return true;
-        };
-        let common = left.c.common(right.c);
-        // C converts both to `common` first, which can change a negative
-        // value: harmless only for equality at no fewer than `at` bits.
-        let non_negative = |value: Scalar| value.as_signed && value.as_unsigned;
-        let preserved = !signed
-            || common.signed == Some(true)
-            || (required.is_none() && common.bits >= at)
-            || (non_negative(left) && non_negative(right));
-        // The values are right, or C converts both to the comparison's own
-        // type without changing their bits.
-        (preserved && left.reads_at(at, signed) && right.reads_at(at, signed))
-            || (at >= 32
-                && common
-                    == CInt {
-                        bits: at,
-                        signed: Some(signed),
-                    }
-                && left.faithful(at)
-                && right.faithful(at))
-    };
-    let reads = |operand: &Printed, signed: bool| {
-        operand
-            .scalar
-            .is_some_and(|value| value.reads_at(at, signed))
-    };
-    let signed = match required {
-        Some(signed) => signed,
-        None => {
-            if correct(&lhs, &rhs, false) || correct(&lhs, &rhs, true) {
-                return (lhs, rhs);
-            }
-            let casts =
-                |signed| usize::from(!reads(&lhs, signed)) + usize::from(!reads(&rhs, signed));
-            casts(true) < casts(false)
-        }
-    };
-    if !correct(&lhs, &rhs, signed) && !reads(&lhs, signed) {
-        lhs = lhs.operand_view(at, signed);
-    }
-    if !correct(&lhs, &rhs, signed) && !reads(&rhs, signed) {
-        rhs = rhs.operand_view(at, signed);
-    }
-    // Both values are right and C still converts one away: name the type.
-    if !correct(&lhs, &rhs, signed) {
-        lhs = lhs.operand_view(at, signed);
-    }
-    if !correct(&lhs, &rhs, signed) {
-        rhs = rhs.operand_view(at, signed);
-    }
-    (lhs, rhs)
-}
-
-/// The arms of `?:`: C converts both to one type, so a narrower arm has to be
-/// extended first.
-pub(super) fn selection(
-    ty: &NirType,
-    then_expr: Printed,
-    else_expr: Printed,
-) -> (Printed, Printed, Option<Scalar>) {
-    let (Some(width), Some(_), Some(_)) = (int_width(ty), then_expr.scalar, else_expr.scalar)
-    else {
-        return (then_expr, else_expr, None);
-    };
-    let mut then_expr = widen_operand(then_expr, width);
-    let mut else_expr = widen_operand(else_expr, width);
-    let (Some(mut left), Some(mut right)) = (then_expr.scalar, else_expr.scalar) else {
-        return (then_expr, else_expr, None);
-    };
-    // Arms that meet in a narrower unsigned type wrap a negative one.
-    let common = left.c.common(right.c);
-    let wraps = |value: Scalar| {
-        common.bits < width
-            && common.signed != Some(true)
-            && value.c.promoted().signed == Some(true)
-            && !(value.as_signed && value.as_unsigned)
-    };
-    let signed = matches!(ty, NirType::Int { signed: true, .. });
-    if wraps(left) {
-        then_expr = then_expr.operand_view(width, signed);
-        left = then_expr.scalar.unwrap_or(left);
-    } else if wraps(right) {
-        else_expr = else_expr.operand_view(width, signed);
-        right = else_expr.scalar.unwrap_or(right);
-    }
-    let c = left.c.common(right.c);
-    let sign = match ty {
-        NirType::Int { signed, .. } => Some(*signed),
-        _ => None,
-    };
-    let value = if c.bits == width {
-        Scalar::held(c, width, sign)
-    } else if left.width <= width && right.width <= width {
-        Scalar {
-            as_signed: left.as_signed && right.as_signed && c.signed == Some(true),
-            as_unsigned: left.as_unsigned && right.as_unsigned,
-            ..Scalar::dirty(c, width, sign)
-        }
-    } else {
-        Scalar::dirty(c, width, sign)
-    };
-    (then_expr, else_expr, Some(value))
 }

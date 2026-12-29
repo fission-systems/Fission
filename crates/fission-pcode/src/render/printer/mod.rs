@@ -3,6 +3,7 @@
 //! Downstream of semantics; avoid fixing structuring failures by tweaking format-only paths.
 //! Policy: `crates/fission-pcode/src/render/AGENTS.md`, ADR 0011.
 
+mod c_operators;
 #[cfg(test)]
 mod c_semantics_tests;
 mod c_types;
@@ -21,6 +22,7 @@ use super::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBinding,
     NirBindingOrigin, NirType, PrintProfile, expr_type,
 };
+use c_operators::*;
 pub(crate) use c_types::CTarget;
 use c_types::*;
 use calls::*;

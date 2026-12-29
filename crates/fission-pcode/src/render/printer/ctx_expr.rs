@@ -294,7 +294,7 @@ fn print_demanded(
                 let inner = match (ty, inner.scalar) {
                     (NirType::Int { bits, .. }, Some(_)) => inner.for_target(*bits),
                     (NirType::Bool, _) => inner.for_value(),
-                    (NirType::Float { .. }, _) => inner.for_widening(),
+                    (NirType::Float { .. }, _) => inner.for_float(),
                     (NirType::Ptr(_), _) => for_address(inner, ctx),
                     _ => inner,
                 };
@@ -584,7 +584,7 @@ fn print_binary_ctx(
         | HirBinaryOp::And
         | HirBinaryOp::Or
         | HirBinaryOp::Xor => {
-            let (l, r, value) = arithmetic(op, ty, demand, left, right);
+            let ([l, r], value) = arithmetic(op, ty, demand, [left, right]);
             (left, right) = (l, r);
             value
         }
@@ -1102,10 +1102,66 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
     }
 }
 
+/// `expr` as the signature returns it. DWARF may declare more bits than the
+/// HIR converts the value to. When the HIR's type is one C computes in (`int`
+/// or wider: a narrower one takes a cast that cuts the result) and everything
+/// `expr` is computed from fits it, a wider node only spells what that
+/// conversion truncates (an x86 `lea`), so no more than it keeps is computed.
+fn print_returned(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+    match ctx.return_bits() {
+        Some(bits) if bits > 1 => {
+            // A recovered type narrower than an operand is not one to cut by.
+            let body = int_width(ctx.return_type).filter(|&body| {
+                (CInt::INT.bits..bits).contains(&body) && operands_fit(expr, body, ctx)
+            });
+            print_demanded(expr, Some(body.unwrap_or(bits)), 0, ctx)
+                .for_target(bits)
+                .into_at(0)
+        }
+        bits => print_stored_expr(expr, bits, ctx),
+    }
+}
+
+/// Whether every value `expr` is computed from has at most `bits` bits, as the
+/// function declares and types it.
+fn operands_fit(expr: &HirExpr, bits: u32, ctx: &PrintCtx<'_>) -> bool {
+    let fits = |ty: &NirType| {
+        matches!(ty, NirType::Bool) || int_width(ty).is_some_and(|width| width <= bits)
+    };
+    match expr {
+        HirExpr::Var(name) => ctx
+            .var_scalar(name)
+            .is_some_and(|value| value.c.bits <= bits && value.width <= bits),
+        HirExpr::Const(value, _) => {
+            bits >= 64 || (-(1_i64 << (bits - 1))..1_i64 << bits).contains(value)
+        }
+        HirExpr::Cast { ty, .. }
+        | HirExpr::Call { ty, .. }
+        | HirExpr::Load { ty, .. }
+        | HirExpr::FieldAccess { ty, .. }
+        | HirExpr::Index { elem_ty: ty, .. } => fits(ty),
+        HirExpr::Unary { expr, .. } => operands_fit(expr, bits, ctx),
+        HirExpr::Binary { op, lhs, rhs, ty } => {
+            // A comparison yields a flag whatever it compares, and a shift
+            // count does not widen the value shifted.
+            matches!(ty, NirType::Bool)
+                || operands_fit(lhs, bits, ctx)
+                    && (matches!(op, HirBinaryOp::Shl | HirBinaryOp::Shr | HirBinaryOp::Sar)
+                        || operands_fit(rhs, bits, ctx))
+        }
+        HirExpr::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => operands_fit(then_expr, bits, ctx) && operands_fit(else_expr, bits, ctx),
+        _ => false,
+    }
+}
+
 pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
     let expr_str = ctx
         .bit_preserving_read(expr, ctx.return_type)
-        .unwrap_or_else(|| print_stored_expr(expr, ctx.return_bits(), ctx));
+        .unwrap_or_else(|| print_returned(expr, ctx));
     match ctx.return_type {
         NirType::Ptr(_) if !ctx.expr_has_pointer_like_result(expr) => {
             format!("({})({expr_str})", print_type(ctx.return_type))

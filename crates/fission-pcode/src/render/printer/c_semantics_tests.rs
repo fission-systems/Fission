@@ -673,6 +673,103 @@ fn returned(value: HirExpr) -> HirStmt {
     HirStmt::Return(Some(value), Default::default())
 }
 
+/// DWARF may declare a wider return than the body recovered. The HIR converts
+/// to its own return type, so the value is computed at that width and then
+/// extended by the declaration.
+#[test]
+fn a_return_declared_wider_than_the_body_computes_at_the_body_width() {
+    let binding = |name: &str| NirBinding {
+        name: name.into(),
+        ty: int(32, false),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::TempPreserved),
+        initializer: None,
+    };
+    let function = HirFunction {
+        name: "f".into(),
+        return_type: int(32, true),
+        surface_return_type_name: Some("unsigned long long".into()),
+        locals: vec![binding("a"), binding("b")],
+        body: vec![returned(bin(
+            HirBinaryOp::Add,
+            var("a"),
+            var("b"),
+            int(64, true),
+        ))],
+        ..HirFunction::default()
+    };
+    let mut ctx = PrintCtx::build(&function);
+    ctx.profile = PrintProfile::Hir;
+    let text = print_hir_function_impl(&function, ctx);
+    assert!(text.contains("return a + b;"), "{text}");
+}
+
+#[test]
+fn a_recovered_return_type_does_not_cut_wider_operands() {
+    // Return type recovery said `uint`, the declaration says 64 bits, and the
+    // operands are 64 bits wide: nothing truncates the sum.
+    let text = |operand: HirExpr| {
+        let binding = |name: &str| NirBinding {
+            name: name.into(),
+            ty: int(64, false),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        };
+        let function = HirFunction {
+            name: "f".into(),
+            return_type: int(32, false),
+            surface_return_type_name: Some("unsigned long long".into()),
+            locals: vec![binding("a"), binding("b")],
+            body: vec![returned(bin(
+                HirBinaryOp::Add,
+                operand,
+                var("b"),
+                int(64, false),
+            ))],
+            ..HirFunction::default()
+        };
+        let mut ctx = PrintCtx::build(&function);
+        ctx.profile = PrintProfile::Hir;
+        print_hir_function_impl(&function, ctx)
+    };
+    let sum = text(var("a"));
+    assert!(sum.contains("return a + b;"), "{sum}");
+    // A constant or a load that needs 64 bits counts the same way.
+    let constant = text(num(1 << 40, int(64, false)));
+    assert!(!constant.contains("(uint)"), "{constant}");
+}
+
+/// `uchar + uchar` takes nine bits. Return type recovery said `uchar`, the
+/// declaration says 64, and C cannot compute in 8 bits, so nothing is cut.
+#[test]
+fn a_recovered_return_type_narrower_than_int_cuts_nothing() {
+    let binding = |name: &str| NirBinding {
+        name: name.into(),
+        ty: int(8, false),
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::TempPreserved),
+        initializer: None,
+    };
+    let function = HirFunction {
+        name: "f".into(),
+        return_type: int(8, false),
+        surface_return_type_name: Some("unsigned long long".into()),
+        locals: vec![binding("a"), binding("b")],
+        body: vec![returned(bin(
+            HirBinaryOp::Add,
+            var("a"),
+            var("b"),
+            int(32, true),
+        ))],
+        ..HirFunction::default()
+    };
+    let mut ctx = PrintCtx::build(&function);
+    ctx.profile = PrintProfile::Hir;
+    let text = print_hir_function_impl(&function, ctx);
+    assert!(text.contains("return a + b;"), "{text}");
+}
+
 /// The HIR extends a value by its node's own signedness, whatever its operands
 /// are declared as.
 #[test]
@@ -798,5 +895,146 @@ fn a_complemented_literal_needs_no_wide_type() {
             assign("w", kept)
         ),
         "w = v & ~4294967295;"
+    );
+}
+
+/// A variable keeps its cast: an argument of an unprototyped call would be
+/// passed at the narrower type.
+#[test]
+fn a_complemented_variable_is_computed_at_the_node_width() {
+    let mask = HirExpr::Unary {
+        op: HirUnaryOp::BitNot,
+        expr: Box::new(var("v")),
+        ty: int(64, true),
+    };
+    assert_eq!(
+        printed(
+            &[("v", int(32, true)), ("w", int(64, true))],
+            assign("w", mask)
+        ),
+        "w = ~(long long)v;"
+    );
+}
+
+fn float32() -> NirType {
+    NirType::Float { bits: 32 }
+}
+
+fn to_float(expr: HirExpr) -> HirExpr {
+    HirExpr::Cast {
+        ty: float32(),
+        expr: Box::new(expr),
+    }
+}
+
+/// The builder converts to floating point from a signed operand, so an
+/// unsigned tag on the node below the conversion is only the default.
+#[test]
+fn a_conversion_to_float_does_not_add_an_unsigned_reading() {
+    let negated = HirExpr::Unary {
+        op: HirUnaryOp::Neg,
+        expr: Box::new(var("v")),
+        ty: int(32, false),
+    };
+    assert_eq!(
+        printed(
+            &[("v", int(32, true)), ("w", float32())],
+            assign("w", to_float(negated))
+        ),
+        "w = (float)-v;"
+    );
+}
+
+/// A signed tag still decides how the converted value is read.
+#[test]
+fn a_conversion_to_float_reads_a_signed_node_as_signed() {
+    let sum = bin(HirBinaryOp::Add, var("v"), var("v"), int(32, true));
+    assert_eq!(
+        printed(
+            &[("v", int(32, false)), ("w", float32())],
+            assign("w", to_float(sum))
+        ),
+        "w = (float)(int)(v + v);"
+    );
+}
+
+fn select(cond: HirExpr, then_expr: HirExpr, else_expr: HirExpr, ty: NirType) -> HirExpr {
+    HirExpr::Select {
+        cond: Box::new(cond),
+        then_expr: Box::new(then_expr),
+        else_expr: Box::new(else_expr),
+        ty,
+    }
+}
+
+/// `v < v2 ? v : v2` of two `uint`s under a signed tag.
+fn signed_minimum() -> HirExpr {
+    let less = bin(HirBinaryOp::Lt, var("v"), var("v2"), NirType::Bool);
+    select(less, var("v"), var("v2"), int(32, true))
+}
+
+/// The builder leaves a signed tag on arms it dropped a zero extension of, as
+/// it does on arithmetic.
+#[test]
+fn an_implicit_widening_keeps_the_extension_of_the_arms() {
+    let sum = bin(
+        HirBinaryOp::Add,
+        signed_minimum(),
+        num(1, int(32, false)),
+        int(32, true),
+    );
+    assert_eq!(
+        printed(
+            &[
+                ("v", int(32, false)),
+                ("v2", int(32, false)),
+                ("w", int(64, false))
+            ],
+            assign("w", sum)
+        ),
+        "w = (v < v2 ? v : v2) + 1;"
+    );
+}
+
+#[test]
+fn a_cast_of_a_signed_selection_sign_extends_it() {
+    let cast = HirExpr::Cast {
+        ty: int(64, true),
+        expr: Box::new(signed_minimum()),
+    };
+    assert_eq!(
+        printed(
+            &[
+                ("v", int(32, false)),
+                ("v2", int(32, false)),
+                ("w", int(64, true))
+            ],
+            assign("w", cast)
+        ),
+        "w = (long long)(int)(v < v2 ? v : v2);"
+    );
+}
+
+/// C computes a 32-bit sum with a 64-bit term in 64 bits. Without a signed
+/// operand, the widened result is cut as a 32-bit register write cuts it.
+#[test]
+fn an_implicit_widening_of_a_wide_computation_zero_extends() {
+    let tripled = bin(
+        HirBinaryOp::Mul,
+        var("v"),
+        num(3, int(32, true)),
+        int(64, true),
+    );
+    let sum = bin(HirBinaryOp::Add, tripled, var("v2"), int(32, true));
+    assert_eq!(
+        printed(
+            &[
+                ("v", int(32, false)),
+                ("v2", int(32, false)),
+                ("w", int(64, false))
+            ],
+            assign("w", sum)
+        ),
+        "w = (uint)((long long)v * 3 + v2);"
     );
 }
