@@ -80,3 +80,18 @@ pub(super) fn decode_forced(
     let decoded = bind_instruction(compiled, strategy, &ctx, selection)?;
     decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)
 }
+
+/// The normal decode, with the operand text `decode_instruction_no_pcode`
+/// leaves out.
+pub(super) fn decode_rendered(
+    compiled: &CompiledFrontend,
+    bytes: &[u8],
+    address: u64,
+) -> Result<DecodedInstruction> {
+    clear_bind_cache();
+    let mut ctx = CompiledInstructionContext::parse(bytes, address)?;
+    ctx.context_register = compiled.default_context;
+    ctx.context_known_mask = compiled.default_context_known_mask;
+    let decoded = root_bindings::bind_root(compiled, &ctx, bytes, address)?;
+    decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)
+}

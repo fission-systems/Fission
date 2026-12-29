@@ -1,0 +1,189 @@
+//! Encoding instructions from the compiled `.sla` data. Expected bytes are
+//! `llvm-mc`'s.
+
+use fission_sleigh::runtime::{
+    EncodeError, Encoder, InstructionRequest, Operand, RuntimeSleighFrontend,
+};
+
+fn reg(name: &str) -> Operand {
+    Operand::Register(name.into())
+}
+
+fn imm(value: i64) -> Operand {
+    Operand::Immediate(value)
+}
+
+fn at(target: u64) -> Operand {
+    Operand::Address(target)
+}
+
+fn encoder(language: &str) -> Encoder {
+    Encoder::new(&RuntimeSleighFrontend::new_for_language(language).unwrap()).unwrap()
+}
+
+fn riscv() -> Encoder {
+    encoder("RISCV:LE:64:default")
+}
+
+#[track_caller]
+fn check(encoder: &Encoder, mnemonic: &str, syntax: &str, operands: &[Operand], bytes: [u8; 4]) {
+    let request = InstructionRequest {
+        mnemonic,
+        syntax,
+        operands,
+        accept_aliases: &[],
+    };
+    let got = encoder.encode(&request, 0x1000).map(|e| e.bytes);
+    assert_eq!(got, Ok(bytes.to_vec()), "{mnemonic} {syntax}");
+}
+
+#[test]
+fn riscv_instructions_match_llvm() {
+    let e = riscv();
+    let three = "{}, {}, {}";
+    check(
+        &e,
+        "add",
+        three,
+        &[reg("t0"), reg("t1"), reg("t2")],
+        [0xb3, 0x02, 0x73, 0x00],
+    );
+    check(
+        &e,
+        "addi",
+        three,
+        &[reg("sp"), reg("sp"), imm(-16)],
+        [0x13, 0x01, 0x01, 0xff],
+    );
+    check(
+        &e,
+        "ld",
+        "{}, {}({})",
+        &[reg("t0"), imm(16), reg("sp")],
+        [0x83, 0x32, 0x01, 0x01],
+    );
+    check(
+        &e,
+        "sd",
+        "{}, {}({})",
+        &[reg("ra"), imm(8), reg("sp")],
+        [0x23, 0x34, 0x11, 0x00],
+    );
+    check(
+        &e,
+        "slli",
+        three,
+        &[reg("t0"), reg("t0"), imm(12)],
+        [0x93, 0x92, 0xc2, 0x00],
+    );
+    check(
+        &e,
+        "addiw",
+        three,
+        &[reg("t0"), reg("t0"), imm(-1)],
+        [0x9b, 0x82, 0xf2, 0xff],
+    );
+    check(
+        &e,
+        "lui",
+        "{}, {}",
+        &[reg("t0"), imm(0x12)],
+        [0xb7, 0x22, 0x01, 0x00],
+    );
+    check(
+        &e,
+        "beq",
+        three,
+        &[reg("t0"), reg("t1"), at(0x1010)],
+        [0x63, 0x88, 0x62, 0x00],
+    );
+    check(
+        &e,
+        "jal",
+        "{}, {}",
+        &[reg("ra"), at(0x0ff8)],
+        [0xef, 0xf0, 0x9f, 0xff],
+    );
+    check(&e, "ebreak", "", &[], [0x73, 0x00, 0x10, 0x00]);
+}
+
+/// The sweep passes the decoder's own operand text as the syntax.
+#[test]
+fn operands_may_be_written_in_the_syntax() {
+    check(&riscv(), "ld", "t0,0x10(sp)", &[], [0x83, 0x32, 0x01, 0x01]);
+}
+
+#[test]
+fn values_outside_a_field_are_refused_at_its_edge() {
+    let e = riscv();
+    let run = |mnemonic, syntax, operands: &[Operand]| {
+        let request = InstructionRequest {
+            mnemonic,
+            syntax,
+            operands,
+            accept_aliases: &[],
+        };
+        e.encode(&request, 0x1000)
+    };
+    let addi = |value| run("addi", "{}, {}, {}", &[reg("t0"), reg("t1"), imm(value)]);
+    assert!(addi(2047).is_ok() && addi(-2048).is_ok());
+    assert_eq!(
+        addi(2048).unwrap_err(),
+        EncodeError::NotRepresentable { operand: 2 }
+    );
+    assert_eq!(
+        addi(-2049).unwrap_err(),
+        EncodeError::NotRepresentable { operand: 2 }
+    );
+    for target in [0x1011, 0x2000] {
+        let error = run("beq", "{}, {}, {}", &[reg("t0"), reg("t1"), at(target)]).unwrap_err();
+        assert_eq!(error, EncodeError::NotRepresentable { operand: 2 });
+    }
+    assert_eq!(
+        run("frob", "", &[]).unwrap_err(),
+        EncodeError::UnknownMnemonic("frob".into())
+    );
+    assert_eq!(
+        run("add", "{}, {}, {}", &[reg("t0"), reg("t1"), reg("q7")]).unwrap_err(),
+        EncodeError::NoMatchingSyntax
+    );
+}
+
+#[test]
+fn a_branch_that_wraps_below_zero_encodes() {
+    let operands = [reg("ra"), at(0u64.wrapping_sub(8))];
+    let request = InstructionRequest {
+        mnemonic: "jal",
+        syntax: "{}, {}",
+        operands: &operands,
+        accept_aliases: &[],
+    };
+    assert_eq!(
+        riscv().encode(&request, 0).map(|e| e.bytes),
+        Ok(vec![0xef, 0xf0, 0x9f, 0xff])
+    );
+}
+
+#[test]
+fn a_more_specific_reading_is_an_error_unless_listed() {
+    let e = riscv();
+    let operands = [reg("t0"), reg("t1"), imm(0)];
+    let mut request = InstructionRequest {
+        mnemonic: "addi",
+        syntax: "{}, {}, {}",
+        operands: &operands,
+        accept_aliases: &[],
+    };
+    assert_eq!(
+        e.encode(&request, 0).unwrap_err(),
+        EncodeError::Shadowed {
+            decoded_as: "mv".into()
+        }
+    );
+    request.accept_aliases = &["mv"];
+    let encoded = e.encode(&request, 0).unwrap();
+    assert_eq!(
+        (encoded.bytes, encoded.decoded.mnemonic.as_str()),
+        (vec![0x93, 0x02, 0x03, 0x00], "mv")
+    );
+}

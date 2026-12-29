@@ -427,7 +427,9 @@ fn spec_derived_instruction_opcode_len(selection: &RuntimeSelection<'_>) -> Resu
     Ok(len)
 }
 
-fn operand_spec_offsets(spec: &CompiledOperandSpec) -> Option<(i32, i32)> {
+pub(in crate::runtime::spine::compiled_table) fn operand_spec_offsets(
+    spec: &CompiledOperandSpec,
+) -> Option<(i32, i32)> {
     match spec {
         CompiledOperandSpec::SlaTokenField {
             reloffset,

@@ -20,6 +20,11 @@ pub(super) struct Tokens<'a> {
     tokens: Vec<Token<'a>>,
 }
 
+/// `text` as the tokens compare it.
+pub(super) fn normalized(text: &str) -> String {
+    significant(text).collect()
+}
+
 /// The characters that carry meaning: no spaces, no `^`, ASCII case folded.
 fn significant(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars()
@@ -50,6 +55,15 @@ impl<'a> Tokens<'a> {
 
     pub(super) fn len(&self) -> usize {
         self.tokens.len()
+    }
+
+    /// The ordinal of the `{}` operand at `pos`.
+    pub(super) fn hole(&self, pos: usize) -> Option<usize> {
+        let is_hole = |token: &&Token<'_>| matches!(token, Token::Hole(_));
+        self.tokens
+            .get(pos)
+            .filter(is_hole)
+            .map(|_| self.tokens[..pos].iter().filter(is_hole).count())
     }
 
     fn name_continues_at(&self, pos: usize) -> bool {
