@@ -181,11 +181,12 @@ fn a_repair_does_not_run_the_prelude_again() {
     assert_body_matches_pcode(&pcode, &hir.body);
 }
 
-/// A rebuild that takes over a join web or a split join's copies runs a prelude
-/// of its own: a prelude's trial lowering names the web and appends the copies,
-/// and so may decline the SSA plan that the first lowering's prelude took.
+/// A rebuild that takes over a join web or a split join's copies resumes from
+/// the first lowering's prelude too, as the rebuild that made them did: a
+/// prelude of its own could refuse the SSA plan that the lowering it repairs
+/// was made with.
 #[test]
-fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
+fn a_repair_that_takes_over_a_join_does_not_run_the_prelude_again() {
     use crate::midend::builder::join_web::PRELUDE_RUNS;
     use crate::midend::builder::split_joins::SplitJoinCopy;
     let pcode = merges_a_call_result();
@@ -210,11 +211,11 @@ fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
             value: PreHirExpr::Const(0, NirType::Unknown),
         }]);
     });
-    assert_eq!(with_copies, 1, "split-join copies");
+    assert_eq!(with_copies, 0, "split-join copies");
     let with_web = preludes_of_a_rebuild(|builder| {
         builder.join_web.seed = Some(Default::default());
     });
-    assert_eq!(with_web, 1, "a join web");
+    assert_eq!(with_web, 0, "a join web");
 }
 
 /// The rebuild's work budget pays for the prelude it did not run: what a budget
