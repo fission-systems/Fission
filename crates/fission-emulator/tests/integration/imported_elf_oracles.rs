@@ -4719,3 +4719,56 @@ fn a_thumb_entry_point_is_aligned_and_decoded_as_thumb() {
     emu.run_until_pc(entry + 2).expect("run movs");
     assert_eq!(emu.read_register_u64("r0").unwrap(), 7);
 }
+
+/// PowerPC64 ELFv1 `e_entry` names a `.opd` descriptor {code, TOC, env}. The
+/// kernel enters at the code word with the TOC word in `r2`.
+#[test]
+fn a_ppc64_elfv1_entry_starts_with_the_descriptor_toc_in_r2() {
+    const TOC: u64 = 0x1002_8000;
+    // mr r3,r2 ; blr
+    let mut image = vec![0x7c, 0x43, 0x13, 0x78, 0x4e, 0x80, 0x00, 0x20];
+    let opd_offset = image.len();
+    let code = BASE_ADDR + 120; // the headers `make_elf64` emits
+    push_u64(&mut image, code, true);
+    push_u64(&mut image, TOC, true);
+    push_u64(&mut image, 0, true);
+    let names_offset = image.len();
+    let names = b"\0.text\0.opd\0.shstrtab\0";
+    image.extend_from_slice(names);
+    let (mut elf, _) = make_elf64(21, true, 1, &image);
+
+    let shoff = elf.len() as u64;
+    let file = |offset: usize| 120 + offset as u64;
+    let sections: [(u32, u32, u64, u64, u64, u64); 4] = [
+        (0, 0, 0, 0, 0, 0),
+        (1, 1, 6, code, file(0), 8), // .text: ALLOC | EXECINSTR
+        (7, 1, 3, BASE_ADDR + file(opd_offset), file(opd_offset), 24), // .opd
+        (12, 3, 0, 0, file(names_offset), names.len() as u64),
+    ];
+    for (name, kind, flags, address, offset, size) in sections {
+        push_u32(&mut elf, name, true);
+        push_u32(&mut elf, kind, true);
+        for word in [flags, address, offset, size, 0, 1, 0] {
+            push_u64(&mut elf, word, true);
+        }
+    }
+    let descriptor = BASE_ADDR + file(opd_offset);
+    elf[24..32].copy_from_slice(&descriptor.to_be_bytes()); // e_entry
+    elf[40..48].copy_from_slice(&shoff.to_be_bytes()); // e_shoff
+    elf[58..60].copy_from_slice(&64u16.to_be_bytes()); // e_shentsize
+    elf[60..62].copy_from_slice(&4u16.to_be_bytes()); // e_shnum
+    elf[62..64].copy_from_slice(&3u16.to_be_bytes()); // e_shstrndx
+
+    let binary = LoadedBinary::from_bytes(elf, "elfv1.elf".into()).expect("load ELF bytes");
+    let language = binary
+        .load_spec()
+        .unwrap()
+        .pair
+        .language_id
+        .as_str()
+        .to_owned();
+    let (mut emu, start) = build_emulator_with_spec(binary, &language, 10);
+    assert_eq!(start, code);
+    emu.run_until_pc(code + 4).expect("run mr");
+    assert_eq!(emu.read_register_u64("r3").unwrap(), TOC);
+}
