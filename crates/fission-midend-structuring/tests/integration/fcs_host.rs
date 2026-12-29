@@ -1233,3 +1233,43 @@ fn an_edge_to_a_landing_pad_alone_is_no_successor() {
     let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
     assert_eq!(outcome.reason(), "emitted", "{outcome:?}");
 }
+
+/// An indirect jump with no successor (`jmp [rax]`, a virtual tail call): the
+/// host's statement alone, as a leaf, provided it ends the path.
+#[test]
+fn an_indirect_jump_with_no_successor_is_a_leaf() {
+    let jump = |target: Option<PreHirExpr>| {
+        let mut t = unsupported(UnsupportedControlFamily::MissingTargets, target);
+        if let LoweredTerminator::Unsupported { evidence, .. } = &mut t {
+            evidence.opcode = "BranchInd".into();
+        }
+        t
+    };
+    let callee = PreHirExpr::Var("callee".into());
+    let terms = [T::Cond(1, 2), T::Ret, T::Ret];
+    let mut host = host_of(&terms);
+    host.replace_terminator(1, jump(Some(callee.clone())));
+    let outcome = structure_by_fcs_detailed(&mut host, &config()).unwrap();
+    let HostOutcome::Emitted { body, .. } = outcome else {
+        panic!("expected a body, got {outcome:?}");
+    };
+    for vals in every_valuation(terms.len()) {
+        let mut want = cfg_trace(&terms, &vals);
+        if want.last().is_some_and(|b| b == "b1") {
+            want.push(returns(&callee));
+        }
+        assert_eq!(run(&body, &vals), want);
+    }
+
+    // A statement that does not end the path, and a jump with a successor.
+    let mut unended = host_of(&terms);
+    unended.replace_terminator(1, jump(None));
+    let mut goes_on = host_of(&[T::Cond(1, 2), T::Br(2), T::Ret]);
+    goes_on.replace_terminator(1, jump(Some(callee)));
+    for mut host in [unended, goes_on] {
+        match structure_by_fcs_detailed(&mut host, &config()).unwrap() {
+            HostOutcome::Declined(HostDecline::UnsupportedTerminator(1)) => {}
+            other => panic!("expected a decline, got {other:?}"),
+        }
+    }
+}

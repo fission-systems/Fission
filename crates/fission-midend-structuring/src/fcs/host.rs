@@ -42,8 +42,8 @@ pub enum HostDecline {
     /// The abstract CFG was not admitted (unreachable block...).
     Admission(Decline),
     /// A block ends in a `Switch` whose table the host does not have whole, an
-    /// unsupported transfer that is not a branch out of the function, or has no
-    /// successor and no return (A5).
+    /// unsupported transfer that keeps a successor or whose statement does not
+    /// end in a `return`, or has no successor and no return (A5).
     /// Carries the block index.
     UnsupportedTerminator(usize),
     /// Virtual blocks, feedback-arc or irreducible edges (A2).

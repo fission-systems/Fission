@@ -48,9 +48,10 @@ pub enum HostTerm {
     Cond(PreHirExpr, StmtOrigin),
     Switch(PreHirExpr, StmtOrigin),
     Ret(Option<PreHirExpr>, StmtOrigin),
-    /// What `emit_unsupported_control_surface` made of a branch out of the
-    /// function (`return callee(..)`, or a call followed by `return`). Every
-    /// path through it ends in a `Return` ([`ends_in_return`]).
+    /// What `emit_unsupported_control_surface` made of a transfer that
+    /// [`leaves_function`] (`return callee(..)`, or a call followed by
+    /// `return`). Every path through it ends in a `Return`
+    /// ([`ends_in_return`]).
     Leave(PreHirStmt),
 }
 
@@ -372,10 +373,16 @@ fn has_no_successor(host: &impl StructuringHost, pads: &[usize], b: usize) -> bo
     host.successors().get(b).is_some_and(only_pads)
 }
 
-/// Whether block `b` ends in a branch out of the function: the host says the
-/// target is external and the CFG gives the block no successor. A conditional
-/// branch to an external target keeps its fall-through edge and is not one; a
-/// jump whose targets are merely unresolved may land in this function.
+/// Whether block `b` ends in a transfer that the function's text stops at: the
+/// CFG gives the block no successor, and the host says the target is external or
+/// the transfer is an indirect jump (design section 2.7: that statement alone, as
+/// a leaf). The builder reads such a jump the same way
+/// (`transfer_leaves_function`), and every driver prints it where it ends.
+///
+/// A conditional branch to an external target keeps its fall-through edge and is
+/// not one, nor is a direct jump whose target is merely unresolved. If an
+/// indirect jump does land in this function, on blocks nothing else leads to,
+/// the graph is refused as unreachable.
 pub(super) fn leaves_function(
     host: &impl StructuringHost,
     pads: &[usize],
@@ -383,7 +390,8 @@ pub(super) fn leaves_function(
     t: &LoweredTerminator,
 ) -> bool {
     matches!(t, LoweredTerminator::Unsupported { evidence, .. }
-        if evidence.failure_family == UnsupportedControlFamily::ExternalTarget)
+        if evidence.failure_family == UnsupportedControlFamily::ExternalTarget
+            || evidence.opcode == "BranchInd")
         && has_no_successor(host, pads, b)
 }
 
