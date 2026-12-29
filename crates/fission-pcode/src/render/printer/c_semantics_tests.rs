@@ -1,0 +1,617 @@
+//! The printed C computes what the IR operator means, whatever type the
+//! variables were declared with.
+
+use super::*;
+
+fn int(bits: u32, signed: bool) -> NirType {
+    NirType::Int { bits, signed }
+}
+
+fn var(name: &str) -> HirExpr {
+    HirExpr::Var(name.into())
+}
+
+fn num(value: i64, ty: NirType) -> HirExpr {
+    HirExpr::Const(value, ty)
+}
+
+fn bin(op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr, ty: NirType) -> HirExpr {
+    HirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty,
+    }
+}
+
+fn assign(name: &str, rhs: HirExpr) -> HirStmt {
+    HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs,
+    }
+}
+
+/// The printed text of one statement in a function declaring `locals`.
+fn printed(locals: &[(&str, NirType)], stmt: HirStmt) -> String {
+    printed_with(CTarget::default(), &[], locals, stmt)
+}
+
+/// [`printed`] where each local is also declared with the named C type.
+fn printed_declared(locals: &[(&str, NirType, Option<&str>)], stmt: HirStmt) -> String {
+    let bindings = locals
+        .iter()
+        .map(|(name, ty, surface)| NirBinding {
+            name: (*name).into(),
+            ty: ty.clone(),
+            surface_type_name: surface.map(Into::into),
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        })
+        .collect();
+    printed_function(CTarget::default(), &[], bindings, stmt)
+}
+
+/// [`printed`], read by `target` with `globals` declared at file scope.
+fn printed_with(
+    target: CTarget,
+    globals: &[(&str, NirType)],
+    locals: &[(&str, NirType)],
+    stmt: HirStmt,
+) -> String {
+    let bindings = locals
+        .iter()
+        .map(|(name, ty)| NirBinding {
+            name: (*name).into(),
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        })
+        .collect();
+    printed_function(target, globals, bindings, stmt)
+}
+
+fn printed_function(
+    target: CTarget,
+    globals: &[(&str, NirType)],
+    locals: Vec<NirBinding>,
+    stmt: HirStmt,
+) -> String {
+    let function = HirFunction {
+        name: "f".into(),
+        return_type: int(32, false),
+        locals,
+        body: vec![stmt],
+        ..HirFunction::default()
+    };
+    let mut ctx = PrintCtx::build(&function);
+    ctx.sanitize_symbols = true;
+    // HIR is the only output surface.
+    ctx.profile = PrintProfile::Hir;
+    ctx.target = target;
+    ctx.global_decl_text = globals
+        .iter()
+        .map(|(name, ty)| ((*name).to_string(), print_type(ty)))
+        .collect();
+    let text = print_hir_function_impl(&function, ctx);
+    text.lines()
+        .map(str::trim)
+        .find(|line| {
+            line.starts_with("v = ")
+                || line.starts_with("w = ")
+                || line.starts_with("v ")
+                || line.starts_with("v+")
+                || line.starts_with("v-")
+                || line.starts_with("p[")
+                || line.starts_with("return")
+        })
+        .unwrap_or_else(|| panic!("no statement in:\n{text}"))
+        .to_string()
+}
+
+#[test]
+fn a_logical_shift_of_a_signed_variable_does_not_become_arithmetic() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        var("v"),
+        num(1, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, true))], assign("v", shift)),
+        "v = (unsigned int)v >> 1;"
+    );
+}
+
+#[test]
+fn an_arithmetic_shift_of_an_unsigned_variable_keeps_the_sign() {
+    let shift = bin(
+        HirBinaryOp::Sar,
+        var("v"),
+        num(1, int(32, false)),
+        int(32, true),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, false))], assign("v", shift)),
+        "v = (int)v >> 1;"
+    );
+}
+
+#[test]
+fn a_division_takes_the_signedness_of_the_operation() {
+    let unsigned = bin(
+        HirBinaryOp::Div,
+        var("v"),
+        num(7, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, true))], assign("v", unsigned)),
+        "v = (unsigned int)v / 7;"
+    );
+    let signed = bin(
+        HirBinaryOp::Mod,
+        var("v"),
+        num(7, int(32, true)),
+        int(32, true),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, false))], assign("v", signed)),
+        "v = (int)v % 7;"
+    );
+}
+
+#[test]
+fn an_unsigned_comparison_of_a_signed_variable_stays_unsigned() {
+    let less = bin(
+        HirBinaryOp::Lt,
+        var("v"),
+        num(10, int(32, false)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[("v", int(32, true)), ("w", int(32, false))],
+            assign("w", less)
+        ),
+        "w = (unsigned int)v < 10;"
+    );
+}
+
+#[test]
+fn a_32_bit_result_held_in_a_64_bit_variable_is_truncated() {
+    let shift = bin(
+        HirBinaryOp::Shl,
+        var("v"),
+        num(4, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(&[("v", int(64, true))], assign("v", shift)),
+        "v = (uint)(v << 4);"
+    );
+}
+
+#[test]
+fn a_wrapped_sum_is_compared_at_its_own_width() {
+    let sum = bin(
+        HirBinaryOp::Add,
+        var("v"),
+        num(3, int(32, false)),
+        int(32, false),
+    );
+    let zero = bin(HirBinaryOp::Eq, sum, num(0, int(32, false)), NirType::Bool);
+    assert_eq!(
+        printed(
+            &[("v", int(64, true)), ("w", int(32, false))],
+            assign("w", zero)
+        ),
+        "w = (uint)(v + 3) == 0;"
+    );
+}
+
+#[test]
+fn an_unsigned_sum_of_signed_variables_is_not_sign_extended_when_widened() {
+    let sum = bin(HirBinaryOp::Add, var("a"), var("b"), int(32, false));
+    assert_eq!(
+        printed(
+            &[
+                ("a", int(32, true)),
+                ("b", int(32, true)),
+                ("w", int(64, false))
+            ],
+            assign("w", sum)
+        ),
+        "w = (uint)(a + b);"
+    );
+}
+
+/// Negative control: where C already computes the operation, nothing is added
+/// and the compound form stays.
+#[test]
+fn matching_types_are_printed_without_casts() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        var("v"),
+        num(1, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, false))], assign("v", shift)),
+        "v >>= 1;"
+    );
+    let division = bin(
+        HirBinaryOp::Div,
+        var("v"),
+        num(7, int(32, true)),
+        int(32, true),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, true))], assign("v", division)),
+        "v /= 7;"
+    );
+    let sum = bin(
+        HirBinaryOp::Add,
+        var("v"),
+        num(5, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(&[("v", int(32, true))], assign("v", sum)),
+        "v += 5;"
+    );
+    let less = bin(
+        HirBinaryOp::Lt,
+        var("v"),
+        num(10, int(32, false)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[("v", int(32, false)), ("w", int(32, false))],
+            assign("w", less)
+        ),
+        "w = v < 10;"
+    );
+}
+
+fn load_through(pointee_signed: bool, load_signed: bool) -> String {
+    let load = HirExpr::Load {
+        ptr: Box::new(var("p")),
+        ty: int(32, load_signed),
+    };
+    printed(
+        &[
+            ("p", NirType::Ptr(Box::new(int(32, pointee_signed)))),
+            ("w", int(64, false)),
+        ],
+        assign("w", load),
+    )
+}
+
+/// A load has no signedness of its own: an unsigned one is the default, and a
+/// pointer declared signed is where sign extension was recorded. A signed
+/// load is deliberate.
+#[test]
+fn a_signed_load_overrides_the_declared_pointee_and_an_unsigned_one_does_not() {
+    assert_eq!(load_through(false, true), "w = (int)*p;");
+    assert_eq!(load_through(true, false), "w = *p;");
+}
+
+/// Where C's result has bits the node does not, the node's own tag says how to
+/// extend the truncated value, whatever the operands are.
+#[test]
+fn a_narrow_signed_sum_is_truncated_as_signed() {
+    let sum = bin(HirBinaryOp::Add, var("a"), var("b"), int(8, true));
+    assert_eq!(
+        printed(
+            &[
+                ("a", int(8, true)),
+                ("b", int(8, false)),
+                ("w", int(64, true))
+            ],
+            assign("w", sum)
+        ),
+        "w = (signed char)(a + b);"
+    );
+}
+
+/// Plain `char` is unsigned on some targets, so a signed byte that is widened
+/// is read through `signed char` unless the target says `char` is signed.
+#[test]
+fn a_signed_byte_is_widened_through_signed_char_where_char_may_be_unsigned() {
+    let locals = [("c", int(8, true)), ("w", int(64, true))];
+    let x86 = CTarget {
+        char_signed: Some(true),
+        ..CTarget::default()
+    };
+    assert_eq!(
+        printed_with(x86, &[], &locals, assign("w", var("c"))),
+        "w = c;"
+    );
+    let arm = CTarget {
+        char_signed: Some(false),
+        ..CTarget::default()
+    };
+    assert_eq!(
+        printed_with(arm, &[], &locals, assign("w", var("c"))),
+        "w = (signed char)c;"
+    );
+}
+
+#[test]
+fn a_logical_shift_of_a_signed_global_does_not_become_arithmetic() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        var("g_x"),
+        num(1, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed_with(
+            CTarget::default(),
+            &[("g_x", int(32, true))],
+            &[("w", int(32, false))],
+            assign("w", shift)
+        ),
+        "w = (unsigned int)g_x >> 1;"
+    );
+}
+
+#[test]
+fn a_shift_without_a_result_width_still_reads_its_operand_by_the_operator() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        var("v"),
+        num(1, int(32, false)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[("v", int(32, true)), ("w", int(32, false))],
+            assign("w", shift)
+        ),
+        "w = (unsigned int)v >> 1;"
+    );
+}
+
+#[test]
+fn a_narrower_unsigned_operand_is_zero_extended_before_a_wider_operation() {
+    let locals = [
+        ("a", int(32, true)),
+        ("b", int(32, true)),
+        ("z", int(64, false)),
+        ("w", int(64, false)),
+    ];
+    let low = || bin(HirBinaryOp::And, var("a"), var("b"), int(32, false));
+    let less = bin(HirBinaryOp::Lt, low(), var("z"), NirType::Bool);
+    assert_eq!(
+        printed(&locals, assign("w", less)),
+        "w = (uint)(a & b) < z;"
+    );
+    let quotient = bin(HirBinaryOp::Div, low(), var("z"), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("w", quotient)),
+        "w = (uint)(a & b) / z;"
+    );
+}
+
+/// The store and the load of one element have to subscript it the same way.
+#[test]
+fn a_store_subscripts_the_element_the_load_reads() {
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Index {
+            base: Box::new(var("p")),
+            index: Box::new(bin(HirBinaryOp::And, var("i"), var("m"), int(32, false))),
+            elem_ty: int(32, false),
+        },
+        rhs: var("x"),
+    };
+    assert_eq!(
+        printed(
+            &[
+                ("p", NirType::Ptr(Box::new(int(32, false)))),
+                ("i", int(64, false)),
+                ("m", int(64, false)),
+                ("x", int(32, false)),
+            ],
+            store
+        ),
+        "p[(uint)(i & m)] = x;"
+    );
+}
+
+#[test]
+fn a_left_shift_keeps_the_wrap_of_a_narrower_sum() {
+    let sum = bin(HirBinaryOp::Add, var("a"), var("b"), int(32, false));
+    let shift = bin(
+        HirBinaryOp::Shl,
+        sum,
+        num(4, int(32, false)),
+        int(64, false),
+    );
+    assert_eq!(
+        printed(
+            &[
+                ("a", int(64, false)),
+                ("b", int(64, false)),
+                ("w", int(64, false))
+            ],
+            assign("w", shift)
+        ),
+        "w = (unsigned long long)(uint)(a + b) << 4;"
+    );
+}
+
+/// `int` and `uint` arms meet in `uint`, which loses the sign of the first one
+/// when the result is wider.
+#[test]
+fn a_selection_widens_when_c_would_meet_in_a_narrower_type() {
+    let select = HirExpr::Select {
+        cond: Box::new(var("c")),
+        then_expr: Box::new(var("a")),
+        else_expr: Box::new(var("b")),
+        ty: int(64, true),
+    };
+    assert_eq!(
+        printed(
+            &[
+                ("c", int(32, false)),
+                ("a", int(32, true)),
+                ("b", int(32, false)),
+                ("w", int(64, true))
+            ],
+            assign("w", select)
+        ),
+        "w = c ? (long long)a : b;"
+    );
+}
+
+/// Both operands hold the right values, but C converts one of them to an
+/// unsigned type before it compares.
+#[test]
+fn a_comparison_does_not_let_c_meet_in_a_type_that_changes_a_value() {
+    let shift = bin(
+        HirBinaryOp::Shr,
+        var("v"),
+        num(1, int(32, false)),
+        int(32, true),
+    );
+    let less = bin(HirBinaryOp::SLt, shift, var("y"), NirType::Bool);
+    assert_eq!(
+        printed(
+            &[
+                ("v", int(32, true)),
+                ("y", int(32, true)),
+                ("w", int(32, false))
+            ],
+            assign("w", less)
+        ),
+        "w = (int)((unsigned int)v >> 1) < y;"
+    );
+    let quotient = bin(HirBinaryOp::Div, var("a"), var("b"), int(64, true));
+    let equal = bin(HirBinaryOp::Eq, quotient, var("u"), NirType::Bool);
+    assert_eq!(
+        printed(
+            &[
+                ("a", int(32, true)),
+                ("b", int(32, true)),
+                ("u", int(32, false)),
+                ("w", int(32, false))
+            ],
+            assign("w", equal)
+        ),
+        "w = (long long)(a / b) == u;"
+    );
+}
+
+/// Conversion to `_Bool` tests every bit, so nothing above the low byte may be
+/// left uncomputed.
+#[test]
+fn a_bool_object_reads_the_whole_value() {
+    let sum = bin(HirBinaryOp::Add, var("a"), var("b"), int(64, false));
+    assert_eq!(
+        printed(
+            &[
+                ("a", int(32, false)),
+                ("b", int(32, false)),
+                ("w", NirType::Bool)
+            ],
+            assign("w", sum)
+        ),
+        "w = (unsigned long long)a + b;"
+    );
+}
+
+#[test]
+fn a_value_declared_wider_than_it_is_keeps_its_own_width() {
+    let negative = bin(
+        HirBinaryOp::SLt,
+        var("x"),
+        num(0, int(32, true)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed_declared(
+            &[
+                ("x", int(32, false), Some("long long")),
+                ("w", int(32, false), None)
+            ],
+            assign("w", negative)
+        ),
+        "w = (int)x < 0;"
+    );
+}
+
+#[test]
+fn an_elided_cast_does_not_change_how_a_narrower_declaration_extends() {
+    let cast = HirExpr::Cast {
+        ty: int(64, false),
+        expr: Box::new(var("n")),
+    };
+    assert_eq!(
+        printed_declared(
+            &[
+                ("n", int(64, false), Some("int")),
+                ("w", int(64, false), None)
+            ],
+            assign("w", cast)
+        ),
+        "w = n;"
+    );
+}
+
+/// A mask that cannot be negative is the same value however it is extended.
+#[test]
+fn a_masked_value_needs_no_cast() {
+    let mask = bin(
+        HirBinaryOp::And,
+        var("x"),
+        num(255, int(32, false)),
+        int(32, false),
+    );
+    assert_eq!(
+        printed(
+            &[("x", int(32, true)), ("w", int(64, false))],
+            assign("w", mask)
+        ),
+        "w = x & 255;"
+    );
+}
+
+#[test]
+fn an_operand_with_stray_high_bits_is_converted_once() {
+    let locals = [("x", int(32, true)), ("w", int(32, false))];
+    let byte = bin(
+        HirBinaryOp::Sub,
+        var("x"),
+        num(97, int(8, false)),
+        int(8, true),
+    );
+    let above = bin(HirBinaryOp::Gt, byte, num(25, int(8, false)), NirType::Bool);
+    assert_eq!(
+        printed(&locals, assign("w", above)),
+        "w = (unsigned char)(x - 97) > 25;"
+    );
+    let word = bin(
+        HirBinaryOp::Sub,
+        var("x"),
+        num(48, int(32, true)),
+        int(32, true),
+    );
+    let below = bin(
+        HirBinaryOp::Lt,
+        word,
+        num(10, int(32, false)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[("x", int(64, true)), ("w", int(32, false))],
+            assign("w", below)
+        ),
+        "w = (unsigned int)(x - 48) < 10;"
+    );
+}
