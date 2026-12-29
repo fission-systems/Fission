@@ -31,13 +31,16 @@ pub(super) fn forced_selection<'a>(
         .constructors
         .get(index)?
         .ok_or_else(|| anyhow!("no constructor {index} in {table_name}"))?;
-    let pattern = subtable
-        .decision_tree
-        .nodes
-        .iter()
-        .flat_map(|node| &node.leaf_entries)
+    let leaves = || {
+        let nodes = subtable.decision_tree.nodes.iter();
+        nodes.flat_map(|node| &node.leaf_entries)
+    };
+    // A choice holds one of the tree's own patterns, and a large table is too
+    // slow to search by value.
+    let pattern = leaves()
+        .find(|leaf| Arc::ptr_eq(&leaf.pattern, &choice.pattern))
+        .or_else(|| leaves().find(|leaf| leaf.pattern == choice.pattern))
         .map(|leaf| &leaf.pattern)
-        .find(|pattern| **pattern == choice.pattern)
         .ok_or_else(|| anyhow!("no such leaf pattern of constructor {index} in {table_name}"))?;
     let evaluator = CompiledDecisionProbeEvaluator::new(ctx);
     if !spine::decision::disjoint_pattern_matches(&evaluator, pattern) {
