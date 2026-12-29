@@ -1,10 +1,11 @@
+mod register_snapshot;
 mod return_thunk;
 
 use super::{
     CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
-    FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, RegisterLocationCache, SENTINEL_RET,
-    call_frame_sp, collect_escaped_frame_pointers, encode_word, justify_frame_exclusion,
-    link_reg_call_frame_sp, read_pointer, read_written_spans,
+    FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, SENTINEL_RET, call_frame_sp,
+    collect_escaped_frame_pointers, encode_word, justify_frame_exclusion, link_reg_call_frame_sp,
+    read_pointer, read_written_spans,
 };
 use fission_emulator::arch::Endianness;
 use fission_emulator::os::vfs::HostFiles;
@@ -437,38 +438,6 @@ fn tiny_elf_harness() -> EmulatorHarness {
         fission_loader::loader::LoadedBinary::from_bytes(elf32, "microblaze_be.elf".into())
             .expect("load ELF32");
     EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32")
-}
-
-#[test]
-fn register_location_cache_reuses_case_insensitive_register_resolution() {
-    let mut register_map = std::collections::HashMap::from([
-        ("FpStatusWord".to_owned(), (2, 0x10, 4)),
-        ("R5".to_owned(), (2, 0x20, 4)),
-    ]);
-    let mut cache = RegisterLocationCache::default();
-
-    assert_eq!(
-        cache.get_or_lookup(&register_map, "fpstatusword"),
-        Some((2, 0x10, 4))
-    );
-    register_map.insert("fpstatusword".to_owned(), (2, 0x30, 4));
-    assert_eq!(
-        cache.get_or_lookup(&register_map, "fpstatusword"),
-        Some((2, 0x10, 4))
-    );
-    assert_eq!(cache.0.len(), 1, "repeated lookups should reuse one entry");
-}
-
-#[test]
-fn register_snapshot_reads_current_big_endian_bytes_after_caching_location() {
-    let mut harness = tiny_elf_harness();
-    let names = ["r5".to_owned()];
-
-    harness.emu.write_register_u64("r5", 0x1234_5678).unwrap();
-    assert_eq!(harness.registers(&names), [("r5".to_owned(), 0x1234_5678)]);
-
-    harness.emu.write_register_u64("r5", 0xdead_beef).unwrap();
-    assert_eq!(harness.registers(&names), [("r5".to_owned(), 0xdead_beef)]);
 }
 
 fn host_secret(tag: &str) -> (std::path::PathBuf, String) {
