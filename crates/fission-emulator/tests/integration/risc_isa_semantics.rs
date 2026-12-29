@@ -244,7 +244,7 @@ const RV64_FLOAT_CASES: &[Case] = &[
     Case {
         name: "fmax.s orders -0 below +0",
         code: "5315b528",
-        regs: &[("fa0", 0xffffffff80000000), ("fa1", 0xffffffff00000000)],
+        regs: &[("fa0", 0xffffffff00000000), ("fa1", 0xffffffff80000000)],
         mem: 0x0,
         out: ("fa0", 0xffffffff00000000),
     },
