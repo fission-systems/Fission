@@ -80,6 +80,23 @@ fn alternatives<'a>(
     }
 }
 
+/// The operand of `constructor` that is the subtable `table`.
+pub(super) fn operand_of_table(
+    constructor: &CompiledExecutableConstructor,
+    table: &str,
+) -> Option<usize> {
+    constructor
+        .constructor_template
+        .handles
+        .iter()
+        .position(|handle| {
+            matches!(
+                handle.spec.as_ref(),
+                Spec::SubtableEvaluation { table_name, .. } if table_name == table
+            )
+        })
+}
+
 /// What the decoder evaluates for an operand, where the spec defines it.
 fn expression(spec: &Spec) -> Option<Expr> {
     match *spec {
@@ -239,10 +256,18 @@ impl<'a> Assembly<'a> {
         let mut ends = vec![offset; count];
         let mut length = constructor.minimum_length as usize;
         for step in &template.decode_steps {
-            let Step::DecodeOperand { operand_index } = step else {
-                return Err(unsupported("constructor descends without an operand"));
+            let (index, wraps) = match step {
+                Step::DecodeOperand { operand_index } => (*operand_index, false),
+                Step::DescendSubtable {
+                    table_name,
+                    replace_current,
+                } => (
+                    operand_of_table(constructor, table_name)
+                        .filter(|_| *replace_current)
+                        .ok_or_else(|| unsupported("constructor descends without an operand"))?,
+                    true,
+                ),
             };
-            let index = *operand_index;
             let (Some(handle), Some(goal)) = (template.handles.get(index), node.goals.get(index))
             else {
                 return Err(unsupported("decode step names no operand"));
@@ -258,6 +283,10 @@ impl<'a> Assembly<'a> {
                 }
                 None => offset,
             };
+            // The child takes the wrapper's place, so it starts where it does.
+            if wraps && at != offset {
+                return Err(unsupported("a wrapper that consumes bytes"));
+            }
             let size = match goal {
                 Goal::Table(child) => self.lay_out(leaves, child, at, Some(slot))?,
                 Goal::Unprinted | Goal::OneOf { .. } => handle.minimum_length as usize,

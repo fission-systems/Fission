@@ -14,11 +14,13 @@ mod syntax;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::compiler::CompiledDisplayPiece as Piece;
-use crate::runtime::{ConstructorTracer, DecodedInstruction, RuntimeSleighFrontend};
+use crate::compiler::{CompiledDisplayPiece as Piece, CompiledOperandDecodeStep as Step};
+use crate::runtime::{
+    ConstructorKey, ConstructorTracer, DecodedInstruction, RuntimeSleighFrontend,
+};
 
-use self::assemble::{Assembly, Candidate, Leaves, Rejection};
-use self::parse::{Node, Parser};
+use self::assemble::{operand_of_table, Assembly, Candidate, Leaves, Rejection};
+use self::parse::{Goal, Node, Parser};
 use self::syntax::{normalized, Tokens};
 use super::{decode_forced, decode_rendered, leaf_patterns};
 
@@ -106,6 +108,34 @@ impl EncodeError {
     }
 }
 
+/// A root constructor that sets context and recurses into the root table, as
+/// AArch64's `:^instruction` does.
+struct Wrapper {
+    index: usize,
+    operands: usize,
+    /// The operand that is the recursion.
+    inner: usize,
+}
+
+impl Wrapper {
+    fn wrap(&self, node: &Node) -> Node {
+        let goal = |operand| {
+            if operand == self.inner {
+                Goal::Table(Box::new(node.clone()))
+            } else {
+                Goal::Unprinted
+            }
+        };
+        Node {
+            key: ConstructorKey {
+                table: ROOT.to_string(),
+                index: self.index,
+            },
+            goals: (0..self.operands).map(goal).collect(),
+        }
+    }
+}
+
 /// An encoder for one language.
 pub struct Encoder {
     tracer: ConstructorTracer,
@@ -116,6 +146,8 @@ pub struct Encoder {
     roots: BTreeMap<String, BTreeSet<usize>>,
     /// Root constructors with an operand in the mnemonic.
     computed: BTreeSet<usize>,
+    /// Shortest first, then by index.
+    wrappers: Vec<Wrapper>,
 }
 
 impl Encoder {
@@ -139,6 +171,7 @@ impl Encoder {
 
         let mut roots: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         let mut computed = BTreeSet::new();
+        let mut wrappers = Vec::new();
         let table = tracer
             .compiled()
             .subtables
@@ -149,6 +182,17 @@ impl Encoder {
                 continue;
             };
             if constructor.is_replace_current_wrapper() {
+                let recurses = matches!(
+                    constructor.constructor_template.decode_steps.as_slice(),
+                    [Step::DescendSubtable { table_name, .. }] if table_name == ROOT
+                );
+                if let Some(inner) = operand_of_table(constructor, ROOT).filter(|_| recurses) {
+                    wrappers.push(Wrapper {
+                        index,
+                        operands: constructor.constructor_template.handles.len(),
+                        inner,
+                    });
+                }
                 continue;
             }
             let pieces = &constructor.display_template.pieces;
@@ -184,6 +228,7 @@ impl Encoder {
             leaves,
             roots,
             computed,
+            wrappers,
         })
     }
 
@@ -222,8 +267,29 @@ impl Encoder {
         Err(failure)
     }
 
-    /// Write one tree, trying its pattern choices in order.
+    /// Write one tree, bare or else under each wrapper in turn.
     fn realize(
+        &self,
+        node: &Node,
+        tokens: &Tokens<'_>,
+        request: &InstructionRequest<'_>,
+        address: u64,
+    ) -> Result<Encoded, EncodeError> {
+        let mut failure = match self.write(node, tokens, request, address) {
+            Ok(encoded) => return Ok(encoded),
+            Err(error) => error,
+        };
+        for wrapper in &self.wrappers {
+            match self.write(&wrapper.wrap(node), tokens, request, address) {
+                Ok(encoded) => return Ok(encoded),
+                Err(error) => failure.keep(error),
+            }
+        }
+        Err(failure)
+    }
+
+    /// Write one tree, trying its pattern choices in order.
+    fn write(
         &self,
         node: &Node,
         tokens: &Tokens<'_>,

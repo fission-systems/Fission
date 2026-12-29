@@ -187,3 +187,110 @@ fn a_more_specific_reading_is_an_error_unless_listed() {
         (vec![0x93, 0x02, 0x03, 0x00], "mv")
     );
 }
+
+fn aarch64() -> Encoder {
+    encoder("AARCH64:LE:64:v8A")
+}
+
+/// AArch64 reaches its instructions through a root constructor that sets
+/// context and recurses into the root table.
+#[test]
+fn aarch64_instructions_match_llvm() {
+    let e = aarch64();
+    let three = "{}, {}, {}";
+    check(
+        &e,
+        "add",
+        three,
+        &[reg("x9"), reg("x10"), reg("x11")],
+        [0x49, 0x01, 0x0b, 0x8b],
+    );
+    check(
+        &e,
+        "add",
+        "{}, {}, #{}",
+        &[reg("sp"), reg("sp"), imm(16)],
+        [0xff, 0x43, 0x00, 0x91],
+    );
+    check(
+        &e,
+        "ldr",
+        "{}, [{}, #{}]",
+        &[reg("x9"), reg("sp"), imm(16)],
+        [0xe9, 0x0b, 0x40, 0xf9],
+    );
+    check(
+        &e,
+        "str",
+        "{}, [{}, #{}]",
+        &[reg("x30"), reg("sp"), imm(8)],
+        [0xfe, 0x07, 0x00, 0xf9],
+    );
+    check(
+        &e,
+        "mov",
+        "{}, #{}",
+        &[reg("x9"), imm(0x1234)],
+        [0x89, 0x46, 0x82, 0xd2],
+    );
+    let movk = "{}, #{}, LSL #16";
+    check(
+        &e,
+        "movk",
+        movk,
+        &[reg("x9"), imm(0x5678)],
+        [0x09, 0xcf, 0xaa, 0xf2],
+    );
+    check(&e, "b", "{}", &[at(0x1010)], [0x04, 0x00, 0x00, 0x14]);
+    check(&e, "bl", "{}", &[at(0x0ff8)], [0xfe, 0xff, 0xff, 0x97]);
+    check(
+        &e,
+        "cbz",
+        "{}, {}",
+        &[reg("x9"), at(0x1010)],
+        [0x89, 0x00, 0x00, 0xb4],
+    );
+    check(&e, "brk", "#{}", &[imm(1)], [0x20, 0x00, 0x20, 0xd4]);
+    check(&e, "ret", "", &[], [0xc0, 0x03, 0x5f, 0xd6]);
+    check(&e, "cset", "{}, eq", &[reg("x9")], [0xe9, 0x17, 0x9f, 0x9a]);
+    check(
+        &e,
+        "sdiv",
+        three,
+        &[reg("x9"), reg("x10"), reg("x11")],
+        [0x49, 0x0d, 0xcb, 0x9a],
+    );
+}
+
+#[test]
+fn aarch64_forms_that_cannot_be_encoded_are_errors() {
+    let e = aarch64();
+    let sp_in_sdiv = [reg("x9"), reg("sp"), reg("x11")];
+    let request = InstructionRequest {
+        mnemonic: "sdiv",
+        syntax: "{}, {}, {}",
+        operands: &sp_in_sdiv,
+        accept_aliases: &[],
+    };
+    assert_eq!(
+        e.encode(&request, 0).unwrap_err(),
+        EncodeError::NoMatchingSyntax
+    );
+
+    let zero = [reg("x9"), reg("sp"), imm(0)];
+    let mut request = InstructionRequest {
+        mnemonic: "ldr",
+        syntax: "{}, [{}, #{}]",
+        operands: &zero,
+        accept_aliases: &[],
+    };
+    assert!(matches!(
+        e.encode(&request, 0),
+        Err(EncodeError::Shadowed { .. })
+    ));
+    request.accept_aliases = &["ldr"];
+    assert_eq!(
+        e.encode(&request, 0).map(|x| x.bytes),
+        Ok(vec![0xe9, 0x03, 0x40, 0xf9])
+    );
+}

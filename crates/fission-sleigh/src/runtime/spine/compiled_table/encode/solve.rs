@@ -21,6 +21,9 @@ use super::bits::{Bits, Field};
 
 /// The most free token bits for which every assignment is tried.
 const MAX_ENUMERATED_BITS: usize = 16;
+/// The most free bits one side of an operator may have for each of its values to
+/// be tried while the other side is inverted.
+const MAX_SPLIT_BITS: usize = 8;
 
 /// What an expression reads besides the bits being written.
 pub(super) struct Env<'a> {
@@ -309,6 +312,58 @@ fn invert(
     })
 }
 
+/// Write assignment `number` of the `free` bits.
+fn assign(bits: &mut Bits, free: &[(usize, u8)], number: u32) -> bool {
+    free.iter().enumerate().all(|(index, &(byte, mask))| {
+        let value = if number >> index & 1 != 0 { mask } else { 0 };
+        bits.require(byte, mask, value)
+    })
+}
+
+/// Neither side of the operator is known and together they are too wide to
+/// enumerate: try every value of a narrow side and invert for the other, as
+/// `imm16 << (hw * 16)` needs.
+fn split(
+    expr: &Expr,
+    target: i64,
+    base: usize,
+    bits: &mut Bits,
+    env: &Env<'_>,
+) -> Option<Result<(), SolveError>> {
+    let sides = match expr {
+        Expr::Add(lhs, rhs) | Expr::Sub(lhs, rhs) | Expr::Xor(lhs, rhs) | Expr::Mul(lhs, rhs) => {
+            vec![rhs, lhs]
+        }
+        // Only the amount: a known value does not say how far it was shifted.
+        Expr::LeftShift(_, rhs) => vec![rhs],
+        _ => return None,
+    };
+    let free: Vec<_> = sides
+        .into_iter()
+        .map(|side| free_bits(side, base, bits, env))
+        .min_by_key(BTreeSet::len)
+        .filter(|free| (1..=MAX_SPLIT_BITS).contains(&free.len()))?
+        .into_iter()
+        .collect();
+    let mut failure = SolveError::NotRepresentable;
+    for number in 0..1u32 << free.len() {
+        let mut trial = bits.clone();
+        if !assign(&mut trial, &free, number) {
+            continue;
+        }
+        match invert(expr, target, base, &mut trial, env) {
+            Some(Ok(())) if evaluate(expr, base, &trial, env) == Some(target) => {
+                *bits = trial;
+                return Some(Ok(()));
+            }
+            Some(Ok(())) | Some(Err(SolveError::NotRepresentable)) => {}
+            Some(Err(error)) => failure = error,
+            None => failure = SolveError::Unsupported("expression has no inverse"),
+        }
+    }
+    Some(Err(failure))
+}
+
 /// Try every assignment of a few free bits, smallest first.
 fn enumerate(
     expr: &Expr,
@@ -319,20 +374,13 @@ fn enumerate(
     free: BTreeSet<(usize, u8)>,
 ) -> Result<(), SolveError> {
     if free.len() > MAX_ENUMERATED_BITS {
-        return Err(SolveError::Unsupported("expression has no inverse"));
+        return split(expr, target, base, bits, env)
+            .unwrap_or(Err(SolveError::Unsupported("expression has no inverse")));
     }
     let free: Vec<_> = free.into_iter().collect();
-    for assignment in 0..1u32 << free.len() {
+    for number in 0..1u32 << free.len() {
         let mut trial = bits.clone();
-        let applied = free.iter().enumerate().all(|(index, &(byte, mask))| {
-            let value = if assignment >> index & 1 != 0 {
-                mask
-            } else {
-                0
-            };
-            trial.require(byte, mask, value)
-        });
-        if applied && evaluate(expr, base, &trial, env) == Some(target) {
+        if assign(&mut trial, &free, number) && evaluate(expr, base, &trial, env) == Some(target) {
             *bits = trial;
             return Ok(());
         }
@@ -500,6 +548,25 @@ mod tests {
             solve(&expr, 49, 0, &mut Bits::default(), &env(0)),
             Err(SolveError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn a_field_shifted_by_another_field_is_solved() {
+        // AArch64 movz: imm16 << (hw * 16). 18 free bits, too many to enumerate.
+        let expr = shl(tf(0, 1, 0, 16, false), mul(tf(2, 2, 0, 2, false), c(16)));
+        for (target, bytes) in [
+            (0x1234, [0x34, 0x12, 0]),
+            (0x1234_0000, [0x34, 0x12, 1]),
+            (0x1234_0000_0000_0000, [0x34, 0x12, 3]),
+        ] {
+            let mut bits = Bits::default();
+            solve(&expr, target, 0, &mut bits, &env(0)).unwrap();
+            assert_eq!(bits.bytes(3), bytes, "{target:#x}");
+        }
+        assert_eq!(
+            solve(&expr, 0x1_2345, 0, &mut Bits::default(), &env(0)),
+            Err(SolveError::NotRepresentable)
+        );
     }
 
     #[test]
