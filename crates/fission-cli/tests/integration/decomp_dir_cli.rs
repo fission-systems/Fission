@@ -68,6 +68,16 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// stderr with the error report's line wrapping undone: where it wraps depends
+/// on how long the temporary paths are.
+fn error_text(bytes: &[u8]) -> String {
+    text(bytes)
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn ok(output: &Output) {
     assert!(
         output.status.success(),
@@ -265,11 +275,8 @@ fn out_inside_dir_is_refused() {
     let out = folder.path().join("out");
     let output = decomp_dir(folder.path(), &out, &[]);
     assert!(!output.status.success());
-    assert!(
-        text(&output.stderr).contains("inside the input directory"),
-        "{}",
-        text(&output.stderr)
-    );
+    let stderr = error_text(&output.stderr);
+    assert!(stderr.contains("inside the input directory"), "{stderr}");
     assert!(!out.exists());
 }
 
