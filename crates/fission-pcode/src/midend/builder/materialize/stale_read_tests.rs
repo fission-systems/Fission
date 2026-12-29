@@ -144,7 +144,12 @@ fn assert_built_right(pcode: &PcodeFunction) {
 /// graph has no write for a call's result, and so no phi for this merge.
 #[test]
 fn a_merge_with_the_result_of_a_call_is_read_as_one() {
-    assert_built_right(&function(vec![
+    assert_built_right(&merges_a_call_result());
+}
+
+/// `eax = call() + 2; if (param != 0) eax = call(); return eax + 1`.
+fn merges_a_call_result() -> PcodeFunction {
+    function(vec![
         (
             0x1000,
             vec![1, 2],
@@ -158,7 +163,95 @@ fn a_merge_with_the_result_of_a_call_is_read_as_one() {
         (0x2000, vec![2], vec![call()]),
         (0x3000, vec![3], vec![]),
         (0x4000, vec![], vec![add(rax(), rax(), 1), ret()]),
-    ]));
+    ])
+}
+
+/// The repair lowers the function again from where the first lowering's prelude
+/// left it.
+#[test]
+fn a_repair_does_not_run_the_prelude_again() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    let pcode = merges_a_call_result();
+    let options = test_options();
+    let mut builder = repairing(&pcode, &options, None);
+    PRELUDE_RUNS.with(|runs| runs.set(0));
+    let hir = builder.build_hir("fixture", 0x1000).expect("body");
+    assert!(builder.join_web.stale_reads.is_some(), "no repair was kept");
+    assert_eq!(PRELUDE_RUNS.with(|runs| runs.get()), 1);
+    assert_body_matches_pcode(&pcode, &hir.body);
+}
+
+/// A rebuild that takes over a join web or a split join's copies runs a prelude
+/// of its own: a prelude's trial lowering names the web and appends the copies,
+/// and so may decline the SSA plan that the first lowering's prelude took.
+#[test]
+fn a_repair_that_takes_over_a_join_runs_its_own_prelude() {
+    use crate::midend::builder::join_web::PRELUDE_RUNS;
+    use crate::midend::builder::split_joins::SplitJoinCopy;
+    let pcode = merges_a_call_result();
+    let options = test_options();
+    let preludes_of_a_rebuild = |take_over: fn(&mut PreviewBuilder<'_>)| {
+        let mut builder = repairing(&pcode, &options, None);
+        let mut resume = None;
+        builder
+            .build_hir_pass_with_checkpoint("fixture", 0x1000, &mut None, &mut resume)
+            .expect("first lowering");
+        take_over(&mut builder);
+        PRELUDE_RUNS.with(|runs| runs.set(0));
+        drop(builder.rebuild_with_stale_read_repairs(0x1000, resume));
+        PRELUDE_RUNS.with(|runs| runs.get())
+    };
+
+    assert_eq!(preludes_of_a_rebuild(|_| ()), 0, "no join to take over");
+    let with_copies = preludes_of_a_rebuild(|builder| {
+        builder.join_web.edge_copies = std::rc::Rc::new(vec![SplitJoinCopy {
+            block: 0,
+            join: "joined".to_string(),
+            value: PreHirExpr::Const(0, NirType::Unknown),
+        }]);
+    });
+    assert_eq!(with_copies, 1, "split-join copies");
+    let with_web = preludes_of_a_rebuild(|builder| {
+        builder.join_web.seed = Some(Default::default());
+    });
+    assert_eq!(with_web, 1, "a join web");
+}
+
+/// The rebuild's work budget pays for the prelude it did not run: what a budget
+/// lets through does not depend on the shortcut.
+#[test]
+fn resuming_charges_the_work_the_prelude_charged() {
+    use fission_core::work_budget::{StageWorkLimits, WorkMeter, with_work_scope};
+    // The prelude looks at every load for a stack slot, which is work.
+    let pcode = function(vec![(
+        0x1000,
+        vec![],
+        vec![
+            save_param(),
+            load(rsi()),
+            call(),
+            add(rax(), rax(), 1),
+            ret(),
+        ],
+    )]);
+    let options = test_options();
+    let meter = || WorkMeter::new(StageWorkLimits::UNLIMITED);
+
+    let prelude = meter();
+    let mut alone = repairing(&pcode, &options, None);
+    with_work_scope(prelude.clone(), || alone.run_prelude("fixture", 0x1000)).expect("prelude");
+    let mut first = repairing(&pcode, &options, None);
+    let mut resume = None;
+    with_work_scope(meter(), || {
+        first.build_hir_pass_with_checkpoint("fixture", 0x1000, &mut None, &mut resume)
+    })
+    .expect("first lowering");
+    let again = meter();
+    let resume = resume.expect("resume point");
+    with_work_scope(again.clone(), || drop(resume.resume()));
+
+    assert!(prelude.usage().nir_build > 0);
+    assert_eq!(again.usage().nir_build, prelude.usage().nir_build);
 }
 
 const CALLEE: u64 = 0x9100;
