@@ -69,9 +69,9 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 
 ### Remaining External Items
 1. Unmodified real Windows (`bootmgfw.efi`/`winload.efi`/`ntoskrnl.exe`) and Linux (`bzImage` + initrd) guest images are not present in this repo and have not been booted end-to-end yet.
-2. Sequential merge of stacked PRs #3215–#3259 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
+2. Sequential merge of stacked PRs #3215–#3265 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
 
-### Additional Hardening (PR #3251 – #3259)
+### Additional Hardening (PR #3251 – #3265)
 - **#3251:** Gap matrix refresh + `fission-workspace-hack` integration (`Tests (Linux)` core 1–3/3 green on `x86_64`).
 - **#3252:** xHCI HID keyboard transfer ring (`TRB_NORMAL` + `TRB_TRANSFER_EVENT`).
 - **#3253:** `PcMachine::standard_modern` QEMU-`q35`-equivalent preset wiring `fw_cfg`, `AHCI`, `NVMe 1.4`, `VirtIO-blk`/`net`, `xHCI 1.1`, PCIe ECAM + 64-bit MSI, ACPI v2 `HPET`/`DSDT _S5_`, UEFI 2.70.
@@ -81,3 +81,9 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 - **#3257:** UEFI 2.70 `EFI_LOADED_IMAGE_PROTOCOL`, `HandleProtocol`, `Stall`, `CopyMem`, `SetMem`, and `SetVirtualAddressMap`.
 - **#3258:** `JitIoBus` disjoint MMIO callback routing bypassing `SoftTlb`.
 - **#3259:** Safe `SystemBusJitIo` bridge wiring `fission-jit` directly to `PcMachine::standard_modern` RAM + live MMIO (`AHCI`/`NVMe`/`xHCI`/`ECAM`/`LAPIC`) under `#![forbid(unsafe_code)]`.
+- **#3260:** Cleanroom GPT (UEFI 2.70 §5.3) parser and read-only FAT32 (8.3 + LFN + multi-cluster) ESP loader (`load_efi_boot_image`).
+- **#3261:** UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` + `EFI_FILE_PROTOCOL` (`OpenVolume`, `Open`, `Close`, `Read`, `GetPosition`, `SetPosition`).
+- **#3262:** UEFI `EFI_BLOCK_IO_PROTOCOL` (`Reset`, `ReadBlocks`, `WriteBlocks`, `FlushBlocks` + `EFI_BLOCK_IO_MEDIA`).
+- **#3263:** One-shot `prepare_uefi_disk_boot` pipeline and full live x86-64 GPT/FAT32/PE32+ boot test on `PcMachine::standard_modern`.
+- **#3264:** UEFI `ConIn` FIFO keystroke queue (`Reset`/`ReadKeyStroke`/`EFI_NOT_READY`), `StdErr -> ConOut`, and `ConOut::{Reset, TestString, ClearScreen}`.
+- **#3265:** Full regression sweep (`fission-jit` **20/20** in `0.11s`, `fission-emulator --features jit system::` **59/59** in `0.09s`, `doc_drift`/`ci_hygiene`/`owner_boundaries`/`pass_gate_patterns` green, `wasm32-wasip1` + `x86_64-pc-windows-msvc` green).
