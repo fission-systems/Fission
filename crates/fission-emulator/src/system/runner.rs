@@ -205,23 +205,34 @@ impl SystemRunner {
                 let r8 = emu.read_register_u64("R8").unwrap_or(0);
                 let r9 = emu.read_register_u64("R9").unwrap_or(0);
                 let rsp = emu.read_register_u64("RSP").unwrap_or(0);
-                let (status, ret_addr) = {
+                let (status, ret_addr, reset_req) = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                     let mut fw = fw_arc.lock().expect("UefiFirmware lock poisoned");
                     let st =
                         dispatch_uefi_call(&mut fw, &mut m.bus, service, rcx, rdx, r8, r9, rsp);
+                    let rr = fw.reset_request.take();
                     let mut ret_bytes = [0u8; 8];
                     let ret = if m.read_virt_bytes(rsp, &mut ret_bytes, 0).is_ok() {
                         u64::from_le_bytes(ret_bytes)
                     } else {
                         m.bus.read_phys_u64(rsp)
                     };
-                    (st, ret)
+                    (st, ret, rr)
                 };
                 let _ = emu.write_register_u64("RAX", status);
                 let _ = emu.write_register_u64("RSP", rsp.wrapping_add(8));
                 emu.pc = ret_addr;
                 stats.uefi_calls = stats.uefi_calls.saturating_add(1);
+                if let Some(kind) = reset_req {
+                    if kind == 2 {
+                        // EfiResetShutdown
+                        stats.powered_off = true;
+                    } else {
+                        // EfiResetCold / EfiResetWarm / EfiResetPlatformSpecific
+                        stats.reset_requested = true;
+                    }
+                    break;
+                }
                 continue;
             }
 
@@ -829,6 +840,7 @@ mod tests {
 
         let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
         machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
         let rsdp = machine.acpi_layout.unwrap().rsdp;
         let gop = GopMode::default_1024x768(0xE000_0000);
         let (env, fw) =
@@ -1044,5 +1056,90 @@ mod tests {
         emu_jit.write_register_u64("CR3", 0x20_0000).unwrap();
         runner.sync_control_regs(&mut emu_jit);
         assert_eq!(session.lock().unwrap().engine.block_count(), 0);
+    }
+
+    #[test]
+    fn uefi_reset_system_shutdown_stops_runner_before_trailing_code() {
+        use crate::system::boot::{GopMode, install_uefi_dispatch_env};
+
+        // mov rax, [rdx + 0x58] (RuntimeServices)
+        // mov ecx, 2            (EfiResetShutdown)
+        // call [rax + 0x68]     (ResetSystem)
+        // mov ebx, 0xDEAD       (must never execute!)
+        // hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0x48, 0x8B, 0x42, 0x58,       // mov rax, [rdx+0x58]
+            0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx, 2
+            0xFF, 0x50, 0x68,             // call [rax+0x68]
+            0xBB, 0xAD, 0xDE, 0x00, 0x00, // mov ebx, 0xDEAD
+            0xF4,                         // hlt
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        let rsdp = machine.acpi_layout.unwrap().rsdp;
+        let (env, fw) = install_uefi_dispatch_env(
+            &mut machine.bus,
+            0xE1000,
+            rsdp,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+        let shared = Arc::new(Mutex::new(machine));
+        let fw_shared = Arc::new(Mutex::new(fw));
+        let env_hle = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("reset.efi".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env_hle)).unwrap();
+        emu.write_register_u64("RSP", STACK_BASE + 0x3000).unwrap();
+        emu.write_register_u64("RDX", env.system_table).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_uefi(Arc::clone(&fw_shared))
+            .run(&mut emu, 32)
+            .unwrap();
+
+        let pc = emu.pc;
+        let rax = emu.read_register_u64("RAX").unwrap_or(0);
+        let rbx = emu.read_register_u64("RBX").unwrap_or(0);
+        let rcx = emu.read_register_u64("RCX").unwrap_or(0);
+        assert!(
+            stats.powered_off,
+            "stats={stats:?} pc=0x{pc:X} rax=0x{rax:X} rbx=0x{rbx:X} rcx=0x{rcx:X}"
+        );
+        assert!(!stats.reset_requested);
+        assert_eq!(stats.uefi_calls, 1);
+        assert_ne!(rbx, 0xDEAD);
     }
 }
