@@ -52,6 +52,58 @@ pub struct CompiledBlock {
     pub chain_entry_offset: usize,
 }
 
+const CACHE_GPRS: [Gpr; 4] = [Gpr::Rbx, Gpr::Rbp, Gpr::R12, Gpr::R13];
+
+#[derive(Clone, Copy, Debug)]
+struct CacheSlot {
+    ctx_off: i32,
+    dirty: bool,
+    last_use: u32,
+}
+
+/// 4-entry LRU register cache mapping hot 8-byte `JitContext` slots onto
+/// callee-saved host registers (`RBX`, `RBP`, `R12`, `R13`) already preserved
+/// by both Win64 and SysV prologues.
+#[derive(Clone, Copy, Debug, Default)]
+struct RegCache {
+    slots: [Option<CacheSlot>; 4],
+    clock: u32,
+}
+
+impl RegCache {
+    fn reset(&mut self) {
+        self.slots = [None; 4];
+        self.clock = 0;
+    }
+
+    fn find(&self, ctx_off: i32) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| matches!(s, Some(slot) if slot.ctx_off == ctx_off))
+    }
+
+    fn next_stamp(&mut self) -> u32 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn pick_victim(&self) -> usize {
+        if let Some(empty) = self.slots.iter().position(|s| s.is_none()) {
+            return empty;
+        }
+        let mut best = 0usize;
+        let mut best_stamp = self.slots[0].map_or(0, |s| s.last_use);
+        for (i, slot) in self.slots.iter().enumerate().skip(1) {
+            let stamp = slot.map_or(0, |s| s.last_use);
+            if stamp < best_stamp {
+                best = i;
+                best_stamp = stamp;
+            }
+        }
+        best
+    }
+}
+
 /// Single-pass p-code → x86-64 block compiler reusing `fission-pcode-ir`.
 pub struct BlockCompiler {
     abi: HostAbi,
@@ -59,6 +111,9 @@ pub struct BlockCompiler {
     unique_space: u64,
     ram_space: u64,
     emitter: X64Emitter,
+    reg_cache: RegCache,
+    scratch_budget_exits: Vec<PatchOffset>,
+    scratch_epilogue_jumps: Vec<PatchOffset>,
 }
 
 impl BlockCompiler {
@@ -69,6 +124,9 @@ impl BlockCompiler {
             unique_space,
             ram_space,
             emitter: X64Emitter::new(),
+            reg_cache: RegCache::default(),
+            scratch_budget_exits: Vec::with_capacity(4),
+            scratch_epilogue_jumps: Vec::with_capacity(8),
         }
     }
 
@@ -85,13 +143,39 @@ impl BlockCompiler {
         fallthrough_pc: u64,
         cycle_cost: i32,
     ) -> Result<CompiledBlock, CompileError> {
+        let mut out = CompiledBlock {
+            entry_pc,
+            code: Vec::new(),
+            ops_compiled: 0,
+            fell_back_at: None,
+            chain_slots: Vec::new(),
+            chain_entry_offset: 0,
+        };
+        self.compile_into(entry_pc, ops, fallthrough_pc, cycle_cost, &mut out)?;
+        Ok(out)
+    }
+
+    /// Compile into a caller-owned [`CompiledBlock`], reusing its buffers for
+    /// **zero heap allocations per translation block** in steady state.
+    pub fn compile_into(
+        &mut self,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+        out: &mut CompiledBlock,
+    ) -> Result<(), CompileError> {
         if ops.is_empty() {
             return Err(CompileError::EmptyBlock(entry_pc));
         }
         self.emitter.clear();
-        let mut chain_slots = Vec::new();
-        let mut budget_exits: Vec<PatchOffset> = Vec::new();
-        let mut epilogue_jumps: Vec<PatchOffset> = Vec::new();
+        self.reg_cache.reset();
+        self.scratch_budget_exits.clear();
+        self.scratch_epilogue_jumps.clear();
+        let mut chain_slots = core::mem::take(&mut out.chain_slots);
+        chain_slots.clear();
+        let mut budget_exits = core::mem::take(&mut self.scratch_budget_exits);
+        let mut epilogue_jumps = core::mem::take(&mut self.scratch_epilogue_jumps);
 
         // ── Prologue (Win64 / SysV) ──────────────────────────────────────────
         self.emitter.push_r64(Gpr::Rbx);
@@ -136,7 +220,8 @@ impl BlockCompiler {
 
         for (idx, op) in ops.iter().enumerate() {
             if !self.lower_op(op, idx, &mut chain_slots, &mut epilogue_jumps) {
-                // Emit clean Fallback exit pointing to exact `(entry_pc, idx)`.
+                // Flush dirty cached slots before handing control back to the interpreter.
+                self.flush_and_clear_cache();
                 self.emit_exit_imm(entry_pc, JitExitReason::Fallback, idx as u32);
                 epilogue_jumps.push(self.emitter.jmp_rel32_patchable());
                 fell_back_at = Some(idx);
@@ -154,7 +239,8 @@ impl BlockCompiler {
         }
 
         if !terminated {
-            // Patchable fallthrough exit slot for direct TB chaining.
+            // Flush dirty cached slots before fallthrough or chained entry into next TB.
+            self.flush_and_clear_cache();
             let slot_pos = self.emitter.jmp_rel32_patchable();
             chain_slots.push(ChainSlot {
                 from_pc: entry_pc,
@@ -170,7 +256,7 @@ impl BlockCompiler {
         // Budget-exhausted exit stub.
         if !budget_exits.is_empty() {
             let budget_pos = self.emitter.position();
-            for p in budget_exits {
+            for p in budget_exits.drain(..) {
                 self.emitter.patch_rel32(p, budget_pos);
             }
             self.emit_exit_imm(entry_pc, JitExitReason::BudgetExhausted, 0);
@@ -178,7 +264,7 @@ impl BlockCompiler {
 
         // ── Shared Epilogue ──────────────────────────────────────────────────
         let epilogue_pos = self.emitter.position();
-        for p in epilogue_jumps {
+        for p in epilogue_jumps.drain(..) {
             self.emitter.patch_rel32(p, epilogue_pos);
         }
         match self.abi {
@@ -199,14 +285,17 @@ impl BlockCompiler {
         self.emitter.pop_r64(Gpr::Rbx);
         self.emitter.ret();
 
-        Ok(CompiledBlock {
-            entry_pc,
-            code: self.emitter.as_bytes().to_vec(),
-            ops_compiled,
-            fell_back_at,
-            chain_slots,
-            chain_entry_offset,
-        })
+        self.scratch_budget_exits = budget_exits;
+        self.scratch_epilogue_jumps = epilogue_jumps;
+
+        out.entry_pc = entry_pc;
+        out.code.clear();
+        out.code.extend_from_slice(self.emitter.as_bytes());
+        out.ops_compiled = ops_compiled;
+        out.fell_back_at = fell_back_at;
+        out.chain_slots = chain_slots;
+        out.chain_entry_offset = chain_entry_offset;
+        Ok(())
     }
 
     fn slot_offset(&self, vn: &Varnode) -> Option<i32> {
@@ -223,6 +312,92 @@ impl BlockCompiler {
         }
     }
 
+    /// Write back all dirty cached slots without altering cache metadata
+    /// (used in taken-branch and cold slow-path stubs; clobbers no GPR/flags).
+    fn emit_flush_dirty_non_mutating(&mut self) {
+        for (i, entry) in self.reg_cache.slots.iter().enumerate() {
+            if let Some(slot) = entry
+                && slot.dirty
+            {
+                self.emitter
+                    .mov_mem_r64(Gpr::R15, slot.ctx_off, CACHE_GPRS[i]);
+            }
+        }
+    }
+
+    /// Reload every currently cached slot from `JitContext` (used right after
+    /// a cold slow-path callback in case it modified guest register state).
+    fn emit_reload_cached_non_mutating(&mut self) {
+        for (i, entry) in self.reg_cache.slots.iter().enumerate() {
+            if let Some(slot) = entry {
+                self.emitter
+                    .mov_r64_mem(CACHE_GPRS[i], Gpr::R15, slot.ctx_off);
+            }
+        }
+    }
+
+    fn flush_and_clear_cache(&mut self) {
+        self.emit_flush_dirty_non_mutating();
+        self.reg_cache.reset();
+    }
+
+    fn flush_slot_if_cached(&mut self, ctx_off: i32, invalidate: bool) {
+        if let Some(idx) = self.reg_cache.find(ctx_off)
+            && let Some(slot) = &mut self.reg_cache.slots[idx]
+        {
+            if slot.dirty {
+                self.emitter
+                    .mov_mem_r64(Gpr::R15, slot.ctx_off, CACHE_GPRS[idx]);
+                slot.dirty = false;
+            }
+            if invalidate {
+                self.reg_cache.slots[idx] = None;
+            }
+        }
+    }
+
+    fn alloc_cache_slot(&mut self, ctx_off: i32) -> usize {
+        if let Some(idx) = self.reg_cache.find(ctx_off) {
+            let stamp = self.reg_cache.next_stamp();
+            if let Some(slot) = &mut self.reg_cache.slots[idx] {
+                slot.last_use = stamp;
+            }
+            return idx;
+        }
+        let victim = self.reg_cache.pick_victim();
+        if let Some(old) = self.reg_cache.slots[victim]
+            && old.dirty
+        {
+            self.emitter
+                .mov_mem_r64(Gpr::R15, old.ctx_off, CACHE_GPRS[victim]);
+        }
+        victim
+    }
+
+    fn load_vn_to_cached(&mut self, vn: &Varnode) -> Option<Gpr> {
+        if vn.size != 8 {
+            return None;
+        }
+        let off = self.slot_offset(vn)?;
+        if let Some(idx) = self.reg_cache.find(off) {
+            let stamp = self.reg_cache.next_stamp();
+            if let Some(slot) = &mut self.reg_cache.slots[idx] {
+                slot.last_use = stamp;
+            }
+            return Some(CACHE_GPRS[idx]);
+        }
+        let idx = self.alloc_cache_slot(off);
+        let gpr = CACHE_GPRS[idx];
+        self.emitter.mov_r64_mem(gpr, Gpr::R15, off);
+        let stamp = self.reg_cache.next_stamp();
+        self.reg_cache.slots[idx] = Some(CacheSlot {
+            ctx_off: off,
+            dirty: false,
+            last_use: stamp,
+        });
+        Some(gpr)
+    }
+
     fn emit_load_vn(&mut self, vn: &Varnode, dst: Gpr) -> bool {
         if vn.is_constant {
             self.emitter.mov_r64_imm64(dst, vn.constant_val as u64);
@@ -231,11 +406,18 @@ impl BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
+        if vn.size == 8 {
+            if let Some(gpr) = self.load_vn_to_cached(vn) {
+                self.emitter.mov_r64_r64(dst, gpr);
+                return true;
+            }
+            return false;
+        }
+        self.flush_slot_if_cached(off, false);
         match vn.size {
             1 => self.emitter.movzx_r64_mem8(dst, Gpr::R15, off),
             2 => self.emitter.movzx_r64_mem16(dst, Gpr::R15, off),
             4 => self.emitter.mov_r32_mem(dst, Gpr::R15, off),
-            8 => self.emitter.mov_r64_mem(dst, Gpr::R15, off),
             _ => return false,
         }
         true
@@ -245,14 +427,34 @@ impl BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
+        if vn.size == 8 {
+            let idx = self.alloc_cache_slot(off);
+            let gpr = CACHE_GPRS[idx];
+            self.emitter.mov_r64_r64(gpr, src);
+            let stamp = self.reg_cache.next_stamp();
+            self.reg_cache.slots[idx] = Some(CacheSlot {
+                ctx_off: off,
+                dirty: true,
+                last_use: stamp,
+            });
+            return true;
+        }
+        self.flush_slot_if_cached(off, true);
         match vn.size {
             1 => self.emitter.mov_mem_r8(Gpr::R15, off, src),
             2 => self.emitter.mov_mem_r16(Gpr::R15, off, src),
             4 => self.emitter.mov_mem_r32(Gpr::R15, off, src),
-            8 => self.emitter.mov_mem_r64(Gpr::R15, off, src),
             _ => return false,
         }
         true
+    }
+
+    fn same_slot(a: &Varnode, b: &Varnode) -> bool {
+        !a.is_constant
+            && !b.is_constant
+            && a.space_id == b.space_id
+            && a.offset == b.offset
+            && a.size == b.size
     }
 
     fn emit_exit_imm(&mut self, pc: u64, reason: JitExitReason, op_index: u32) {
@@ -285,6 +487,9 @@ impl BlockCompiler {
                 let (Some(out), Some(inp)) = (op.output.as_ref(), op.inputs.first()) else {
                     return false;
                 };
+                if Self::same_slot(out, inp) && self.slot_offset(out).is_some() {
+                    return true;
+                }
                 self.emit_load_vn(inp, Gpr::Rax) && self.emit_store_vn(out, Gpr::Rax)
             }
             PcodeOpcode::IntAdd
@@ -301,10 +506,24 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !self.emit_load_vn(a, Gpr::Rax) {
-                    return false;
+                // Peephole identity elimination when `out == a`.
+                if Self::same_slot(out, a) && b.is_constant && self.slot_offset(out).is_some() {
+                    let is_noop = match op.opcode {
+                        PcodeOpcode::IntAdd
+                        | PcodeOpcode::IntSub
+                        | PcodeOpcode::IntOr
+                        | PcodeOpcode::IntXor
+                        | PcodeOpcode::BoolOr
+                        | PcodeOpcode::BoolXor => b.constant_val == 0,
+                        PcodeOpcode::IntMult => b.constant_val == 1,
+                        PcodeOpcode::IntAnd => b.constant_val == -1,
+                        _ => false,
+                    };
+                    if is_noop {
+                        return true;
+                    }
                 }
-                // Fast path: fold signed-32-bit immediate directly into ALU instruction.
+                // Fast path: fold signed-32-bit immediate directly onto cached 64-bit register.
                 let imm32 = (b.is_constant
                     && b.constant_val >= i64::from(i32::MIN)
                     && b.constant_val <= i64::from(i32::MAX))
@@ -312,6 +531,35 @@ impl BlockCompiler {
                 if let Some(imm) = imm32
                     && !matches!(op.opcode, PcodeOpcode::IntMult)
                 {
+                    if Self::same_slot(out, a)
+                        && out.size == 8
+                        && let Some(off) = self.slot_offset(out)
+                        && let Some(gpr) = self.load_vn_to_cached(a)
+                    {
+                        match op.opcode {
+                            PcodeOpcode::IntAdd => self.emitter.add_r64_imm32(gpr, imm),
+                            PcodeOpcode::IntSub => self.emitter.sub_r64_imm32(gpr, imm),
+                            PcodeOpcode::IntAnd | PcodeOpcode::BoolAnd => {
+                                self.emitter.and_r64_imm32(gpr, imm)
+                            }
+                            PcodeOpcode::IntOr | PcodeOpcode::BoolOr => {
+                                self.emitter.or_r64_imm32(gpr, imm)
+                            }
+                            PcodeOpcode::IntXor | PcodeOpcode::BoolXor => {
+                                self.emitter.xor_r64_imm32(gpr, imm)
+                            }
+                            _ => return false,
+                        }
+                        if let Some(idx) = self.reg_cache.find(off)
+                            && let Some(slot) = &mut self.reg_cache.slots[idx]
+                        {
+                            slot.dirty = true;
+                        }
+                        return true;
+                    }
+                    if !self.emit_load_vn(a, Gpr::Rax) {
+                        return false;
+                    }
                     match op.opcode {
                         PcodeOpcode::IntAdd => self.emitter.add_r64_imm32(Gpr::Rax, imm),
                         PcodeOpcode::IntSub => self.emitter.sub_r64_imm32(Gpr::Rax, imm),
@@ -328,7 +576,7 @@ impl BlockCompiler {
                     }
                     return self.emit_store_vn(out, Gpr::Rax);
                 }
-                if !self.emit_load_vn(b, Gpr::Rcx) {
+                if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
                 match op.opcode {
@@ -668,9 +916,10 @@ impl BlockCompiler {
                 }
                 let done_patch = self.emitter.jmp_rel32_patchable();
 
-                // Slow path trampoline call.
+                // Slow path trampoline call (cold stub keeps fast hit path cache-resident).
                 let slow_pos = self.emitter.position();
                 self.emitter.patch_rel32(slow_patch, slow_pos);
+                self.emit_flush_dirty_non_mutating();
                 match self.abi {
                     HostAbi::Win64 => {
                         self.emitter.mov_r64_r64(Gpr::Rcx, Gpr::R15);
@@ -686,6 +935,7 @@ impl BlockCompiler {
                 self.emitter
                     .mov_r64_mem(Gpr::Rax, Gpr::R15, offset::SLOW_LOAD);
                 self.emitter.call_r64(Gpr::Rax);
+                self.emit_reload_cached_non_mutating();
 
                 let done_pos = self.emitter.position();
                 self.emitter.patch_rel32(done_patch, done_pos);
@@ -735,6 +985,7 @@ impl BlockCompiler {
 
                 let slow_pos = self.emitter.position();
                 self.emitter.patch_rel32(slow_patch, slow_pos);
+                self.emit_flush_dirty_non_mutating();
                 match self.abi {
                     HostAbi::Win64 => {
                         self.emitter.mov_r64_r64(Gpr::Rcx, Gpr::R15);
@@ -752,6 +1003,7 @@ impl BlockCompiler {
                 self.emitter
                     .mov_r64_mem(Gpr::Rax, Gpr::R15, offset::SLOW_STORE);
                 self.emitter.call_r64(Gpr::Rax);
+                self.emit_reload_cached_non_mutating();
 
                 let done_pos = self.emitter.position();
                 self.emitter.patch_rel32(done_patch, done_pos);
@@ -764,6 +1016,7 @@ impl BlockCompiler {
                 if target.is_constant {
                     return false;
                 }
+                self.flush_and_clear_cache();
                 let slot = self.emitter.jmp_rel32_patchable();
                 chain_slots.push(ChainSlot {
                     from_pc: op.address,
@@ -785,6 +1038,8 @@ impl BlockCompiler {
                 }
                 self.emitter.test_r64_r64(Gpr::Rax, Gpr::Rax);
                 let not_taken = self.emitter.jcc_rel32_patchable(Cond::E);
+                // Taken path flushes dirty slots without invalidating the fallthrough cache.
+                self.emit_flush_dirty_non_mutating();
                 let slot = self.emitter.jmp_rel32_patchable();
                 chain_slots.push(ChainSlot {
                     from_pc: op.address,
@@ -806,6 +1061,8 @@ impl BlockCompiler {
                 if !self.emit_load_vn(target, Gpr::Rax) {
                     return false;
                 }
+                // `flush_and_clear_cache` only emits `mov [R15+off], gpr`, preserving RAX.
+                self.flush_and_clear_cache();
                 self.emit_exit_reg(Gpr::Rax, JitExitReason::Indirect, 0);
                 epilogue_jumps.push(self.emitter.jmp_rel32_patchable());
                 true
@@ -1107,5 +1364,192 @@ mod tests {
                 .any(|w| w == [0x48, 0x83, 0xF8, 0xFF]),
             "unexpected sign-extended cmp rax, -1 for sub-64 const"
         );
+    }
+
+    #[test]
+    fn reg_cache_keeps_hot_64bit_updates_in_callee_saved_gpr() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let r0 = || reg_vn(0, 8);
+        let ops = vec![
+            op(PcodeOpcode::IntAdd, vec![r0(), const_vn(1, 8)], Some(r0())),
+            op(PcodeOpcode::IntAdd, vec![r0(), const_vn(2, 8)], Some(r0())),
+            op(
+                PcodeOpcode::IntXor,
+                vec![r0(), const_vn(0x55, 8)],
+                Some(r0()),
+            ),
+        ];
+        let compiled = compiler.compile(0x8000, &ops, 0x800C, 3).unwrap();
+        assert_eq!(compiled.ops_compiled, 3);
+        assert!(
+            compiled
+                .code
+                .windows(4)
+                .any(|w| w == [0x48, 0x83, 0xC3, 0x01])
+        );
+        assert!(
+            compiled
+                .code
+                .windows(4)
+                .any(|w| w == [0x48, 0x83, 0xC3, 0x02])
+        );
+        assert!(
+            compiled
+                .code
+                .windows(4)
+                .any(|w| w == [0x48, 0x83, 0xF3, 0x55])
+        );
+        // `mov rbx, [r15]` = 49 8B 1F ; `mov [r15], rbx` = 49 89 1F
+        let loads = compiled
+            .code
+            .windows(3)
+            .filter(|w| *w == [0x49, 0x8B, 0x1F])
+            .count();
+        let stores = compiled
+            .code
+            .windows(3)
+            .filter(|w| *w == [0x49, 0x89, 0x1F])
+            .count();
+        assert_eq!(loads, 1, "expected single load of r0 into rbx");
+        assert_eq!(
+            stores, 1,
+            "expected single flush of dirty rbx back to [r15+0]"
+        );
+    }
+
+    #[test]
+    fn peephole_eliminates_identity_ops() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let r0 = || reg_vn(0, 8);
+        let ops = vec![
+            op(PcodeOpcode::Copy, vec![r0()], Some(r0())),
+            op(PcodeOpcode::IntAdd, vec![r0(), const_vn(0, 8)], Some(r0())),
+            op(PcodeOpcode::IntSub, vec![r0(), const_vn(0, 8)], Some(r0())),
+            op(PcodeOpcode::IntOr, vec![r0(), const_vn(0, 8)], Some(r0())),
+            op(PcodeOpcode::IntXor, vec![r0(), const_vn(0, 8)], Some(r0())),
+            op(PcodeOpcode::IntMult, vec![r0(), const_vn(1, 8)], Some(r0())),
+            op(
+                PcodeOpcode::IntAnd,
+                vec![r0(), const_vn((-1i64) as u64, 8)],
+                Some(r0()),
+            ),
+        ];
+        let compiled = compiler.compile(0x8100, &ops, 0x8110, 0).unwrap();
+        assert_eq!(compiled.ops_compiled, ops.len());
+        assert!(!compiled.code.windows(3).any(|w| w == [0x49, 0x8B, 0x1F]));
+        assert!(!compiled.code.windows(3).any(|w| w == [0x49, 0x89, 0x1F]));
+    }
+
+    #[test]
+    fn partial_width_write_flushes_and_invalidates_cached_slot() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let r0_64 = || reg_vn(0, 8);
+        let r0_32 = reg_vn(0, 4);
+        let ops = vec![
+            op(
+                PcodeOpcode::IntAdd,
+                vec![r0_64(), const_vn(1, 8)],
+                Some(r0_64()),
+            ),
+            op(PcodeOpcode::Copy, vec![const_vn(9, 4)], Some(r0_32)),
+            op(
+                PcodeOpcode::IntAdd,
+                vec![r0_64(), const_vn(2, 8)],
+                Some(r0_64()),
+            ),
+        ];
+        let compiled = compiler.compile(0x8200, &ops, 0x8210, 3).unwrap();
+        assert_eq!(compiled.ops_compiled, 3);
+        let loads = compiled
+            .code
+            .windows(3)
+            .filter(|w| *w == [0x49, 0x8B, 0x1F])
+            .count();
+        let stores = compiled
+            .code
+            .windows(3)
+            .filter(|w| *w == [0x49, 0x89, 0x1F])
+            .count();
+        assert_eq!(loads, 2, "expected reload after 32-bit partial write");
+        assert_eq!(
+            stores, 2,
+            "expected flush before 32-bit partial write and at exit"
+        );
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn x86_64_live_exec_matches_expected_alu_flags_div_and_tlb() {
+        use crate::context::JitContext;
+        use crate::exec_mem::CodeSlab;
+        use crate::tlb::SoftTlb;
+
+        let mut compiler = BlockCompiler::new(HostAbi::host_default(), 2, 1, 3);
+        let r = |idx: u64| reg_vn(idx * 8, 8);
+        let ops = vec![
+            op(PcodeOpcode::IntAdd, vec![r(0), const_vn(1, 8)], Some(r(0))),
+            op(PcodeOpcode::IntAdd, vec![r(0), const_vn(2, 8)], Some(r(0))),
+            op(
+                PcodeOpcode::IntXor,
+                vec![r(0), const_vn(0x55, 8)],
+                Some(r(0)),
+            ),
+            op(
+                PcodeOpcode::IntSDiv,
+                vec![r(1), const_vn((-1i64) as u64, 8)],
+                Some(r(2)),
+            ),
+            op(
+                PcodeOpcode::IntSRem,
+                vec![r(1), const_vn((-1i64) as u64, 8)],
+                Some(r(3)),
+            ),
+            op(PcodeOpcode::IntDiv, vec![r(0), const_vn(0, 8)], Some(r(4))),
+            op(PcodeOpcode::PopCount, vec![const_vn(0xF0F0, 8)], Some(r(5))),
+            op(PcodeOpcode::LzCount, vec![const_vn(1, 4)], Some(r(6))),
+            op(PcodeOpcode::Load, vec![const_vn(3, 8), r(8)], Some(r(7))),
+            op(PcodeOpcode::Store, vec![const_vn(3, 8), r(9), r(0)], None),
+            op(
+                PcodeOpcode::IntCarry,
+                vec![const_vn(u64::MAX, 8), const_vn(1, 8)],
+                Some(r(10)),
+            ),
+        ];
+
+        let compiled = compiler.compile(0x1000, &ops, 0x1040, 11).unwrap();
+        let mut slab = CodeSlab::allocate(64 * 1024).unwrap();
+        let (off, _) = slab.append_aligned(&compiled.code).unwrap();
+        slab.make_executable().unwrap();
+
+        let mut page = vec![0u8; 4096];
+        page[0..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        let mut tlb = SoftTlb::new();
+        tlb.insert(0x2000, page.as_ptr() as usize, true, false);
+
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = 100;
+        ctx.regs[0] = 10;
+        ctx.regs[1] = i64::MIN as u64;
+        ctx.regs[8] = 0x2000;
+        ctx.regs[9] = 0x2008;
+
+        // SAFETY: `compiled` targets `HostAbi::host_default()` and `slab` is RX.
+        unsafe { slab.call_block(off, &mut ctx, &mut tlb) }.unwrap();
+
+        assert_eq!(ctx.regs[0], (10 + 1 + 2) ^ 0x55);
+        assert_eq!(ctx.regs[2], i64::MIN as u64);
+        assert_eq!(ctx.regs[3], 0);
+        assert_eq!(ctx.regs[4], 0);
+        assert_eq!(ctx.regs[5], 8);
+        assert_eq!(ctx.regs[6], 31);
+        assert_eq!(ctx.regs[7], 0x1122_3344_5566_7788);
+        assert_eq!(
+            u64::from_le_bytes(page[8..16].try_into().unwrap()),
+            ctx.regs[0]
+        );
+        assert_eq!(ctx.regs[10], 1);
+        assert_eq!(ctx.remaining_cycles, 89);
+        assert_eq!(ctx.exit_pc, 0x1040);
+        assert_eq!(ctx.last_exit_reason(), JitExitReason::Branch);
     }
 }
