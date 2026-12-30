@@ -406,7 +406,7 @@ type AliasViews = HashMap<String, AliasView>;
 
 #[derive(Clone)]
 enum AliasView {
-    /// The root is a variable of this function or a cast-copy. The late
+    /// The root is a variable of this function, or a cast of one. The late
     /// extension canonicalizer still reads a cast over a variable, so the
     /// casts are the ones it would have written, and all of them stay.
     Canonical(PreHirExpr, NirType),
@@ -739,10 +739,20 @@ fn convert_int(value: PreHirExpr, from: &NirType, to: &NirType) -> Option<PreHir
     })
 }
 
+/// Whether `expr` is a constant or a variable of this function under its casts.
+fn canonicalizer_reads_casts_of(expr: &PreHirExpr, types: &HashMap<String, NirType>) -> bool {
+    match expr {
+        PreHirExpr::Cast { expr, .. } => canonicalizer_reads_casts_of(expr, types),
+        PreHirExpr::Var(name) => types.contains_key(name.as_str()),
+        PreHirExpr::Const(..) => true,
+        _ => false,
+    }
+}
+
 /// For `dst = rhs`, `rhs` being the right-hand side after substitution: the
 /// view of `dst`'s exact value and type, composing the conversion of every
 /// step. `rhs` is the alias root variable (`n`, the variable it read before
-/// substitution, may itself carry a view), a cast to an integer type (a
+/// substitution, may itself carry a view), a cast of one to an integer type (a
 /// cast-copy: the assignment then converts again from the cast's type to
 /// `dst`'s), a computed expression, or a global, which has no binding here and
 /// whose declaration this pass does not see. `None` when `dst` needs no
@@ -774,7 +784,7 @@ fn alias_explicit_value(
                 ty: cast_ty @ NirType::Int { .. },
                 ..
             },
-        ) => (rhs.clone(), cast_ty.clone()),
+        ) if canonicalizer_reads_casts_of(rhs, types) => (rhs.clone(), cast_ty.clone()),
         (None, _) => {
             if !matches!(rhs, PreHirExpr::Var(_)) {
                 int_type(&expr_type(rhs))?;
@@ -1630,7 +1640,7 @@ mod tests {
     /// fire in every combination.
     /// With `computed`, the first step copies `narrow ^ 0`, an expression of
     /// `narrow`'s type, instead of the variable; the fold must then add no cast
-    /// where `(T)(narrow ^ 0)` alone has the value.
+    /// where `(T)` over that step's own right-hand side has the value.
     fn alias_shape_mismatches(
         steps: &[usize],
         redefine_root: bool,
@@ -1696,13 +1706,16 @@ mod tests {
                     "the fold must fire: {tys:?} {outer:?}"
                 );
                 crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut folded);
-                if computed && steps.iter().all(|layers| *layers == 0) {
+                if computed && steps[1..].iter().all(|layers| *layers == 0) {
+                    let plain = tys[1..=steps[0]]
+                        .iter()
+                        .fold(xor_zero(var("narrow"), tys[0]), |e, ty| cast_to(*ty, e));
                     let bare = func(
                         vec![
                             binding("narrow", tys[0], false),
                             binding("out", outer, false),
                         ],
-                        vec![set("out", cast_to(outer, xor_zero(var("narrow"), tys[0])))],
+                        vec![set("out", cast_to(outer, plain))],
                     );
                     let exact = SIGN_BIT_INPUTS
                         .iter()
