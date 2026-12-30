@@ -594,7 +594,9 @@ Ri:      @ri       is ri      { export *[INTMEM]:1 ri; }
 
 @if defined(MCS251)
 RiX:     @ri       is ri      { ptr:3 = 0x010000 + zext(ri); export *:1 ptr; } # 8051 8-bit External data address mapped into RAM space
-@elif defined(MCS51)  || defined(CIP51)
+@elif defined(MCS51)
+RiX:     @ri       is ri      { ptr:2 = (zext(*[SFR]:1 0xA0:1) << 8) | zext(ri); export *[EXTMEM]:1 ptr; } # P2 is the page
+@elif defined(CIP51)
 RiX:     @ri       is ri      { ptr:2 = zext(ri); export *[EXTMEM]:1 ptr; } # limited to 8-bit external data address (I/O state can be used to produce 16-bit addr)
 @elif defined(MCS80390) 
 RiX:     @ri       is ri      { ptr:3 = zext(ri); export *[EXTMEM]:1 ptr; } # tocheck

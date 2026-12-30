@@ -4,6 +4,7 @@ pub mod cortex_m;
 mod elf_targets;
 mod factory;
 pub(crate) mod kvx;
+mod mcu_8bit;
 mod mcu_embedded;
 mod mcu_legacy;
 mod primary_isas;
@@ -15,6 +16,7 @@ mod tests;
 pub mod typed_abi;
 pub mod vector;
 pub use calling_convention::*;
+pub use mcu_8bit::{McuReset, ResetEntry};
 
 /// Byte order of the target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

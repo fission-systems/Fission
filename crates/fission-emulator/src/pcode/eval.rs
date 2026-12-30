@@ -64,6 +64,9 @@ pub struct Evaluator<'a> {
     /// What `FLOAT_TRUNC` yields for a float with no integer of the output
     /// width.
     pub trunc_overflow: crate::arch::TruncOverflow,
+    /// Bytes per unit of an indirect branch, call or return target
+    /// ([`crate::arch::ArchInfo::indirect_target_scale`]).
+    pub indirect_target_scale: u64,
     /// Whether float ops can be computed as IEEE 754 on the guest.
     pub float_arithmetic: crate::arch::FloatArithmetic,
     /// Whether `step` reads and writes the shadow layer itself, treating each
@@ -101,6 +104,7 @@ impl<'a> Evaluator<'a> {
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
+            indirect_target_scale: 1,
             float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
             cpool: None,
@@ -123,6 +127,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_default_nan(mut self, default_nan: crate::arch::DefaultNan) -> Self {
         self.default_nan = default_nan;
+        self
+    }
+
+    pub fn with_indirect_target_scale(mut self, bytes: u64) -> Self {
+        self.indirect_target_scale = bytes;
         self
     }
 
@@ -1261,11 +1270,15 @@ impl<'a> Evaluator<'a> {
             }
             PcodeOpcode::CallInd | PcodeOpcode::BranchInd => {
                 let target = self.read_varnode_u64(&op.inputs[0])?;
-                return Ok(StepResult::Branch(target));
+                return Ok(StepResult::Branch(
+                    target.wrapping_mul(self.indirect_target_scale),
+                ));
             }
             PcodeOpcode::Return => {
                 let target = self.read_varnode_u64(&op.inputs[0])?;
-                return Ok(StepResult::Branch(target));
+                return Ok(StepResult::Branch(
+                    target.wrapping_mul(self.indirect_target_scale),
+                ));
             }
 
             // ── Pointer arithmetic ────────────────────────────────────────────

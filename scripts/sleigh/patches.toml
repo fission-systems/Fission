@@ -25,6 +25,10 @@ base_path = "utils/sleigh-specs/languages"
 rev = "8776018f973273504368431e6362ab9f22594b51"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.STM8]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -351,3 +355,18 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "stm8_carry_halfcarry_indirect_flow"
+form = "in-place"
+args = ["STM8"]
+
+[[patch]]
+id = "hcs08_branch_compare_adjust"
+form = "in-place"
+args = ["HCS08/HCS_HC.sinc"]
+
+[[patch]]
+id = "mcs51_movx_page"
+form = "in-place"
+args = ["8051/8051_main.sinc"]

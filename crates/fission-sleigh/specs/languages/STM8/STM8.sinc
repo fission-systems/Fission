@@ -105,7 +105,7 @@ macro flagAddHw(a,b) {
 	$(CC_H) = ( ( (a&b) | (~(a+b)&(a|b)) ) & 0x80 ) != 0;
 }
 macro flagSubtractHw(a,b) {
-	$(CC_H) = ( (a&b&(a-b)) | (~a&(b|(a-b))) & 0x80 ) != 0;
+	$(CC_H) = (a & 0xff) < (b & 0xff);
 }
 
 
@@ -187,10 +187,9 @@ macro addw(a, b) {
 }
 macro substractCarry(a, b) {
 	local cc_c = $(CC_C);
-	cc_c = a < b;
 	$(CC_V) = sborrow(a, b);
 	local result = a - b;
-	$(CC_C) = $(CC_C) || (result < cc_c);
+	$(CC_C) = (a < b) || (result < cc_c);
 	$(CC_V) = $(CC_V) ^^ sborrow(result, cc_c);
 	a = result - cc_c;
 	flagNZ(a);
@@ -557,8 +556,8 @@ Jcond: "SLE"	is Pre00 & op0_4=0xD	{ local x:1 =  $(CC_Z) || $(CC_N)!=$(CC_V); ex
 Jcond: "SGE"	is Pre00 & op0_4=0xE	{ local x:1 = $(CC_N)==$(CC_V); export x; }			# Branch if signed greater or equal (N=V)
 Jcond: "SLT"	is Pre00 & op0_4=0xF	{ local x:1 = $(CC_N)!=$(CC_V); export x; }			# Branch if signed less than (N!=V)
 
-Jcond: "NH"		is Pre90 & op0_4=0x8	{ local x:1 = !$(CC_V); export x; }					# Branch if not half-carry (H=0)
-Jcond: "H"		is Pre90 & op0_4=0x9	{ local x:1 =  $(CC_V); export x; }					# Branch if half-carry (H=1)
+Jcond: "NH"		is Pre90 & op0_4=0x8	{ local x:1 = !$(CC_H); export x; }					# Branch if not half-carry (H=0)
+Jcond: "H"		is Pre90 & op0_4=0x9	{ local x:1 =  $(CC_H); export x; }					# Branch if half-carry (H=1)
 Jcond: "NM"		is Pre90 & op0_4=0xC	{ local x:1 = !($(CC_I0) || $(CC_I1)); export x; }	# Branch if not interrupt mask (I=0)
 Jcond: "M"		is Pre90 & op0_4=0xD	{ local x:1 =  ($(CC_I0) || $(CC_I1)); export x; }	# Branch if interrupts masked (I=1)
 # strange branches
@@ -1026,14 +1025,33 @@ TwoOp:	(X_Y)		is op4_4=0xF & X_Y						{ export *:1 X_Y; }
 	addb(A, TwoOp);
 }
 # prefix	mode 1100	operand		JP operand		Low 16 bits of PC := operand, unconditional jump (modes 2 JP #imm8 and 3 JP addr8 reassigned, see below)
-:JP TwoOp			is op0_4=0xC ... & TwoOp {
-	goto TwoOp;
+# Indexed and indirect JP/CALL: the operand is the address branched to, not the byte there.
+# PCE (bits 23..16) is kept.
+FlowOp:	[Addr16W]	is Pre72 & op4_4=0xC ; Addr16W			{ local t:$(RAM_W) = (inst_start & 0xff0000) | zext(Addr16W); export t; }
+FlowOp:	[Addr8W]	is Pre92 & op4_4=0xC ; Addr8W			{ local t:$(RAM_W) = (inst_start & 0xff0000) | zext(Addr8W); export t; }
+FlowOp:	(Addr16B, X_Y)	is op4_4=0xD & X_Y; Addr16B			{ local ea:$(RAM_W) = zext(X_Y) + &Addr16B; local t:$(RAM_W) = (inst_start & 0xff0000) | (ea & 0xffff); export t; }
+FlowOp:	([Addr16W], X) is Pre72 & op4_4=0xD & X; Addr16W	{ local ea:2 = X + Addr16W; local t:$(RAM_W) = (inst_start & 0xff0000) | zext(ea); export t; }
+FlowOp:	([Addr8W], X_Y_92) is op4_4=0xD & X_Y_92; Addr8W	{ local ea:2 = X_Y_92 + Addr8W; local t:$(RAM_W) = (inst_start & 0xff0000) | zext(ea); export t; }
+FlowOp:	(val8u, X_Y) is op4_4=0xE & X_Y ; val8u				{ local ea:2 = X_Y + val8u; local t:$(RAM_W) = (inst_start & 0xff0000) | zext(ea); export t; }
+FlowOp:	(X_Y)		is op4_4=0xF & X_Y						{ local t:$(RAM_W) = (inst_start & 0xff0000) | zext(X_Y); export t; }
+
+:JP Addr16B			is Pre00 & op0_8=0xCC ; Addr16B {
+	goto Addr16B;
+}
+:JP FlowOp			is op0_4=0xC ... & FlowOp {
+	goto [FlowOp];
 }
 # prefix	mode 1101	operand		CALL operand	Push 16-bit PC, low 16 bits of PC := operand (modes 2 CALL #imm8 and 3 CALL addr8 reassigned, see below)
-:CALL TwoOp		is op0_4=0xD ... & TwoOp {
+:CALL Addr16B		is Pre00 & op0_8=0xCD ; Addr16B {
 	local pc:2 = inst_next;
 	pushw(pc);
-	call TwoOp;
+	call Addr16B;
+}
+:CALL FlowOp		is op0_4=0xD ... & FlowOp {
+	local target:$(RAM_W) = FlowOp;
+	local pc:2 = inst_next;
+	pushw(pc);
+	call [target];
 }
 
 # two-operand instructions addressing modes (16-bit operations)

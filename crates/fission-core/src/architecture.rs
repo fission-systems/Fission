@@ -898,14 +898,21 @@ pub fn select_elf_load_spec_with_compiler(
 }
 
 /// `e_machine` values whose ELFCLASS32 container may select a 16-bit
-/// language. Ghidra's opinions also put AVR8, HC12/HCS12, HC05/HCS08,
-/// MSP430/MSP430X, M8C and CR16C in ELF32 with size 16, but those opinions
-/// pick a default variant without reading the `e_flags` that tell the
-/// variants apart: avr6/xmega and link-relax AVR ELFs would run with a
-/// 16-bit PC, MSP430X as MSP430, HC05 as HCS08. Those ELFs stay unselected
-/// until each variant rule has evidence. RL78 (`EM_RL78` = 197, binutils
-/// `include/elf/common.h`) reads its CPU bits (`E_FLAG_RL78_CPU_MASK`).
-const ELF32_SIXTEEN_BIT_MACHINES: &[u16] = &[197];
+/// language. Ghidra's opinions also put AVR8, HC12/HCS12, HC05, MSP430/MSP430X,
+/// M8C and CR16C in ELF32 with size 16, but those opinions pick a default
+/// variant without reading what tells the variants apart: avr6/xmega and
+/// link-relax AVR ELFs would run with a 16-bit PC, MSP430X as MSP430, HC05
+/// (`EM_68HC05` = 72) as HCS08. Those ELFs stay unselected until each variant
+/// rule has evidence.
+///
+/// - `EM_68HC08` = 71: HC08 code runs unchanged on the HCS08 it selects (HCS08
+///   Family Reference Manual). SDCC writes it for both.
+/// - `EM_STM8` = 186: selects the medium model, SDCC's default; large-model
+///   images need `--language`.
+/// - `EM_RL78` = 197: reads its CPU bits (`E_FLAG_RL78_CPU_MASK`).
+///
+/// Numbers from binutils `include/elf/common.h`.
+const ELF32_SIXTEEN_BIT_MACHINES: &[u16] = &[71, 186, 197];
 
 fn macho_default_is_big_endian(cputype: i32) -> bool {
     matches!(
@@ -2475,15 +2482,21 @@ mod tests {
             select_elf_load_spec(EM_SPU, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("CellSPU ELF");
         assert_eq!(spu.pair.language_id.as_str(), "SPU:BE:32:default");
 
-        // Only RL78 retries an ELF32 container with 16-bit language facts.
-        // The other 16-bit processors Ghidra's opinions place in ELF32 stay
+        const EM_STM8: u16 = 186;
+        let (_, s08) = select_elf_load_spec(71, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("HC08 ELF");
+        assert_eq!(s08.pair.language_id.as_str(), "HCS08:BE:16:default");
+        let (_, stm8) =
+            select_elf_load_spec(EM_STM8, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("STM8 ELF");
+        assert_eq!(stm8.pair.language_id.as_str(), "STM8:BE:16:default");
+
+        // RL78, HC08 and STM8 retry an ELF32 container with 16-bit language
+        // facts. The other 16-bit processors Ghidra's opinions place in ELF32 stay
         // unselected, as on main: their opinions pick a default variant
         // without reading the e_flags that distinguish variants. AVR
         // e_flags (binutils include/elf/avr.h): EF_AVR_MACH 0x7f,
         // E_AVR_MACH_AVR5 5, E_AVR_MACH_AVR6 6, E_AVR_MACH_XMEGA6 106,
         // EF_AVR_LINKRELAX_PREPARED 0x80.
         const EM_68HC12: u16 = 53;
-        const EM_68HC08: u16 = 71;
         const EM_68HC05: u16 = 72;
         const EM_AVR: u16 = 83;
         const EM_MSP430: u16 = 105;
@@ -2498,7 +2511,6 @@ mod tests {
             (EM_AVR, ELFDATA2LSB, 106),
             (EM_MSP430, ELFDATA2LSB, 0),
             (EM_68HC12, ELFDATA2MSB, 0),
-            (EM_68HC08, ELFDATA2MSB, 0),
             (EM_68HC05, ELFDATA2MSB, 0),
             (EM_CYPRESS_M8C, ELFDATA2MSB, 0),
             (EM_CR16, ELFDATA2LSB, 0),
