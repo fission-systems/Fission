@@ -7,10 +7,12 @@ pub mod chain;
 pub mod compiler;
 pub mod context;
 pub mod exec_mem;
+pub mod ibtc;
 pub mod tlb;
 pub mod x86_64;
 
 pub use chain::{BlockRegistry, ChainSlot};
 pub use compiler::{BlockCompiler, CompileError, CompiledBlock, HostAbi};
 pub use context::{JitContext, JitExitReason};
+pub use ibtc::{IBTC_ENTRIES, IBTC_INVALID_PC, IBTC_MASK, IbtcEntry, IbtcTable};
 pub use tlb::{SOFT_TLB_ENTRIES, SOFT_TLB_MASK, SoftTlb, TLB_INVALID_TAG, TlbEntry};

@@ -9,6 +9,7 @@ use thiserror::Error;
 
 use crate::chain::ChainSlot;
 use crate::context::{JitExitReason, MAX_JIT_REGS, MAX_JIT_UNIQUES, offset};
+use crate::ibtc::{IBTC_MASK, IbtcEntry};
 use crate::tlb::{SOFT_TLB_MASK, TlbEntry};
 use crate::x86_64::{Cond, Gpr, PatchOffset, X64Emitter};
 
@@ -506,6 +507,22 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
+                // Compile-time constant folding for `const op const`.
+                if a.is_constant && b.is_constant {
+                    let av = a.constant_val as u64;
+                    let bv = b.constant_val as u64;
+                    let folded = match op.opcode {
+                        PcodeOpcode::IntAdd => av.wrapping_add(bv),
+                        PcodeOpcode::IntSub => av.wrapping_sub(bv),
+                        PcodeOpcode::IntMult => av.wrapping_mul(bv),
+                        PcodeOpcode::IntAnd | PcodeOpcode::BoolAnd => av & bv,
+                        PcodeOpcode::IntOr | PcodeOpcode::BoolOr => av | bv,
+                        PcodeOpcode::IntXor | PcodeOpcode::BoolXor => av ^ bv,
+                        _ => return false,
+                    };
+                    self.emitter.mov_r64_imm64(Gpr::Rax, folded);
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
                 // Peephole identity elimination when `out == a`.
                 if Self::same_slot(out, a) && b.is_constant && self.slot_offset(out).is_some() {
                     let is_noop = match op.opcode {
@@ -790,6 +807,21 @@ impl BlockCompiler {
                 {
                     return false;
                 }
+                if a.is_constant && b.is_constant && a.size == 8 && b.size == 8 {
+                    let av = a.constant_val as u64;
+                    let bv = b.constant_val as u64;
+                    let res = match op.opcode {
+                        PcodeOpcode::IntEqual => av == bv,
+                        PcodeOpcode::IntNotEqual => av != bv,
+                        PcodeOpcode::IntLess => av < bv,
+                        PcodeOpcode::IntLessEqual => av <= bv,
+                        PcodeOpcode::IntSLess => (av as i64) < (bv as i64),
+                        PcodeOpcode::IntSLessEqual => (av as i64) <= (bv as i64),
+                        _ => unreachable!(),
+                    };
+                    self.emitter.mov_r64_imm64(Gpr::Rax, u64::from(res));
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
                 if !self.emit_load_vn(a, Gpr::Rax) {
                     return false;
                 }
@@ -1063,6 +1095,34 @@ impl BlockCompiler {
                 }
                 // `flush_and_clear_cache` only emits `mov [R15+off], gpr`, preserving RAX.
                 self.flush_and_clear_cache();
+                // Inline direct-mapped IBTC lookup (bypasses Rust dispatcher on hot RET/CALL reg).
+                // Jumps to target's post-prologue chain_entry_ptr (still budget-checked!).
+                self.emitter
+                    .mov_r64_mem(Gpr::R10, Gpr::R15, offset::IBTC_PTR);
+                self.emitter.test_r64_r64(Gpr::R10, Gpr::R10);
+                let miss_null = self.emitter.jcc_rel32_patchable(Cond::E);
+                self.emitter.mov_r64_r64(Gpr::R9, Gpr::Rax);
+                self.emitter.shr_r64_imm8(Gpr::R9, 1);
+                self.emitter.and_r64_imm32(Gpr::R9, IBTC_MASK as i32);
+                self.emitter.shl_r64_imm8(Gpr::R9, 4);
+                self.emitter.cmp_mem64_bi_r64(
+                    Gpr::R10,
+                    Gpr::R9,
+                    IbtcEntry::OFFSET_GUEST_PC,
+                    Gpr::Rax,
+                );
+                let miss_tag = self.emitter.jcc_rel32_patchable(Cond::Ne);
+                self.emitter.mov_r64_mem_bi(
+                    Gpr::R11,
+                    Gpr::R10,
+                    Gpr::R9,
+                    IbtcEntry::OFFSET_NATIVE_PTR,
+                );
+                self.emitter.jmp_r64(Gpr::R11);
+
+                let miss_pos = self.emitter.position();
+                self.emitter.patch_rel32(miss_null, miss_pos);
+                self.emitter.patch_rel32(miss_tag, miss_pos);
                 self.emit_exit_reg(Gpr::Rax, JitExitReason::Indirect, 0);
                 epilogue_jumps.push(self.emitter.jmp_rel32_patchable());
                 true
@@ -1551,5 +1611,68 @@ mod tests {
         assert_eq!(ctx.remaining_cycles, 89);
         assert_eq!(ctx.exit_pc, 0x1040);
         assert_eq!(ctx.last_exit_reason(), JitExitReason::Branch);
+    }
+
+    #[test]
+    fn const_folding_and_inline_ibtc_emit_valid_win64_code() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let ops = vec![
+            op(
+                PcodeOpcode::IntAdd,
+                vec![const_vn(40, 8), const_vn(2, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSLess,
+                vec![const_vn((-5i64) as u64, 8), const_vn(3, 8)],
+                Some(reg_vn(8, 1)),
+            ),
+            op(PcodeOpcode::Return, vec![reg_vn(16, 8)], None),
+        ];
+        let compiled = compiler.compile(0x9000, &ops, 0x900C, 3).unwrap();
+        assert_eq!(compiled.ops_compiled, 3);
+        assert_eq!(compiled.fell_back_at, None);
+        // Must contain folded immediate `mov eax, 42` (B8 2A 00 00 00).
+        assert!(
+            compiled
+                .code
+                .windows(5)
+                .any(|w| w == [0xB8, 0x2A, 0x00, 0x00, 0x00]),
+            "expected constant-folded mov eax, 42"
+        );
+        // Must contain indirect jump `jmp r11` (41 FF E3).
+        assert!(
+            compiled.code.windows(3).any(|w| w == [0x41, 0xFF, 0xE3]),
+            "expected inline IBTC jmp r11"
+        );
+
+        if let Ok(output) = std::process::Command::new("llvm-mc")
+            .args(["-disassemble", "-triple=x86_64-pc-windows-msvc"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                let hex: Vec<String> = compiled.code.iter().map(|x| format!("0x{x:02x}")).collect();
+                child
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(hex.join(" ").as_bytes())?;
+                child.wait_with_output()
+            })
+        {
+            assert!(
+                output.status.success(),
+                "llvm-mc rejected IBTC/const-fold block:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let asm = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                asm.contains("jmpq\t*%r11") || asm.contains("jmp\tr11"),
+                "{asm}"
+            );
+        }
     }
 }

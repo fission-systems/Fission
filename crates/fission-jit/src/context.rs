@@ -41,6 +41,8 @@ extern "C" fn default_slow_load(_ctx: *mut JitContext, _addr: u64, _size: u32) -
 
 extern "C" fn default_slow_store(_ctx: *mut JitContext, _addr: u64, _value: u64, _size: u32) {}
 
+use crate::ibtc::IbtcEntry;
+
 /// Pinned execution state referenced via `[R15 + disp32]` in generated x86-64 code.
 #[repr(C)]
 pub struct JitContext {
@@ -56,6 +58,9 @@ pub struct JitContext {
     pub slow_store: SlowStoreFn,
     pub mem_base: *mut u8,
     pub mem_size: u64,
+    /// Optional pointer to a live [`crate::ibtc::IbtcTable`] backing buffer.
+    /// Null disables the inline indirect-branch fast path cleanly.
+    pub ibtc_ptr: *mut IbtcEntry,
 }
 
 // Compile-time layout offsets used by the x86-64 emitter.
@@ -71,6 +76,7 @@ pub mod offset {
     pub const EXIT_OP_INDEX: i32 = offset_of!(JitContext, exit_op_index) as i32;
     pub const SLOW_LOAD: i32 = offset_of!(JitContext, slow_load) as i32;
     pub const SLOW_STORE: i32 = offset_of!(JitContext, slow_store) as i32;
+    pub const IBTC_PTR: i32 = offset_of!(JitContext, ibtc_ptr) as i32;
 
     const _: () = assert!(REGS == 0);
     const _: () = assert!(UNIQUES == (MAX_JIT_REGS * 8) as i32);
@@ -98,6 +104,7 @@ impl JitContext {
             slow_store: default_slow_store,
             mem_base: core::ptr::null_mut(),
             mem_size: 0,
+            ibtc_ptr: core::ptr::null_mut(),
         }
     }
 

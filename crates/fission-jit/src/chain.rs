@@ -100,6 +100,12 @@ impl BlockRegistry {
         self.slab.ptr_at(info.slab_offset)
     }
 
+    /// Post-prologue entry pointer for direct TB chaining and IBTC population.
+    pub fn chain_entry_ptr(&self, guest_pc: u64) -> Option<*const u8> {
+        let info = self.blocks.get(&guest_pc)?;
+        self.slab.ptr_at(info.chain_entry_offset)
+    }
+
     /// Drop all compiled blocks and reset pending chains (e.g., on SMC / CR3 epoch reset).
     pub fn flush_all(&mut self) -> Result<(), ExecMemError> {
         self.blocks.clear();
