@@ -127,9 +127,9 @@ impl VirtioBlk {
     }
 
     fn exec_chain(&mut self, bus: &mut SystemBus, head: u16) -> u32 {
-        let mut chain = Vec::with_capacity(3);
+        let mut chain = Vec::with_capacity(4);
         let mut idx = head;
-        for _ in 0..8 {
+        for _ in 0..32 {
             let d_addr = self.queue_desc + u64::from(idx) * 16;
             let addr = bus.read_phys_u64(d_addr);
             let len = bus.read_phys_u32(d_addr + 8);
@@ -151,24 +151,46 @@ impl VirtioBlk {
 
         let (result, bytes_written) = match req_type {
             VIRTIO_BLK_T_IN if chain.len() >= 3 => {
-                let (data_addr, data_len) = chain[1];
-                let mut buf = vec![0u8; data_len as usize];
-                if data_len as usize % SECTOR_SIZE == 0
-                    && self.disk.read_sectors(sector, &mut buf).is_ok()
-                    && bus.write_phys_bytes(data_addr, &buf).is_ok()
-                {
-                    (VIRTIO_BLK_S_OK, data_len + 1)
+                let mut cur_sector = sector;
+                let mut total = 0u32;
+                let mut ok = true;
+                for &(data_addr, data_len) in &chain[1..chain.len() - 1] {
+                    let mut buf = vec![0u8; data_len as usize];
+                    if data_len as usize % SECTOR_SIZE == 0
+                        && self.disk.read_sectors(cur_sector, &mut buf).is_ok()
+                        && bus.write_phys_bytes(data_addr, &buf).is_ok()
+                    {
+                        cur_sector =
+                            cur_sector.saturating_add((data_len as usize / SECTOR_SIZE) as u64);
+                        total = total.saturating_add(data_len);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    (VIRTIO_BLK_S_OK, total + 1)
                 } else {
                     (VIRTIO_BLK_S_IOERR, 1)
                 }
             }
             VIRTIO_BLK_T_OUT if chain.len() >= 3 => {
-                let (data_addr, data_len) = chain[1];
-                let mut buf = vec![0u8; data_len as usize];
-                if data_len as usize % SECTOR_SIZE == 0
-                    && bus.read_phys_bytes(data_addr, &mut buf).is_ok()
-                    && self.disk.write_sectors(sector, &buf).is_ok()
-                {
+                let mut cur_sector = sector;
+                let mut ok = true;
+                for &(data_addr, data_len) in &chain[1..chain.len() - 1] {
+                    let mut buf = vec![0u8; data_len as usize];
+                    if data_len as usize % SECTOR_SIZE == 0
+                        && bus.read_phys_bytes(data_addr, &mut buf).is_ok()
+                        && self.disk.write_sectors(cur_sector, &buf).is_ok()
+                    {
+                        cur_sector =
+                            cur_sector.saturating_add((data_len as usize / SECTOR_SIZE) as u64);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
                     (VIRTIO_BLK_S_OK, 1)
                 } else {
                     (VIRTIO_BLK_S_IOERR, 1)
@@ -256,7 +278,13 @@ impl IoDevice for VirtioBlk {
                 if v == 0 {
                     self.queue_ready = 0;
                     self.last_avail_idx = 0;
-                    self.interrupt_status = 0;
+                    if self.interrupt_status != 0 {
+                        self.interrupt_status = 0;
+                        self.pending_irqs.push(IrqEvent {
+                            line: self.irq_line,
+                            asserted: false,
+                        });
+                    }
                 }
             }
             REG_QUEUE_DESC_LO => {
@@ -357,5 +385,44 @@ mod tests {
         let mut out = vec![0u8; SECTOR_SIZE];
         bus.read_phys_bytes(data, &mut out).unwrap();
         assert_eq!(out, payload);
+
+        // Multi-descriptor scatter-gather write & read across sectors 4..6.
+        let data2 = 0x5200u64;
+        let seg_a = vec![0x11u8; SECTOR_SIZE];
+        let seg_b = vec![0x22u8; SECTOR_SIZE];
+        bus.write_phys_bytes(data, &seg_a).unwrap();
+        bus.write_phys_bytes(data2, &seg_b).unwrap();
+        bus.write_phys_u32(req, VIRTIO_BLK_T_OUT);
+        bus.write_phys_u64(req + 8, 4);
+        write_desc(&mut bus, 0, req, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(&mut bus, 1, data, SECTOR_SIZE as u32, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(&mut bus, 2, data2, SECTOR_SIZE as u32, VIRTQ_DESC_F_NEXT, 3);
+        write_desc(&mut bus, 3, status, 1, 0, 0);
+        bus.write_phys_u16(avail + 8, 0);
+        bus.write_phys_u16(avail + 2, 3);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+        assert_eq!(bus.read_phys_u8(status), VIRTIO_BLK_S_OK);
+
+        bus.write_phys_bytes(data, &vec![0u8; SECTOR_SIZE]).unwrap();
+        bus.write_phys_bytes(data2, &vec![0u8; SECTOR_SIZE])
+            .unwrap();
+        bus.write_phys_u32(req, VIRTIO_BLK_T_IN);
+        bus.write_phys_u16(avail + 10, 0);
+        bus.write_phys_u16(avail + 2, 4);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+        assert_eq!(bus.read_phys_u8(status), VIRTIO_BLK_S_OK);
+        let mut out_a = vec![0u8; SECTOR_SIZE];
+        let mut out_b = vec![0u8; SECTOR_SIZE];
+        bus.read_phys_bytes(data, &mut out_a).unwrap();
+        bus.read_phys_bytes(data2, &mut out_b).unwrap();
+        assert_eq!(out_a, seg_a);
+        assert_eq!(out_b, seg_b);
+
+        // Device reset deasserts pending IRQ.
+        let _ = dev.poll_irqs();
+        dev.mmio_write(REG_STATUS, 4, 0);
+        let irqs = dev.poll_irqs();
+        assert_eq!(irqs.len(), 1);
+        assert!(!irqs[0].asserted);
     }
 }
