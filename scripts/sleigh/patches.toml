@@ -397,3 +397,8 @@ args = ["Xtensa"]
 id = "riscv_fmin_fmax"
 form = "in-place"
 args = ["RISCV"]
+
+[[patch]]
+id = "superh4_fp_and_mac_semantics"
+form = "in-place"
+args = ["SuperH4/SuperH4.sinc"]

@@ -311,6 +311,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
         "DC_CVAU" | "DC_CIVAC" | "DC_CVAC" | "DC_CVAP" | "IC_IVAU" => CacheInvalidateLine,
+        // SuperH `icbi`.
+        "InvalidateCacheBlock" => CacheInvalidateLine,
         "IC_IALLU" | "IC_IALLUIS" => CacheInvalidateAll,
         "coproc_movefrom_User_RW_Thread_and_Process_ID"
         | "coproc_movefrom_User_R_Thread_and_Process_ID"
@@ -334,7 +336,13 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         | "LOCK"
         | "UNLOCK"
         | "XACQUIRE"
-        | "XRELEASE" => Barrier,
+        | "XRELEASE"
+        // SuperH `ocbi`/`ocbp`/`ocbwb`/`synco`: there is no data cache and no
+        // other observer.
+        | "CacheBlockInvalidate"
+        | "CacheBlockPurge"
+        | "CacheBlockWriteBack"
+        | "SynchronizeDataOperation" => Barrier,
 
         "HintPreloadData"
         | "HintPreloadDataForWrite"

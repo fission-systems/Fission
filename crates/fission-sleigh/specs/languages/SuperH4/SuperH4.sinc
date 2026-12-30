@@ -89,14 +89,24 @@ define register offset=512 size=4 [
 	fr0  fr1  fr2  fr3  fr4  fr5  fr6  fr7  fr8  fr9  fr10 fr11 fr12 fr13 fr14 fr15
 	xf0  xf1  xf2  xf3  xf4  xf5  xf6  xf7  xf8  xf9  xf10 xf11 xf12 xf13 xf14 xf15
 ];
+# Byte offset of element i of an FVn.
+@define FV_E0 "0"
+@define FV_E1 "4"
+@define FV_E2 "8"
+@define FV_E3 "12"
 
 @endif
 
 @if ENDIAN == "little"
 define register offset=512 size=4 [
 	fr1  fr0  fr3  fr2  fr5  fr4  fr7  fr6  fr9  fr8  fr11 fr10 fr13 fr12 fr15 fr14
-	xf0  xf1  xf2  xf3  xf4  xf5  xf6  xf7  xf8  xf9  xf10 xf11 xf12 xf13 xf14 xf15
+	xf1  xf0  xf3  xf2  xf5  xf4  xf7  xf6  xf9  xf8  xf11 xf10 xf13 xf12 xf15 xf14
 ];
+# Byte offset of element i of an FVn.
+@define FV_E0 "4"
+@define FV_E1 "0"
+@define FV_E2 "12"
+@define FV_E3 "8"
 
 @endif
 
@@ -1235,13 +1245,13 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 	# note: this instruction is undefined if not running in SinglePrec mode.
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
 	# FVn dot FVm
-	temp1:4 =          ( *[register]:4 (&:4 FVN_2t +  0) f* *[register]:4 (&:4 FVM_2t +  0) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t +  4) f* *[register]:4 (&:4 FVM_2t +  4) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t +  8) f* *[register]:4 (&:4 FVM_2t +  8) );
-	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + 12) f* *[register]:4 (&:4 FVM_2t + 12) );
+	temp1:4 =          ( *[register]:4 (&:4 FVN_2t + $(FV_E0)) f* *[register]:4 (&:4 FVM_2t + $(FV_E0)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_E1)) f* *[register]:4 (&:4 FVM_2t + $(FV_E1)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_E2)) f* *[register]:4 (&:4 FVM_2t + $(FV_E2)) );
+	temp1   = temp1 f+ ( *[register]:4 (&:4 FVN_2t + $(FV_E3)) f* *[register]:4 (&:4 FVM_2t + $(FV_E3)) );
 
 	# summation goes to FR[n + 3]
-	*[register]:4 (&:4 FVN_2t + 12) = temp1;
+	*[register]:4 (&:4 FVN_2t + $(FV_E3)) = temp1;
 	<skip>
 }
 
@@ -1296,6 +1306,8 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 	<skip>
 }
 
+define pcodeop fused_multiply_add;
+
 # Floating-Point Multiply and Accumulate
 # pattern 1111nnnnmmmm1110
 # text    fmac FR0,<F_REG_M>,<F_REG_N>
@@ -1303,7 +1315,7 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 :fmac FR0_t,FRM_0t,FRN_0t   is OP_0=0xf & FRN_0t & FRM_0t & OP_1=0xe & FR0_t {
 
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
-	FRN_0t = ( FR0_t f* FRM_0t ) f+ FRN_0t;
+	FRN_0t = fused_multiply_add(FR0_t, FRM_0t, FRN_0t);
 	<skip>
 }
 
@@ -1452,6 +1464,19 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 	<skip>
 }
 
+# FPSCR.FR selects which bank is FR0-FR15 and which is XF0-XF15; model a change of it
+# as an exchange of the two banks' contents.
+macro swapFPRbanks() {
+	bankTemp:8 = dr0;	dr0 = xd0;	xd0 = bankTemp;
+	bankTemp = dr2;	dr2 = xd2;	xd2 = bankTemp;
+	bankTemp = dr4;	dr4 = xd4;	xd4 = bankTemp;
+	bankTemp = dr6;	dr6 = xd6;	xd6 = bankTemp;
+	bankTemp = dr8;	dr8 = xd8;	xd8 = bankTemp;
+	bankTemp = dr10;	dr10 = xd10;	xd10 = bankTemp;
+	bankTemp = dr12;	dr12 = xd12;	xd12 = bankTemp;
+	bankTemp = dr14;	dr14 = xd14;	xd14 = bankTemp;
+}
+
 # FR Bit Inversion
 # pattern 1111101111111101
 # text    frchg
@@ -1462,6 +1487,7 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
 	$(FPSCR_FR) = !$(FPSCR_FR);
 	FPSCR = FPSCR ^ 0x00200000;
+	swapFPRbanks();
 	<skip>
 }
 
@@ -1475,6 +1501,7 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
 	FPSCR = FPSCR ^ 0x00100000;
+	$(FPSCR_SZ) = !$(FPSCR_SZ);
 	<skip>
 }
 
@@ -1485,6 +1512,7 @@ N_0txx: r0",@"^N_0  is r0 & N_0 { tmp:4 = N_0; export tmp; }
 :fpchg                      is
     OP_3=0xf7fd {
 	FPSCR = FPSCR ^ 0x00080000;
+	$(FPSCR_PR) = !$(FPSCR_PR);
 }
 
 # Floating-Point Square Root
@@ -1586,31 +1614,31 @@ define pcodeop cos;
 :ftrv XMTRX_t,FVN_2t        is OP_0=0xf &  FVN_2t &  OP_8=0x1fd & XMTRX_t {
 
 	if (!( $(FPSCR_PR) == 0 )) goto <skip>;
-	temp1:4 =          ( xf0  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp1   = temp1 f+ ( xf4  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp1   = temp1 f+ ( xf8  f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp1   = temp1 f+ ( xf12 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp1:4 =          ( xf0  f* *[register]:4 (&:4 FVN_2t + $(FV_E0)) );
+	temp1   = temp1 f+ ( xf4  f* *[register]:4 (&:4 FVN_2t + $(FV_E1)) );
+	temp1   = temp1 f+ ( xf8  f* *[register]:4 (&:4 FVN_2t + $(FV_E2)) );
+	temp1   = temp1 f+ ( xf12 f* *[register]:4 (&:4 FVN_2t + $(FV_E3)) );
 
-	temp2:4 =          ( xf1  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp2   = temp2 f+ ( xf5  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp2   = temp2 f+ ( xf9  f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp2   = temp2 f+ ( xf13 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp2:4 =          ( xf1  f* *[register]:4 (&:4 FVN_2t + $(FV_E0)) );
+	temp2   = temp2 f+ ( xf5  f* *[register]:4 (&:4 FVN_2t + $(FV_E1)) );
+	temp2   = temp2 f+ ( xf9  f* *[register]:4 (&:4 FVN_2t + $(FV_E2)) );
+	temp2   = temp2 f+ ( xf13 f* *[register]:4 (&:4 FVN_2t + $(FV_E3)) );
 
-	temp3:4 =          ( xf2  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp3   = temp3 f+ ( xf6  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp3   = temp3 f+ ( xf10 f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp3   = temp3 f+ ( xf14 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp3:4 =          ( xf2  f* *[register]:4 (&:4 FVN_2t + $(FV_E0)) );
+	temp3   = temp3 f+ ( xf6  f* *[register]:4 (&:4 FVN_2t + $(FV_E1)) );
+	temp3   = temp3 f+ ( xf10 f* *[register]:4 (&:4 FVN_2t + $(FV_E2)) );
+	temp3   = temp3 f+ ( xf14 f* *[register]:4 (&:4 FVN_2t + $(FV_E3)) );
 
-	temp4:4 =          ( xf3  f* *[register]:4 (&:4 FVN_2t +  0) );
-	temp4   = temp4 f+ ( xf7  f* *[register]:4 (&:4 FVN_2t +  4) );
-	temp4   = temp4 f+ ( xf11 f* *[register]:4 (&:4 FVN_2t +  8) );
-	temp4   = temp4 f+ ( xf15 f* *[register]:4 (&:4 FVN_2t + 12) );
+	temp4:4 =          ( xf3  f* *[register]:4 (&:4 FVN_2t + $(FV_E0)) );
+	temp4   = temp4 f+ ( xf7  f* *[register]:4 (&:4 FVN_2t + $(FV_E1)) );
+	temp4   = temp4 f+ ( xf11 f* *[register]:4 (&:4 FVN_2t + $(FV_E2)) );
+	temp4   = temp4 f+ ( xf15 f* *[register]:4 (&:4 FVN_2t + $(FV_E3)) );
 
 	# summation goes to FR[n + 0] through FR[n + 3]
-	*[register]:4 (&:4 FVN_2t +  0) = temp1;
-	*[register]:4 (&:4 FVN_2t +  4) = temp2;
-	*[register]:4 (&:4 FVN_2t +  8) = temp3;
-	*[register]:4 (&:4 FVN_2t + 12) = temp4;
+	*[register]:4 (&:4 FVN_2t + $(FV_E0)) = temp1;
+	*[register]:4 (&:4 FVN_2t + $(FV_E1)) = temp2;
+	*[register]:4 (&:4 FVN_2t + $(FV_E2)) = temp3;
+	*[register]:4 (&:4 FVN_2t + $(FV_E3)) = temp4;
 	<skip>
 }
 
@@ -1658,8 +1686,8 @@ define pcodeop InvalidateCacheBlock;
 # arch    arch_sh_up
 :ldc N_0t_sr                is OP_0=0x4 & N_0t_sr & OP_4=0xe {
 
-	splitSRregister();
 	SR = (N_0t_sr & 0x700083f3);
+	splitSRregister();
 }
 
 
@@ -1820,7 +1848,11 @@ define pcodeop InvalidateCacheBlock;
 # Note: FPSCR context cannot be supported from this instruction; contents of N_0 not known at disassembly time.
 :lds N_0t_fpscr             is OP_0=0x4 & N_0t_fpscr & OP_4=0x6a {
 
-	FPSCR = N_0t_fpscr & 0x003FFFFF;
+	local loaded:4 = N_0t_fpscr & 0x003FFFFF;
+	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
+	swapFPRbanks();
+	<sameBank>
+	FPSCR = loaded;
 	splitFPSCRregister();
 }
 
@@ -1832,7 +1864,11 @@ define pcodeop InvalidateCacheBlock;
 # Note: FPSCR context cannot be supported from this instruction; contents of N_0 not known at disassembly time.
 :lds.l N_0t_fpscr1          is OP_0=0x4 & N_0t_fpscr1 & OP_4=0x66 {
 
-	FPSCR = (*:4 ( N_0t_fpscr1 )) & 0x003FFFFF;
+	local loaded:4 = (*:4 ( N_0t_fpscr1 )) & 0x003FFFFF;
+	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
+	swapFPRbanks();
+	<sameBank>
+	FPSCR = loaded;
 	splitFPSCRregister();
 	N_0t_fpscr1 = N_0t_fpscr1 + 4;
 }
@@ -1912,44 +1948,58 @@ define pcodeop LoadTranslationLookasideBuffer;
 # pattern 0000nnnnmmmm1111
 # text    mac.l @<REG_M>+,@<REG_N>+
 # arch    arch_sh2_up
-define pcodeop mac_lOp;
 :mac.l M_0t_at,N_0t_at      is OP_0=0x0 &  OP_1=0xf &  M_0t_at &  N_0t_at {
-	local tmpM:8 = sext(*:4 M_0t_at);
 	local tmpN:8 = sext(*:4 N_0t_at);
+	N_0t_at = N_0t_at + 4;
+	local tmpM:8 = sext(*:4 M_0t_at);
+	M_0t_at = M_0t_at + 4;
 	local mac:8 = zext(MACL) + (zext(MACH) << 32);
 	local product:8 = tmpM * tmpN;
 	if ($(S_FLAG) == 0) goto <unsaturated>;
-	mac = mac_lOp(mac,product);
+	# S=1: MACH[15:0]:MACL saturates at 48 bits; MACH[31:16] is kept.
+	mac = ((mac << 16) s>> 16) + product;
+	if (mac s>= 0xffff800000000000) goto <notBelow>;
+	mac = 0xffff800000000000;
+	<notBelow>
+	if (mac s<= 0x00007fffffffffff) goto <notAbove>;
+	mac = 0x00007fffffffffff;
+	<notAbove>
+	MACL = mac[0,32];
+	MACH = (MACH & 0xffff0000) | (mac[32,32] & 0x0000ffff);
 	goto <end>;
-<unsaturated>
-    mac = mac + product;
-<end>
+	<unsaturated>
+	mac = mac + product;
 	MACL = mac[0,32];
 	MACH = mac[32,32];
-	M_0t_at = M_0t_at + 4;
-	N_0t_at = N_0t_at + 4;
+	<end>
 }
 
 # Single-Precision Multiply-and-Accumulate Operation
 # pattern 0100nnnnmmmm1111
 # text    mac.w @<REG_M>+,@<REG_N>+
 # arch    arch_sh_up
-define pcodeop mac_wOp;
 :mac.w M_0t_at,N_0t_at      is OP_0=0x4 &  OP_1=0xf &  M_0t_at &  N_0t_at {
-	local tmpM:4 = sext(*:2 M_0t_at);
 	local tmpN:4 = sext(*:2 N_0t_at);
-	local mac:8 = zext(MACL) + (zext(MACH) << 32);
-	local product:4 = tmpN * tmpN;
+	N_0t_at = N_0t_at + 2;
+	local tmpM:4 = sext(*:2 M_0t_at);
+	M_0t_at = M_0t_at + 2;
+	local product:4 = tmpM * tmpN;
 	if ($(S_FLAG) == 0) goto <unsaturated>;
-	mac = mac_wOp(mac,product);
-    goto <end>;
-<unsaturated>
-    mac = mac + sext(product);
-<end>
+	# S=1: MACL saturates at 32 bits, and an overflow sets MACH's LSB.
+	local sum:8 = sext(MACL) + sext(product);
+	MACL = sum:4;
+	if (sum == sext(sum:4)) goto <end>;
+	MACH = MACH | 1;
+	MACL = 0x80000000;
+	if (sum s< 0) goto <end>;
+	MACL = 0x7fffffff;
+	goto <end>;
+	<unsaturated>
+	local mac:8 = zext(MACL) + (zext(MACH) << 32);
+	mac = mac + sext(product);
 	MACL = mac[0,32];
 	MACH = mac[32,32];
-	M_0t_at = M_0t_at + 2;
-	N_0t_at = N_0t_at + 2;
+	<end>
 }
 
 # Data Transfer
@@ -2028,8 +2078,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.b M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x4 {
 
+	local stored:1 = M_0t:1;
 	N_0t_at_neg = N_0t_at_neg - 1;
-	*:1 ( N_0t_at_neg ) = M_0t:1;
+	*:1 ( N_0t_at_neg ) = stored;
 }
 
 
@@ -2039,8 +2090,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.w M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x5 {
 
+	local stored:2 = M_0t:2;
 	N_0t_at_neg = N_0t_at_neg - 2;
-	*:2 ( N_0t_at_neg ) = M_0t:2;
+	*:2 ( N_0t_at_neg ) = stored;
 }
 
 
@@ -2050,8 +2102,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.l M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x6 {
 
+	local stored:4 = M_0t;
 	N_0t_at_neg = N_0t_at_neg - 4;
-	*:4 ( N_0t_at_neg ) = M_0t;
+	*:4 ( N_0t_at_neg ) = stored;
 }
 
 
@@ -2061,8 +2114,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.b M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x4 {
 
-	N_0t = sext( *:1 ( M_0t_at ) );
+	local loaded:4 = sext( *:1 ( M_0t_at ) );
 	M_0t_at = M_0t_at + 1;
+	N_0t = loaded;
 }
 
 
@@ -2072,8 +2126,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.w M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x5 {
 
-	N_0t = sext( *:2 ( M_0t_at ) );
+	local loaded:4 = sext( *:2 ( M_0t_at ) );
 	M_0t_at = M_0t_at + 2;
+	N_0t = loaded;
 }
 
 
@@ -2083,8 +2138,9 @@ define pcodeop mac_wOp;
 # arch    arch_sh_up
 :mov.l M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x6 {
 
-	N_0t = *:4 ( M_0t_at );
+	local loaded:4 = *:4 ( M_0t_at );
 	M_0t_at = M_0t_at + 4;
+	N_0t = loaded;
 }
 
 

@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "6b7b2d52f378459b96642061939424f8fba168fae2a5bf8bc09b27c312149638",
-      "size": 81907,
+      "sha256": "de754913ad5507569ee6a0f7634aa60482bb67ad8b400145e0b4c47a0f984057",
+      "size": 82456,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "4262e2c91a08761b89ba4f33ea24d6f7c9156ba68403da2ee4127eaae81f40e1",
+      "sha256": "c98258530422d7309f25be5bd766292d3e6d60c28f3d81b8e767d747b603dc2e",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -7455,9 +7455,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/SuperH4/SuperH4.sinc",
-      "sha256": "73c932ac6e3670607b4ad9509d0b8680f6e34c9e6c903c322632ebba1d714be2",
-      "size": 77440,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/SuperH4/data/languages/SuperH4.sinc"
+      "sha256": "59ab8ea19ebceda00ab464e06ba8e31849e3b1fc33b0a84d37305036c0cb0943",
+      "size": 79365,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/SuperH4/data/languages/SuperH4.sinc + local (scripts/sleigh/apply_superh4_fp_and_mac_semantics.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/SuperH4/SuperH4_be.cspec",

@@ -143,7 +143,8 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
         }
         TruncOverflow::SaturateSigned
         | TruncOverflow::SignedMaximum
-        | TruncOverflow::SaturateNanMaximum => {
+        | TruncOverflow::SaturateNanMaximum
+        | TruncOverflow::SaturateNanMinimum => {
             let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
             let max = min - 1;
             let v = match softfloat::float_to_int(fmt, bits, out_size) {
@@ -154,6 +155,7 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
                     max
                 }
                 Truncated::Nan if rule == TruncOverflow::SaturateNanMaximum => max,
+                Truncated::Nan if rule == TruncOverflow::SaturateNanMinimum => min,
                 Truncated::Nan => 0,
                 Truncated::OutOfRange { negative: true } => min,
                 Truncated::OutOfRange { negative: false } => max,
@@ -224,7 +226,9 @@ pub fn float_unop_bits(
         _ => {
             let fo = Format::from_size(out_size)?;
             match op {
-                FloatUnOp::Float2Float => softfloat::convert(fi, fo, a),
+                FloatUnOp::Float2Float => {
+                    softfloat::canonical_nan(fo, dn, softfloat::convert(fi, fo, a))
+                }
                 FloatUnOp::Neg | FloatUnOp::Abs => {
                     let v = if fi == fo {
                         a

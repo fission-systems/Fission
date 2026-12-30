@@ -181,6 +181,7 @@ and logged here.
 | 2026-12-30 | `ARM/*` (16) | M-profile: `LSR.W #32` shifted by 0, `MSR APSR_nzcvq` ORed the flags, `PRIMASK`/`FAULTMASK` read and wrote the inverted sense; `VFMA`/`VFMS`/`VFNMA`/`VFNMS` rounded twice; `VMLS`/`VNMLS` NaN sign; `VCVTR` truncated; only Thumb `LDREX` opened the exclusive monitor. Control: the unchanged source reproduced all 381 digests first | `apply_arm_mprofile_and_vfp.py` |
 | 2026-12-30 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `FMIN`/`FMAX`: canonical NaN for two NaNs, -0.0 below +0.0 (unprivileged ISA, "F"); same control | `apply_riscv_fmin_fmax.py` |
 | 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
+| 2026-12-29 | `SuperH4/SuperH4_le`, `SuperH4/SuperH4_be` | Little-endian XF layout and `fipr`/`ftrv` element order, `frchg` bank exchange, `fschg`/`fpchg` pseudo bytes, fused `fmac`, `ldc Rm,SR` order, `mac.l`/`mac.w` operands, order and S=1 saturation, `mov` post-increment/pre-decrement with m == n, `lds`/`lds.l` to `FPSCR` exchanging the banks when FR changes (SH-4 Software Manual rev. 5.0); control: unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_superh4_fp_and_mac_semantics.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
