@@ -865,6 +865,13 @@ impl Instruction<'_> {
                 self.cpu().cs = cs;
                 return Ok(Next::Jump(rip));
             }
+            SystemOp::JumpFarTo { selector, offset } => {
+                let cs = self
+                    .tables()?
+                    .code_segment(selector, CodeEntry::Direct, 0)?;
+                self.cpu().cs = cs;
+                return Ok(Next::Jump(offset));
+            }
             SystemOp::Int(vector) => {
                 return Ok(Next::Interrupt(Event::software(vector, self.len)));
             }
@@ -924,8 +931,13 @@ impl Instruction<'_> {
                 self.kernel_only()?;
                 self.tables()?;
                 let at = self.address(&source);
+                // A base of 4 bytes outside 64-bit mode.
+                let size = match self.width {
+                    CodeWidth::Bits64 => 10,
+                    CodeWidth::Flat32 | CodeWidth::Real16 => 6,
+                };
                 let mut image = [0u8; 10];
-                self.read_memory(at, &mut image, source.uses_stack_segment())?;
+                self.read_memory(at, &mut image[..size], source.uses_stack_segment())?;
                 let [low, high, base @ ..] = image;
                 let register = DescriptorTableReg {
                     base: u64::from_le_bytes(base),

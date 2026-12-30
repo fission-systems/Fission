@@ -39,7 +39,7 @@ The first version of the module stored much of what it did not implement: an unm
    - `system/step.rs`: one instruction either completes or raises its exception with the machine as it was before it.
    - `system/devices/`, `system/boot/`: each module states its own limits in its documentation.
 
-5. **What the machine is.** One x86-64 processor in 64-bit mode under 4-level paging (4 KiB, 2 MiB and 1 GiB pages), or, with flat segments and without paging or interrupts, in real mode or 32-bit protected mode, enough for a boot sector or a small Multiboot program that prints and powers off. No compatibility mode, no switch between modes, no XSAVE, no 5-level paging, no second processor.
+5. **What the machine is.** One x86-64 processor in 64-bit mode under 4-level paging (4 KiB, 2 MiB and 1 GiB pages), or, with flat segments and without paging, in real mode, enough for a boot sector that prints and powers off, or in 32-bit protected mode, enough for a Multiboot kernel that stays in ring 0 with its own descriptor tables and interrupts. No compatibility mode, no switch between modes, no XSAVE, no 5-level paging, no second processor.
 
 6. **What we will not do.**
    - Link, embed or copy QEMU, Bochs, SeaBIOS or OVMF source code.
@@ -53,4 +53,4 @@ The first version of the module stored much of what it did not implement: an unm
 - A guest under system RAM runs only on the interpreter, one instruction at a time, with paging and device time for each. One run on a Linux CI runner gave 495 and 719 ns per instruction for two loops that take 114 and 88 ns in user mode. A desktop operating system is out of reach at that speed.
 - Refusing instead of guessing means that a real kernel will stop early, at a named instruction. Each such stop is the next piece of work, chosen by evidence rather than by a list of features.
 - A small UEFI 2.70 subset for boot loaders is included; services outside it return `EFI_UNSUPPORTED` (`crates/fission-emulator/src/system/boot/mod.rs`). OVMF-equivalent firmware and ACPI AML execution are outside the scope.
-- Multiple processors, 32-bit modes, XSAVE and PCI interrupt routing in ACPI are follow-up work, each only when a guest needs it.
+- Multiple processors, the rest of the 32-bit modes, XSAVE and PCI interrupt routing in ACPI are follow-up work, each only when a guest needs it.

@@ -5,7 +5,7 @@
 
 This document compares `crates/fission-emulator/src/system/` with what `qemu-system-x86_64` provides to an unmodified operating system. The module is experimental; `fission_cli boot` runs it.
 
-**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3372) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
+**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3374) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
 
 ## Subsystems
 
@@ -14,10 +14,10 @@ This document compares `crates/fission-emulator/src/system/` with what `qemu-sys
 | Subsystem | Implemented | Refused or absent |
 |---|---|---|
 | Physical bus (`bus.rs`) | Sparse RAM, ROM, MMIO, ports, IRQ lines as the OR of their drivers, DMA to RAM only, counts of unhandled accesses | DMA to anything but RAM is an error the device reports |
-| Processor modes (`step.rs`) | 64-bit mode; without paging, interrupts or descriptor tables, real mode with every segment at zero (a boot sector that prints and powers off) and 32-bit protected mode with flat segments (what a Multiboot loader hands over) | Every change of mode, compatibility mode, 16-bit protected mode; outside 64-bit mode also `LGDT`, `LIDT`, control registers, segment loads, interrupts, exceptions, and string I/O in real mode |
+| Processor modes (`step.rs`) | 64-bit mode; without paging, 32-bit protected mode with flat segments (what a Multiboot loader hands over), whose kernel may load its own `GDT`, `IDT` and segment registers; without paging, interrupts or descriptor tables, real mode with every segment at zero (a boot sector that prints and powers off) | Every change of mode, compatibility mode, 16-bit protected mode; in 32-bit protected mode control registers, `LTR`, segments that are not flat, segment registers on the stack, far calls and returns; in real mode also segment loads, interrupts, exceptions and string I/O |
 | Control registers and MSRs (`x86/regs.rs`) | `CR0`, `CR2`, `CR3`, `CR4`, `CR8`, `EFER`, `STAR`, `LSTAR`, `SFMASK`, the `SYSENTER` MSRs, `FS`/`GS` bases, `PAT`, the fixed MTRRs (whose memory types change no result), `MCG_CAP` and `MCG_STATUS` with no bank, `IA32_APIC_BASE`, the TSC; `SYSCALL`, `SYSRET`, `SYSENTER` and `SYSEXIT` between 64-bit levels | An unknown MSR raises `#GP`; `SYSRET` and `SYSEXIT` to compatibility mode, `CR0.TS`, `CR0.EM`, `DR7` breakpoints and moving or disabling the local APIC stop the run |
 | Paging (`x86/mmu.rs`) | 4-level, with 4 KiB, 2 MiB and 1 GiB pages, `U/S`, `R/W`, `WP`, `NX`, `SMEP`, `SMAP`, reserved bits, accessed and dirty bits, `INVLPG`, `CR3` and global-page flushes | An access under 32-bit or PAE paging stops the run; 5-level paging and `PCID` are not advertised |
-| Interrupts and exceptions (`x86/interrupts.rs`) | 64-bit IDT delivery, `IST` and `RSP0` stacks, error codes, `#DF`, triple fault, `IRETQ`, the interrupt shadow, `HLT` wake-up; an instruction that faults restarts from unchanged state | Real-mode IVT, 16-bit and 32-bit gates, NMI, `#DB`, `#AC`, `#NM`, `#MC` and `#XM` are never raised. Not refused, and wrong for a guest that depends on them: alignment faults of `MOVAPS` and `CMPXCHG16B`, SSE with `CR4.OSFXSR` clear |
+| Interrupts and exceptions (`x86/interrupts.rs`) | 64-bit IDT delivery, `IST` and `RSP0` stacks, error codes, `#DF`, triple fault, `IRETQ`, the interrupt shadow, `HLT` wake-up; an instruction that faults restarts from unchanged state. In 32-bit protected mode the same through 32-bit gates and `IRETD`, for a kernel that stays in ring 0 | Real-mode IVT, 16-bit gates, task gates, and in 32-bit protected mode a change of the privilege level (no 32-bit `TSS`), stop the run. NMI, `#DB`, `#AC`, `#NM`, `#MC` and `#XM` are never raised. Not refused, and wrong for a guest that depends on them: alignment faults of `MOVAPS` and `CMPXCHG16B`, SSE with `CR4.OSFXSR` clear |
 | CPUID (`x86/cpuid.rs`) | Only features that work, among them `CMPXCHG16B`, `POPCNT` and x2APIC; one logical processor | No SSE3 or later, XSAVE, AVX, TSC deadline, invariant TSC or `MONITOR`. 64-bit mode makes x87, MMX, SSE and SSE2 mandatory, so they are reported although 18 of their instructions stop the run (`PSHUFW`, `MASKMOVQ`, `MASKMOVDQU`, `MOVDQ2Q`, and the x87 transcendentals, remainders, `FSCALE`, `FXTRACT` and BCD transfers); the module documentation lists them |
 | Interrupt controllers | 8259A pair with edge and level inputs, I/O APIC with Remote IRR, local APIC as xAPIC or x2APIC | An NMI, SMI, INIT or start-up message to the processor stops the run; the 8259A output does not pass through LINT0; no TSC-deadline timer |
 | Timers and ACPI | 8254, HPET with legacy replacement (no FSB delivery), PM timer, soft-off, reset. RSDP, RSDT, XSDT, FADT, MADT, MCFG, HPET and a DSDT with `_S5_` | No PM1 event block, FACS, `_PRT` or PCI root bridge, so no PCI interrupt routing through ACPI; the RTC stands still |
@@ -51,7 +51,7 @@ Never done: a boot to user space; a run of a firmware image; a comparison with `
 
 ## What was taken out
 
-These were merged into `main` between #3215 and #3372 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
+These were merged into `main` between #3215 and #3374 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
 
 | Feature | Why it is not here | What happens now |
 |---|---|---|
@@ -59,7 +59,8 @@ These were merged into `main` between #3215 and #3372 and gave a guest wrong res
 | Calls and returns through inline caches in compiled code (#3301) | They load and store the return address, so they need the memory path above | An indirect branch, a call or a return ends the compiled block |
 | `XSAVE`, `XRSTOR`, `XCR0` and AVX state (#3321, #3356, #3363) | `XSAVE` stored a header and zeroes in place of the registers, and `XRSTOR` restored nothing | Not advertised; the instructions raise `#UD` |
 | More than one processor (#3317) | The other processors got start-up messages and ran nothing | An error from the loader; a start-up message stops the run |
-| Changing the processor mode while running, and 32-bit and PAE paging | The decoder changed, but code outside 64-bit mode ran without segment bases, limits, its descriptor tables or its interrupts | The run stops |
+| Changing the processor mode while running, and 32-bit and PAE paging | The decoder changed, but code outside 64-bit mode ran without segment bases and limits | The run stops |
+| 32-bit interrupts that change the privilege level (#3374) | `IRETD` to ring 3 went on without a look at the descriptors, and an interrupt from ring 3 stayed on the stack of ring 3 | The run stops. The rest of 32-bit delivery is here, with the checks of gates and segments that it lacked (`tests/integration/system_x86/flat32.rs`, of which no test passed on `main`) |
 
 ## Next, when a guest needs it
 

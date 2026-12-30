@@ -750,29 +750,24 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         assert_eq!(run_protected(&kernel).unwrap(), b"ok2C1");
     }
 
-    /// There are no 32-bit descriptor tables, interrupts or paging.
+    /// There is no 32-bit paging, task state or change of mode. What the
+    /// kernel's own tables may hold: `tests/integration/system_x86/flat32.rs`.
     #[test]
     fn what_a_multiboot_kernel_cannot_have_stops_the_run() {
         for (code, what) in [
             (
-                &[0x0F, 0x01, 0x15, 0, 0, 0x20, 0][..], // lgdt [0x200000]
+                &[0x0F, 0x22, 0xC0][..], // mov cr0, eax
                 "a system instruction outside 64-bit mode",
             ),
             (
-                &[0x0F, 0x22, 0xC0], // mov cr0, eax
+                &[0x0F, 0x00, 0xD8], // ltr ax
                 "a system instruction outside 64-bit mode",
             ),
+            (&[0x1E], "a segment register on the stack"), // push ds
             (
-                &[0x8E, 0xD8], // mov ds, eax
-                "loading a segment in 32-bit protected mode",
+                &[0x9A, 0x40, 0, 0x10, 0, 0x10, 0], // call 0x10:0x100040
+                "loading a segment from a far pointer",
             ),
-            (
-                &[0xEA, 0x40, 0, 0x10, 0, 0x10, 0], // jmp 0x10:0x100040
-                "loading a segment outside 64-bit mode",
-            ),
-            (&[0xCD, 0x80], "interrupts outside 64-bit mode"), // int 0x80
-            (&[0x31, 0xC9, 0xF7, 0xF1], "outside 64-bit mode"), // xor ecx, ecx; div ecx
-            (&[0x0F, 0x0B], "outside 64-bit mode"),            // ud2
         ] {
             let error = run_protected(code).unwrap_err();
             let refusal = error

@@ -105,6 +105,11 @@ pub(crate) enum SystemOp {
         width: u8,
         target: MemoryOperand,
     },
+    /// `JMP ptr16:32`, which 64-bit mode does not have.
+    JumpFarTo {
+        selector: u16,
+        offset: u64,
+    },
     /// `INT n` and `INT3`.
     Int(u8),
     Int1,
@@ -222,9 +227,9 @@ pub(crate) enum Decoded {
     },
 }
 
-/// How the code is decoded: 64-bit mode, or 16-bit real mode and 32-bit
-/// protected mode, where only the instructions that need no segmentation are
-/// accepted.
+/// How the code is decoded: 64-bit mode, 32-bit protected mode with flat
+/// segments, where some system instructions are not accepted, or 16-bit real
+/// mode, where only those that need no segmentation are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeWidth {
     Bits64,
@@ -466,15 +471,23 @@ pub(crate) fn decode(bytes: &[u8], width: CodeWidth) -> Decoded {
     }
 }
 
-/// Real mode and flat protected mode: what straight-line code needs. Whatever
-/// would load a segment that is not at zero, use the interrupt table or change
-/// the mode is refused.
+/// Real mode and flat protected mode: what straight-line code needs, and in
+/// protected mode the descriptor tables and interrupts of a kernel that stays
+/// in ring 0. Whatever would load a segment that is not at zero, use the
+/// real-mode interrupt table or change the mode is refused.
 fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
     let opcode = reader.prefixes()?;
     let protected = reader.width == CodeWidth::Flat32;
     let op = match opcode {
         0x6C..=0x6F if protected && !reader.address_override => return one_byte(reader, opcode),
-        0x9C | 0x9D if protected => return one_byte(reader, opcode),
+        0x9C | 0x9D | 0xCC | 0xCD | 0xCF | 0xF1 if protected => return one_byte(reader, opcode),
+        0xCE if protected => SystemOp::Unsupported("INTO"),
+        0xEA if protected => {
+            let width = reader.operand_width();
+            let offset = reader.little_endian(width.into())?;
+            let selector = reader.little_endian(2)? as u16;
+            SystemOp::JumpFarTo { selector, offset }
+        }
         // Kernel code has no use for them, and their p-code was not compared
         // with a processor.
         0x06 | 0x0E | 0x16 | 0x1E if protected => {
@@ -500,8 +513,8 @@ fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                 None => SystemOp::Unsupported("dividing by memory at a 16-bit address"),
             }
         }
-        0x8E if protected => SystemOp::Unsupported("loading a segment in 32-bit protected mode"),
-        // Loading zero keeps every segment where the rest of the run needs it.
+        // In real mode loading zero keeps every segment where the rest of the
+        // run needs it.
         0x8E => {
             let modrm = reader.modrm()?;
             match (modrm.opcode, modrm.operand) {
@@ -510,16 +523,16 @@ fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                     source,
                 },
                 (0 | 2..=5, None) => {
-                    SystemOp::Unsupported("loading a segment from memory in real mode")
+                    SystemOp::Unsupported("loading a segment from memory at a 16-bit address")
                 }
                 _ => SystemOp::Undefined,
             }
         }
         0x07 | 0x17 | 0x1F | 0x9A | 0xC4 | 0xC5 | 0xCA | 0xCB | 0xEA => {
-            SystemOp::Unsupported("loading a segment outside 64-bit mode")
+            SystemOp::Unsupported("loading a segment from a far pointer or the stack")
         }
         0x62 | 0x9C | 0x9D | 0xCC..=0xCF | 0xD4 | 0xF1 | 0x6C..=0x6F => SystemOp::Unsupported(
-            "interrupts outside 64-bit mode, and flags on the stack and string I/O with \
+            "interrupts in real mode, BOUND and AAM, and flags on the stack and string I/O with \
              16-bit addresses",
         ),
         0xFF => match reader.modrm()?.opcode {
@@ -528,6 +541,21 @@ fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
         },
         0xD9 if protected => return one_byte(reader, opcode),
         0x0F => match reader.next()? {
+            0x01 if protected => match reader.modrm()? {
+                ModRm {
+                    operand: Some(Operand::Memory(source)),
+                    opcode: opcode @ (2 | 3),
+                    ..
+                } if !reader.operand_16 => SystemOp::LoadTable {
+                    table: if opcode == 2 {
+                        Table::Global
+                    } else {
+                        Table::Interrupt
+                    },
+                    source,
+                },
+                _ => SystemOp::Unsupported("a system instruction outside 64-bit mode"),
+            },
             0x31 if protected => SystemOp::Rdtsc,
             0xA2 => SystemOp::Cpuid,
             opcode @ (0xBC | 0xBD) => bit_scan(reader, opcode == 0xBD)?,
@@ -1160,15 +1188,34 @@ mod tests {
         }
         assert_eq!(op(&[0x9C]), SystemOp::Pushf { width: 4 });
         assert_eq!(op(&[0x66, 0x9D]), SystemOp::Popf { width: 2 });
+        assert_eq!(op(&[0xCD, 0x80]), SystemOp::Int(0x80));
+        assert_eq!(op(&[0xCF]), SystemOp::Iret { width: 4 });
+        assert_eq!(
+            op(&[0xEA, 0x40, 0x00, 0x10, 0x00, 0x08, 0x00]), // jmp 8:0x100040
+            SystemOp::JumpFarTo {
+                selector: 8,
+                offset: 0x10_0040
+            }
+        );
+        assert_eq!(
+            op(&[0x0F, 0x01, 0x1D, 0x40, 0x00, 0x10, 0x00]), // lidt [0x100040]
+            SystemOp::LoadTable {
+                table: Table::Interrupt,
+                source: absolute
+            }
+        );
         // 48h is DEC EAX, not REX.W.
         assert_eq!(decode(&[0x48, 0x9C], CodeWidth::Flat32), Decoded::Ordinary);
         for bytes in [
-            &[0x8E, 0xD8][..],               // mov ds, eax
-            &[0xEA, 0, 0, 0, 0, 8, 0],       // jmp 8:0
+            &[0x67, 0x8E, 0x1E, 0, 0][..],   // mov ds, [0] with a 16-bit address
+            &[0x9A, 0, 0, 0, 0, 8, 0],       // call 8:0
             &[0x0F, 0x22, 0xC0],             // mov cr0, eax
-            &[0x0F, 0x01, 0x15, 0, 0, 0, 0], // lgdt [0]
+            &[0x0F, 0x01, 0x05, 0, 0, 0, 0], // sgdt [0]
+            &[0x66, 0x0F, 0x01, 0x15, 0, 0, 0, 0], // lgdt [0] with a 24-bit base
+            &[0x0F, 0x01, 0xE0],             // smsw eax
+            &[0x0F, 0x00, 0xD8],             // ltr ax
             &[0x0F, 0x30],                   // wrmsr
-            &[0xCD, 0x80],                   // int 0x80
+            &[0xCE],                         // into
             &[0x1E],                         // push ds
             &[0x67, 0xF7, 0x36, 0, 0],       // div dword [0] with a 16-bit address
             &[0x67, 0x6E],                   // outsb from SI

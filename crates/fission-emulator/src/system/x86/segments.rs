@@ -1,13 +1,16 @@
-//! Loading segments from the descriptor tables in 64-bit mode, with the checks
-//! and error codes of the Intel SDM (Vol. 3A chapters 3, 5 and 7).
+//! Loading segments from the descriptor tables in 64-bit mode and 32-bit
+//! protected mode, with the checks and error codes of the Intel SDM (Vol. 3A
+//! chapters 3, 5 and 7).
 //!
 //! Descriptor tables are read through paging, as the processor's own accesses.
-//! Call gates, task gates and segments that are not 64-bit code are
-//! [`Abort::Unsupported`]: compatibility mode is not modelled.
+//! Call gates, task gates and code segments of another width are
+//! [`Abort::Unsupported`]: neither compatibility mode nor 16-bit protected
+//! mode is modelled. The limit and base of a 32-bit segment are loaded, and
+//! the runner stops at one that is not flat.
 
 use crate::system::x86::linear::LinearMemory;
 use crate::system::x86::mmu::{MemFault, is_canonical};
-use crate::system::x86::regs::{SegmentCache, SegmentDescriptor, SegmentReg, StateFault};
+use crate::system::x86::regs::{SegmentCache, SegmentDescriptor, SegmentReg, StateFault, X86Mode};
 
 /// Standard x86 architectural exception vectors.
 pub mod vector {
@@ -204,10 +207,15 @@ impl LinearMemory<'_> {
             CodeEntry::Return if segment.conforming() => rpl >= cpl && segment.dpl() <= rpl,
             CodeEntry::Return => rpl >= cpl && segment.dpl() == rpl,
         };
-        if !allowed || (segment.long_mode() && segment.default_big()) {
+        // Bit L means nothing to a processor that is not in long mode.
+        let long = self.cpu.mode() == X86Mode::Long64;
+        if !allowed || (long && segment.long_mode() && segment.default_big()) {
             return Err(refused);
         }
-        if !segment.long_mode() {
+        if !long && !segment.default_big() {
+            return Err(Abort::Unsupported("16-bit protected mode"));
+        }
+        if long && !segment.long_mode() {
             return Err(if entry == CodeEntry::Gate {
                 refused
             } else {
@@ -228,11 +236,11 @@ impl LinearMemory<'_> {
         Ok(found.cache)
     }
 
-    /// `SS` for code running at `cpl` in 64-bit mode.
+    /// `SS` for code running at `cpl`. Only 64-bit mode runs without one.
     pub(crate) fn stack_segment(&mut self, selector: u16, cpl: u8) -> Result<SegmentCache, Abort> {
         let rpl = (selector & 3) as u8;
         if (selector & !3) == 0 {
-            return if cpl < 3 && rpl == cpl {
+            return if cpl < 3 && rpl == cpl && self.cpu.mode() == X86Mode::Long64 {
                 Ok(SegmentCache::null(selector))
             } else {
                 Err(Exception::general_protection(0).into())

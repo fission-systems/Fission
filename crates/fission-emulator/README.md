@@ -68,8 +68,8 @@ applications, and a small UEFI firmware. `SystemRunner` drives it.
 
 No operating system has been booted on it, and no result has been compared
 with QEMU. It runs one processor, in 64-bit mode or, with flat segments and
-without paging or interrupts, in real mode or 32-bit protected mode. A guest
-that needs something else stops the run with `UnsupportedGuest`, which names
+without paging, in 32-bit protected mode (ring 0 only) or real mode (without
+interrupts). A guest that needs something else stops the run with `UnsupportedGuest`, which names
 the instruction and the reason. `fission_cli boot` calls
 `system::boot_system_file`; nothing else uses the module, and its API may
 change in any release. The

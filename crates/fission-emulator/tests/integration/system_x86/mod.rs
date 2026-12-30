@@ -8,6 +8,7 @@
 
 mod exceptions;
 mod features;
+mod flat32;
 mod instructions;
 mod machine;
 mod paging;
