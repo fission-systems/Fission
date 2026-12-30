@@ -105,6 +105,7 @@ fn printed_function(
                 || line.starts_with("v-")
                 || line.starts_with("p[")
                 || line.starts_with("return")
+                || line.starts_with("switch")
         })
         .unwrap_or_else(|| panic!("no statement in:\n{text}"))
         .to_string()
@@ -137,6 +138,87 @@ fn a_file_scope_pointer_subtracted_from_an_integer_becomes_one() {
         ]),
         "v = w - g;"
     );
+}
+
+/// C takes a pointer in every other test, but not in a `switch`.
+#[test]
+fn a_switch_on_a_pointer_typed_variable_switches_on_an_integer() {
+    let switch_on = |bits: u32, ty: NirType| {
+        let target = CTarget {
+            pointer_bits: Some(bits),
+            ..CTarget::default()
+        };
+        let switch = HirStmt::Switch {
+            origin: Default::default(),
+            expr: var("p"),
+            cases: vec![fission_midend_core::ir::HirSwitchCase {
+                values: vec![1],
+                body: vec![HirStmt::Return(None, Default::default())],
+            }],
+            default: vec![],
+        };
+        printed_with(target, &[], &[("p", ty)], switch)
+    };
+    let pointer = NirType::Ptr(Box::new(int(8, true)));
+    assert_eq!(
+        switch_on(64, pointer.clone()),
+        "switch ((unsigned long long)p) {"
+    );
+    assert_eq!(switch_on(32, pointer), "switch ((unsigned int)p) {");
+    assert_eq!(switch_on(64, int(32, true)), "switch (p) {");
+}
+
+#[test]
+fn an_element_read_through_a_void_pointer_names_its_type() {
+    let element = HirExpr::Index {
+        base: Box::new(var("p")),
+        index: Box::new(var("i")),
+        elem_ty: int(32, false),
+    };
+    let locals = [
+        ("p", NirType::Ptr(Box::new(NirType::Unknown))),
+        ("i", int(64, false)),
+        ("v", int(32, false)),
+    ];
+    assert_eq!(
+        printed(&locals, assign("v", element)),
+        "v = ((unsigned int *)(p))[i];"
+    );
+}
+
+/// A callee's parameter type can declare a word whose arithmetic counts bytes.
+/// C counts it in what the declaration points at.
+#[test]
+fn a_word_declared_as_a_pointer_still_counts_bytes() {
+    let word = int(64, false);
+    let offset = |op, base| bin(op, var(base), num(4, word.clone()), word.clone());
+    let print = |declared, v_declared, value| {
+        let locals = [
+            ("p", word.clone(), Some(declared)),
+            ("v", word.clone(), v_declared),
+        ];
+        printed_declared(&locals, assign("v", value))
+    };
+    for wide in ["int *", "timespec *", "char **"] {
+        let stored = print(wide, None, offset(HirBinaryOp::Add, "p"));
+        assert_eq!(stored, "v = (unsigned long long)p + 4;", "{wide}");
+        let below = print(wide, None, offset(HirBinaryOp::Sub, "p"));
+        assert_eq!(below, "v = (unsigned long long)p - 4;", "{wide}");
+        // The integer goes back into a pointer only through a cast.
+        let copied = print(wide, Some(wide), offset(HirBinaryOp::Add, "p"));
+        let expected = format!("v = ({wide})((unsigned long long)p + 4);");
+        assert_eq!(copied, expected);
+        let stepped = print(wide, Some(wide), offset(HirBinaryOp::Add, "v"));
+        let expected = format!("v = ({wide})((unsigned long long)v + 4);");
+        assert_eq!(stepped, expected);
+    }
+    // C steps these by bytes as well.
+    for narrow in ["char *", "void *"] {
+        let stored = print(narrow, None, offset(HirBinaryOp::Add, "p"));
+        assert_eq!(stored, "v = p + 4;", "{narrow}");
+        let stepped = print(narrow, Some(narrow), offset(HirBinaryOp::Add, "v"));
+        assert_eq!(stepped, "v += 4;", "{narrow}");
+    }
 }
 
 #[test]

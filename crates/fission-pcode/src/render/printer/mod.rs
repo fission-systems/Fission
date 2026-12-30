@@ -565,6 +565,55 @@ impl<'a> PrintCtx<'a> {
         }
     }
 
+    /// Whether C counts arithmetic on the variable `expr` in more than the
+    /// bytes it counts: a machine word declared by the pointer type a callee
+    /// names (`int *`, `timespec *`) that was not recovered as a pointer.
+    fn word_steps_as_wide_pointer(&self, expr: &HirExpr) -> bool {
+        let HirExpr::Var(name) = expr else {
+            return false;
+        };
+        let name = name.as_str();
+        !self.expr_is_pointer(expr)
+            && self.pointer_decl_names.contains(name)
+            && !self.declared_pointee_is_void(name)
+            && self.decl_type_text.get(name).is_some_and(|text| {
+                text.trim_end().ends_with('*') && surface_pointee_byte_size(text) != Some(1)
+            })
+    }
+
+    /// Whether `expr` is a sum with a [`Self::word_steps_as_wide_pointer`]
+    /// term. It prints as an integer, which C does not store in a pointer
+    /// without a cast.
+    fn sums_a_wide_pointer_word(&self, expr: &HirExpr) -> bool {
+        self.sums_a_wide_pointer_word_at(expr, 0)
+    }
+
+    fn sums_a_wide_pointer_word_at(&self, expr: &HirExpr, depth: usize) -> bool {
+        let HirExpr::Binary {
+            op: HirBinaryOp::Add | HirBinaryOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        else {
+            return false;
+        };
+        depth <= 8
+            && [lhs, rhs].into_iter().any(|term| {
+                self.word_steps_as_wide_pointer(term)
+                    || self.sums_a_wide_pointer_word_at(term, depth + 1)
+            })
+    }
+
+    /// The integer type as wide as a pointer. gcc sign-extends a pointer it
+    /// converts to a wider one.
+    fn pointer_integer_type(&self) -> &'static str {
+        match self.target.pointer_bits {
+            Some(bits) if bits <= 32 => "unsigned int",
+            _ => "unsigned long long",
+        }
+    }
+
     /// Whether `name` is a file-scope object the unit declares as a pointer.
     fn global_is_declared_pointer(&self, name: &str) -> bool {
         !self.var_types.contains_key(name)
@@ -663,6 +712,10 @@ impl<'a> PrintCtx<'a> {
     fn direct_var_has_scalar_access_width_mismatch(&self, name: &str, access_ty: &NirType) -> bool {
         if !self.pointer_decl_names.contains(name) {
             return false;
+        }
+        // `p[i]` has no element to read when `p` is a `void *`.
+        if self.declared_pointee_is_void(name) {
+            return true;
         }
         let Some(declared_size) = self
             .decl_type_text

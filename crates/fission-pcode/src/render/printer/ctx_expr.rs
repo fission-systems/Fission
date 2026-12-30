@@ -192,9 +192,20 @@ pub(super) fn print_expr_prec_ctx(
     print_typed(expr, depth, ctx).into_at(parent_prec)
 }
 
-/// An expression tested against zero: an `if`, a loop test or a `switch`.
+/// An expression tested against zero: an `if` or a loop test.
 pub(super) fn print_tested_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
     print_typed(expr, 0, ctx).for_value().into_at(0)
+}
+
+/// The quantity of a `switch`. It has to be an integer, whatever the value was
+/// recovered as; C refuses a pointer there, unlike in the other tests.
+pub(super) fn print_switch_quantity(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+    if !ctx.operand_prints_as_pointer(expr) {
+        return print_tested_expr(expr, ctx);
+    }
+    let integer = ctx.pointer_integer_type();
+    let pointer = print_typed(expr, 0, ctx).for_value().into_at(110);
+    format!("({integer}){pointer}")
 }
 
 /// An address or a subscript: C extends it to pointer width by its own type.
@@ -719,6 +730,12 @@ fn print_binary_ctx(
     if matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub) {
         lhs_str = as_byte_address(lhs, lhs_str);
         rhs_str = as_byte_address(rhs, rhs_str);
+        // So is arithmetic on a machine word that is only declared a pointer.
+        for (operand, text) in [(lhs, &mut lhs_str), (rhs, &mut rhs_str)] {
+            if ctx.word_steps_as_wide_pointer(operand) && !text.starts_with('(') {
+                *text = format!("({}){text}", ctx.pointer_integer_type());
+            }
+        }
     }
     if rejects_pointer_operands(op) {
         if ctx.operand_prints_as_pointer(lhs) || printed_operand_is_pointer_var(&lhs_str, ctx) {
@@ -1007,8 +1024,14 @@ pub(super) fn try_compound_assignment(
     // If the LHS variable is a pointer type and the operation is scalar-only,
     // we cannot emit `ptr *= val` / `ptr &= val` (invalid C). Keep the same
     // surface variable but force the arithmetic through a pointer-sized scalar.
+    // `ptr += val` is valid, but counts in what `ptr` is declared to point at.
     let var_is_ptr = ctx.pointer_decl_names.contains(var_name.as_str());
-    if var_is_ptr && let Some(op_str) = pointer_scalar_compound_op(*op) {
+    let integer_op = match op {
+        HirBinaryOp::Add if ctx.word_steps_as_wide_pointer(lhs_expr) => Some("+"),
+        HirBinaryOp::Sub if ctx.word_steps_as_wide_pointer(lhs_expr) => Some("-"),
+        _ => pointer_scalar_compound_op(*op),
+    };
+    if var_is_ptr && let Some(op_str) = integer_op {
         let ptr_ty = ctx
             .decl_type_text
             .get(var_name.as_str())
@@ -1133,6 +1156,15 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
         NirType::Int { .. } if ctx.expr_has_pointer_like_result(rhs) => {
             format!("({})(unsigned long long)({rhs_str})", print_type(lhs_ty))
         }
+        NirType::Int { .. }
+            if ctx.pointer_decl_names.contains(var_name.as_str())
+                && ctx.sums_a_wide_pointer_word(rhs) =>
+        {
+            match ctx.decl_type_text.get(var_name.as_str()) {
+                Some(declaration) => format!("({declaration})({rhs_str})"),
+                None => rhs_str,
+            }
+        }
         _ => rhs_str,
     }
 }
@@ -1206,6 +1238,11 @@ pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
                 "({})(unsigned long long)({expr_str})",
                 print_type(ctx.return_type)
             )
+        }
+        NirType::Int { .. }
+            if ctx.return_text.trim_end().ends_with('*') && ctx.sums_a_wide_pointer_word(expr) =>
+        {
+            format!("({})({expr_str})", ctx.return_text)
         }
         _ => expr_str,
     }

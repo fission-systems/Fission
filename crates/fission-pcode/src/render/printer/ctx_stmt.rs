@@ -145,7 +145,10 @@ pub(super) fn print_stmt_with_indent_ctx(
             ..
         } => {
             out.push_str(&pad);
-            out.push_str(&format!("switch ({}) {{\n", print_tested_expr(expr, ctx)));
+            out.push_str(&format!(
+                "switch ({}) {{\n",
+                print_switch_quantity(expr, ctx)
+            ));
             for (c_idx, case) in cases.iter().enumerate() {
                 let next_label = if c_idx + 1 < cases.len() {
                     let next_case_body = &cases[c_idx + 1].body;
