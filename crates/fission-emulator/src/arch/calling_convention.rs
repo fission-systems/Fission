@@ -52,7 +52,22 @@ pub trait CallingConvention: Send + Sync {
     ///
     /// x86-64 Win64: offset = 0x28 + n * 8  (4 slots shadow space + retaddr)
     /// x86-64 SysV:  offset = 0x00 + n * 8  (no shadow space)
+    ///
+    /// Where [`Self::stack_grows_up`], the argument is below the stack pointer
+    /// and this is its negative offset in two's complement: add it wrapping.
     fn stack_arg_offset(&self, n: usize) -> u64;
+
+    /// Whether a function's frame lies above the stack pointer it is entered
+    /// with, and the caller's frame and stack arguments below it (PA-RISC).
+    fn stack_grows_up(&self) -> bool {
+        false
+    }
+
+    /// The register that holds the image's data pointer in every function,
+    /// and the linker symbol of its value.
+    fn global_pointer(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
 
     /// The callee returns to `return_addr_reg() + return_addr_offset()`.
     /// MicroBlaze `brlid r15` leaves the call's own address in r15 and

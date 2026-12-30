@@ -562,6 +562,12 @@ impl CallingConvention for PaRiscCc {
     fn stack_arg_offset(&self, n: usize) -> u64 {
         (-52i64 - 4 * n as i64) as u64
     }
+    fn stack_grows_up(&self) -> bool {
+        true
+    }
+    fn global_pointer(&self) -> Option<(&'static str, &'static str)> {
+        Some(("dp", "$global$"))
+    }
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         Some(["r29", "r28"])
     }

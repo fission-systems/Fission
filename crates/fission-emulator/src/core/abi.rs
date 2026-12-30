@@ -565,7 +565,9 @@ impl Emulator {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
-            let bytes = self.state.read_space(ram, sp + stack_off, ptr_size)?;
+            let bytes = self
+                .state
+                .read_space(ram, sp.wrapping_add(stack_off), ptr_size)?;
             Ok(crate::pcode::state::decode_u64(
                 &bytes,
                 self.state.spaces_layout.big_endian,

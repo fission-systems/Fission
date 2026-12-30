@@ -486,6 +486,12 @@ impl SyscallAbi {
             (SyscallTable::Alpha, 0x8004_7476) => 0x5410, // TIOCSPGRP
             (SyscallTable::Alpha, 0x4008_7468) => 0x5413, // TIOCGWINSZ
             (SyscallTable::Alpha, 0x8008_7467) => 0x5414, // TIOCSWINSZ
+            (SyscallTable::PaRisc32, 0x4024_5410) => 0x5401, // TCGETS
+            (SyscallTable::PaRisc32, 0x8024_5411) => 0x5402, // TCSETS
+            (SyscallTable::PaRisc32, 0x8024_5412) => 0x5403, // TCSETSW
+            (SyscallTable::PaRisc32, 0x8024_5413) => 0x5404, // TCSETSF
+            (SyscallTable::PaRisc32, 0x4004_541e) => 0x540f, // TIOCGPGRP
+            (SyscallTable::PaRisc32, 0x8004_541d) => 0x5410, // TIOCSPGRP
             _ => request,
         }
     }
@@ -1387,6 +1393,13 @@ mod tests {
         for n in [0u64, 1, 60, 231, 999] {
             assert_eq!(abi.canonical_number(n), Some(n));
         }
+    }
+
+    #[test]
+    fn pa_risc_has_its_own_terminal_requests() {
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::parisc32()).unwrap();
+        assert_eq!(abi.ioctl_to_generic(0x4024_5410), 0x5401); // TCGETS
+        assert_eq!(abi.ioctl_to_generic(0x5413), 0x5413); // TIOCGWINSZ
     }
 
     #[test]
