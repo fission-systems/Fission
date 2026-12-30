@@ -22,7 +22,7 @@
 
 use crate::arch::TruncOverflow;
 use crate::float_ops::float_trunc_unsigned;
-use crate::fp_environment::{FpEnvironment, FpRegisters};
+use crate::fp_environment::{FpEnvironment, FpRegisters, X87Integral};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -44,6 +44,46 @@ pub enum InterpExit {
     PrefixCall(u64),
     /// The guest asked to stop (`exit` HLE, halt).
     Halt,
+}
+
+/// The FCW-controlled domain of an x87 arithmetic op or narrowing store.
+/// Extended-width arithmetic and narrowing conversions belong to x87,
+/// independently of the SSE MXCSR control/status register.
+fn x87_arithmetic_domain(op: &PcodeOp) -> Option<FpRegisters> {
+    let out = op.output.as_ref()?;
+    match (op.opcode, op.inputs.as_slice()) {
+        (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
+            Some(FpRegisters::X87Store)
+        }
+        (
+            PcodeOpcode::FloatAdd
+            | PcodeOpcode::FloatSub
+            | PcodeOpcode::FloatMult
+            | PcodeOpcode::FloatDiv,
+            [a, b],
+        ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
+        (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+            Some(FpRegisters::X87Arithmetic)
+        }
+        _ => None,
+    }
+}
+
+/// The width FIST(P) stores: that of the `trunc` of the rounded value later
+/// in the same instruction.
+fn x87_stored_width(rounded: &Varnode, rest: &[PcodeOp]) -> Option<u32> {
+    let whole = |v: &Varnode| (v.space_id, v.offset, v.size);
+    rest.iter()
+        .find(|next| {
+            next.opcode == PcodeOpcode::FloatTrunc
+                && next
+                    .inputs
+                    .first()
+                    .is_some_and(|input| whole(input) == whole(rounded))
+        })?
+        .output
+        .as_ref()
+        .map(|stored| stored.size)
 }
 
 /// A translation block flattened for the interpreter: built once when the
@@ -775,39 +815,89 @@ fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
 }
 
 impl Emulator {
-    fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
+    /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
+    /// belongs to, from its operand and the rest of the instruction's p-code:
+    /// FIST(P) is `tmp = round(ST0)` then `trunc(tmp)`, FRNDINT only the
+    /// round, FPREM1 rounds a computed quotient and FISTTP truncates ST0.
+    fn x87_integral(
+        &self,
+        flat: &[PcodeOp],
+        starts_at: &[Vec<(u64, u32)>],
+        idx: usize,
+    ) -> Option<X87Integral> {
+        let op = &flat[idx];
+        if !matches!(op.opcode, PcodeOpcode::FloatRound | PcodeOpcode::FloatTrunc) {
+            return None;
+        }
+        let (out, [a]) = (op.output.as_ref()?, op.inputs.as_slice()) else {
+            return None;
+        };
+        if a.size != 10 {
+            return None;
+        }
+        let from_register = a.space_id == self.state.register_space();
+        match op.opcode {
+            PcodeOpcode::FloatTrunc => {
+                (from_register && matches!(out.size, 2 | 4 | 8)).then_some(X87Integral::Fisttp)
+            }
+            _ if out.size != 10 => None,
+            _ if !from_register => Some(X87Integral::Quotient),
+            _ => {
+                let end = (idx + 1..flat.len())
+                    .find(|&next| !starts_at[next].is_empty())
+                    .unwrap_or(flat.len());
+                Some(
+                    x87_stored_width(out, &flat[idx + 1..end])
+                        .map_or(X87Integral::Frndint, |bytes| X87Integral::Fist { bytes }),
+                )
+            }
+        }
+    }
+
+    /// The FCW-controlled environment of an x87 op; `None` for any other.
+    /// Arithmetic and narrowing stores have a symbolic model that rounds to
+    /// nearest-even, so symbolic execution refuses them. No symbolic value
+    /// models an x87 operand of a rounding to an integer, so it claims none.
+    fn x87_environment(
+        &mut self,
+        op: &PcodeOp,
+        integral: Option<X87Integral>,
+    ) -> anyhow::Result<Option<FpEnvironment>> {
+        // Rounding to an integer reads FCW.RC but not precision control, so
+        // it takes the store domain.
+        let Some(domain) = integral
+            .map(|_| FpRegisters::X87Store)
+            .or_else(|| x87_arithmetic_domain(op))
+        else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            integral.is_some() || !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+            "symbolic x87 dynamic rounding not implemented"
+        );
+        let control = self.read_register_u64("FPUControlWord")?;
+        let status = self.read_register_u64("FPUStatusWord")?;
+        self.read_register_u64("C1")?;
+        let mut env = FpEnvironment::new(domain, control, status)?;
+        env.integral = integral;
+        if let Some(rounding) = integral.and_then(X87Integral::fixed_rounding) {
+            env.rounding = rounding;
+        }
+        Ok(Some(env))
+    }
+
+    fn ieee_fp_environment(
+        &mut self,
+        op: &PcodeOp,
+        x87_integral: Option<X87Integral>,
+    ) -> anyhow::Result<Option<FpEnvironment>> {
         let Some(out) = &op.output else {
             return Ok(None);
         };
         let x86 = self.arch.name.starts_with("x86:");
         let arm = self.arch.name.starts_with("AARCH64");
-        // Extended-width arithmetic and narrowing conversions belong to
-        // x87, independently of the SSE MXCSR control/status register.
-        let x87_domain = match (op.opcode, op.inputs.as_slice()) {
-            (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
-                Some(FpRegisters::X87Store)
-            }
-            (
-                PcodeOpcode::FloatAdd
-                | PcodeOpcode::FloatSub
-                | PcodeOpcode::FloatMult
-                | PcodeOpcode::FloatDiv,
-                [a, b],
-            ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
-            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
-                Some(FpRegisters::X87Arithmetic)
-            }
-            _ => None,
-        };
-        if x86 && let Some(domain) = x87_domain {
-            anyhow::ensure!(
-                !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
-                "symbolic x87 dynamic rounding not implemented"
-            );
-            let control = self.read_register_u64("FPUControlWord")?;
-            let status = self.read_register_u64("FPUStatusWord")?;
-            self.read_register_u64("C1")?;
-            return Ok(Some(FpEnvironment::new(domain, control, status)?));
+        if x86 && let Some(env) = self.x87_environment(op, x87_integral)? {
+            return Ok(Some(env));
         }
         if x86 {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
@@ -1242,7 +1332,8 @@ impl Emulator {
             // IEEE format conversions. Explicit rounding is separate.
             // x87 arithmetic and narrowing stores use FCW instead of MXCSR;
             // physical x87 stack management remains separate.
-            let fp_env = self.ieee_fp_environment(op)?;
+            let x87_integral = self.x87_integral(flat, starts_at, idx);
+            let fp_env = self.ieee_fp_environment(op, x87_integral)?;
             // The x87 status writes are interpreter-side effects rather than
             // explicit p-code outputs. Save them before a potentially faulting
             // direct memory conversion or the following STORE.
@@ -1673,6 +1764,13 @@ impl Emulator {
         }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
+        // Alpha's `callsys` lifts to `v0 = syscall(..); a3 = syscall_error();`.
+        // The handler has already set both registers, so these two values are
+        // read back from them. `syscall_error` is not a second kernel entry.
+        if userop_name == "syscall_error" && self.arch.name.starts_with("21264:") {
+            self.callother_result = self.read_register_u64("a3")?;
+            return Ok(());
+        }
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
@@ -1830,6 +1928,12 @@ impl Emulator {
         // that is what the trap's result names.
         if syscall_entry && userop_name == "sw_trap" {
             self.callother_result = self.current_instruction_fallthrough();
+        }
+        if syscall_entry && userop_name == "syscall" && output_size != 0 {
+            if let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch)
+            {
+                self.callother_result = self.read_register_u64(abi.result)?;
+            }
         }
         // Under `UnansweredUseropPolicy::Fail` this stops here, before the
         // caller writes `callother_result` (a `0` nothing computed) to the

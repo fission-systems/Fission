@@ -112,7 +112,8 @@ pub use linear_body::{
     lower_linear_body_with_budget, shared_exit_for_indices, shared_linear_exit,
 };
 pub use linear_multiblock::{
-    build_linear_multiblock_body, lower_structured_switch_terminator, switch_recovery_cfg_admitted,
+    build_goto_body, build_linear_multiblock_body, lower_structured_switch_terminator,
+    switch_recovery_cfg_admitted,
 };
 pub use linear_recovery::{
     SESE_REGION_PROOF_BUDGET_CALLS, build_linear_sese_child_fallback,

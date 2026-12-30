@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "56dbbeee97d2d24a922307a472b18184f719cd2b0c76d503a6a1f85223711e36",
-      "size": 81039,
+      "sha256": "6f73b9b372346eda9310bb8cbffff5f20291df8a70a84e2adc7e2a518e98a04d",
+      "size": 81356,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "180d3a14fbab6a5dfca7d9dc9f73cd68206bb46ff07cfb683f586e9130dc2ae3",
+      "sha256": "cfab749cb454413459306d7495ad4ad523517021bd792f91a8fd283690e7aece",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -1324,8 +1324,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/Alpha/alpha.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Alpha/data/languages/alpha.sinc",
-      "sha256": "26ea3c81254b6568d60cfb53f4c4892009d607e294154e4548b60a61f69d1af2",
-      "size": 77325
+      "sha256": "ba53c074fab7d486a80f6c3bdccf7e4dba4681bb22e684713c22bad5b2c27dc2",
+      "size": 77542
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Alpha/alpha_nt.dwarf",

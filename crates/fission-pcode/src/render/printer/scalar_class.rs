@@ -186,7 +186,7 @@ impl PrintCtx<'_> {
             return None;
         }
         let ty = wanted.sized(scalar_bits(ty)?)?;
-        let ptr = print_expr_with_ctx(ptr, self);
+        let ptr = print_address(ptr, 0, self);
         Some(format!("*({} *)({ptr})", print_type(&ty)))
     }
 
@@ -203,10 +203,7 @@ impl PrintCtx<'_> {
         }
         let ty = wanted.sized(scalar_bits(elem_ty)?)?;
         let base = print_expr_with_ctx(base, self);
-        let mut subscript = print_expr_with_ctx(index, self);
-        if self.operand_prints_as_pointer(index) {
-            subscript = format!("(unsigned long long){subscript}");
-        }
+        let subscript = print_subscript(index, 0, self);
         Some(format!("(({} *)({base}))[{subscript}]", print_type(&ty)))
     }
 

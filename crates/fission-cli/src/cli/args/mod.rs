@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod decomp_dir;
 mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
@@ -9,6 +10,7 @@ mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use decomp_dir::DecompDirArgs;
 pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
@@ -94,6 +96,8 @@ pub enum ParsedInvocation {
     Sandbox(SandboxArgs),
     /// Solver- and emulator-backed DIR/HIR correctness verification
     Verify(VerifyArgs),
+    /// Every program under a folder, decompiled in one process
+    DecompDir(DecompDirArgs),
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
@@ -466,6 +470,9 @@ pub enum ScriptCmd {
         /// Launch the binary under the emulator and give the script a
         /// `machine` to drive.
         emulator: bool,
+        /// Precompute the disassembly-backed static call graph and xref index
+        /// for script relation queries.
+        relations: bool,
         /// Snapshot interval for a recorded machine; 0 records nothing.
         record_interval: u64,
         /// Wall-clock budget in milliseconds.
@@ -628,6 +635,8 @@ enum CliCommand {
     PcodeTopology(PcodeTopologyArgs),
     /// Decompile one function or all discovered functions
     Decomp(DecompArgs),
+    /// Decompile every program under a folder in one process
+    DecompDir(DecompDirArgs),
     /// Extract binary strings
     Strings(StringsArgs),
     /// Hex dump of the bytes at an address
@@ -1819,8 +1828,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. `--relations` enables static caller/callee and xref queries; without it, the script only receives the binary inventory. `--emulator` also gives the script `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.exe --script callers.rhai --relations --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1861,6 +1870,11 @@ struct ScriptRunArgs {
     /// only reads the file.
     #[arg(long)]
     emulator: bool,
+
+    /// Build static caller/callee and xref relations for the script.
+    /// This decodes the binary's functions and is disabled by default.
+    #[arg(long)]
+    relations: bool,
 
     /// Record the machine's execution so the script can call
     /// `machine.seek(step)` and `machine.back_step()` (needs `--emulator`)
@@ -1923,6 +1937,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "nir-stats",
     "pcode-topology",
     "decomp",
+    "decomp-dir",
     "strings",
     "hex",
     "search",
@@ -2054,6 +2069,16 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             verify.load = load_flags;
             ParsedInvocation::Verify(verify)
         }
+        // Only what can apply to every file under the folder.
+        ParsedInvocation::DecompDir(mut run) => {
+            run.load = GlobalLoadFlags {
+                library_paths,
+                no_analysis_db,
+                ..GlobalLoadFlags::default()
+            };
+            run.no_unpack = no_unpack;
+            ParsedInvocation::DecompDir(run)
+        }
         ParsedInvocation::Sandbox(mut sandbox) => {
             sandbox.load = load_flags;
             ParsedInvocation::Sandbox(sandbox)
@@ -2102,6 +2127,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Script(_) => ("script", "script"),
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
+        ParsedInvocation::DecompDir(_) => ("decomp-dir", "decomp-dir"),
         ParsedInvocation::Db(_) => ("db", "db"),
         ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
             ("resources", "resources")
@@ -2164,6 +2190,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
         &["strlen"],
         &["capabilities"],
         &["python"],
+        &["dir", "-o", "out"],
     ];
     for tail in TAILS {
         let argv: Vec<&str> = ["fission_cli"]
@@ -2194,32 +2221,36 @@ fn normalize_resources(resources: ResourcesArgs) -> ParsedInvocation {
     }
 }
 
+fn normalize_script(script: ScriptArgs) -> ParsedInvocation {
+    let invocation = match script.command {
+        ScriptCommand::Check(c) => ScriptInvocation {
+            verbose: c.verbose,
+            cmd: ScriptCmd::Check { script: c.script },
+        },
+        ScriptCommand::Run(r) => ScriptInvocation {
+            verbose: r.verbose,
+            cmd: ScriptCmd::Run {
+                binary: r.binary,
+                script: r.script,
+                json: r.json,
+                emulator: r.emulator,
+                relations: r.relations,
+                record_interval: if r.record { r.record_interval } else { 0 },
+                timeout_ms: r.timeout_ms,
+                max_ops: r.max_ops,
+                max_output_bytes: r.max_output_bytes,
+                max_findings: r.max_findings,
+            },
+        },
+    };
+    ParsedInvocation::Script(invocation)
+}
+
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
     match cli.command {
-        CliCommand::Script(script) => {
-            let invocation = match script.command {
-                ScriptCommand::Check(c) => ScriptInvocation {
-                    verbose: c.verbose,
-                    cmd: ScriptCmd::Check { script: c.script },
-                },
-                ScriptCommand::Run(r) => ScriptInvocation {
-                    verbose: r.verbose,
-                    cmd: ScriptCmd::Run {
-                        binary: r.binary,
-                        script: r.script,
-                        json: r.json,
-                        emulator: r.emulator,
-                        record_interval: if r.record { r.record_interval } else { 0 },
-                        timeout_ms: r.timeout_ms,
-                        max_ops: r.max_ops,
-                        max_output_bytes: r.max_output_bytes,
-                        max_findings: r.max_findings,
-                    },
-                },
-            };
-            ParsedInvocation::Script(invocation)
-        }
+        CliCommand::Script(script) => normalize_script(script),
         CliCommand::Db(db) => ParsedInvocation::Db(db),
+        CliCommand::DecompDir(run) => ParsedInvocation::DecompDir(run),
         CliCommand::Resources(resources) => normalize_resources(resources),
         cmd => {
             let args = match cmd {
@@ -2517,6 +2548,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
+                CliCommand::DecompDir(_) => unreachable!("decomp-dir branch handled above"),
             };
             ParsedInvocation::OneShot(args)
         }
@@ -2579,6 +2611,7 @@ mod tests {
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Compile(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::DecompDir(_) => panic!("expected one-shot canonical parse"),
         }
     }
 

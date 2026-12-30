@@ -63,6 +63,33 @@ pub(crate) fn s390_static_rounding(code: [u8; 6]) -> Result<Option<u64>> {
     })
 }
 
+/// The x87 instruction a `round` or `trunc` p-code op is a step of. Each
+/// raises its own flags (Intel SDM vol. 2A, FIST, FISTTP, FRNDINT, FPREM1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum X87Integral {
+    /// FRNDINT: ST0 made integral by FCW.RC.
+    Frndint,
+    /// FIST(P): the `round` step carries the status of the whole instruction;
+    /// the `trunc` after it stores `bytes`.
+    Fist { bytes: u32 },
+    /// FISTTP: `trunc` of ST0 itself, toward zero.
+    Fisttp,
+    /// FPREM1's quotient: nearest-even, with no status of its own.
+    Quotient,
+}
+
+impl X87Integral {
+    /// FISTTP truncates and FPREM1 rounds its quotient to nearest-even,
+    /// whatever FCW.RC says.
+    pub(crate) fn fixed_rounding(self) -> Option<RoundingMode> {
+        match self {
+            Self::Fisttp => Some(RoundingMode::TowardZero),
+            Self::Quotient => Some(RoundingMode::NearestEven),
+            Self::Frndint | Self::Fist { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FpEnvironment {
     pub registers: FpRegisters,
@@ -74,6 +101,8 @@ pub(crate) struct FpEnvironment {
     /// MXCSR.FTZ: a tiny result is replaced by a zero of the same sign
     /// (only while the underflow exception is masked).
     ftz: bool,
+    /// Set for an x87 `round`/`trunc` step, which has its own status rules.
+    pub integral: Option<X87Integral>,
 }
 
 impl FpEnvironment {
@@ -143,6 +172,7 @@ impl FpEnvironment {
             rounding,
             daz: mxcsr && control & (1 << 6) != 0,
             ftz: mxcsr && control & (1 << 15) != 0,
+            integral: None,
         })
     }
 
@@ -176,6 +206,12 @@ impl FpEnvironment {
         flags.underflow = true;
         flags.inexact = true;
         Ok(sign_only(size, bits))
+    }
+
+    /// An exact tiny x87 result sets no flag, but still traps when the
+    /// underflow exception is unmasked.
+    pub(crate) fn x87_underflow_is_masked(self) -> bool {
+        self.control & (1 << 4) != 0
     }
 
     pub(crate) fn context(self) -> FpContext {
@@ -247,13 +283,18 @@ impl FpEnvironment {
     }
 }
 
-/// Canonical ext80 finite normal or signed zero; all other encodings
-/// require exception/denormal/stack handling beyond the admitted domain.
-pub(crate) fn is_x87_normal_or_zero(bits: u128) -> bool {
+/// Canonical ext80 signed zero, normal, infinity or NaN. Denormals need the
+/// denormal-operand exception and the other encodings are unsupported.
+pub(crate) fn is_x87_modelled(bits: u128) -> bool {
     let exponent = (bits >> 64) & 0x7fff;
     let significand = bits as u64;
-    (exponent == 0 && significand == 0)
-        || (exponent != 0 && exponent != 0x7fff && significand & (1 << 63) != 0)
+    (exponent == 0 && significand == 0) || (exponent != 0 && significand & (1 << 63) != 0)
+}
+
+/// An ext80 denormal or pseudo-denormal: a zero exponent with a nonzero
+/// significand.
+pub(crate) fn is_x87_denormal(bits: u128) -> bool {
+    (bits >> 64) & 0x7fff == 0 && bits as u64 != 0
 }
 
 fn sign_only(size: u32, bits: u128) -> u128 {

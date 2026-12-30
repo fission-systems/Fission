@@ -469,6 +469,7 @@ fn run_recording(source: &str, interval: u64) -> fission_script::ScriptRunResult
         ScriptOptions {
             machine: true,
             record_interval: interval,
+            static_relations: false,
         },
     )
 }

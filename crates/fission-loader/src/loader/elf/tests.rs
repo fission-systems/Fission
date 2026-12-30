@@ -1760,6 +1760,11 @@ fn linked_ppc64_be_opd_entry_maps_to_text() {
         loaded.entry_point, 0x1000_0100,
         "entry descriptor must map to the .text code address"
     );
+    assert_eq!(
+        loaded.ppc64_entry_toc(),
+        Some(0x1000_2000),
+        "the descriptor's second doubleword is the initial r2"
+    );
 }
 
 #[test]
