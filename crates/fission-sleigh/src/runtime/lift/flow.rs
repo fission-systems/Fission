@@ -182,6 +182,27 @@ fn is_unconditional_call(ops: &[PcodeOp]) -> bool {
         && !ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch)
 }
 
+/// Whether `op`, the last one of its instruction, hands control to code that
+/// may not give it back.
+fn is_call_or_trap(op: &PcodeOp) -> bool {
+    matches!(
+        op.opcode,
+        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+    )
+}
+
+/// Whether `ops`, the p-code of a basic block, hold an instruction that is a
+/// call or a trap whatever its condition codes say.
+fn always_calls_or_traps(ops: &[PcodeOp]) -> bool {
+    ops.chunk_by(|a, b| a.address == b.address)
+        .any(|instruction| {
+            instruction.last().is_some_and(is_call_or_trap)
+                && !instruction
+                    .iter()
+                    .any(|op| op.opcode == PcodeOpcode::CBranch)
+        })
+}
+
 /// Whether the instruction at `address` is an unconditional call that never
 /// returns, so that nothing falls through it.
 fn call_never_returns(address: u64, ops: &[PcodeOp], memory_context: &DecodeMemoryContext) -> bool {
@@ -463,6 +484,46 @@ impl DecodedPcodeFunction {
         self.flow_past_filtered(end, memory_context, false, true)
     }
 
+    /// The addresses of the instructions that end a block control reaches from
+    /// the entry without going on behind a call or a trap.
+    ///
+    /// Either may never return, and the bytes do not tell: what lies behind
+    /// one can be the literal pool of a function that ended there, and the
+    /// words of a pool often decode. Where a fall-through out of the function
+    /// is to be read as code that runs, it has to come from one of these. A
+    /// conditional call does not stop the path that skips it.
+    pub fn block_ends_reached_without_a_call(&self) -> BTreeSet<u64> {
+        let blocks = &self.function.blocks;
+        let position: HashMap<u32, usize> = blocks
+            .iter()
+            .enumerate()
+            .map(|(position, block)| (block.index, position))
+            .collect();
+        let mut ends = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        // The entry block comes first.
+        let mut queue: Vec<usize> = (0..blocks.len().min(1)).collect();
+        while let Some(at) = queue.pop() {
+            if !seen.insert(at) || always_calls_or_traps(&blocks[at].ops) {
+                continue;
+            }
+            ends.extend(
+                blocks[at]
+                    .ops
+                    .last()
+                    .filter(|op| !is_call_or_trap(op))
+                    .map(|op| op.address),
+            );
+            queue.extend(
+                blocks[at]
+                    .successors
+                    .iter()
+                    .filter_map(|index| position.get(index)),
+            );
+        }
+        ends
+    }
+
     fn flow_past_filtered(
         &self,
         end: u64,
@@ -489,13 +550,8 @@ impl DecodedPcodeFunction {
             let ops = by_instruction.entry(address).or_default();
             ops.sort_by_key(|op| op.seq_num);
             let (falls, branches) = instruction_successors(ops, fallthrough);
-            let blocked_by_call_or_trap = exclude_calls_and_traps
-                && ops.last().is_some_and(|last| {
-                    matches!(
-                        last.opcode,
-                        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                    )
-                });
+            let blocked_by_call_or_trap =
+                exclude_calls_and_traps && ops.last().is_some_and(is_call_or_trap);
             let falls = falls
                 .filter(|_| !blocked_by_call_or_trap)
                 .filter(|_| !call_never_returns(address, ops, memory_context));
