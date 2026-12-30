@@ -62,6 +62,44 @@ fn frv_condition_register_logic_follows_its_three_valued_tables() {
     }
 }
 
+/// `movgs` of CCR and CCCR sets the condition-code registers they are the packed view of, and
+/// `movsg` reads them back (GNU sim `spr_ccr` and `spr_cccr` handlers).
+#[test]
+fn frv_ccr_and_cccr_are_the_condition_registers() {
+    let ccr = [
+        "icc3", "icc2", "icc1", "icc0", "fcc3", "fcc2", "fcc1", "fcc0",
+    ];
+    let cccr = ["cc7", "cc6", "cc5", "cc4", "cc3", "cc2", "cc1", "cc0"];
+    // Neighbouring fields differ, so a swapped or shifted one shows.
+    let cases = [
+        (0u32, 4u32, ccr, 0x1b2d_4e8fu64),
+        (7, 2, cccr, 0b01_10_11_00_10_01_00_11),
+    ];
+    for (low, width, fields, packed) in cases {
+        // movgs gr8,<spr> ; movsg <spr>,gr9 ; setlos EXIT,gr10 ; jmpl @(gr10,gr0)
+        let words: [u32; 4] = [
+            (1 << 31) | (4 << 25) | (3 << 18) | (low << 12) | (6 << 6) | 8,
+            (1 << 31) | (4 << 25) | (3 << 18) | (low << 12) | (7 << 6) | 9,
+            (1 << 31) | (10 << 25) | (0xfc << 16) | EXIT as u32,
+            (1 << 31) | (0x0c << 18) | (10 << 12),
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let mut emu = raw_emulator(&code, "FRV:BE:32:default", CODE);
+        emu.state.page_map.map_region(EXIT, 0x1000, prot::RX, true);
+        emu.write_register_u64("gr8", packed).unwrap();
+        run(&mut emu);
+        for (field, shift) in fields
+            .into_iter()
+            .rev()
+            .zip((0u32..).step_by(width as usize))
+        {
+            let expected = (packed >> shift) & ((1 << width) - 1);
+            assert_eq!(emu.read_register_u64(field).unwrap(), expected, "{field}");
+        }
+        assert_eq!(emu.read_register_u64("gr9").unwrap(), packed, "spr {low}");
+    }
+}
+
 fn bins(d: u32, operand: u32) -> u32 {
     let width = match (operand >> 5) & 0xf {
         0 => 16,

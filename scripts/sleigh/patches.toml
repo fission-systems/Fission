@@ -434,3 +434,8 @@ args = ["8085/8085.slaspec"]
 id = "m68hc11_brset_compare"
 form = "in-place"
 args = ["M6800/mc68hc11.sinc"]
+
+[[patch]]
+id = "frv_ccr_moves"
+form = "in-place"
+args = ["FRV/frv.slaspec"]

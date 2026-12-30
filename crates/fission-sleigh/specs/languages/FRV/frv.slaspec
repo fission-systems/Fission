@@ -780,6 +780,10 @@ o_spr: "spr"^num is f_sprh & f_sprl [ num = (f_sprh << 6) | f_sprl; ] { local a:
 :cmovfgd^o_pack f_frk,o_GRj,f_cci,f_cond is m_6_7=0x3 & m_12_24=0x1a40 & o_pack & f_frk & o_GRj & f_cci & f_cond { if (f_cci != (2 | f_cond)) goto inst_next; o_GRj = frv_cmovfgd(f_frk); }
 :movgs^o_pack o_GRj,o_spr is m_6_11=0x6 & m_18_24=0x3 & o_pack & o_GRj & o_spr { o_spr = o_GRj; }
 :movsg^o_pack o_spr,o_GRj is m_6_11=0x7 & m_18_24=0x3 & o_pack & o_spr & o_GRj { o_GRj = o_spr; }
+:movgs^o_pack o_GRj,"ccr" is m_6_11=0x6 & m_18_24=0x3 & o_pack & o_GRj & f_sprh=4 & f_sprl=0 { local v:4 = o_GRj; local b3:1 = v(3); local b2:1 = v(2); local b1:1 = v(1); local b0:1 = v:1; icc3 = (b3 >> 4); icc2 = b3 & 0xf; icc1 = (b2 >> 4); icc0 = b2 & 0xf; fcc3 = (b1 >> 4); fcc2 = b1 & 0xf; fcc1 = (b0 >> 4); fcc0 = b0 & 0xf; }
+:movsg^o_pack "ccr",o_GRj is m_6_11=0x7 & m_18_24=0x3 & o_pack & o_GRj & f_sprh=4 & f_sprl=0 { o_GRj = (zext(icc3) << 28) | (zext(icc2) << 24) | (zext(icc1) << 20) | (zext(icc0) << 16) | (zext(fcc3) << 12) | (zext(fcc2) << 8) | (zext(fcc1) << 4) | zext(fcc0); }
+:movgs^o_pack o_GRj,"cccr" is m_6_11=0x6 & m_18_24=0x3 & o_pack & o_GRj & f_sprh=4 & f_sprl=7 { local v:4 = o_GRj; local b1:1 = v(1); local b0:1 = v:1; cc7 = (b1 >> 6); cc6 = (b1 >> 4) & 0x3; cc5 = (b1 >> 2) & 0x3; cc4 = b1 & 0x3; cc3 = (b0 >> 6); cc2 = (b0 >> 4) & 0x3; cc1 = (b0 >> 2) & 0x3; cc0 = b0 & 0x3; }
+:movsg^o_pack "cccr",o_GRj is m_6_11=0x7 & m_18_24=0x3 & o_pack & o_GRj & f_sprh=4 & f_sprl=7 { o_GRj = (zext(cc7) << 14) | (zext(cc6) << 12) | (zext(cc5) << 10) | (zext(cc4) << 8) | (zext(cc3) << 6) | (zext(cc2) << 4) | (zext(cc1) << 2) | zext(cc0); }
 :bra^o_pack o_label16 is m_18_30=0x1006 & o_pack & o_label16 { goto o_label16; }
 :bno^o_pack is m_0_15=0x0 & m_18_30=0x6 & o_pack { frv_bno(); }
 :beq^o_pack f_icc2,f_hint,o_label16 is m_18_24=0x6 & m_27_30=0x4 & o_pack & f_icc2 & f_hint & o_label16 { local c:1 = f_icc2; if (((c & 4) != 0)) goto o_label16; }

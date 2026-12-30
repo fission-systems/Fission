@@ -186,6 +186,7 @@ and logged here.
 | 2026-12-30 | `FRV/frv` | The nine condition-register logic operations compute in p-code; control as above | `apply_frv_cr_logic.py` |
 | 2026-12-31 | `8085/8085` | The borrow of `SUB`/`SBB`/`CMP` is a comparison again, with the same values; control as above | `apply_8085_borrow_compare.py` |
 | 2026-12-31 | `M6800/mc68hc11` | `BRSET` tests `(M & mask) == mask`, with the same values; control as above | `apply_m68hc11_brset_compare.py` |
+| 2026-12-31 | `FRV/frv` | `movgs`/`movsg` of `ccr` and `cccr` reach the `icc`, `fcc` and `cc` registers; control as above | `apply_frv_ccr_moves.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

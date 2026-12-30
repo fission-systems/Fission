@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "e953996a3648aad1af54b95858b28e4481cfcb7bbf8a3602ab8e3abacfb7958a",
-      "size": 82721,
+      "sha256": "5dfff73d684b882cb7a1a156ff7e4666efb2a059935a632dfffbc8335b6d4ef6",
+      "size": 82873,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "da2a714f6ebaee11181ef3093ef6b12bff68390573aba23d900d92e7912500e2",
+      "sha256": "6ce8c052e3cc3d10007e3c92f15a4906cc52681ebfd64687835a04cfcdfb0b8b",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -2902,8 +2902,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/FRV/frv.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/FRV/data/languages/frv.slaspec",
-      "sha256": "4a2eac7bf19122152a98d79f48bae15fc24cba5f8283d39e7c32e8858c231c57",
-      "size": 147435
+      "sha256": "7b9b4bfb3af8f921b108963dba2f875655187af4df54a16b3d573519231a32c2",
+      "size": 148593
     },
     {
       "path": "crates/fission-sleigh/specs/languages/FT32/ft32.cspec",
