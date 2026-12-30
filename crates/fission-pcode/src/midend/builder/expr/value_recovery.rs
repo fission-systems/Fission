@@ -1015,37 +1015,28 @@ impl<'a> PreviewBuilder<'a> {
         }))
     }
 
-    fn expr_reads_var_written_in_block(&self, expr: &PreHirExpr, block_idx: usize) -> bool {
+    fn expr_reads_var_written_in_block(&mut self, expr: &PreHirExpr, block_idx: usize) -> bool {
         let mut vars = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut vars);
         if vars.is_empty() {
             return false;
         }
-        let Some(block) = self.pcode.blocks.get(block_idx) else {
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
             return false;
         };
         let term_idx = self
             .block_terminator_index(block)
             .unwrap_or(block.ops.len());
-        block.ops.iter().take(term_idx).any(|op| {
-            let Some(out) = op.output.as_ref() else {
-                return false;
-            };
-            if let Some(name) = self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(out, op))
-                && vars.contains(name.as_str())
-            {
-                return true;
-            }
-            if is_register_space_id(out.space_id)
-                && let Some(hw_name) = self.sla_hw_name(out.offset, out.size)
-                && vars.contains(hw_name.as_str())
-            {
-                return true;
-            }
-            false
-        })
+        self.assigns_one_of(block_idx, 0..term_idx, &vars)
+            || block.ops.iter().take(term_idx).any(|op| {
+                op.output.as_ref().is_some_and(|out| {
+                    is_register_space_id(out.space_id)
+                        && self
+                            .sla_hw_name(out.offset, out.size)
+                            .is_some_and(|hw_name| vars.contains(hw_name.as_str()))
+                })
+            })
     }
 
     pub(in crate::midend::builder) fn find_diamond_branch_for_predecessors(
@@ -1170,8 +1161,8 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
-        if self.reads_entry_carrier_updated_before(block_idx, def_idx, end_idx, &written) {
-            let Some(name) = self.name_kept_for_definition(op, skips.is_empty()) else {
+        if self.reads_variable_assigned_before(block_idx, def_idx, end_idx, &written) {
+            let Some(name) = self.name_kept_for_definition(block_idx, op, skips.is_empty()) else {
                 return Ok(BlockValue::Clobbered);
             };
             written = PreHirExpr::Var(name);
@@ -1180,15 +1171,25 @@ impl<'a> PreviewBuilder<'a> {
         self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
     }
 
-    /// The variable the statement of `op` assigns, chosen now when `op` has not
-    /// been lowered yet and `may_choose`.
-    fn name_kept_for_definition(&mut self, op: &PcodeOp, may_choose: bool) -> Option<String> {
+    /// The variable the statement of `op` in `block_idx` assigns, chosen now
+    /// when the block has not been lowered yet and `may_choose`.
+    pub(in crate::midend::builder) fn name_kept_for_definition(
+        &mut self,
+        block_idx: usize,
+        op: &PcodeOp,
+        may_choose: bool,
+    ) -> Option<String> {
         let output = op.output.as_ref()?;
         let key = MaterializedVarnodeKey::new(output, op);
         if let Some(name) = self.materialized_vns.get(&key) {
             return Some(name.clone());
         }
-        if !may_choose {
+        // Statements already lowered have their names, and assign no other.
+        if !may_choose
+            || self
+                .lowered_block_stmts_cache
+                .contains_key(&self.pcode_block_idx(block_idx))
+        {
             return None;
         }
         let binding = self.ensure_temp_binding_for_output(op, output, true);

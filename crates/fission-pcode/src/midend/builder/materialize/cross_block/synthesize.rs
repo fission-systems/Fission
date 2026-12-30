@@ -203,6 +203,10 @@ impl<'a> PreviewBuilder<'a> {
                 if !matches!(result, MergeBindingCandidateResult::PhiLikeBindingCandidate) {
                     continue;
                 }
+                let Some(rhs) = self.value_read_at_merge(pred_idx, op_idx, block_idx, op, rhs)
+                else {
+                    continue;
+                };
                 let rhs_kind = Self::classify_disallowed_single_consumer_rhs_kind(&rhs);
                 let entry = pending.entry(key).or_insert_with(|| PendingMergeBinding {
                     output: output.clone(),
@@ -557,7 +561,61 @@ impl<'a> PreviewBuilder<'a> {
         let Some(output) = op.output.as_ref() else {
             return Some(rhs);
         };
-        Some(self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs))
+        let rhs =
+            self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs);
+        self.value_read_at_merge(defining_block, site.op as usize, merge_block_idx, &op, rhs)
+    }
+
+    /// `rhs`, the value of the write at `op_idx` of `block_idx`, as a binding
+    /// at the head of `merge_idx` can read it.
+    ///
+    /// The binding is assigned after everything on the way to the merge has
+    /// run. Where some of that assigns a variable `rhs` reads
+    /// (`b = c + 1; c = c - a`), computing `rhs` again uses the new value; the
+    /// variable the write itself assigned still holds the right one.
+    fn value_read_at_merge(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        merge_idx: usize,
+        op: &PcodeOp,
+        rhs: PreHirExpr,
+    ) -> Option<PreHirExpr> {
+        let mut read = HashSet::default();
+        Self::collect_var_names_in_expr(&rhs, &mut read);
+        if read.is_empty() || !self.assigned_on_the_way(block_idx, op_idx, merge_idx, &read) {
+            return Some(rhs);
+        }
+        let name = self.name_kept_for_definition(block_idx, op, true)?;
+        let own = HashSet::from_iter([name.clone()]);
+        (!self.assigned_on_the_way(block_idx, op_idx, merge_idx, &own))
+            .then_some(PreHirExpr::Var(name))
+    }
+
+    /// Whether a write that can run after the one at `op_idx` of `block_idx`
+    /// and before `merge_idx` assigns one of `variables`.
+    fn assigned_on_the_way(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        merge_idx: usize,
+        variables: &HashSet<String>,
+    ) -> bool {
+        if self.assigns_one_of(block_idx, op_idx + 1..usize::MAX, variables) {
+            return true;
+        }
+        let mut seen = HashSet::from_iter([block_idx, merge_idx]);
+        let mut pending = self.successors.get(block_idx).cloned().unwrap_or_default();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if self.assigns_one_of(next, 0..usize::MAX, variables) {
+                return true;
+            }
+            pending.extend(self.successors.get(next).into_iter().flatten().copied());
+        }
+        false
     }
 
     /// If `block` already materialized `op` in place into a binding that `rhs`
@@ -594,6 +652,18 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             PreHirExpr::Var(lhs_name.clone())
         }
+    }
+
+    /// Whether one of `arms` assigns a variable `cond` reads. The condition was
+    /// computed before the arms ran and a select at their merge computes it
+    /// again.
+    fn condition_is_stale_after(&mut self, cond: &PreHirExpr, arms: &[usize]) -> bool {
+        let mut read = HashSet::default();
+        Self::collect_var_names_in_expr(cond, &mut read);
+        !read.is_empty()
+            && arms
+                .iter()
+                .any(|&arm| self.assigns_one_of(arm, 0..usize::MAX, &read))
     }
 
     fn synthesize_explicit_merge_select(
@@ -634,6 +704,9 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     continue;
                 };
+                if self.condition_is_stale_after(&cond, &[other_idx]) {
+                    return None;
+                }
                 return Some(PreHirExpr::Select {
                     cond: Box::new(cond),
                     then_expr: Box::new(true_expr),
@@ -664,6 +737,10 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     return None;
                 };
+
+                if self.condition_is_stale_after(&cond, &[pred_idx_a, pred_idx_b]) {
+                    return None;
+                }
 
                 let true_expr = incoming_by_pred.get(&true_addr)?.clone();
                 let false_expr = incoming_by_pred.get(&false_addr)?.clone();
