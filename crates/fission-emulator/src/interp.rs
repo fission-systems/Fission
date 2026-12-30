@@ -1818,8 +1818,7 @@ impl Emulator {
                 HleResult::Continue
             })
         } else {
-            let input_sizes: Vec<u32> = op.inputs.iter().skip(1).map(|vn| vn.size).collect();
-            os.dispatch_userop_sized(self, &userop_name, input_vals, &input_sizes, output_size)
+            os.dispatch_userop(self, &userop_name, input_vals, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
                     // A failed dispatch is swallowed into a no-op: the output

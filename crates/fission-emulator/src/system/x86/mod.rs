@@ -1,17 +1,22 @@
-//! x86 / x86-64 system-mode architecture state (cleanroom, pure Rust).
+//! x86-64 system-mode architecture state (cleanroom, pure Rust).
+//!
+//! What runs is 64-bit long mode under 4-level paging, on one processor. Each
+//! module says what it leaves out; a guest that reaches for something left out
+//! stops the run with a [`crate::system::UnsupportedGuest`] error.
 
 pub mod cpuid;
+pub(crate) mod insn;
 pub mod interrupts;
+pub(crate) mod linear;
 pub mod mmu;
 pub mod regs;
+pub mod segments;
 
 pub use cpuid::{CpuidProfile, CpuidResult, query_cpuid};
-pub use interrupts::{
-    InterruptError, InterruptOutcome, InterruptRegs, IretOutcome, deliver_interrupt,
-    exception_has_error_code, iret_64, iret_real, vector,
-};
-pub use mmu::{AccessType, PageWalkFault, Translation, X86Mmu};
+pub use interrupts::{DeliveryError, Event, EventSource, InterruptRegs, deliver_event, iret};
+pub use mmu::{AccessType, MemFault, PageWalkFault, Privilege, Translation, X86Mmu};
 pub use regs::{
-    DescriptorTableReg, MsrFault, MsrState, SegmentCache, SegmentDescriptor, SegmentReg, X86Mode,
+    DescriptorTableReg, MsrState, SegmentCache, SegmentDescriptor, SegmentReg, StateFault, X86Mode,
     X86SystemState, cr0, cr4, efer, msr, rflags,
 };
+pub use segments::{Abort, Exception, vector};

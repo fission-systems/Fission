@@ -1,8 +1,16 @@
-//! Hierarchical CPUID model for x86-64 full-system emulation.
+//! CPUID of the emulated processor.
 //!
-//! Reports only architectural capabilities actually modeled by `fission-emulator::system`.
+//! A feature is reported only when a guest that uses it gets the architectural
+//! result. Left out on purpose, although a processor with this feature set has
+//! them: `XSAVE` and everything above SSE (no extended state is saved or
+//! restored), `SEP` (`SYSENTER`/`SYSEXIT`), `VME`, `MCE`/`MCA`, `MONITOR`,
+//! `PCID`, `INVPCID`, `FSGSBASE`, `UMIP`, 5-level paging, the TSC deadline
+//! timer, and an invariant TSC (the counter stands still while the processor
+//! is halted). There is one logical processor.
 
-/// Four 32-bit registers returned by CPUID: `(EAX, EBX, ECX, EDX)`.
+use crate::system::x86::mmu::{LINEAR_ADDR_BITS, PHYS_ADDR_BITS};
+
+/// Four 32-bit registers returned by CPUID.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpuidResult {
     pub eax: u32,
@@ -11,20 +19,12 @@ pub struct CpuidResult {
     pub edx: u32,
 }
 
-/// CPUID configuration profile for a system-mode machine.
+/// The parts of CPUID a machine can choose.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuidProfile {
     pub vendor: [u8; 12],
     pub brand: [u8; 48],
-    pub max_std_leaf: u32,
-    pub max_ext_leaf: u32,
-    pub phys_addr_bits: u8,
-    pub virt_addr_bits: u8,
     pub hypervisor_id: Option<[u8; 12]>,
-    pub la57: bool,
-    pub x2apic: bool,
-    pub logical_cpus: u8,
-    pub osxsave: bool,
 }
 
 impl Default for CpuidProfile {
@@ -35,18 +35,13 @@ impl Default for CpuidProfile {
         Self {
             vendor: *b"GenuineIntel",
             brand,
-            max_std_leaf: 0x0D,
-            max_ext_leaf: 0x8000_0008,
-            phys_addr_bits: 48,
-            virt_addr_bits: 48,
             hypervisor_id: None,
-            la57: false,
-            x2apic: true,
-            logical_cpus: 1,
-            osxsave: false,
         }
     }
 }
+
+const MAX_BASIC_LEAF: u32 = 0x0B;
+const MAX_EXTENDED_LEAF: u32 = 0x8000_0008;
 
 fn le_word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
@@ -57,142 +52,78 @@ fn le_word(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn bits(positions: &[u32]) -> u32 {
+    positions.iter().fold(0, |word, bit| word | (1 << bit))
+}
+
 /// Evaluate CPUID for `(leaf, subleaf)` under `profile`.
 pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResult {
     match leaf {
         0x0000_0000 => CpuidResult {
-            eax: profile.max_std_leaf,
+            eax: MAX_BASIC_LEAF,
             ebx: le_word(&profile.vendor, 0),
             edx: le_word(&profile.vendor, 4),
             ecx: le_word(&profile.vendor, 8),
         },
         0x0000_0001 => {
-            // EDX: FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA, CMOV, PAT, PSE36, CLFSH, MMX, FXSR, SSE, SSE2
-            let edx = (1 << 0)
-                | (1 << 1)
-                | (1 << 2)
-                | (1 << 3)
-                | (1 << 4)
-                | (1 << 5)
-                | (1 << 6)
-                | (1 << 7)
-                | (1 << 8)
-                | (1 << 9)
-                | (1 << 11)
-                | (1 << 12)
-                | (1 << 13)
-                | (1 << 14)
-                | (1 << 15)
-                | (1 << 16)
-                | (1 << 17)
-                | (1 << 19)
-                | (1 << 23)
-                | (1 << 24)
-                | (1 << 25)
-                | (1 << 26);
-            // ECX: SSE3, SSSE3, CX16, SSE4.1, SSE4.2, x2APIC (optional), POPCNT, XSAVE (26), OSXSAVE (27), hypervisor bit (optional)
-            let mut ecx =
-                (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23) | (1 << 26);
-            if profile.x2apic {
-                ecx |= 1 << 21;
-            }
-            if profile.osxsave {
-                ecx |= 1 << 27;
-            }
+            // FPU, DE, PSE, TSC, MSR, PAE, CX8, APIC, MTRR, PGE, CMOV, PAT,
+            // CLFSH, MMX, FXSR, SSE, SSE2.
+            let edx = bits(&[0, 2, 3, 4, 5, 6, 8, 9, 12, 13, 15, 16, 19, 23, 24, 25, 26]);
+            // SSE3, SSSE3, CX16, SSE4.1, SSE4.2, x2APIC, POPCNT.
+            let mut ecx = bits(&[0, 9, 13, 19, 20, 21, 23]);
             if profile.hypervisor_id.is_some() {
                 ecx |= 1 << 31;
             }
-            let logical = u32::from(profile.logical_cpus.max(1));
             CpuidResult {
                 eax: 0x0000_06F1,
-                ebx: (logical << 16) | 0x0800, // logical CPUs, 64-byte CLFLUSH line.
+                // One logical processor, 64-byte CLFLUSH line, APIC ID 0.
+                ebx: (1 << 16) | 0x0800,
                 ecx,
                 edx,
             }
         }
-        0x0000_0007 => {
-            if subleaf == 0 {
-                let mut ecx = 0u32;
-                if profile.la57 {
-                    ecx |= 1 << 16;
-                }
-                // EBX: SMEP (7), SMAP (20).
-                let ebx = (1 << 7) | (1 << 20);
-                CpuidResult {
-                    eax: 0,
-                    ebx,
-                    ecx,
-                    edx: 0,
-                }
-            } else {
-                CpuidResult::default()
-            }
-        }
-        0x0000_000B => {
-            let logical = u32::from(profile.logical_cpus.max(1));
-            match subleaf {
-                0 => CpuidResult {
-                    eax: 0,
-                    ebx: 1,
-                    ecx: 1 << 8, // SMT level.
-                    edx: 0,
-                },
-                1 => CpuidResult {
-                    eax: u32::from(logical).next_power_of_two().trailing_zeros(),
-                    ebx: logical,
-                    ecx: (2 << 8) | 1, // Core level.
-                    edx: 0,
-                },
-                _ => CpuidResult::default(),
-            }
-        }
-        0x0000_000D => match subleaf {
+        // SMEP, SMAP.
+        0x0000_0007 if subleaf == 0 => CpuidResult {
+            ebx: bits(&[7, 20]),
+            ..CpuidResult::default()
+        },
+        0x0000_000B => match subleaf {
+            // One thread in the core, one core in the package.
             0 => CpuidResult {
-                // XCR0 supported bits: x87 (0) | SSE (1) | AVX (2); matches `SystemEnv`.
-                eax: 0x07,
-                ebx: 576,
-                ecx: 576,
-                edx: 0,
+                ebx: 1,
+                ecx: 1 << 8,
+                ..CpuidResult::default()
             },
             1 => CpuidResult {
-                // XSAVEOPT (0) | XSAVEC (1) | XGETBV_ECX1 (2) | XSAVES (3).
-                eax: 0x0F,
-                ebx: 576,
-                ecx: 0,
-                edx: 0,
+                ebx: 1,
+                ecx: (2 << 8) | 1,
+                ..CpuidResult::default()
             },
-            _ => CpuidResult::default(),
+            _ => CpuidResult {
+                ecx: subleaf & 0xFF,
+                ..CpuidResult::default()
+            },
         },
-        0x4000_0000 => {
-            if let Some(id) = profile.hypervisor_id {
-                CpuidResult {
-                    eax: 0x4000_0000,
-                    ebx: le_word(&id, 0),
-                    ecx: le_word(&id, 4),
-                    edx: le_word(&id, 8),
-                }
-            } else {
-                CpuidResult::default()
+        0x0000_0002..=MAX_BASIC_LEAF => CpuidResult::default(),
+        0x4000_0000 if profile.hypervisor_id.is_some() => {
+            let id = profile.hypervisor_id.unwrap_or_default();
+            CpuidResult {
+                eax: 0x4000_0000,
+                ebx: le_word(&id, 0),
+                ecx: le_word(&id, 4),
+                edx: le_word(&id, 8),
             }
         }
         0x8000_0000 => CpuidResult {
-            eax: profile.max_ext_leaf,
-            ebx: 0,
-            ecx: 0,
-            edx: 0,
+            eax: MAX_EXTENDED_LEAF,
+            ..CpuidResult::default()
         },
-        0x8000_0001 => {
-            // EDX: SYSCALL/SYSRET (11), NX (20), 1GB pages (26), RDTSCP (27), LM (29).
-            let edx = (1 << 11) | (1 << 20) | (1 << 26) | (1 << 27) | (1 << 29);
-            // ECX: LAHF/SAHF in LM (0).
-            let ecx = 1 << 0;
-            CpuidResult {
-                eax: 0,
-                ebx: 0,
-                ecx,
-                edx,
-            }
-        }
+        // LAHF/SAHF in 64-bit mode; SYSCALL, NX, 1 GiB pages, RDTSCP, LM.
+        0x8000_0001 => CpuidResult {
+            ecx: 1,
+            edx: bits(&[11, 20, 26, 27, 29]),
+            ..CpuidResult::default()
+        },
         0x8000_0002..=0x8000_0004 => {
             let base = ((leaf - 0x8000_0002) as usize) * 16;
             CpuidResult {
@@ -202,26 +133,13 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
                 edx: le_word(&profile.brand, base + 12),
             }
         }
-        0x8000_0007 => CpuidResult {
-            eax: 0,
-            ebx: 0,
-            ecx: 0,
-            edx: 1 << 8, // Invariant TSC.
+        0x8000_0005..=0x8000_0007 => CpuidResult::default(),
+        MAX_EXTENDED_LEAF => CpuidResult {
+            eax: PHYS_ADDR_BITS | (LINEAR_ADDR_BITS << 8),
+            ..CpuidResult::default()
         },
-        0x8000_0008 => {
-            let virt = if profile.la57 {
-                57
-            } else {
-                profile.virt_addr_bits
-            };
-            CpuidResult {
-                eax: u32::from(profile.phys_addr_bits) | (u32::from(virt) << 8),
-                ebx: 0,
-                ecx: 0,
-                edx: 0,
-            }
-        }
-        _ => CpuidResult::default(),
+        // Above the last leaf an Intel processor answers with the last basic one.
+        _ => query_cpuid(profile, MAX_BASIC_LEAF, subleaf),
     }
 }
 
@@ -230,33 +148,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpuid_reports_long_mode_nx_syscall_and_address_widths() {
-        let mut profile = CpuidProfile::default();
+    fn cpuid_reports_what_is_modelled_and_nothing_else() {
+        let profile = CpuidProfile::default();
         let leaf0 = query_cpuid(&profile, 0, 0);
-        assert!(leaf0.eax >= 0x0D);
+        assert_eq!(leaf0.eax, 0x0B, "no XSAVE leaf");
         let leaf1 = query_cpuid(&profile, 1, 0);
-        assert_ne!(leaf1.ecx & (1 << 26), 0, "XSAVE");
-        assert_eq!(leaf1.ecx & (1 << 27), 0, "OSXSAVE mirrors CR4.OSXSAVE");
-        profile.osxsave = true;
-        profile.logical_cpus = 4;
-        let leaf1_os = query_cpuid(&profile, 1, 0);
-        assert_ne!(leaf1_os.ecx & (1 << 27), 0, "OSXSAVE enabled");
-        assert_eq!((leaf1_os.ebx >> 16) & 0xFF, 4);
-        let leaf_b1 = query_cpuid(&profile, 0x0B, 1);
-        assert_eq!(leaf_b1.ebx, 4);
-        assert_eq!(leaf_b1.eax, 2);
-        let leaf_d0 = query_cpuid(&profile, 0x0D, 0);
-        assert_eq!(leaf_d0.eax, 0x07);
-        assert_eq!(leaf_d0.ebx, 576);
-        assert_eq!(leaf_d0.ecx, 576);
-        let leaf_d1 = query_cpuid(&profile, 0x0D, 1);
-        assert_eq!(leaf_d1.eax, 0x0F);
+        for (name, bit) in [
+            ("MONITOR", 3),
+            ("TSC deadline", 24),
+            ("XSAVE", 26),
+            ("OSXSAVE", 27),
+        ] {
+            assert_eq!(leaf1.ecx & (1 << bit), 0, "{name}");
+        }
+        for (name, bit) in [
+            ("VME", 1),
+            ("MCE", 7),
+            ("SEP", 11),
+            ("MCA", 14),
+            ("HTT", 28),
+        ] {
+            assert_eq!(leaf1.edx & (1 << bit), 0, "{name}");
+        }
+        assert_eq!((leaf1.ebx >> 16) & 0xFF, 1, "one logical processor");
+        let topology = query_cpuid(&profile, 0x0B, 1);
+        assert_eq!((topology.eax, topology.ebx), (0, 1));
         let ext1 = query_cpuid(&profile, 0x8000_0001, 0);
-        assert_ne!(ext1.edx & (1 << 29), 0, "LM");
-        assert_ne!(ext1.edx & (1 << 20), 0, "NX");
-        assert_ne!(ext1.edx & (1 << 11), 0, "SYSCALL");
-        let ext8 = query_cpuid(&profile, 0x8000_0008, 0);
-        assert_eq!(ext8.eax & 0xFF, 48);
-        assert_eq!((ext8.eax >> 8) & 0xFF, 48);
+        assert_eq!(
+            ext1.edx, 0x2C10_0800,
+            "SYSCALL, NX, 1 GiB pages, RDTSCP, LM"
+        );
+        assert_eq!(query_cpuid(&profile, 0x8000_0008, 0).eax, 0x3030);
+        assert_eq!(
+            query_cpuid(&profile, 0x0D, 0),
+            query_cpuid(&profile, 0x0B, 0)
+        );
     }
 }

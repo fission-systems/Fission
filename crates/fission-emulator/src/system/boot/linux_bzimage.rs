@@ -441,7 +441,7 @@ SECTIONS {
 
         let ram = 16 * 1024 * 1024u64;
         let (mut m, _ids, _env, _fw) =
-            crate::system::machine::PcMachine::standard_modern(ram, 2, 128).unwrap();
+            crate::system::machine::PcMachine::standard_modern(ram, 128).unwrap();
         let plan = load_linux_bzimage(
             &mut m.bus,
             &img,

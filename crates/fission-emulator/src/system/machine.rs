@@ -12,7 +12,8 @@ use crate::system::devices::{
     VgaDevice, VirtioBlk, VirtioNet, XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, XhciController,
     install_acpi_tables,
 };
-use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
+use crate::system::x86::linear::{AccessJournal, LinearMemory};
+use crate::system::x86::{AccessType, CpuidProfile, MemFault, Privilege, X86Mmu, X86SystemState};
 
 /// Assembled PC machine with standard x86 memory map, devices, and privileged CPU state.
 pub struct PcMachine {
@@ -20,12 +21,14 @@ pub struct PcMachine {
     pub cpu: X86SystemState,
     pub mmu: X86Mmu,
     pub cpuid: CpuidProfile,
-    /// Last `#PF` captured by `read_virt_bytes` / `write_virt_bytes` so
-    /// `SystemRunner` can deliver vector 14 to the guest IDT.
-    pub last_page_fault: Option<crate::system::x86::PageWalkFault>,
-    /// Live architectural `RFLAGS` mirrored from the vCPU before each step
-    /// (used for `CR4.SMAP` + `RFLAGS.AC` checks inside `SystemBusRamAdapter`).
-    pub current_rflags: u64,
+    /// The first access of the current instruction that did not go through,
+    /// for `SystemRunner` to turn into the guest's exception.
+    pub(crate) pending_fault: Option<MemFault>,
+    /// What the current instruction wrote so far.
+    pub(crate) journal: AccessJournal,
+    /// `RFLAGS` as the memory accesses of the current instruction see them;
+    /// only `AC` matters to them, for `CR4.SMAP`.
+    pub(crate) current_rflags: u64,
     pub acpi_layout: Option<AcpiLayout>,
     pub com1: DeviceId,
     pub pic: DeviceId,
@@ -120,8 +123,9 @@ impl PcMachine {
             cpu: X86SystemState::long_mode_flat(0),
             mmu: X86Mmu::new(),
             cpuid: CpuidProfile::default(),
-            last_page_fault: None,
-            current_rflags: crate::system::x86::rflags::RESERVED1,
+            pending_fault: None,
+            journal: AccessJournal::default(),
+            current_rflags: 0,
             acpi_layout,
             com1,
             pic,
@@ -241,21 +245,14 @@ impl PcMachine {
     /// `fw_cfg` + `AHCI` + `NVMe 1.4` + `VirtIO-blk` + `VirtIO-net` + `xHCI 1.1` +
     /// PCIe ECAM (`0xB000_0000`) with 64-bit MSI caps + ACPI v2 (`HPET` + `DSDT _S5_`)
     /// + UEFI 2.70 `SystemTable`/GOP/BootServices/RuntimeServices.
+    ///
+    /// One processor: no other one would ever start.
     pub fn standard_modern(
         ram_bytes: u64,
-        cpu_count: u16,
         disk_sectors: u64,
     ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
         let mut m = Self::new(ram_bytes)?;
-        m.cpuid.logical_cpus = cpu_count.clamp(1, 255) as u8;
-        if ram_bytes >= 0xE1000 {
-            m.acpi_layout = Some(install_acpi_tables(
-                &mut m.bus,
-                0xE0000,
-                cpu_count.clamp(1, 16) as u8,
-            )?);
-        }
-        let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, cpu_count))?;
+        let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, 1))?;
         let ahci = m.attach_ahci(Box::new(MemoryDisk::new(disk_sectors)), 10)?;
         let nvme = m.attach_nvme(Box::new(MemoryDisk::new(disk_sectors)), 11)?;
         let virtio_blk =
@@ -330,10 +327,9 @@ mod tests {
 
     #[test]
     fn standard_modern_preset_wires_all_devices_without_overlap() {
-        let (mut m, ids, uefi_env, uefi_fw) =
-            PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        let (mut m, ids, uefi_env, uefi_fw) = PcMachine::standard_modern(0x80_0000, 128).unwrap();
         let _ = (ids, uefi_fw);
-        // ACPI tables + MADT must match requested cpu_count (2) + UEFI SystemTable.
+        // ACPI tables (the MADT lists the one processor) + UEFI SystemTable.
         let acpi = m.acpi_layout.expect("ACPI layout present");
         let madt_len = m.bus.read_phys_u32(acpi.madt + 4) as usize;
         let mut madt = vec![0u8; madt_len];
@@ -351,7 +347,7 @@ mod tests {
             }
             off += elen;
         }
-        assert_eq!(lapic_entries, 2);
+        assert_eq!(lapic_entries, 1);
         assert_eq!(
             m.bus.read_phys_u64(uefi_env.system_table),
             crate::system::boot::EFI_SYSTEM_TABLE_SIG
@@ -393,16 +389,29 @@ impl SystemBusRamAdapter {
 impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
     fn read_ram(&self, addr: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        let rf = m.current_rflags;
-        m.read_virt_bytes(addr, buf, rf)
-            .map_err(|fault| anyhow::anyhow!("{fault}"))
+        let rflags = m.current_rflags;
+        m.read_virt_bytes(addr, buf, rflags).map_err(|fault| {
+            m.pending_fault.get_or_insert(fault);
+            fault.into()
+        })
     }
 
     fn write_ram(&self, addr: u64, data: &[u8]) -> anyhow::Result<()> {
-        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        let rf = m.current_rflags;
-        m.write_virt_bytes(addr, data, rf)
-            .map_err(|fault| anyhow::anyhow!("{fault}"))
+        let mut guard = self.machine.lock().expect("PcMachine lock poisoned");
+        let m = &mut *guard;
+        let mut memory = LinearMemory {
+            cpu: &m.cpu,
+            mmu: &mut m.mmu,
+            bus: &mut m.bus,
+            privilege: Privilege::of_level(m.cpu.cpl()),
+            rflags: m.current_rflags,
+        };
+        memory
+            .write(addr, data, Some(&mut m.journal))
+            .map_err(|fault| {
+                m.pending_fault.get_or_insert(fault);
+                fault.into()
+            })
     }
 }
 
@@ -456,89 +465,38 @@ impl PcMachine {
             .and_then(DualPic8259::ack_next_vector)
     }
 
-    /// Read bytes from guest linear memory through `X86Mmu` -> `SystemBus`.
-    /// Coalesces aligned scalar accesses (1/2/4/8 B) within a page so MMIO
-    /// registers see exact-width bus transactions. Sets `cpu.cr2` on `#PF`.
+    /// Guest memory as an instruction at the current privilege level sees it.
+    pub(crate) fn linear_memory(&mut self, current_rflags: u64) -> LinearMemory<'_> {
+        LinearMemory {
+            cpu: &self.cpu,
+            mmu: &mut self.mmu,
+            bus: &mut self.bus,
+            privilege: Privilege::of_level(self.cpu.cpl()),
+            rflags: current_rflags,
+        }
+    }
+
+    /// Read guest linear memory through `X86Mmu` -> `SystemBus`, as an
+    /// instruction would. No byte is read when any of them cannot be; a device
+    /// sees accesses of 8, 4, 2 and 1 bytes. Raises nothing in the guest.
     pub fn read_virt_bytes(
         &mut self,
         linear_addr: u64,
         buf: &mut [u8],
         current_rflags: u64,
-    ) -> Result<(), crate::system::x86::PageWalkFault> {
-        use crate::system::x86::AccessType;
-        let mut off = 0usize;
-        while off < buf.len() {
-            let va = linear_addr.wrapping_add(off as u64);
-            let tr = match self.mmu.translate(
-                &self.cpu,
-                &mut self.bus,
-                va,
-                AccessType::Read,
-                current_rflags,
-            ) {
-                Ok(t) => t,
-                Err(fault) => {
-                    self.cpu.cr2 = fault.linear_addr;
-                    self.last_page_fault = Some(fault);
-                    return Err(fault);
-                }
-            };
-            let rem_in_page = (4096 - (va & 0x0FFF)) as usize;
-            let rem = (buf.len() - off).min(rem_in_page);
-            let chunk = match rem {
-                n if n >= 8 => 8,
-                n if n >= 4 => 4,
-                n if n >= 2 => 2,
-                _ => 1,
-            };
-            let val = self.bus.read_phys(tr.phys_addr, chunk as u8).to_le_bytes();
-            buf[off..off + chunk].copy_from_slice(&val[..chunk]);
-            off += chunk;
-        }
-        Ok(())
+    ) -> Result<(), MemFault> {
+        self.linear_memory(current_rflags)
+            .read(linear_addr, buf, AccessType::Read)
     }
 
-    /// Write bytes to guest linear memory through `X86Mmu` -> `SystemBus`.
-    /// Coalesces aligned scalar accesses (1/2/4/8 B) within a page so MMIO
-    /// registers see exact-width bus transactions. Sets `cpu.cr2` on `#PF`.
+    /// Write guest linear memory; see [`Self::read_virt_bytes`].
     pub fn write_virt_bytes(
         &mut self,
         linear_addr: u64,
         data: &[u8],
         current_rflags: u64,
-    ) -> Result<(), crate::system::x86::PageWalkFault> {
-        use crate::system::x86::AccessType;
-        let mut off = 0usize;
-        while off < data.len() {
-            let va = linear_addr.wrapping_add(off as u64);
-            let tr = match self.mmu.translate(
-                &self.cpu,
-                &mut self.bus,
-                va,
-                AccessType::Write,
-                current_rflags,
-            ) {
-                Ok(t) => t,
-                Err(fault) => {
-                    self.cpu.cr2 = fault.linear_addr;
-                    self.last_page_fault = Some(fault);
-                    return Err(fault);
-                }
-            };
-            let rem_in_page = (4096 - (va & 0x0FFF)) as usize;
-            let rem = (data.len() - off).min(rem_in_page);
-            let chunk = match rem {
-                n if n >= 8 => 8,
-                n if n >= 4 => 4,
-                n if n >= 2 => 2,
-                _ => 1,
-            };
-            let mut raw = [0u8; 8];
-            raw[..chunk].copy_from_slice(&data[off..off + chunk]);
-            self.bus
-                .write_phys(tr.phys_addr, chunk as u8, u64::from_le_bytes(raw));
-            off += chunk;
-        }
-        Ok(())
+    ) -> Result<(), MemFault> {
+        self.linear_memory(current_rflags)
+            .write(linear_addr, data, None)
     }
 }
