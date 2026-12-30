@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "be1c9c15dd9742496cc7d23bb32808acc9c529f8c2c9bbb68b56f7e95ed15bfa",
-      "size": 80430,
+      "sha256": "d5290f20d158ff5c3167fb866b30fa1e8af03b43542a70c6b4ae0b869d50a0b9",
+      "size": 80983,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "c6c78289a2c7564266a231f1819366e002c7ffac672fc8d80f4c05cc5865d67d",
+      "sha256": "f870167a38402e9e7da2eb8738f691891d0903494ec0c0694f650c1e5897b543",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -2336,7 +2336,7 @@
       "source_path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.pspec"
     },
     {
-      "path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc + local (scripts/sleigh/apply_dalvik_arithmetic_semantics.py)",
+      "path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc",
       "sha256": "6f22c1476303f9aa033c81ad94ed5a1b6a5c88380b4c05b84c5579203dcbf41d",
       "size": 69113,
       "source_path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc + local (scripts/sleigh/apply_dalvik_arithmetic_semantics.py)"
@@ -3302,7 +3302,7 @@
       "source_path": "crates/fission-sleigh/specs/languages/JVM/JVM.pspec"
     },
     {
-      "path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec + local (scripts/sleigh/apply_jvm_float_semantics.py)",
+      "path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec",
       "sha256": "8a17d1814c43a7df7ab3ccd617dc17d908dd5de00db974229f34dc6f8020f68b",
       "size": 53435,
       "source_path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec + local (scripts/sleigh/apply_jvm_float_semantics.py)"
