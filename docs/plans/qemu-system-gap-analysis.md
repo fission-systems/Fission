@@ -103,12 +103,16 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
-- **#3298–#3305 (merged to `main` except `#3305` pending CI):**
+- **#3298–#3312 (all merged to `main`):**
   - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
   - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
   - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
   - **#3302:** `RuntimeServices::GetNextVariableName` (UEFI 2.70 §8.2) over sorted `BTreeMap` NVRAM store.
   - **#3303:** Fixed `LGDT`/`LIDT` `SystemBusRamAdapter` self-deadlock, SLEIGH `m64` loaded-value vs pointer mismatch (`load_descriptor_table`), and `LTR` `checked_add`/paged read.
   - **#3304:** Software interrupts (`INT1`/`INT3`/`INT imm8`) delivered through `deliver_interrupt` + missing x86 system userops (`invlpga`, `clflush`, `monitor*`, `mwait*`, `tpause`, `rdpmc`, `LocalDescriptorTableRegister`).
-  - **#3305 (pending CI):** Thin `fission_cli boot` subcommand + opt-in `jit` feature on `fission-cli`.
+  - **#3305 (`e61def008`):** Thin `fission_cli boot` subcommand + opt-in `jit` feature on `fission-cli` (default OFF).
+  - **#3307 (`e0feb8ffc`):** Fixed P0 JIT `Fallback` partial-state corruption via `undo_log` rollback and `fallback_pcs` skip-list; added ELF32 `PT_LOAD` loader + 3-way QEMU differential test (`clang` Multiboot1 ELF32 matches `qemu-system-x86_64 -machine q35`, interpreter, and opt-in JIT byte-for-byte: `"MB1=OK BSS=OK SUM=000003E8\n"`).
+  - **#3308 (`76c8a3933`) & #3309 (`9d0f05c22`):** 32/64-bit `IntCarry`/`IntSCarry`/`IntSBorrow` and 1/2/4/8-byte `IntSLess`/`IntSLessEqual` lowering across both `aarch64` and `x86_64` backends.
+  - **#3310 (`ee11dbe18`):** Real UEFI 2.70 §7.1 per-event state (`CreateEvent`, `SetTimer`, `SignalEvent`, `CloseEvent`, `CheckEvent`, `WaitForEvent`) replacing `BsEventNoop`.
+  - **#3312 (`14d237447`):** 1/2/4/8-byte `IntDiv`/`IntRem`/`IntSDiv`/`IntSRem` lowering on both `x86_64` and `aarch64` backends (`fission-jit` **22/22**).
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).
