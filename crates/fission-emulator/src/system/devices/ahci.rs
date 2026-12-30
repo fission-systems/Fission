@@ -118,13 +118,18 @@ impl AhciController {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
                         let dbc = (bus.read_phys_u32(entry + 12) & 0x003F_FFFF) + 1;
-                        let mut buf = vec![0u8; dbc as usize];
-                        if dbc as usize % SECTOR_SIZE == 0
-                            && self.disk.read_sectors(cur_lba, &mut buf).is_ok()
+                        let len = dbc as usize;
+                        if !len.is_multiple_of(SECTOR_SIZE) {
+                            self.p_tfd = 0x0051; // ERR
+                            ok = false;
+                            break;
+                        }
+                        let mut buf = vec![0u8; len];
+                        if self.disk.read_sectors(cur_lba, &mut buf).is_ok()
                             && bus.write_phys_bytes(dba, &buf).is_ok()
                         {
                             prdbc = prdbc.saturating_add(dbc);
-                            cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
+                            cur_lba = cur_lba.saturating_add((len / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051; // ERR
                             ok = false;
@@ -142,13 +147,18 @@ impl AhciController {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
                         let dbc = (bus.read_phys_u32(entry + 12) & 0x003F_FFFF) + 1;
-                        let mut buf = vec![0u8; dbc as usize];
-                        if dbc as usize % SECTOR_SIZE == 0
-                            && bus.read_phys_bytes(dba, &mut buf).is_ok()
+                        let len = dbc as usize;
+                        if !len.is_multiple_of(SECTOR_SIZE) {
+                            self.p_tfd = 0x0051;
+                            ok = false;
+                            break;
+                        }
+                        let mut buf = vec![0u8; len];
+                        if bus.read_phys_bytes(dba, &mut buf).is_ok()
                             && self.disk.write_sectors(cur_lba, &buf).is_ok()
                         {
                             prdbc = prdbc.saturating_add(dbc);
-                            cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
+                            cur_lba = cur_lba.saturating_add((len / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051;
                             ok = false;

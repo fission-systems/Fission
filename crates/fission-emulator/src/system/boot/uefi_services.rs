@@ -60,12 +60,29 @@ pub const EFI_MEDIA_CHANGED: u64 = 0x8000_0000_0000_000D;
 pub const EVT_TIMER: u32 = 0x8000_0000;
 /// `EVT_NOTIFY_SIGNAL` (UEFI 2.70 §7.1).
 pub const EVT_NOTIFY_SIGNAL: u32 = 0x0000_0200;
+/// `EVT_SIGNAL_EXIT_BOOT_SERVICES` (UEFI 2.70 §7.1).
+pub const EVT_SIGNAL_EXIT_BOOT_SERVICES: u32 = 0x0000_0201;
+/// `EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE` (UEFI 2.70 §7.1).
+pub const EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE: u32 = 0x6000_0202;
+/// `EFI_OPTIONAL_PTR` disposition flag for `ConvertPointer` (UEFI 2.70 §8.4).
+pub const EFI_OPTIONAL_PTR: u64 = 1;
 
-/// Per-handle state backing `CreateEvent` / `SetTimer` / `SignalEvent` /
-/// `CheckEvent` / `WaitForEvent` / `CloseEvent`.
+/// `EFI_EVENT_GROUP_EXIT_BOOT_SERVICES` (`27ABF055-B1B8-4C26-8048-748F37BAA2DF`).
+pub const EFI_EVENT_GROUP_EXIT_BOOT_SERVICES: [u8; 16] = [
+    0x55, 0xF0, 0xAB, 0x27, 0xB8, 0xB1, 0x26, 0x4C, 0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xDF,
+];
+
+/// `EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE` (`13FA7698-C831-49C7-87EA-8F43FC321C85`).
+pub const EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE: [u8; 16] = [
+    0x98, 0x76, 0xFA, 0x13, 0x31, 0xC8, 0xC7, 0x49, 0x87, 0xEA, 0x8F, 0x43, 0xFC, 0x32, 0x1C, 0x85,
+];
+
+/// Per-handle state backing `CreateEvent` / `CreateEventEx` / `SetTimer` /
+/// `SignalEvent` / `CheckEvent` / `WaitForEvent` / `CloseEvent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UefiEventState {
     event_type: u32,
+    event_group: Option<[u8; 16]>,
     signaled: bool,
     timer_active: bool,
     timer_periodic: bool,
@@ -195,7 +212,6 @@ pub struct UefiFirmware {
     pub boot_services_active: bool,
     pub map_key: u64,
     heap_start: u64,
-    alloc_cursor: u64,
     alloc_limit: u64,
     allocated_pages: BTreeMap<u64, (u64, EfiMemoryType)>, // start_phys -> (page_count, mem_type)
     pool_allocs: BTreeMap<u64, usize>,
@@ -203,8 +219,10 @@ pub struct UefiFirmware {
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
+    virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
     next_event_id: u64,
+    monotonic_count: u64,
     events: BTreeMap<u64, UefiEventState>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
@@ -220,7 +238,6 @@ impl UefiFirmware {
             boot_services_active: true,
             map_key: 1,
             heap_start: base,
-            alloc_cursor: base,
             alloc_limit: limit,
             allocated_pages: BTreeMap::new(),
             pool_allocs: BTreeMap::new(),
@@ -228,8 +245,10 @@ impl UefiFirmware {
             gop,
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
+            virtual_mappings: Vec::new(),
             reset_request: None,
             next_event_id: 1,
+            monotonic_count: 0,
             events: BTreeMap::new(),
             esp: None,
             key_queue: std::collections::VecDeque::new(),
@@ -245,12 +264,18 @@ impl UefiFirmware {
 
     /// Allocate a tracked `EFI_EVENT` handle with its UEFI 2.70 §7.1 event type mask.
     pub fn create_event_typed(&mut self, event_type: u32) -> u64 {
+        self.create_event_ex(event_type, None)
+    }
+
+    /// Allocate a tracked `EFI_EVENT` handle with optional `EventGroup` GUID (`CreateEventEx`).
+    pub fn create_event_ex(&mut self, event_type: u32, event_group: Option<[u8; 16]>) -> u64 {
         let id = 0xE700_0000u64 | self.next_event_id;
         self.next_event_id = self.next_event_id.saturating_add(1);
         self.events.insert(
             id,
             UefiEventState {
                 event_type,
+                event_group,
                 signaled: false,
                 timer_active: false,
                 timer_periodic: false,
@@ -258,6 +283,19 @@ impl UefiFirmware {
             },
         );
         id
+    }
+
+    /// Query whether a tracked event is currently signaled (for lifecycle tests/telemetry).
+    pub fn is_event_signaled(&self, handle: u64) -> Option<bool> {
+        self.events.get(&handle).map(|ev| ev.signaled)
+    }
+
+    fn signal_events_matching(&mut self, legacy_type: u32, group: [u8; 16]) {
+        for ev in self.events.values_mut() {
+            if ev.event_type == legacy_type || ev.event_group == Some(group) {
+                ev.signaled = true;
+            }
+        }
     }
 
     /// `EFI_BOOT_SERVICES::SetTimer` (UEFI 2.70 §7.1).
@@ -500,13 +538,24 @@ impl UefiFirmware {
 
     /// `EFI_BLOCK_IO_PROTOCOL::ReadBlocks`.
     pub fn block_read(&self, media_id: u32, lba: u64, len: usize) -> Result<Vec<u8>, u64> {
+        const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
         if media_id != 1 {
             return Err(EFI_MEDIA_CHANGED);
         }
         if len == 0 || !len.is_multiple_of(512) {
             return Err(EFI_BAD_BUFFER_SIZE);
         }
+        if len > MAX_BLOCK_IO_BYTES {
+            return Err(EFI_INVALID_PARAMETER);
+        }
         let esp = self.esp.as_ref().ok_or(EFI_NOT_FOUND)?;
+        let sectors = (len / 512) as u64;
+        if lba
+            .checked_add(sectors)
+            .is_none_or(|end| end > esp.disk.sector_count())
+        {
+            return Err(EFI_INVALID_PARAMETER);
+        }
         let mut buf = vec![0u8; len];
         esp.disk
             .read_sectors(lba, &mut buf)
@@ -549,6 +598,44 @@ impl UefiFirmware {
         &self.console
     }
 
+    /// Find the lowest free page-aligned span of `bytes` within
+    /// `[self.heap_start, self.alloc_limit]` (and `<= max_addr_inclusive` when set).
+    fn find_free_span(&self, bytes: u64, max_addr_inclusive: Option<u64>) -> Option<u64> {
+        let mut cursor = self.heap_start;
+        for (&start, &(cnt, _)) in &self.allocated_pages {
+            if start > cursor
+                && let Some(end) = cursor.checked_add(bytes)
+                && end <= start
+                && end <= self.alloc_limit
+                && max_addr_inclusive.is_none_or(|m| end.saturating_sub(1) <= m)
+            {
+                return Some(cursor);
+            }
+            let entry_end = start.saturating_add(cnt.saturating_mul(EFI_PAGE_SIZE));
+            if entry_end > cursor {
+                cursor = entry_end;
+            }
+            if let Some(m) = max_addr_inclusive
+                && cursor > m
+            {
+                return None;
+            }
+        }
+        let end = cursor.checked_add(bytes)?;
+        if end <= self.alloc_limit && max_addr_inclusive.is_none_or(|m| end.saturating_sub(1) <= m)
+        {
+            Some(cursor)
+        } else {
+            None
+        }
+    }
+
+    /// `EFI_BOOT_SERVICES::GetNextMonotonicCount` (UEFI 2.70 §7.5).
+    pub fn get_next_monotonic_count(&mut self) -> u64 {
+        self.monotonic_count = self.monotonic_count.wrapping_add(1);
+        self.monotonic_count
+    }
+
     /// `EFI_BOOT_SERVICES::AllocatePages`.
     pub fn allocate_pages(
         &mut self,
@@ -564,24 +651,12 @@ impl UefiFirmware {
             .checked_mul(EFI_PAGE_SIZE)
             .ok_or(EFI_OUT_OF_RESOURCES)?;
         let addr = match alloc_type {
-            EfiAllocateType::AnyPages => {
-                let start = self.alloc_cursor;
-                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
-                if end > self.alloc_limit {
-                    return Err(EFI_OUT_OF_RESOURCES);
-                }
-                self.alloc_cursor = end;
-                start
-            }
-            EfiAllocateType::MaxAddress => {
-                let start = self.alloc_cursor;
-                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
-                if end > self.alloc_limit || end.saturating_sub(1) > requested {
-                    return Err(EFI_OUT_OF_RESOURCES);
-                }
-                self.alloc_cursor = end;
-                start
-            }
+            EfiAllocateType::AnyPages => self
+                .find_free_span(bytes, None)
+                .ok_or(EFI_OUT_OF_RESOURCES)?,
+            EfiAllocateType::MaxAddress => self
+                .find_free_span(bytes, Some(requested))
+                .ok_or(EFI_OUT_OF_RESOURCES)?,
             EfiAllocateType::Address => {
                 if !requested.is_multiple_of(EFI_PAGE_SIZE) {
                     return Err(EFI_INVALID_PARAMETER);
@@ -596,9 +671,6 @@ impl UefiFirmware {
                 });
                 if overlaps {
                     return Err(EFI_OUT_OF_RESOURCES);
-                }
-                if end > self.alloc_cursor {
-                    self.alloc_cursor = end;
                 }
                 requested
             }
@@ -724,7 +796,35 @@ impl UefiFirmware {
             return EFI_UNSUPPORTED;
         }
         self.virtual_address_map_set = true;
+        self.signal_events_matching(
+            EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE,
+            EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE,
+        );
         EFI_SUCCESS
+    }
+
+    /// Install parsed virtual-to-physical mappings from `SetVirtualAddressMap`.
+    pub fn set_virtual_mappings(&mut self, entries: Vec<(u64, u64, u64)>) {
+        self.virtual_mappings = entries;
+    }
+
+    /// `EFI_RUNTIME_SERVICES::ConvertPointer` (UEFI 2.70 §8.4).
+    pub fn convert_pointer(&self, debug_disposition: u64, old_addr: u64) -> Result<u64, u64> {
+        if !self.virtual_address_map_set {
+            return Err(EFI_UNSUPPORTED);
+        }
+        if old_addr == 0 {
+            return if (debug_disposition & EFI_OPTIONAL_PTR) != 0 {
+                Ok(0)
+            } else {
+                Err(EFI_INVALID_PARAMETER)
+            };
+        }
+        self.virtual_mappings
+            .iter()
+            .find(|&&(ps, pe, _)| old_addr >= ps && old_addr < pe)
+            .map(|&(ps, _, vs)| vs.wrapping_add(old_addr - ps))
+            .ok_or(EFI_NOT_FOUND)
     }
 
     /// `EFI_BOOT_SERVICES::ExitBootServices` (requires exact current `map_key`).
@@ -733,6 +833,10 @@ impl UefiFirmware {
             return EFI_INVALID_PARAMETER;
         }
         self.boot_services_active = false;
+        self.signal_events_matching(
+            EVT_SIGNAL_EXIT_BOOT_SERVICES,
+            EFI_EVENT_GROUP_EXIT_BOOT_SERVICES,
+        );
         EFI_SUCCESS
     }
 
@@ -928,5 +1032,78 @@ mod tests {
             assert!(phys >= prev_end, "memory map descriptors must not overlap");
             prev_end = phys + pages * EFI_PAGE_SIZE;
         }
+    }
+
+    #[test]
+    fn block_read_rejects_oversized_and_out_of_range_lengths_without_oom() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x20_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let gop_addr = gop.install(&mut bus, 0x10_0000).unwrap();
+        let fw = UefiFirmware::new(0x12_0000, 0x0C_0000, gop, gop_addr);
+
+        // Oversized buffer must fail with EFI_INVALID_PARAMETER before allocating.
+        assert_eq!(
+            fw.block_read(1, 0, usize::MAX & !511),
+            Err(EFI_INVALID_PARAMETER)
+        );
+        // Unaligned / zero lengths return EFI_BAD_BUFFER_SIZE.
+        assert_eq!(fw.block_read(1, 0, 0), Err(EFI_BAD_BUFFER_SIZE));
+        assert_eq!(fw.block_read(1, 0, 513), Err(EFI_BAD_BUFFER_SIZE));
+        // Wrong media ID returns EFI_MEDIA_CHANGED.
+        assert_eq!(fw.block_read(2, 0, 512), Err(EFI_MEDIA_CHANGED));
+    }
+
+    #[test]
+    fn allocate_pages_reuses_freed_holes_for_any_and_max_address() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x24_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        // Small 8-page (32 KiB) heap to verify churn exceeds total capacity.
+        let mut fw = UefiFirmware::new(0x20_0000, 8 * EFI_PAGE_SIZE, gop, 0x10_0000);
+
+        let a = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 4, 0)
+            .unwrap();
+        let b = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 4, 0)
+            .unwrap();
+        assert_eq!((a, b), (0x20_0000, 0x20_4000));
+        assert_eq!(
+            fw.allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 1, 0),
+            Err(EFI_OUT_OF_RESOURCES)
+        );
+
+        // Free first 4 pages and confirm AnyPages + MaxAddress reuse the freed hole.
+        assert_eq!(fw.free_pages(a, 4), EFI_SUCCESS);
+        let c = fw
+            .allocate_pages(
+                EfiAllocateType::MaxAddress,
+                EfiMemoryType::BootServicesData,
+                2,
+                0x20_3FFF,
+            )
+            .unwrap();
+        assert_eq!(c, 0x20_0000);
+        let d = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 2, 0)
+            .unwrap();
+        assert_eq!(d, 0x20_2000);
+
+        assert_eq!(fw.free_pages(b, 4), EFI_SUCCESS);
+        assert_eq!(fw.free_pages(c, 2), EFI_SUCCESS);
+        assert_eq!(fw.free_pages(d, 2), EFI_SUCCESS);
+
+        // Repeated pool churn far exceeding the 8-page heap must never OOM.
+        for _ in 0..32 {
+            let p = fw.allocate_pool(4 * EFI_PAGE_SIZE as usize).unwrap();
+            assert_eq!(p, 0x20_0000);
+            assert_eq!(fw.free_pool(p), EFI_SUCCESS);
+        }
+
+        // Memory map stays sorted and non-overlapping.
+        let (st, need, _) = fw.get_memory_map(&mut bus, 0x11_0000, 512);
+        assert_eq!(st, EFI_SUCCESS);
+        assert_eq!(need, EFI_MEMORY_DESCRIPTOR_SIZE);
     }
 }

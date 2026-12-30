@@ -119,10 +119,14 @@ impl SystemRunner {
         let mode = m.cpu.mode();
         drop(m);
         if let Some(ms_arc) = &self.mode_switcher {
-            let _ = ms_arc
+            let mode_changed = ms_arc
                 .lock()
                 .expect("ModeSwitcher lock poisoned")
-                .ensure_mode(emu, mode);
+                .ensure_mode(emu, mode)
+                .unwrap_or(false);
+            if mode_changed {
+                flush_jit = true;
+            }
         }
         #[cfg(feature = "jit")]
         if flush_jit && let Some(jit_arc) = &self.jit {
@@ -2735,6 +2739,114 @@ mod tests {
             stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 25,
             "expected native Call/CallInd/Return IBTC chaining in <=25 bursts (got {})",
             stats.jit_blocks_run
+        );
+    }
+
+    #[cfg(feature = "jit")]
+    #[test]
+    fn sync_guest_control_regs_flushes_jit_on_cs_mode_switch() {
+        use crate::system::jit::JitSession;
+        use crate::system::mode_switch::{DecodeWidth, ModeSwitcher};
+        use crate::system::x86::SegmentCache;
+
+        let machine = PcMachine::new(0x0040_0000).unwrap();
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("mode_jit.bin".into(), DataBuffer::Heap(vec![0xF4]))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(0x10_0000)
+            .entry_point(0x10_0000)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x10_0000,
+                virtual_size: 0x100,
+                file_offset: 0,
+                file_size: 1,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 64 * 1024, 1).unwrap(),
+        ));
+        let ms = Arc::new(Mutex::new(ModeSwitcher::new(DecodeWidth::Bits64)));
+        let runner = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .with_mode_switcher(Arc::clone(&ms));
+
+        // Compile and cache a trivial block at 0x10_0000 so a flush is observable.
+        let ops = vec![fission_pcode_ir::ir::PcodeOp {
+            opcode: fission_pcode_ir::ir::PcodeOpcode::Copy,
+            inputs: vec![fission_pcode_ir::ir::Varnode::constant(0, 8)],
+            output: Some(fission_pcode_ir::ir::Varnode {
+                space_id: emu.state.register_space(),
+                offset: 0,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x10_0000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }];
+        {
+            let mut m = shared.lock().unwrap();
+            let mut sess = session.lock().unwrap();
+            sess.record_tb_meta(0x10_0000, 0x10_0001, 1);
+            let _ = sess
+                .execute_block_with_bus_and_cost(
+                    &mut emu.state,
+                    &mut m.bus,
+                    0x10_0000,
+                    &ops,
+                    0x10_0001,
+                    1,
+                    10,
+                )
+                .unwrap();
+            assert!(
+                sess.try_run_cached_tb_with_bus(&mut emu.state, &mut m.bus, 0x10_0000, 10)
+                    .unwrap()
+                    .is_some(),
+                "expected cached TB before CS mode switch"
+            );
+        }
+
+        // Flip CS to 32-bit compatibility segment WITHOUT changing CR0/CR3/CR4.
+        shared.lock().unwrap().cpu.cs = SegmentCache {
+            selector: 0x23,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC0FA,
+        };
+        runner.sync_control_regs(&mut emu);
+        assert_eq!(ms.lock().unwrap().active_width(), DecodeWidth::Bits32);
+        let mut m = shared.lock().unwrap();
+        assert!(
+            session
+                .lock()
+                .unwrap()
+                .try_run_cached_tb_with_bus(&mut emu.state, &mut m.bus, 0x10_0000, 10)
+                .unwrap()
+                .is_none(),
+            "stale 64-bit TB must be flushed on CS mode transition"
         );
     }
 }

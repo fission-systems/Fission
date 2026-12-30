@@ -526,12 +526,18 @@ impl SyscallAbi {
 /// Alpha `mmap` flags (`asm/mman.h`) in the generic numbering. Alpha numbers
 /// `MAP_FIXED` 0x100 and `MAP_ANONYMOUS` 0x10; a bit not listed is refused.
 fn alpha_mmap_flags_to_generic(flags: u64) -> Option<u64> {
-    const BITS: [(u64, u64); 6] = [
+    const BITS: [(u64, u64); 12] = [
         (0x100, 0x10),          // MAP_FIXED
         (0x10, 0x20),           // MAP_ANONYMOUS
+        (0x1000, 0x100),        // MAP_GROWSDOWN
+        (0x2000, 0x800),        // MAP_DENYWRITE
+        (0x4000, 0x1000),       // MAP_EXECUTABLE
+        (0x8000, 0x2000),       // MAP_LOCKED
         (0x1_0000, 0x4000),     // MAP_NORESERVE
         (0x2_0000, 0x8000),     // MAP_POPULATE
+        (0x4_0000, 0x1_0000),   // MAP_NONBLOCK
         (0x8_0000, 0x2_0000),   // MAP_STACK
+        (0x10_0000, 0x4_0000),  // MAP_HUGETLB
         (0x20_0000, 0x10_0000), // MAP_FIXED_NOREPLACE
     ];
     let mut rest = flags & !0x0f;
@@ -1245,6 +1251,31 @@ mod tests {
         let abi = SyscallAbi::try_for_arch(&ArchInfo::x86_64_sysv()).unwrap();
         for n in [0u64, 1, 60, 231, 999] {
             assert_eq!(abi.canonical_number(n), Some(n));
+        }
+    }
+
+    #[test]
+    fn alpha_mmap_translates_every_linux_flag() {
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::alpha_unix()).unwrap();
+        // (Alpha `asm/mman.h`, generic numbering)
+        for (alpha, generic) in [
+            (0x1000, 0x100),        // MAP_GROWSDOWN
+            (0x2000, 0x800),        // MAP_DENYWRITE
+            (0x4000, 0x1000),       // MAP_EXECUTABLE
+            (0x8000, 0x2000),       // MAP_LOCKED
+            (0x1_0000, 0x4000),     // MAP_NORESERVE
+            (0x2_0000, 0x8000),     // MAP_POPULATE
+            (0x4_0000, 0x1_0000),   // MAP_NONBLOCK
+            (0x8_0000, 0x2_0000),   // MAP_STACK
+            (0x10_0000, 0x4_0000),  // MAP_HUGETLB
+            (0x20_0000, 0x10_0000), // MAP_FIXED_NOREPLACE
+        ] {
+            // With MAP_PRIVATE | MAP_ANONYMOUS
+            assert_eq!(
+                abi.mmap_flags_to_generic(alpha | 0x12),
+                Some(generic | 0x22),
+                "Alpha mmap flag {alpha:#x}"
+            );
         }
     }
 
