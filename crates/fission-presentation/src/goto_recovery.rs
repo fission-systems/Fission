@@ -5,6 +5,7 @@
 //! and removes unreachable or unreferenced label scaffolding.  It depends
 //! only on HIR statements and the presentation owner's fixed-point driver.
 
+use super::stmt_folds::stmts_may_alter_cond;
 use super::{HirExpr, HirStmt, HirUnaryOp, NirType};
 use std::collections::{HashMap, HashSet};
 
@@ -252,52 +253,36 @@ pub(super) fn expand_goto_shared_returns(stmts: &mut Vec<HirStmt>) -> bool {
     changed
 }
 
-fn stmt_assigns_var(stmt: &HirStmt, var: &str) -> bool {
-    match stmt {
-        HirStmt::Assign {
-            lhs: super::HirLValue::Var(name),
-            ..
-        } => name == var,
-        HirStmt::Block(b)
-        | HirStmt::While { body: b, .. }
-        | HirStmt::DoWhile { body: b, .. }
-        | HirStmt::For { body: b, .. } => b.iter().any(|s| stmt_assigns_var(s, var)),
-        HirStmt::If {
-            then_body,
-            else_body,
-            ..
-        } => {
-            then_body.iter().any(|s| stmt_assigns_var(s, var))
-                || else_body.iter().any(|s| stmt_assigns_var(s, var))
-        }
-        HirStmt::Switch { cases, default, .. } => {
-            cases
-                .iter()
-                .any(|c| c.body.iter().any(|s| stmt_assigns_var(s, var)))
-                || default.iter().any(|s| stmt_assigns_var(s, var))
-        }
-        _ => false,
-    }
+/// Whether `wanted` holds for a statement of `stmts`, however deeply nested.
+fn any_nested_stmt(stmts: &[HirStmt], wanted: fn(&HirStmt) -> bool) -> bool {
+    stmts.iter().any(|s| {
+        wanted(s)
+            || match s {
+                HirStmt::Block(b)
+                | HirStmt::While { body: b, .. }
+                | HirStmt::DoWhile { body: b, .. }
+                | HirStmt::For { body: b, .. } => any_nested_stmt(b, wanted),
+                HirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => any_nested_stmt(then_body, wanted) || any_nested_stmt(else_body, wanted),
+                HirStmt::Switch { cases, default, .. } => {
+                    cases.iter().any(|c| any_nested_stmt(&c.body, wanted))
+                        || any_nested_stmt(default, wanted)
+                }
+                _ => false,
+            }
+    })
+}
+
+/// Whether control can enter `stmts` somewhere other than at their start.
+pub(super) fn stmts_have_any_label(stmts: &[HirStmt]) -> bool {
+    any_nested_stmt(stmts, |s| matches!(s, HirStmt::Label(_)))
 }
 
 fn stmts_have_any_label_or_goto(stmts: &[HirStmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        HirStmt::Label(_) | HirStmt::Goto(_) => true,
-        HirStmt::Block(b)
-        | HirStmt::While { body: b, .. }
-        | HirStmt::DoWhile { body: b, .. }
-        | HirStmt::For { body: b, .. } => stmts_have_any_label_or_goto(b),
-        HirStmt::If {
-            then_body,
-            else_body,
-            ..
-        } => stmts_have_any_label_or_goto(then_body) || stmts_have_any_label_or_goto(else_body),
-        HirStmt::Switch { cases, default, .. } => {
-            cases.iter().any(|c| stmts_have_any_label_or_goto(&c.body))
-                || stmts_have_any_label_or_goto(default)
-        }
-        _ => false,
-    })
+    any_nested_stmt(stmts, |s| matches!(s, HirStmt::Label(_) | HirStmt::Goto(_)))
 }
 
 fn replace_goto_with_stmts(stmts: &mut Vec<HirStmt>, label: &str, replacement: &[HirStmt]) -> bool {
@@ -369,7 +354,9 @@ fn count_loop_breaks_stmt(stmt: &HirStmt) -> usize {
 
 /// When a `while (1)` loop has `if (!x) break;` and a later exit `goto L;`
 /// jumps to `L: if (!x) { fallthrough } else { return_stmts; }`, the `goto L;`
-/// path always has `x != 0`.
+/// path always has `x != 0`, as long as nothing between the two changes `x`.
+/// `globals` names the variables a store or call can change
+/// (file-scope storage and locals whose address escapes).
 ///
 /// When `if (!x) break;` is the loop's sole `break` and `goto L;` is the sole
 /// reference to `L` in the function, the terminal branch is *moved* rather than
@@ -460,10 +447,14 @@ fn expand_loop_exit_goto_to_known_branch_inner(
             i += 1;
             continue;
         };
-        if body[guard_pos + 1..]
-            .iter()
-            .any(|s| stmt_assigns_var(s, &guard_var))
-        {
+        // The goto carries the guard's answer only while nothing after the
+        // guard can change what it read: an assignment, or a store or call
+        // when memory holds it.
+        if stmts_may_alter_cond(
+            &body[guard_pos + 1..],
+            &HirExpr::Var(guard_var.clone()),
+            globals,
+        ) {
             i += 1;
             continue;
         }
@@ -1319,7 +1310,8 @@ fn loop_exit_candidate(
                     && branch.len() <= 4
                     && !stmts_have_any_label_or_goto(branch)
                     && stmt_seq_always_returns(branch)
-                    && !body.iter().any(|s| matches!(s, HirStmt::Label(_)))
+                    // A label anywhere in the loop is a way in that skips the guard.
+                    && !stmts_have_any_label(body)
             })
         }
         _ => None,

@@ -2,7 +2,7 @@ use super::*;
 
 /// `if (c) { A } if (!c) { B }` → `if (c) { A } else { B }` when `c` is pure and
 /// `A` does not reassign any variable read by `c` (and `A` cannot mutate a
-/// global/exposed variable read by `c`).
+/// global/exposed variable read by `c`), and no label lets a jump into an arm.
 ///
 /// Matches predicated/conditional-move pairs emitted by ARM Thumb-2 `IT` blocks
 /// and similar lowering across architectures; feeds directly into
@@ -46,7 +46,13 @@ fn conditions_are_complementary(c1: &HirExpr, c2: &HirExpr) -> bool {
     matches_not(c1, c2) || matches_not(c2, c1)
 }
 
-fn stmts_may_alter_cond(stmts: &[HirStmt], cond: &HirExpr, globals: &HashSet<String>) -> bool {
+/// Whether running `stmts` can change what `cond` evaluates to: they assign a
+/// variable it reads, or store or call while it reads one memory holds.
+pub(crate) fn stmts_may_alter_cond(
+    stmts: &[HirStmt],
+    cond: &HirExpr,
+    globals: &HashSet<String>,
+) -> bool {
     let mut cond_vars = HashSet::new();
     collect_expr_vars(cond, &mut cond_vars);
     let cond_mentions_global = cond_vars.iter().any(|v| globals.contains(v));
@@ -114,5 +120,8 @@ fn can_combine(left: &HirStmt, right: &HirStmt, globals: &HashSet<String>) -> bo
     };
     conditions_are_complementary(c1, c2)
         && !stmts_may_alter_cond(then1, c1, globals)
-        && !then2.iter().any(|s| matches!(s, HirStmt::Label(_)))
+        // A jump into the first arm runs the second test on its way out. It
+        // would skip an `else`, so neither arm may be entered from elsewhere.
+        && !crate::goto_recovery::stmts_have_any_label(then1)
+        && !crate::goto_recovery::stmts_have_any_label(then2)
 }

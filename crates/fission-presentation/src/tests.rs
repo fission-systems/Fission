@@ -2345,6 +2345,114 @@ fn moves_loop_exit_goto_branch_with_call_without_increasing_call_count() {
     ));
 }
 
+fn var(name: &str) -> HirExpr {
+    HirExpr::Var(name.to_string())
+}
+
+fn not(expr: HirExpr) -> HirExpr {
+    HirExpr::Unary {
+        op: HirUnaryOp::Not,
+        expr: Box::new(expr),
+        ty: NirType::Bool,
+    }
+}
+
+fn guard(cond: HirExpr, then_body: Vec<HirStmt>, else_body: Vec<HirStmt>) -> HirStmt {
+    HirStmt::If {
+        origin: Default::default(),
+        cond,
+        then_body,
+        else_body,
+    }
+}
+
+fn call_stmt(target: &str) -> HirStmt {
+    HirStmt::Expr(loop_clobber_call(target), Default::default())
+}
+
+/// `if (c) { first(); IN: second(); } if (!c) { third(); }` entered at `IN`
+/// with `c == 0` runs `third()`; under an `else` it would not. The same for a
+/// label deeper in either arm.
+#[test]
+fn complementary_ifs_a_jump_can_enter_are_not_merged() {
+    let label = || HirStmt::Label("IN".to_string());
+    let pair = |first: Vec<HirStmt>, second: Vec<HirStmt>| {
+        vec![
+            guard(var("c"), first, vec![]),
+            guard(not(var("c")), second, vec![]),
+        ]
+    };
+    let plain = || vec![call_stmt("third")];
+    let entered = || vec![call_stmt("first"), label(), call_stmt("second")];
+    let entered_deeper = || vec![guard(var("d"), entered(), vec![])];
+    for (first, second, merges) in [
+        (plain(), plain(), true),
+        (entered(), plain(), false),
+        (entered_deeper(), plain(), false),
+        (plain(), entered(), false),
+        (plain(), entered_deeper(), false),
+    ] {
+        let mut stmts = pair(first, second);
+        assert_eq!(
+            stmt_folds::fold_complementary_if_pairs(&mut stmts, &HashSet::new()),
+            merges,
+            "{stmts:#?}"
+        );
+    }
+}
+
+/// `while (1) { if (!g) break; <between>; if (c) goto L; } L: if (!g) return 2;
+/// else return 7;`: the jump means `g != 0` only when nothing between the two
+/// tests can change `g`.
+#[test]
+fn loop_exit_goto_keeps_its_test_when_the_guard_may_have_changed() {
+    let returns = |value| vec![ret(const_i(value))];
+    let exit_loop = |between: Vec<HirStmt>| {
+        let mut body = vec![guard(not(var("g")), vec![HirStmt::Break], vec![])];
+        body.extend(between);
+        body.push(guard(
+            var("c"),
+            vec![HirStmt::Goto("L".to_string())],
+            vec![],
+        ));
+        vec![
+            HirStmt::While {
+                cond: HirExpr::Const(1, NirType::Bool),
+                body,
+                origin: Default::default(),
+            },
+            HirStmt::Label("L".to_string()),
+            guard(not(var("g")), returns(2), returns(7)),
+        ]
+    };
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(var("p")),
+            ty: int_ty(32, true),
+        },
+        rhs: const_i(0),
+    };
+    let nested_entry = guard(var("d"), vec![HirStmt::Label("IN".to_string())], vec![]);
+    let private = HashSet::new();
+    for (between, memory, expands) in [
+        // A register-like local survives a call and a store.
+        (vec![call_stmt("mutate"), store.clone()], &private, true),
+        (vec![call_stmt("mutate")], &global_g(), false),
+        (vec![store], &global_g(), false),
+        (vec![assign("g", const_i(0))], &private, false),
+        // A jump to `IN` reaches the goto without passing the guard.
+        (vec![nested_entry], &private, false),
+    ] {
+        let mut stmts = exit_loop(between);
+        assert_eq!(
+            goto_recovery::expand_loop_exit_goto_to_known_branch(&mut stmts, memory),
+            expands,
+            "{stmts:#?}"
+        );
+    }
+}
+
 #[test]
 fn semantic_rename_of_preexisting_undef_local_does_not_trigger_rollback() {
     let ptr_ty = NirType::Ptr(Box::new(NirType::Int {
