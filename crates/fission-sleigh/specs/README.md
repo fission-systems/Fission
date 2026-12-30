@@ -176,6 +176,8 @@ and logged here.
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 | 2026-12-29 | `MIPS/mips64be`, `MIPS/mips64le` | `dsllv`/`dsrlv`/`dsrav` shift by the low 6 bits of rs (MIPS64 Vol. II), not by the whole register; control: the unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_mips64_variable_shift_amount.py` |
 | 2026-12-29 | `Alpha/*` (15) | `STL_C`/`STQ_C` write the lock flag (1) into `Ra`, per the Alpha Architecture Handbook; an `stq_c; beq` loop storing zero never exited. Control: unchanged source reproduced all 15 Alpha digests first. Re-apply with `scripts/sleigh/apply_alpha_store_conditional.py` | #3187 follow-up |
+| 2026-12-30 | `JVM/JVM` | `f2i`/`f2l`/`d2i`/`d2l` truncate toward zero instead of `round` to a float, and `fcmpg`/`dcmpg` give 1 on NaN (JVMS 6.5); control: the unchanged source reproduced the pinned digest first | `apply_jvm_float_semantics.py` |
+| 2026-12-30 | `Dalvik/*` (11) | Shift counts masked to 5 or 6 bits, `neg-double` negates the register pair, `rem-float`/`rem-double` are the floating-point remainder, `cmpg-*` give 1 on NaN; control: the unchanged source reproduced all 11 pinned digests first | `apply_dalvik_arithmetic_semantics.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

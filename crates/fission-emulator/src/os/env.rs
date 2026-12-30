@@ -380,6 +380,10 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
 ///   marker with no operands and no output; the termination is the `return`
 ///   that follows it, so there is nothing for the userop itself to do.
+/// - JVM and Dalvik `fremOp`/`dremOp`: `frem`/`drem` and `rem-float`/
+///   `rem-double`, the remainder of the truncating quotient with the sign of
+///   the dividend (JVMS 6.5 frem; JLS 15.17.3), which is what Rust's `%` on
+///   floats computes. A NaN result is Java's canonical one.
 fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     if emu.arch.name.starts_with("21264:") && answer_alpha_userop(emu, name, inputs) {
         return true;
@@ -387,6 +391,28 @@ fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u
     if name == "stop" && emu.arch.name.starts_with("EVM:") {
         emu.callother_result = 0;
         return true;
+    }
+    if (emu.arch.name.starts_with("JVM:") || emu.arch.name.starts_with("Dalvik:"))
+        && let [dividend, divisor, ..] = *inputs
+    {
+        match name {
+            "fremOp" => {
+                let r = f32::from_bits(dividend as u32) % f32::from_bits(divisor as u32);
+                let bits = if r.is_nan() { 0x7fc0_0000 } else { r.to_bits() };
+                emu.callother_result = u64::from(bits);
+                return true;
+            }
+            "dremOp" => {
+                let r = f64::from_bits(dividend) % f64::from_bits(divisor);
+                emu.callother_result = if r.is_nan() {
+                    0x7ff8_0000_0000_0000
+                } else {
+                    r.to_bits()
+                };
+                return true;
+            }
+            _ => {}
+        }
     }
     false
 }
