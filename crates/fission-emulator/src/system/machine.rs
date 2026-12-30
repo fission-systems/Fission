@@ -261,8 +261,10 @@ impl PcMachine {
     }
 
     /// Build a PC with AHCI, NVMe 1.4, VirtIO-blk, VirtIO-net, xHCI 1.1,
-    /// `fw_cfg`, PCIe ECAM (`0xB000_0000`), ACPI v2 tables and the UEFI 2.70
-    /// environment, on top of the devices of [`Self::new`].
+    /// `fw_cfg`, PCIe ECAM (`0xB000_0000`), ACPI v2 tables and the part of
+    /// UEFI 2.70 that [`crate::system::boot`] describes, on top of the devices
+    /// of [`Self::new`]. The firmware owns all RAM and allocates from what is
+    /// above 2 MiB.
     ///
     /// No operating system has been booted on it. What a driver will miss:
     /// interrupts are delivered on lines only (no MSI), the ACPI namespace has
@@ -308,7 +310,7 @@ impl PcMachine {
 
         let rsdp = m.acpi_layout.map_or(0, |a| a.rsdp);
         let heap_base = 0x20_0000u64.min(ram_bytes);
-        let heap_size = ram_bytes.saturating_sub(heap_base).min(0x40_0000);
+        let heap_size = ram_bytes.saturating_sub(heap_base);
         let (uefi_env, uefi_fw) = install_uefi_dispatch_env(
             &mut m.bus,
             0xE1000,

@@ -497,6 +497,14 @@ impl SystemBus {
             .sum()
     }
 
+    /// `[start, end)` of every mapped RAM region, in address order.
+    pub fn ram_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.regions
+            .iter()
+            .filter(|r| matches!(r.kind, MemoryKind::Ram(_)))
+            .map(|r| (r.start, r.end))
+    }
+
     /// Load initial bytes into RAM or ROM (used by firmware/kernel loaders before boot).
     /// Fails if the span touches unmapped or MMIO space.
     pub fn load_phys_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), BusError> {

@@ -519,9 +519,8 @@ fn x86_instructions_agree_with_the_interpreter() {
     let mut rng = Rng(0x5EED);
     let mut native = Vec::new();
     for (name, code) in instruction_forms() {
-        // The first step of a run is always interpreted. The jump ends the
-        // block, so that a budget of three steps covers it.
-        let program = [&[NOP][..], &code, &SPLIT].concat();
+        // The jump ends the block, so that a budget of two steps covers it.
+        let program = [&code[..], &SPLIT].concat();
         interpreted.load(&program, &[]);
         compiled.load(&program, &[]);
         session.lock().unwrap().flush();
@@ -544,8 +543,8 @@ fn x86_instructions_agree_with_the_interpreter() {
                     guest.set(name, value);
                 }
             }
-            let expected = interpreted.run(None, 3);
-            let actual = compiled.run(Some(&session), 3);
+            let expected = interpreted.run(None, 2);
+            let actual = compiled.run(Some(&session), 2);
             assert_same(&format!("{name} on {registers:x?}"), &expected, &actual);
         }
         if session.lock().unwrap().stats().instructions == before + 2 * 12 {
@@ -883,13 +882,13 @@ fn an_instruction_the_runner_executes_is_never_compiled() {
     };
     let outcomes = [None, Some(&session)].map(|jit| {
         let mut guest = Guest::new();
-        // nop; inc rbx; shlx rax, rbx, rcx
-        let code = [NOP, 0x48, 0xFF, 0xC3, 0xC4, 0xE2, 0xF1, 0xF7, 0xC3];
+        // inc rbx; shlx rax, rbx, rcx
+        let code = [0x48, 0xFF, 0xC3, 0xC4, 0xE2, 0xF1, 0xF7, 0xC3];
         guest.load(&code, &[("RAX", 0), ("RBX", 1), ("RCX", 3)]);
         guest.run(jit, 10)
     });
     assert_same("shlx", &outcomes[0], &outcomes[1]);
-    assert_eq!(outcomes[1].pc, CODE + 4);
+    assert_eq!(outcomes[1].pc, CODE + 3);
     assert_eq!(session.lock().unwrap().stats().instructions, 1);
 }
 

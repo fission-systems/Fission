@@ -146,30 +146,30 @@ impl SystemRunner {
             }
 
             // 3. Intercept UEFI BootServices/RuntimeServices/ConOut Win64 trap addresses.
-            if let Some(fw_arc) = &self.uefi
-                && let Some(service) = UefiServiceId::from_trap_addr(emu.pc)
-            {
-                let rcx = emu.read_register_u64("RCX").unwrap_or(0);
-                let rdx = emu.read_register_u64("RDX").unwrap_or(0);
-                let r8 = emu.read_register_u64("R8").unwrap_or(0);
-                let r9 = emu.read_register_u64("R9").unwrap_or(0);
-                let rsp = emu.read_register_u64("RSP").unwrap_or(0);
+            let service = self.uefi.as_ref().and_then(|_| {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                UefiServiceId::called_at(&mut m, emu.pc)
+            });
+            if let (Some(fw_arc), Some(service)) = (&self.uefi, service) {
+                let rsp = emu.read_register_u64("RSP")?;
+                let args = [
+                    emu.read_register_u64("RCX")?,
+                    emu.read_register_u64("RDX")?,
+                    emu.read_register_u64("R8")?,
+                    emu.read_register_u64("R9")?,
+                ];
                 let (status, ret_addr, reset_req) = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                     let mut fw = fw_arc.lock().expect("UefiFirmware lock poisoned");
-                    let st =
-                        dispatch_uefi_call(&mut fw, &mut m.bus, service, rcx, rdx, r8, r9, rsp);
-                    let rr = fw.reset_request.take();
-                    let mut ret_bytes = [0u8; 8];
-                    let ret = if m.read_virt_bytes(rsp, &mut ret_bytes, 0).is_ok() {
-                        u64::from_le_bytes(ret_bytes)
-                    } else {
-                        m.bus.read_phys_u64(rsp)
-                    };
-                    (st, ret, rr)
+                    let mut ret = [0u8; 8];
+                    m.read_virt_bytes(rsp, &mut ret, 0).map_err(|fault| {
+                        anyhow::anyhow!("no return address for {service:?}: {fault:?}")
+                    })?;
+                    let status = dispatch_uefi_call(&mut fw, &mut m, service, args, rsp)?;
+                    (status, u64::from_le_bytes(ret), fw.reset_request.take())
                 };
-                let _ = emu.write_register_u64("RAX", status);
-                let _ = emu.write_register_u64("RSP", rsp.wrapping_add(8));
+                emu.write_register_u64("RAX", status)?;
+                emu.write_register_u64("RSP", rsp.wrapping_add(8))?;
                 emu.pc = ret_addr;
                 stats.uefi_calls = stats.uefi_calls.saturating_add(1);
                 if let Some(kind) = reset_req {
@@ -334,7 +334,7 @@ mod tests {
             .unwrap();
         machine
             .bus
-            .write_phys_bytes(0x12_3000, &256u64.to_le_bytes())
+            .write_phys_bytes(0x12_3000, &4096u64.to_le_bytes())
             .unwrap();
 
         let shared = Arc::new(Mutex::new(machine));

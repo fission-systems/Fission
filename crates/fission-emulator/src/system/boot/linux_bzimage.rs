@@ -3,9 +3,14 @@
 //! Reference: Linux `Documentation/arch/x86/boot.rst` (header magic `"HdrS"` at
 //! offset `0x202`, `boot_params` zero page, E820 memory map, command line,
 //! initramfs, and 64-bit initial identity page tables).
+//!
+//! Only the 64-bit entry point (`startup_64`) is used, so a kernel must have
+//! one: boot protocol 2.12 or later with `XLF_KERNEL_64` set. The kernel goes
+//! to its preferred address and never anywhere else. It, its `init_size` and
+//! the initrd must fit in RAM without overlapping; the loader checks that
+//! before it writes anything.
 
 use crate::system::bus::{BusError, SystemBus};
-use crate::system::x86::regs::SegmentCache;
 
 pub const BOOT_PARAMS_ADDR: u64 = 0x0001_0000;
 pub const CMDLINE_ADDR: u64 = 0x0002_0000;
@@ -13,11 +18,29 @@ pub const GDT_ADDR: u64 = 0x0000_0500;
 pub const PML4_ADDR: u64 = 0x0000_1000;
 pub const PDPT_ADDR: u64 = 0x0000_2000;
 pub const PD_ADDR: u64 = 0x0000_3000;
+/// Lowest address a kernel is loaded at; the loader's own data is below.
 pub const KERNEL_LOAD_ADDR: u64 = 0x0010_0000;
 pub const STACK_TOP_ADDR: u64 = 0x0009_0000;
 
 const HDRS_MAGIC: &[u8; 4] = b"HdrS";
 const BOOT_FLAG_MAGIC: u16 = 0xAA55;
+/// First protocol version with `xloadflags`.
+const MIN_PROTOCOL: u16 = 0x020C;
+/// End of the header fields of [`MIN_PROTOCOL`].
+const HEADER_END: usize = 0x268;
+/// End of the setup header's room in `boot_params`.
+const BOOT_PARAMS_HEADER_END: usize = 0x290;
+const LOADED_HIGH: u8 = 1 << 0;
+const KEEP_SEGMENTS: u8 = 1 << 6;
+const XLF_KERNEL_64: u16 = 1 << 0;
+/// Offset of `startup_64` in the protected-mode code.
+const STARTUP_64: u64 = 0x200;
+/// Room for the command line and its NUL at [`CMDLINE_ADDR`].
+const CMDLINE_ROOM: usize = 0x1_0000;
+/// Size of the identity mapping the kernel starts with.
+const IDENTITY_MAP_SIZE: u64 = 1 << 30;
+/// The initrd is placed below this address.
+const INITRD_LIMIT: u64 = 0x2000_0000;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BzImageError {
@@ -27,10 +50,18 @@ pub enum BzImageError {
     InvalidBootFlag,
     #[error("missing HdrS magic at offset 0x202")]
     InvalidMagic,
-    #[error("unsupported boot protocol version 0x{0:04X}")]
+    #[error("unsupported boot protocol version 0x{0:04X} (0x020C or later needed)")]
     UnsupportedProtocol(u16),
-    #[error("kernel payload offset 0x{offset:X} exceeds image length 0x{len:X}")]
-    TruncatedPayload { offset: usize, len: usize },
+    #[error("unsupported bzImage: {0}")]
+    Unsupported(&'static str),
+    #[error("kernel payload of 0x{size:X} bytes at 0x{offset:X} exceeds image length 0x{len:X}")]
+    TruncatedPayload {
+        offset: usize,
+        size: u64,
+        len: usize,
+    },
+    #[error("bzImage boot does not fit: {0}")]
+    DoesNotFit(&'static str),
     #[error("bus error loading bzImage: {0}")]
     Bus(#[from] BusError),
 }
@@ -39,76 +70,98 @@ pub enum BzImageError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BzImageHeader {
     pub setup_sects: u8,
+    /// Offset of the end of the header in the image.
+    pub header_end: usize,
     pub version: u16,
     pub loadflags: u8,
     pub code32_start: u32,
+    pub initrd_addr_max: u32,
     pub kernel_alignment: u32,
     pub relocatable_kernel: u8,
+    pub xloadflags: u16,
     pub cmdline_size: u32,
     pub init_size: u32,
     pub pref_address: u64,
+    /// The protected-mode code in the image. The last 16-byte paragraph that
+    /// `syssize` counts may be cut short.
     pub payload_offset: usize,
+    pub payload_size: usize,
 }
 
 impl BzImageHeader {
+    /// Parse the header of a kernel with a 64-bit entry point.
     pub fn parse(image: &[u8]) -> Result<Self, BzImageError> {
-        if image.len() < 0x268 {
+        if image.len() < HEADER_END {
             return Err(BzImageError::TooSmall(image.len()));
         }
-        let boot_flag = u16::from_le_bytes([image[0x1FE], image[0x1FF]]);
-        if boot_flag != BOOT_FLAG_MAGIC {
+        let u16_at = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]);
+        let u32_at = |at: usize| u32::from(u16_at(at)) | u32::from(u16_at(at + 2)) << 16;
+        if u16_at(0x1FE) != BOOT_FLAG_MAGIC {
             return Err(BzImageError::InvalidBootFlag);
         }
         if &image[0x202..0x206] != HDRS_MAGIC {
             return Err(BzImageError::InvalidMagic);
         }
+        let version = u16_at(0x206);
+        if version < MIN_PROTOCOL {
+            return Err(BzImageError::UnsupportedProtocol(version));
+        }
+        let header_end = 0x202 + usize::from(image[0x201]);
+        if !(HEADER_END..=BOOT_PARAMS_HEADER_END.min(image.len())).contains(&header_end) {
+            return Err(BzImageError::Unsupported("setup header length"));
+        }
+        let loadflags = image[0x211];
+        if loadflags & LOADED_HIGH == 0 {
+            return Err(BzImageError::Unsupported("zImage, loaded below 1 MiB"));
+        }
+        let xloadflags = u16_at(0x236);
+        if xloadflags & XLF_KERNEL_64 == 0 {
+            return Err(BzImageError::Unsupported("no 64-bit entry point"));
+        }
         let setup_sects = match image[0x1F1] {
             0 => 4,
             n => n,
         };
-        let version = u16::from_le_bytes([image[0x206], image[0x207]]);
-        if version < 0x0204 {
-            return Err(BzImageError::UnsupportedProtocol(version));
-        }
-        let loadflags = image[0x211];
-        let code32_start =
-            u32::from_le_bytes([image[0x214], image[0x215], image[0x216], image[0x217]]);
-        let kernel_alignment =
-            u32::from_le_bytes([image[0x230], image[0x231], image[0x232], image[0x233]]);
-        let relocatable_kernel = image[0x234];
-        let cmdline_size =
-            u32::from_le_bytes([image[0x238], image[0x239], image[0x23A], image[0x23B]]);
-        let pref_address = u64::from_le_bytes([
-            image[0x258],
-            image[0x259],
-            image[0x25A],
-            image[0x25B],
-            image[0x25C],
-            image[0x25D],
-            image[0x25E],
-            image[0x25F],
-        ]);
-        let init_size =
-            u32::from_le_bytes([image[0x260], image[0x261], image[0x262], image[0x263]]);
         let payload_offset = (usize::from(setup_sects) + 1) * 512;
-        if payload_offset >= image.len() {
+        let size = u64::from(u32_at(0x1F4)) * 16;
+        let available = image.len().saturating_sub(payload_offset);
+        if size <= STARTUP_64 || size > available as u64 + 15 {
             return Err(BzImageError::TruncatedPayload {
                 offset: payload_offset,
+                size,
                 len: image.len(),
             });
         }
         Ok(Self {
             setup_sects,
+            header_end,
             version,
             loadflags,
-            code32_start,
-            kernel_alignment,
-            relocatable_kernel,
-            cmdline_size,
-            init_size,
-            pref_address,
+            code32_start: u32_at(0x214),
+            initrd_addr_max: u32_at(0x22C),
+            kernel_alignment: u32_at(0x230),
+            relocatable_kernel: image[0x234],
+            xloadflags,
+            cmdline_size: u32_at(0x238),
+            init_size: u32_at(0x260),
+            pref_address: u64::from(u32_at(0x258)) | u64::from(u32_at(0x25C)) << 32,
             payload_offset,
+            payload_size: available.min(size as usize),
         })
+    }
+
+    /// End of the memory the kernel uses, loaded at `pref_address`, before it
+    /// reads its memory map.
+    fn kernel_end(&self) -> Option<u64> {
+        let runtime_start = if self.relocatable_kernel == 0 {
+            self.pref_address
+        } else {
+            self.pref_address
+                .checked_next_multiple_of(u64::from(self.kernel_alignment))?
+        };
+        let loaded_end = self.pref_address.checked_add(self.payload_size as u64)?;
+        let init_end = runtime_start.checked_add(u64::from(self.init_size))?;
+        Some(loaded_end.max(init_end))
     }
 }
 
@@ -135,7 +188,8 @@ pub struct LinuxBootPlan {
     pub initrd_addr: Option<u64>,
 }
 
-/// Load a Linux `bzImage` (plus optional `cmdline` and `initrd`) into `bus`.
+/// Load a Linux `bzImage` (plus optional `cmdline` and `initrd`) into `bus`,
+/// which has RAM from 0 to `ram_bytes` except for the hole below 1 MiB.
 ///
 /// Sets up:
 /// - `boot_params` zero page at `BOOT_PARAMS_ADDR` with copied setup header,
@@ -143,6 +197,9 @@ pub struct LinuxBootPlan {
 ///   and E820 memory map;
 /// - flat 64-bit GDT (null, 0x08 unused, 0x10 code64, 0x18 data64);
 /// - 1 GiB identity-mapped 4-level page tables (512 × 2 MiB huge pages).
+///
+/// The caller puts the CPU in the state the plan describes. On an error
+/// nothing has been written, unless the bus refused a write.
 pub fn load_linux_bzimage(
     bus: &mut SystemBus,
     image: &[u8],
@@ -151,45 +208,63 @@ pub fn load_linux_bzimage(
     ram_bytes: u64,
 ) -> Result<LinuxBootPlan, BzImageError> {
     let header = BzImageHeader::parse(image)?;
-    let kernel_addr = if header.pref_address != 0 {
-        header.pref_address
-    } else {
-        KERNEL_LOAD_ADDR
+    if header.relocatable_kernel != 0 && !header.kernel_alignment.is_power_of_two() {
+        return Err(BzImageError::Unsupported("kernel_alignment"));
+    }
+    let kernel_addr = header.pref_address;
+    if kernel_addr < KERNEL_LOAD_ADDR {
+        return Err(BzImageError::Unsupported("pref_address below 1 MiB"));
+    }
+    let kernel_end = header
+        .kernel_end()
+        .filter(|&end| end <= ram_bytes.min(IDENTITY_MAP_SIZE))
+        .ok_or(BzImageError::DoesNotFit("kernel and its init_size"))?;
+
+    let mut cmdline = cmdline.as_bytes().to_vec();
+    if cmdline.contains(&0) {
+        return Err(BzImageError::Unsupported("NUL in the command line"));
+    }
+    if cmdline.len() > header.cmdline_size as usize || cmdline.len() >= CMDLINE_ROOM {
+        return Err(BzImageError::DoesNotFit("command line"));
+    }
+    cmdline.push(0);
+
+    // The initrd goes as high as it can, page-aligned.
+    let initrd = match initrd {
+        Some(data) => {
+            // `initrd_addr_max` is the highest address the initrd may occupy.
+            let limit = (u64::from(header.initrd_addr_max) + 1)
+                .min(ram_bytes)
+                .min(INITRD_LIMIT);
+            let addr = limit
+                .checked_sub(data.len() as u64)
+                .map(|addr| addr & !0xFFF)
+                .filter(|&addr| addr >= kernel_end)
+                .ok_or(BzImageError::DoesNotFit("initrd above the kernel"))?;
+            Some((addr, data))
+        }
+        None => None,
     };
-    let payload = &image[header.payload_offset..];
+
+    let payload = &image[header.payload_offset..][..header.payload_size];
     bus.load_phys_bytes(kernel_addr, payload)?;
-
-    // Command line (NUL-terminated).
-    let mut cmd_bytes = cmdline.as_bytes().to_vec();
-    cmd_bytes.push(0);
-    bus.load_phys_bytes(CMDLINE_ADDR, &cmd_bytes)?;
-
-    // Optional initramfs placed near top of RAM, page-aligned down.
-    let (initrd_addr, initrd_size) = if let Some(rd) = initrd {
-        let top = ram_bytes.min(0x2000_0000);
-        let addr = top.saturating_sub(rd.len() as u64) & !0x0FFF;
-        bus.load_phys_bytes(addr, rd)?;
-        (Some(addr), rd.len() as u32)
-    } else {
-        (None, 0)
-    };
+    bus.load_phys_bytes(CMDLINE_ADDR, &cmdline)?;
+    if let Some((addr, data)) = initrd {
+        bus.load_phys_bytes(addr, data)?;
+    }
 
     // Build boot_params zero page (4096 bytes).
     let mut bp = vec![0u8; 4096];
-    let hdr_end = (0x202 + 0x02 + usize::from(image[0x201]))
-        .min(image.len())
-        .min(0x290);
-    bp[0x1F1..hdr_end].copy_from_slice(&image[0x1F1..hdr_end]);
+    bp[0x1F1..header.header_end].copy_from_slice(&image[0x1F1..header.header_end]);
     // type_of_loader = 0xFF (undefined/direct)
     bp[0x210] = 0xFF;
-    // loadflags |= KEEP_SEGMENTS (bit 6) | LOADED_HIGH (bit 0)
-    bp[0x211] |= 0x41;
+    bp[0x211] |= KEEP_SEGMENTS | LOADED_HIGH;
     // cmd_line_ptr
     bp[0x228..0x22C].copy_from_slice(&(CMDLINE_ADDR as u32).to_le_bytes());
-    // ramdisk_image / ramdisk_size
-    if let Some(addr) = initrd_addr {
+    // ramdisk_image / ramdisk_size: both end below 512 MiB.
+    if let Some((addr, data)) = initrd {
         bp[0x218..0x21C].copy_from_slice(&(addr as u32).to_le_bytes());
-        bp[0x21C..0x220].copy_from_slice(&initrd_size.to_le_bytes());
+        bp[0x21C..0x220].copy_from_slice(&(data.len() as u32).to_le_bytes());
     }
 
     // E820 table: low RAM, reserved EBDA/ROM, high RAM.
@@ -226,7 +301,6 @@ pub fn load_linux_bzimage(
     }
 
     // 64-bit identity map covering the first 1 GiB (512 × 2 MiB pages).
-    let _ = SegmentCache::flat_64_code(0x10, 0);
     bus.write_phys_u64(PML4_ADDR, PDPT_ADDR | 0x03);
     bus.write_phys_u64(PDPT_ADDR, PD_ADDR | 0x03);
     for i in 0..512u64 {
@@ -234,64 +308,90 @@ pub fn load_linux_bzimage(
         bus.write_phys_u64(PD_ADDR + i * 8, phys | 0x83);
     }
 
-    // Per Linux 64-bit boot protocol, startup_64 sits at kernel_addr + 0x200.
-    let entry_rip = kernel_addr + 0x200;
     Ok(LinuxBootPlan {
+        entry_rip: kernel_addr + STARTUP_64,
         header,
-        entry_rip,
         boot_params_rsi: BOOT_PARAMS_ADDR,
         cr3: PML4_ADDR,
         gdt_base: GDT_ADDR,
         gdt_limit: (gdt.len() * 8 - 1) as u16,
         stack_top: STACK_TOP_ADDR,
         kernel_addr,
-        initrd_addr,
+        initrd_addr: initrd.map(|(addr, _)| addr),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::boot::test_images::{Mutator, emulator, llvm_tool, run_tool};
+    use crate::system::machine::PcMachine;
+    use crate::system::runner::SystemRunner;
     use crate::system::x86::{AccessType, X86Mmu, X86SystemState};
+    use std::sync::{Arc, Mutex};
 
+    const RAM: u64 = 64 << 20;
+    const PREF: u64 = 16 << 20;
+
+    fn put(image: &mut [u8], at: usize, bytes: &[u8]) {
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// A 64-bit kernel of protocol 2.15 that prefers 16 MiB.
     fn make_synthetic_bzimage(payload: &[u8]) -> Vec<u8> {
         let setup_sects = 4u8;
         let hdr_size = (usize::from(setup_sects) + 1) * 512;
-        let mut img = vec![0u8; hdr_size + payload.len()];
+        let mut img = vec![0u8; hdr_size];
         img[0x1F1] = setup_sects;
-        img[0x1FE..0x200].copy_from_slice(&0xAA55u16.to_le_bytes());
-        img[0x201] = 0x70;
-        img[0x202..0x206].copy_from_slice(b"HdrS");
-        img[0x206..0x208].copy_from_slice(&0x020Fu16.to_le_bytes());
-        img[0x211] = 0x01;
-        img[0x258..0x260].copy_from_slice(&0x0100_0000u64.to_le_bytes());
-        img[hdr_size..].copy_from_slice(payload);
+        let paragraphs = payload.len().div_ceil(16) as u32;
+        put(&mut img, 0x1F4, &paragraphs.to_le_bytes());
+        put(&mut img, 0x1FE, &0xAA55u16.to_le_bytes());
+        img[0x201] = 0x6A;
+        put(&mut img, 0x202, b"HdrS");
+        put(&mut img, 0x206, &0x020Fu16.to_le_bytes());
+        img[0x211] = LOADED_HIGH;
+        put(&mut img, 0x22C, &0x7FFF_FFFFu32.to_le_bytes());
+        put(&mut img, 0x230, &0x20_0000u32.to_le_bytes());
+        img[0x234] = 1;
+        put(&mut img, 0x236, &XLF_KERNEL_64.to_le_bytes());
+        put(&mut img, 0x238, &0x7FFu32.to_le_bytes());
+        put(&mut img, 0x258, &PREF.to_le_bytes());
+        put(&mut img, 0x260, &0x1000u32.to_le_bytes());
+        img.extend_from_slice(payload);
         img
+    }
+
+    fn load(
+        image: &[u8],
+        cmdline: &str,
+        initrd: Option<&[u8]>,
+    ) -> (SystemBus, Result<LinuxBootPlan, BzImageError>) {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, RAM).unwrap();
+        let plan = load_linux_bzimage(&mut bus, image, cmdline, initrd, RAM);
+        (bus, plan)
     }
 
     #[test]
     fn bzimage_loader_populates_boot_params_e820_initrd_and_identity_pt() {
-        let ram = 64 * 1024 * 1024u64;
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, ram).unwrap();
         let mut payload = vec![0x90u8; 0x300];
         payload[0x200] = 0xF4; // HLT at startup_64
-        let img = make_synthetic_bzimage(&payload);
+        let mut img = make_synthetic_bzimage(&payload);
+        // Something appended to the image, such as a signature, is not kernel.
+        img.extend_from_slice(&[0xEE; 0x40]);
         let initrd = b"INITRD_DATA";
 
-        let plan = load_linux_bzimage(
-            &mut bus,
-            &img,
-            "console=ttyS0 earlyprintk=serial",
-            Some(initrd),
-            ram,
-        )
-        .unwrap();
+        let (mut bus, plan) = load(&img, "console=ttyS0 earlyprintk=serial", Some(initrd));
+        let plan = plan.unwrap();
 
-        assert_eq!(plan.kernel_addr, 0x0100_0000);
-        assert_eq!(plan.entry_rip, 0x0100_0200);
+        assert_eq!(plan.kernel_addr, PREF);
+        assert_eq!(plan.entry_rip, PREF + 0x200);
         assert_eq!(bus.read_phys_u8(plan.entry_rip), 0xF4);
+        assert_eq!(bus.read_phys_u8(PREF + 0x2FF), 0x90);
+        assert_eq!(bus.read_phys_u8(PREF + 0x300), 0);
         assert_eq!(bus.read_phys_u8(BOOT_PARAMS_ADDR + 0x1E8), 3);
+        // The setup header ends at 0x202 + 0x6A; what follows is not copied.
+        assert_eq!(bus.read_phys_u32(BOOT_PARAMS_ADDR + 0x260), 0x1000);
 
         // Verify cmdline written.
         let mut cmd = vec![0u8; 13];
@@ -300,6 +400,7 @@ mod tests {
 
         // Verify initrd readable at reported address.
         let rd_addr = plan.initrd_addr.unwrap();
+        assert_eq!(rd_addr, RAM - 0x1000);
         let mut rd_out = vec![0u8; initrd.len()];
         bus.read_phys_bytes(rd_addr, &mut rd_out).unwrap();
         assert_eq!(&rd_out, initrd);
@@ -314,32 +415,123 @@ mod tests {
         assert_eq!(tr.page_size, 2 * 1024 * 1024);
     }
 
+    /// A 32-bit kernel was entered at `startup_64`, and `pref_address` of an
+    /// old kernel was read out of its setup code.
     #[test]
-    fn clang_64bit_kernel_boots_via_bzimage_loader_if_available() {
-        use std::process::Command;
-        use std::sync::{Arc, Mutex};
-
-        let tool_ok = |name: &str| {
-            Command::new(name)
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
+    fn kernels_without_a_64_bit_entry_point_are_refused() {
+        let good = make_synthetic_bzimage(&[0x90; 0x300]);
+        assert!(load(&good, "", None).1.is_ok());
+        let refused = |at: usize, bytes: &[u8]| {
+            let mut image = good.clone();
+            put(&mut image, at, bytes);
+            load(&image, "", None).1.unwrap_err()
         };
-        if !tool_ok("clang") || !tool_ok("ld.lld") || !tool_ok("llvm-objcopy") {
-            return;
+        assert_eq!(
+            refused(0x206, &0x0204u16.to_le_bytes()),
+            BzImageError::UnsupportedProtocol(0x0204)
+        );
+        assert_eq!(
+            refused(0x236, &0u16.to_le_bytes()),
+            BzImageError::Unsupported("no 64-bit entry point")
+        );
+        for (at, bytes) in [
+            (0x211, &[0u8][..]),                 // not LOADED_HIGH
+            (0x201, &[0x10]),                    // header ends before xloadflags
+            (0x201, &[0xFF]),                    // header longer than its room
+            (0x230, &0x3000u32.to_le_bytes()),   // kernel_alignment
+            (0x258, &0x8_0000u64.to_le_bytes()), // over the loader's own data
+        ] {
+            let error = refused(at, bytes);
+            assert!(matches!(error, BzImageError::Unsupported(_)), "{error}");
+        }
+    }
+
+    /// The initrd was put at the top of RAM whatever was there.
+    #[test]
+    fn kernel_and_initrd_must_fit_without_overlap() {
+        const MIB: usize = 1 << 20;
+        let mut image = make_synthetic_bzimage(&[0x5A; MIB]);
+        put(&mut image, 0x260, &(24u32 << 20).to_le_bytes()); // init_size
+        let initrd = vec![0xAA; 56 * MIB];
+
+        // Over the kernel, in its decompression area, and just above it.
+        for (size, fits) in [(56, false), (30, false), (24, true)] {
+            let (mut bus, plan) = load(&image, "", Some(&initrd[..size * MIB]));
+            if fits {
+                assert_eq!(plan.unwrap().initrd_addr, Some(PREF + (24 << 20)));
+                assert_eq!(bus.read_phys_u8(PREF), 0x5A);
+            } else {
+                assert_eq!(
+                    plan.unwrap_err(),
+                    BzImageError::DoesNotFit("initrd above the kernel")
+                );
+                assert_eq!(bus.read_phys_u8(PREF), 0, "written before the check");
+            }
         }
 
-        let dir = std::env::temp_dir().join(format!("fission_linux_e2e_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let c_path = dir.join("kernel.c");
-        let obj_path = dir.join("kernel.o");
-        let elf_path = dir.join("kernel.elf");
-        let bin_path = dir.join("kernel.bin");
-        let ld_path = dir.join("linker.ld");
+        // The kernel's own limit for the initrd.
+        let mut low = image.clone();
+        put(&mut low, 0x22C, &0x02FF_FFFFu32.to_le_bytes());
+        let plan = load(&low, "", Some(b"rd")).1.unwrap();
+        assert_eq!(plan.initrd_addr, Some(0x02FF_F000));
 
-        // SysV x86-64 bare-metal kernel using Linux boot_params (RSI):
-        // checks type_of_loader, e820_entries, streams cmdline + initrd over COM1,
-        // and powers off via ACPI PM1a_CNT (port 0x604 <- 0x2000).
+        // init_size counts from the aligned address.
+        let mut unaligned = image.clone();
+        put(&mut unaligned, 0x230, &(32u32 << 20).to_le_bytes());
+        assert!(load(&unaligned, "", Some(&initrd[..8 * MIB])).1.is_ok());
+        assert!(load(&unaligned, "", Some(&initrd[..9 * MIB])).1.is_err());
+
+        for (at, bytes) in [
+            (0x260, &(49u32 << 20).to_le_bytes()[..]), // init_size past RAM
+            (0x258, &(48u64 << 20).to_le_bytes()),
+            (0x258, &u64::MAX.to_le_bytes()),
+        ] {
+            let mut image = image.clone();
+            put(&mut image, at, bytes);
+            assert_eq!(
+                load(&image, "", None).1.unwrap_err(),
+                BzImageError::DoesNotFit("kernel and its init_size")
+            );
+        }
+    }
+
+    #[test]
+    fn command_line_is_limited_by_the_kernel() {
+        let image = make_synthetic_bzimage(&[0x90; 0x300]);
+        assert!(load(&image, &"a".repeat(0x7FF), None).1.is_ok());
+        assert_eq!(
+            load(&image, &"a".repeat(0x800), None).1.unwrap_err(),
+            BzImageError::DoesNotFit("command line")
+        );
+        assert!(load(&image, "a\0b", None).1.is_err());
+    }
+
+    #[test]
+    fn truncated_and_mutated_images_are_errors_or_load() {
+        let good = make_synthetic_bzimage(&[0x90; 0x300]);
+        for len in [0, 0x100, 0x267, 0x268, 5 * 512, good.len() - 16] {
+            assert!(load(&good[..len], "", None).1.is_err(), "length 0x{len:X}");
+        }
+        let mut mutator = Mutator::new();
+        let mut loaded = 0;
+        for _ in 0..5_000 {
+            let mut image = good.clone();
+            mutator.mutate(&mut image, &[(0x1F1, 0x77)]);
+            let len = image.len() - mutator.below(4) / 3 * mutator.below(0x500);
+            loaded += u32::from(load(&image[..len], "quiet", Some(b"rd")).1.is_ok());
+        }
+        assert!(loaded > 100, "only {loaded} mutated images still load");
+    }
+
+    /// A SysV x86-64 kernel that checks `boot_params`, writes the command line
+    /// and the initrd to COM1, and powers off through ACPI PM1a_CNT.
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "Xcode has no lld")]
+    fn clang_64bit_kernel_boots_via_bzimage_loader() {
+        let (Some(clang), Some(lld)) = (llvm_tool("clang"), llvm_tool("ld.lld")) else {
+            fission_core::test_inputs::absent("clang and ld.lld");
+            return;
+        };
         let src = r#"
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -384,64 +576,33 @@ SECTIONS {
     .bss : { *(.bss*) *(COMMON) }
 }
 "#;
-        std::fs::write(&c_path, src).unwrap();
-        std::fs::write(&ld_path, ld_script).unwrap();
-        let cc = Command::new("clang")
-            .args([
-                "-target",
-                "x86_64-unknown-none-elf",
-                "-ffreestanding",
-                "-fno-stack-protector",
-                "-mno-red-zone",
-                "-O2",
-                "-c",
-            ])
-            .arg(&c_path)
-            .arg("-o")
-            .arg(&obj_path)
-            .output()
-            .unwrap();
-        assert!(
-            cc.status.success(),
-            "clang failed: {}",
-            String::from_utf8_lossy(&cc.stderr)
+        let dir = std::env::temp_dir().join(format!("fission_linux_e2e_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kernel.c"), src).unwrap();
+        std::fs::write(dir.join("linker.ld"), ld_script).unwrap();
+        run_tool(
+            &dir,
+            &clang,
+            "-target x86_64-unknown-none-elf -ffreestanding -fno-stack-protector \
+             -mno-red-zone -O2 -c kernel.c -o kernel.o",
         );
-        let ld = Command::new("ld.lld")
-            .arg("-T")
-            .arg(&ld_path)
-            .arg("-o")
-            .arg(&elf_path)
-            .arg(&obj_path)
-            .output()
-            .unwrap();
-        assert!(
-            ld.status.success(),
-            "ld.lld failed: {}",
-            String::from_utf8_lossy(&ld.stderr)
+        run_tool(
+            &dir,
+            &lld,
+            "-T linker.ld --oformat binary -o kernel.bin kernel.o",
         );
-        let oc = Command::new("llvm-objcopy")
-            .args(["-O", "binary"])
-            .arg(&elf_path)
-            .arg(&bin_path)
-            .output()
-            .unwrap();
-        assert!(
-            oc.status.success(),
-            "llvm-objcopy failed: {}",
-            String::from_utf8_lossy(&oc.stderr)
-        );
-        let flat = std::fs::read(&bin_path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let flat = std::fs::read(dir.join("kernel.bin")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
 
-        // Place compiled kernel at payload + 0x200 matching Linux startup_64 protocol.
-        let mut payload = vec![0x90u8; 0x200 + flat.len()];
-        payload[0x200..].copy_from_slice(&flat);
+        // The linker script puts the kernel at startup_64.
+        let mut payload = vec![0x90u8; 0x200];
+        payload.extend_from_slice(&flat);
         let mut img = make_synthetic_bzimage(&payload);
-        img[0x258..0x260].copy_from_slice(&KERNEL_LOAD_ADDR.to_le_bytes());
+        put(&mut img, 0x258, &KERNEL_LOAD_ADDR.to_le_bytes());
+        img[0x234] = 0;
 
-        let ram = 16 * 1024 * 1024u64;
-        let (mut m, _ids, _env, _fw) =
-            crate::system::machine::PcMachine::standard_modern(ram, 128).unwrap();
+        let ram = 16 << 20;
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(ram, 128).unwrap();
         let plan = load_linux_bzimage(
             &mut m.bus,
             &img,
@@ -453,58 +614,13 @@ SECTIONS {
         // Run with real 4-level PML4 2 MiB huge-page translation enabled (CR0.PG = 1).
         m.cpu = X86SystemState::long_mode_flat(plan.cr3);
 
-        let shared = Arc::new(Mutex::new(m));
-        let env_hle = crate::system::env::SystemEnv::from_shared(Arc::clone(&shared));
-        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
-            "bzImage.bin".into(),
-            fission_loader::loader::DataBuffer::Heap(vec![0x90]),
-        )
-        .format("raw")
-        .is_64bit(true)
-        .image_base(plan.kernel_addr)
-        .entry_point(plan.entry_rip)
-        .add_section(fission_loader::loader::SectionInfo {
-            name: ".text".into(),
-            virtual_address: plan.kernel_addr,
-            virtual_size: payload.len() as u64,
-            file_offset: 0,
-            file_size: 1,
-            is_executable: true,
-            is_readable: true,
-            is_writable: false,
-        })
-        .arch_spec("x86:LE:64:default")
-        .build()
-        .unwrap();
-        let load_spec = binary.load_spec().unwrap().clone();
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                &load_spec,
-            )
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap();
-        let arch =
-            crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
-        let mut state = crate::pcode::state::MachineState::new();
-        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
-            Arc::clone(&shared),
-        )));
-        let mut emu =
-            crate::core::Emulator::new(state, binary, sleigh, arch, Box::new(env_hle)).unwrap();
+        let machine = Arc::new(Mutex::new(m));
+        let mut emu = emulator(&machine, plan.entry_rip);
         emu.write_register_u64("RSP", plan.stack_top).unwrap();
         emu.write_register_u64("RSI", plan.boot_params_rsi).unwrap();
+        let stats = SystemRunner::new(machine).run(&mut emu, 2000).unwrap();
 
-        let stats = crate::system::runner::SystemRunner::new(Arc::clone(&shared))
-            .run(&mut emu, 2000)
-            .unwrap();
-
-        assert!(
-            stats.powered_off,
-            "clang bzImage kernel did not power off: stats={stats:?} pc=0x{:X}",
-            emu.pc
-        );
+        assert!(stats.powered_off, "{stats:?} pc=0x{:X}", emu.pc);
         assert_eq!(
             stats.serial_output,
             b"console=ttyS0 root=/dev/vda1 [initrd OK]\n"
