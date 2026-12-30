@@ -71,6 +71,7 @@ jobs:
       test_partitions: ${{ steps.impact.outputs.test_partitions }}
       run_interactive_runtime_tests: ${{ steps.impact.outputs.run_interactive_runtime_tests }}
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
+      run_emulator_jit_tests: ${{ steps.impact.outputs.run_emulator_jit_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
       run_sentry_tests: ${{ steps.filter.outputs.run_sentry_tests }}
@@ -344,17 +345,19 @@ jobs:
           cargo clippy --locked --all-targets \
             -p fission-debug-native -p fission-dynamic -p fission-cli -p fission-util -p fission-core \
             -p fission-decompiler -p fission-provider \
-            -p fission-mcp \
+            -p fission-mcp -p fission-jit \
             -- -D warnings -A clippy::style -A clippy::complexity
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
-      - name: fission-mcp Windows process-tree tests
-        # Job Object timeout coverage is cfg(windows)-only; Linux jobs never run it.
+      - name: Tests of Windows-only code (fission-mcp, fission-jit)
+        # Job Object timeout coverage and the JIT's Windows calling convention
+        # and executable memory are cfg(windows)-only; Linux jobs never run
+        # them.
         shell: bash
         run: |
           set -euo pipefail
-          cargo nextest run --locked -p fission-mcp
+          cargo nextest run --locked -p fission-mcp -p fission-jit
 
   # scripts/ci-only / scripts-only: syntax + owner boundary scripts (no cargo test matrix)
   script-checks:
@@ -477,6 +480,7 @@ jobs:
       profile: debug
       run_interactive_runtime_tests: ${{ needs.changes.outputs.run_interactive_runtime_tests == 'true' }}
       run_script_emulator_tests: ${{ needs.changes.outputs.run_script_emulator_tests == 'true' }}
+      run_emulator_jit_tests: ${{ needs.changes.outputs.run_emulator_jit_tests == 'true' }}
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       run_sentry_tests: ${{ needs.changes.outputs.run_sentry_tests == 'true' }}
@@ -585,7 +589,7 @@ jobs:
     uses: ./.github/workflows/reusable-run-tests.yml
     with:
       os: macos-latest
-      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
+      crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader,fission-jit"
       profile: debug
       # Split by package: part 1 runs fission-pcode alone (and saves the macOS
       # rust-cache, since it depends on all three others); part 2 runs the

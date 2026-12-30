@@ -4,7 +4,7 @@ version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 license = "Apache-2.0"
-description = "Opt-in zero-dependency lightweight p-code to native x86-64 JIT backend (ADR 0044)"
+description = "Opt-in compiler from register-only p-code to x86-64 and AArch64 machine code (ADR 0044)"
 readme = "README.md"
 
 [features]

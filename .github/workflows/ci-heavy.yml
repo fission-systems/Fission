@@ -128,6 +128,7 @@ jobs:
       exclude_crates: "fission-static"
       run_interactive_runtime_tests: true
       run_script_emulator_tests: true
+      run_emulator_jit_tests: true
       # Fast Gate runs these only when their inputs change; nightly always.
       run_sentry_tests: true
       evidence_name: linux-full

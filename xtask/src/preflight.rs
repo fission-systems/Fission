@@ -28,7 +28,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 6] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -38,6 +38,11 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
         "run_script_emulator_tests",
         "script_emulator",
         "Test optional features (script emulator)",
+    ),
+    (
+        "run_emulator_jit_tests",
+        "emulator_jit",
+        "Test optional features (emulator JIT)",
     ),
     (
         "run_emulator_softfloat_check",
@@ -2064,7 +2069,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 28, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 29, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),
@@ -2209,15 +2214,21 @@ mod tests {
                 .trim()
                 .to_string()
         };
-        // Linting fission-cli also lints its opt-in `sentry` feature.
+        // Linting fission-cli also lints its opt-in `sentry` feature, and
+        // fission-emulator its opt-in `jit`.
         let sentry = format!("clippy -p fission-cli --features sentry {lints}");
+        let jit = format!("clippy -p fission-emulator --features jit {lints}");
         assert_eq!(
             run("fission-pcode, fission-signatures,fission-cli"),
             format!("clippy -p fission-pcode -p fission-cli {lints}\n{sentry}")
         );
         assert_eq!(
             run(""),
-            format!("clippy --workspace --exclude fission-signatures {lints}\n{sentry}")
+            format!("clippy --workspace --exclude fission-signatures {lints}\n{sentry}\n{jit}")
+        );
+        assert_eq!(
+            run("fission-emulator"),
+            format!("clippy -p fission-emulator {lints}\n{jit}")
         );
         assert_eq!(
             run("fission-pcode"),

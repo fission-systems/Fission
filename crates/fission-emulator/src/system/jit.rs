@@ -1,732 +1,419 @@
-//! Opt-in bridge wiring `fission-jit` into `fission-emulator` (ADR 0044).
+//! Compiled code for hot loops of a full-system x86 guest (ADR 0044, feature
+//! `jit`).
 //!
-//! Keeps `fission-emulator` **100% `#![forbid(unsafe_code)]`** even when built
-//! with `--features jit`: all W^X executable-memory management and native
-//! dispatch live inside `fission-jit`'s safe [`JitEngine`] facade.
+//! [`SystemRunner`](crate::system::SystemRunner) offers every instruction to
+//! its [`JitSession`] before it interprets it. The session counts how often a
+//! PC comes up, compiles the block there once it is hot, and from then on
+//! runs it, and the blocks linked to it, as machine code.
 //!
-//! Strictly bypassed whenever shadow/concolic mode or observers are active.
+//! **What is compiled.** Instructions whose p-code is integer arithmetic on
+//! the general registers and the arithmetic flags, and direct branches.
+//! `fission-jit` refuses the rest (memory, calls, user ops, floating point,
+//! division) and this module refuses other registers: control and segment
+//! registers, `IF` and `TF` change what the runner does between
+//! instructions. A block ends before the first instruction refused, and the
+//! interpreter runs that one. No instruction is ever run partly by each.
+//!
+//! **When it runs.** Never for a guest with system RAM attached, whose
+//! instruction fetches go through its page tables, and never with UEFI
+//! firmware, whose services are called by address: a session given to such a
+//! machine does nothing. Nor while something watches instructions, limits
+//! them, or carries a shadow (`Emulator::runs_unobserved`).
+//!
+//! **What it leaves.** The machine the interpreter would: registers, PC,
+//! instruction count, device time and the instruction an interrupt arrives
+//! at. Diagnostic counters (`metrics`, `pcode_ops`, the block cache) do not
+//! count compiled instructions.
+//!
+//! **Code that changes.** A session holds a reference to every page its code
+//! was decoded from. Guest memory is copy-on-write, so whoever writes such a
+//! page, by whatever path, leaves the session's copy alone and puts another
+//! page in its place; before each run the session compares the two and drops
+//! all compiled code if one was replaced. Compiled code cannot store to
+//! memory, so no page changes during a run.
 
-use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
-use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
-use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason, JitIoBus};
-use fission_pcode_ir::ir::{PcodeOp, Varnode};
+use anyhow::Result;
+use fission_jit::{GuestBlock, GuestSpaces, JitContext, JitEngine, JitError};
+use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
+use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
 
-use crate::pcode::eval::Evaluator;
-use crate::pcode::state::MachineState;
-use crate::system::bus::SystemBus;
+use crate::block::GuestInsn;
+use crate::block_cache::PcHashMap;
+use crate::core::Emulator;
+use crate::pcode::state::{MachineState, MemoryPage};
+use crate::system::machine::PcMachine;
 
-/// Safe [`JitIoBus`] adapter routing out-of-RAM JIT MMIO accesses directly into
-/// [`SystemBus`] without ever caching them in `SoftTlb`.
-pub struct SystemBusJitIo<'a>(pub &'a mut SystemBus);
+/// What compiled code may read and write, as bytes of register space: the
+/// same layout in all three x86 languages.
+const REGISTERS: [Range<u64>; 7] = [
+    0x00..0x40,   // the eight general registers of every mode
+    0x80..0xC0,   // R8 to R15
+    0x200..0x201, // CF
+    0x202..0x203, // PF
+    0x204..0x205, // AF
+    0x206..0x208, // ZF, SF
+    0x20A..0x20C, // DF, OF
+];
 
-impl JitIoBus for SystemBusJitIo<'_> {
-    fn mmio_read(&mut self, addr: u64, size: u8) -> u64 {
-        match size {
-            1 => u64::from(self.0.read_phys_u8(addr)),
-            2 => u64::from(self.0.read_phys_u16(addr)),
-            4 => u64::from(self.0.read_phys_u32(addr)),
-            8 => self.0.read_phys_u64(addr),
-            _ => 0,
-        }
-    }
+/// The most instructions run before the devices are given their time.
+const MAX_BURST: u64 = 4096;
 
-    fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
-        match size {
-            1 => self.0.write_phys_u8(addr, value as u8),
-            2 => self.0.write_phys_u16(addr, value as u16),
-            4 => self.0.write_phys_u32(addr, value as u32),
-            8 => self.0.write_phys_u64(addr, value),
-            _ => {}
-        }
-    }
+/// The most pages compared before a run. More code than this in use at once
+/// starts over.
+const MAX_CODE_PAGES: usize = 64;
+
+/// The most PCs counted at once. More start over.
+const MAX_TRACKED_PCS: usize = 1 << 16;
+
+/// How often a PC has to come up before a block that was refused is tried
+/// again: other code may have taken its place.
+const RETRY_REFUSED_AFTER: u32 = 1 << 16;
+
+/// How many bytes from an instruction's address its decoding may depend on.
+const DECODE_WINDOW: u64 = 16;
+
+/// What a [`JitSession`] has done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitStats {
+    pub blocks_compiled: u64,
+    /// Guest instructions run as compiled code.
+    pub instructions: u64,
+    /// How often all compiled code was dropped.
+    pub flushes: u64,
 }
 
-/// Compact sparse SLEIGH `unique` offsets (e.g. `0x10800`) into `0, 8, 16, ...`
-/// so real lifted blocks fit inside `JitContext::uniques[0..MAX_JIT_UNIQUES]`.
-/// Returns `(remapped_ops, compact_slot -> original_offset)`.
-pub fn remap_unique_slots(unique_space: u64, ops: &[PcodeOp]) -> (Vec<PcodeOp>, Vec<u64>) {
-    let mut map: HashMap<u64, u64> = HashMap::new();
-    let mut reverse: Vec<u64> = Vec::new();
-    let mut remapped = Vec::with_capacity(ops.len());
-
-    let mut rewrite = |vn: &Varnode| -> Varnode {
-        if vn.is_constant || vn.space_id != unique_space {
-            return vn.clone();
-        }
-        let compact = if let Some(&slot) = map.get(&vn.offset) {
-            slot
-        } else if reverse.len() < MAX_JIT_UNIQUES {
-            let slot = (reverse.len() * 8) as u64;
-            map.insert(vn.offset, slot);
-            reverse.push(vn.offset);
-            slot
-        } else {
-            return vn.clone();
-        };
-        Varnode {
-            space_id: vn.space_id,
-            offset: compact,
-            size: vn.size,
-            is_constant: false,
-            constant_val: 0,
-        }
-    };
-
-    for op in ops {
-        let inputs = op.inputs.iter().map(&mut rewrite).collect();
-        let output = op.output.as_ref().map(&mut rewrite);
-        remapped.push(PcodeOp {
-            opcode: op.opcode,
-            inputs,
-            output,
-            address: op.address,
-            seq_num: op.seq_num,
-            asm_mnemonic: op.asm_mnemonic.clone(),
-        });
-    }
-    (remapped, reverse)
-}
-
-/// Per-vCPU opt-in JIT session paired with `fission-emulator`'s [`MachineState`].
+/// Compiled code of one guest, and what decides whether it may still run.
 pub struct JitSession {
-    pub engine: JitEngine,
-    pub hot_threshold: u32,
-    hit_counts: HashMap<u64, u32>,
-    reg_space: u64,
-    unique_space: u64,
-    unique_maps: HashMap<u64, Vec<u64>>,
-    /// Cached `(fallthrough_pc, insn_count)` per compiled TB so hot loops skip SLEIGH re-lifting.
-    tb_meta: HashMap<u64, (u64, u64)>,
-    pub fallback_exits: u64,
-    pub budget_exits: u64,
-    pub branch_exits: u64,
-    pub hybrid_ops_jit: u64,
-    pub hybrid_ops_fallback: u64,
-    pub relifts_skipped: u64,
+    engine: JitEngine,
+    hot_threshold: u32,
+    /// `None` while nothing is compiled.
+    basis: Option<CodeBasis>,
+    /// How often a PC still has to come up before it is compiled.
+    countdown: PcHashMap<u64, u32>,
+    stats: JitStats,
 }
 
 impl JitSession {
-    /// Construct a JIT session whose space IDs match `state` dynamically.
-    pub fn from_machine_state(
-        state: &MachineState,
-        slab_bytes: usize,
-        hot_threshold: u32,
-    ) -> Result<Self, JitEngineError> {
-        let reg_space = state.register_space();
-        let unique_space = state.unique_space();
-        let ram_space = state.ram_space();
+    /// Whether [`Self::new`] can succeed on this host.
+    pub const fn is_supported_host() -> bool {
+        JitEngine::is_supported_host()
+    }
+
+    /// A session with `slab_bytes` for machine code, compiling a block when
+    /// its first instruction comes up for the `hot_threshold`th time.
+    pub fn new(slab_bytes: usize, hot_threshold: u32) -> Result<Self, JitError> {
         Ok(Self {
-            engine: JitEngine::new(slab_bytes, reg_space, unique_space, ram_space)?,
-            hot_threshold: hot_threshold.max(1),
-            hit_counts: HashMap::new(),
-            reg_space,
-            unique_space,
-            unique_maps: HashMap::new(),
-            tb_meta: HashMap::new(),
-            fallback_exits: 0,
-            budget_exits: 0,
-            branch_exits: 0,
-            hybrid_ops_jit: 0,
-            hybrid_ops_fallback: 0,
-            relifts_skipped: 0,
+            engine: JitEngine::new(slab_bytes)?,
+            hot_threshold,
+            basis: None,
+            countdown: PcHashMap::default(),
+            stats: JitStats::default(),
         })
     }
 
-    /// ADR 0044 safety gate: JIT runs only in pure concrete mode with no observers.
-    #[inline]
-    pub const fn can_accelerate(shadow_off: bool, observers_empty: bool) -> bool {
-        shadow_off && observers_empty
+    pub fn stats(&self) -> JitStats {
+        self.stats
     }
 
-    /// Increment execution counter for `guest_pc` and return `true` once it reaches
-    /// [`Self::hot_threshold`].
-    pub fn record_hit(&mut self, guest_pc: u64) -> bool {
-        let count = self.hit_counts.entry(guest_pc).or_insert(0);
-        *count = count.saturating_add(1);
-        *count >= self.hot_threshold
+    /// Drop all compiled code and start counting again.
+    pub fn flush(&mut self) {
+        self.engine.flush();
+        self.basis = None;
+        self.countdown.clear();
+        self.stats.flushes += 1;
     }
 
-    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `state` into `ctx`.
-    pub fn sync_regs_to_ctx(&self, state: &mut MachineState, ctx: &mut JitContext) {
-        for i in 0..MAX_JIT_REGS {
-            ctx.regs[i] = state
-                .read_space_u64(self.reg_space, (i * 8) as u64, 8)
-                .unwrap_or(0);
-        }
-    }
-
-    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `ctx` back into `state`.
-    pub fn sync_ctx_to_regs(&self, ctx: &JitContext, state: &mut MachineState) {
-        for i in 0..MAX_JIT_REGS {
-            let _ = state.write_space(self.reg_space, (i * 8) as u64, &ctx.regs[i].to_le_bytes());
-        }
-    }
-
-    /// Compile and run one translation block against `state`, updating exit stats.
-    /// Automatically compacts sparse SLEIGH `unique` offsets and restores them
-    /// into `state` on `Fallback` so hybrid interpreter resumption stays exact.
-    /// Returns `(exit_reason, next_pc, exit_op_index, cycles_consumed)`.
-    pub fn execute_block_with_cost(
+    /// Run up to `limit` instructions from the PC as compiled code, giving
+    /// the devices of `machine` their time for each, and stop where an
+    /// interrupt is due. Returns how many ran; 0 leaves everything as it was,
+    /// and the interpreter to run the next one.
+    pub(crate) fn run_burst(
         &mut self,
-        state: &mut MachineState,
-        entry_pc: u64,
-        ops: &[PcodeOp],
-        fallthrough_pc: u64,
-        cycle_cost: i32,
-        cycle_budget: i64,
-    ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = cycle_cost.max(1);
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
-            self.unique_maps.insert(entry_pc, reverse);
+        emu: &mut Emulator,
+        machine: &Mutex<PcMachine>,
+        cycles_per_instruction: u64,
+        limit: u64,
+    ) -> Result<u64> {
+        if !applies_to(emu) || !self.is_ready(emu) {
+            return Ok(0);
         }
-        let mut ctx = JitContext::new();
-        ctx.remaining_cycles = cycle_budget;
-        self.sync_regs_to_ctx(state, &mut ctx);
-        let reason = self.engine.run_block(entry_pc, &mut ctx)?;
-        self.sync_ctx_to_regs(&ctx, state);
-        if reason == JitExitReason::Fallback
-            && let Some(reverse) = self.unique_maps.get(&entry_pc)
+
+        // Compiled code changes nothing but its context, so what it did can
+        // be looked at before it counts.
+        let mut burst = self.execute(emu, limit.min(MAX_BURST))?;
+        let interruptible = emu.read_register_u64("IF").is_ok_and(|flag| flag != 0);
+        let mut retired = 0;
         {
-            for (slot, &orig_off) in reverse.iter().enumerate() {
-                let _ = state.write_space(
-                    self.unique_space,
-                    orig_off,
-                    &ctx.uniques[slot].to_le_bytes(),
-                );
-            }
-        }
-        match reason {
-            JitExitReason::Fallback => self.fallback_exits += 1,
-            JitExitReason::BudgetExhausted => self.budget_exits += 1,
-            JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
-        }
-        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
-        Ok((reason, ctx.exit_pc, ctx.exit_op_index, consumed))
-    }
-
-    /// Compile and run one translation block against `state`, updating exit stats.
-    /// Automatically compacts sparse SLEIGH `unique` offsets and restores them
-    /// into `state` on `Fallback` so hybrid interpreter resumption stays exact.
-    /// Returns `(exit_reason, next_pc, exit_op_index)`.
-    pub fn execute_block(
-        &mut self,
-        state: &mut MachineState,
-        entry_pc: u64,
-        ops: &[PcodeOp],
-        fallthrough_pc: u64,
-        cycle_budget: i64,
-    ) -> Result<(JitExitReason, u64, u32), JitEngineError> {
-        let cost = ops.len().max(1) as i32;
-        let (reason, next_pc, op_idx, _) =
-            self.execute_block_with_cost(state, entry_pc, ops, fallthrough_pc, cost, cycle_budget)?;
-        Ok((reason, next_pc, op_idx))
-    }
-
-    /// Execute a block using the ADR 0044 hybrid contract with an explicit
-    /// per-block cycle cost (e.g. architectural instruction count).
-    /// Returns `(next_pc, cycles_consumed, exit_reason)`.
-    pub fn execute_block_hybrid_with_cost(
-        &mut self,
-        state: &mut MachineState,
-        entry_pc: u64,
-        ops: &[PcodeOp],
-        fallthrough_pc: u64,
-        cycle_cost: i32,
-        cycle_budget: i64,
-    ) -> Result<(u64, u64, JitExitReason), JitEngineError> {
-        let (reason, next_pc, op_idx, consumed) = self.execute_block_with_cost(
-            state,
-            entry_pc,
-            ops,
-            fallthrough_pc,
-            cycle_cost,
-            cycle_budget,
-        )?;
-        if reason == JitExitReason::Fallback {
-            let start = (op_idx as usize).min(ops.len());
-            self.hybrid_ops_jit += start as u64;
-            self.hybrid_ops_fallback += (ops.len() - start) as u64;
-            let mut solver = fission_solver::Solver::new();
-            let mut eval = Evaluator::new(state, &mut solver);
-            for op in &ops[start..] {
-                if eval.step(op).is_err() {
+            let mut machine = machine.lock().expect("PcMachine lock poisoned");
+            while retired < burst.instructions {
+                machine.tick_and_route(cycles_per_instruction);
+                retired += 1;
+                if interruptible && machine.interrupt_pending() {
                     break;
                 }
             }
-            Ok((fallthrough_pc, cycle_cost.max(1) as u64, reason))
-        } else {
-            self.hybrid_ops_jit += ops.len() as u64;
-            Ok((next_pc, consumed, reason))
         }
+
+        // An interrupt is taken after the instruction it became due in.
+        // Compiled code stops only between blocks, so it runs again up to
+        // the block with that instruction, and the interpreter runs the rest.
+        if retired < burst.instructions {
+            burst = self.execute(emu, retired)?;
+        }
+        if burst.instructions > 0 {
+            store_registers(&mut emu.state, &burst.context)?;
+            emu.pc = burst.pc;
+            emu.inst_count = emu.inst_count.saturating_add(burst.instructions);
+            self.stats.instructions += burst.instructions;
+        }
+        for _ in burst.instructions..retired {
+            emu.step_single_instruction()?;
+        }
+        Ok(retired)
     }
 
-    /// Execute a block using the ADR 0044 hybrid contract: run the compiled
-    /// prefix on `fission-jit`, and on `Fallback` resume cleanly on the
-    /// reference [`Evaluator`] from `exit_op_index`.
-    pub fn execute_block_hybrid(
-        &mut self,
-        state: &mut MachineState,
-        entry_pc: u64,
-        ops: &[PcodeOp],
-        fallthrough_pc: u64,
-        cycle_budget: i64,
-    ) -> Result<u64, JitEngineError> {
-        let cost = ops.len().max(1) as i32;
-        let (next_pc, _, _) = self.execute_block_hybrid_with_cost(
-            state,
-            entry_pc,
-            ops,
-            fallthrough_pc,
-            cost,
-            cycle_budget,
-        )?;
-        Ok(next_pc)
+    /// Run compiled code from the PC on a copy of the registers.
+    fn execute(&self, emu: &Emulator, limit: u64) -> Result<Burst> {
+        let mut context = JitContext::new(limit);
+        load_registers(&emu.state, &mut context)?;
+        let exit = self.engine.run(emu.pc, &mut context)?;
+        Ok(Burst {
+            pc: exit.pc,
+            instructions: limit - context.remaining(),
+            context,
+        })
     }
 
-    /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
-    pub fn record_tb_meta(&mut self, entry_pc: u64, fallthrough_pc: u64, insn_count: u64) {
-        self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
+    /// Whether the block at the PC is compiled, and from the code that is
+    /// there now. Compiles it when it has become hot.
+    fn is_ready(&mut self, emu: &mut Emulator) -> bool {
+        let compiled = self.engine.contains(emu.pc);
+        if !compiled && !self.is_hot(emu.pc) {
+            return false;
+        }
+        if self.basis.as_ref().is_some_and(|basis| !basis.holds(emu)) {
+            // Compiled anew once it is hot again: code that keeps changing
+            // is better interpreted.
+            self.flush();
+            return false;
+        }
+        compiled || self.compile(emu)
     }
 
-    /// Execute an already-compiled TB (including direct self-loops and chained
-    /// successor TBs) without re-lifting guest bytes through SLEIGH.
-    /// Returns `Some((exit_pc, cycles_consumed))` whenever at least one TB ran.
-    pub fn try_run_cached_tb(
-        &mut self,
-        state: &mut MachineState,
-        entry_pc: u64,
-        cycle_budget: i64,
-    ) -> Result<Option<(u64, u64)>, JitEngineError> {
-        if !self.tb_meta.contains_key(&entry_pc) {
-            return Ok(None);
+    fn is_hot(&mut self, pc: u64) -> bool {
+        if self.countdown.len() >= MAX_TRACKED_PCS {
+            self.countdown.clear();
         }
-        if !self.engine.has_block(entry_pc) {
-            self.tb_meta.remove(&entry_pc);
-            return Ok(None);
+        let left = self.countdown.entry(pc).or_insert(self.hot_threshold);
+        *left = left.saturating_sub(1);
+        if *left > 0 {
+            return false;
         }
-        let mut ctx = JitContext::new();
-        ctx.remaining_cycles = cycle_budget;
-        self.sync_regs_to_ctx(state, &mut ctx);
-        let reason = self.engine.run_block(entry_pc, &mut ctx)?;
-        self.sync_ctx_to_regs(&ctx, state);
-        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
-        if reason == JitExitReason::Fallback || consumed == 0 {
-            if reason == JitExitReason::Fallback {
-                self.fallback_exits += 1;
-            } else {
-                self.budget_exits += 1;
+        self.countdown.remove(&pc);
+        true
+    }
+
+    fn compile(&mut self, emu: &mut Emulator) -> bool {
+        let compiled = self.try_compile(emu);
+        if !compiled {
+            self.countdown.insert(emu.pc, RETRY_REFUSED_AFTER);
+        }
+        compiled
+    }
+
+    fn try_compile(&mut self, emu: &mut Emulator) -> bool {
+        // The interpreter's own fetch and decoder, so that both run the same
+        // p-code.
+        if emu.fetch_fault().is_some() {
+            return false;
+        }
+        let Ok(decoded) = emu.collect_translation_block() else {
+            return false;
+        };
+        let state = &emu.state;
+        let mut block = GuestBlock::new(
+            emu.pc,
+            GuestSpaces {
+                register: state.register_space(),
+                unique: state.unique_space(),
+                ram: state.ram_space(),
+            },
+        );
+        let mut pages = Vec::new();
+        for insn in &decoded.insns {
+            let next_pc = insn.pc.wrapping_add(u64::from(insn.len));
+            if !is_compilable(insn, state.register_space())
+                || block.push_instruction(&insn.ops, next_pc).is_err()
+            {
+                break;
             }
-            return Ok(None);
+            let Some(code) = code_pages(state, insn.pc) else {
+                return false;
+            };
+            pages.extend(code);
         }
-        if reason == JitExitReason::BudgetExhausted {
-            self.budget_exits += 1;
-        } else {
-            self.branch_exits += 1;
-        }
-        self.relifts_skipped = self.relifts_skipped.saturating_add(1);
-        Ok(Some((ctx.exit_pc, consumed)))
-    }
 
-    /// Compile and run one translation block against a scoped flat RAM window
-    /// **and** a live [`SystemBus`] for out-of-RAM MMIO (`AHCI`/`NVMe`/`xHCI`/`LAPIC`/`ECAM`).
-    /// Preserves `#![forbid(unsafe_code)]` across `fission-emulator`.
-    pub fn execute_block_with_ram_and_bus(
-        &mut self,
-        state: &mut MachineState,
-        ram: &mut [u8],
-        bus: &mut SystemBus,
-        entry_pc: u64,
-        ops: &[PcodeOp],
-        fallthrough_pc: u64,
-        cycle_budget: i64,
-    ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = remapped.len().max(1) as i32;
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
-            self.unique_maps.insert(entry_pc, reverse);
+        if self.basis.as_ref().is_some_and(|basis| basis.is_full()) {
+            self.flush();
         }
-        let mut ctx = JitContext::new();
-        ctx.remaining_cycles = cycle_budget;
-        self.sync_regs_to_ctx(state, &mut ctx);
-        let mut io = SystemBusJitIo(bus);
-        let reason = self
-            .engine
-            .run_block_with_ram_and_io(entry_pc, &mut ctx, ram, &mut io)?;
-        self.sync_ctx_to_regs(&ctx, state);
-        if reason == JitExitReason::Fallback
-            && let Some(reverse) = self.unique_maps.get(&entry_pc)
-        {
-            for (slot, &orig_off) in reverse.iter().enumerate() {
-                let _ = state.write_space(
-                    self.unique_space,
-                    orig_off,
-                    &ctx.uniques[slot].to_le_bytes(),
-                );
+        let installed = match self.engine.install(&block) {
+            Err(JitError::SlabFull { .. }) => {
+                self.flush();
+                self.engine.install(&block)
             }
+            result => result,
+        };
+        if installed.is_err() {
+            return false;
         }
-        match reason {
-            JitExitReason::Fallback => self.fallback_exits += 1,
-            JitExitReason::BudgetExhausted => self.budget_exits += 1,
-            JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
-        }
-        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
-        Ok((reason, ctx.exit_pc, ctx.exit_op_index, consumed))
-    }
-
-    /// Flush all compiled blocks, IBTC pointers, SoftTLB entries, and hit counts
-    /// (e.g., on `CR3` switch or self-modifying code invalidation).
-    pub fn flush_all(&mut self) -> Result<(), JitEngineError> {
-        self.hit_counts.clear();
-        self.unique_maps.clear();
-        self.tb_meta.clear();
-        self.engine.flush_all()?;
-        Ok(())
+        self.basis
+            .get_or_insert_with(|| CodeBasis::new(emu))
+            .watch(pages);
+        self.stats.blocks_compiled += 1;
+        true
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pcode::eval::Evaluator;
-    use fission_pcode_ir::ir::{PcodeOpcode, Varnode};
+/// What a run of compiled code did, before any of it is the guest's.
+struct Burst {
+    context: JitContext,
+    pc: u64,
+    instructions: u64,
+}
 
-    fn make_op(opcode: PcodeOpcode, inputs: Vec<Varnode>, output: Option<Varnode>) -> PcodeOp {
-        PcodeOp {
-            opcode,
-            inputs,
-            output,
-            address: 0x1000,
-            seq_num: 0,
-            asm_mnemonic: None,
+/// A page of guest memory, `None` if it was never written.
+type CodePage = Option<Arc<Vec<u8>>>;
+
+/// Everything the compiled code was decoded from.
+struct CodeBasis {
+    sleigh: Arc<RuntimeSleighFrontend>,
+    decode_context: Option<PackedContextOverride>,
+    enforce_page_faults: bool,
+    /// [`PageMap::generation`](crate::pcode::page_map::PageMap::generation).
+    mappings: u64,
+    /// By page address. Holding the page is what makes comparing it cheap
+    /// and sound: see the module docs.
+    pages: PcHashMap<u64, CodePage>,
+}
+
+impl CodeBasis {
+    fn new(emu: &Emulator) -> Self {
+        Self {
+            sleigh: Arc::clone(&emu.sleigh),
+            decode_context: emu.decode_context,
+            enforce_page_faults: emu.state.enforce_page_faults,
+            mappings: emu.state.page_map.generation(),
+            pages: PcHashMap::default(),
         }
     }
 
-    #[test]
-    fn jit_matches_reference_interpreter_bit_for_bit() {
-        if !JitEngine::is_supported_host() {
-            return;
-        }
-        assert!(JitSession::can_accelerate(true, true));
-        assert!(!JitSession::can_accelerate(false, true));
-        assert!(!JitSession::can_accelerate(true, false));
-
-        let mut interp_state = MachineState::new();
-        let mut jit_state = MachineState::new();
-        let reg_sp = interp_state.register_space();
-        let r = |idx: u64| Varnode {
-            space_id: reg_sp,
-            offset: idx * 8,
-            size: 8,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let c = |v: u64| Varnode::constant(v as i64, 8);
-
-        let ops = vec![
-            make_op(PcodeOpcode::IntAdd, vec![r(0), c(7)], Some(r(0))),
-            make_op(PcodeOpcode::IntXor, vec![r(0), r(1)], Some(r(2))),
-            make_op(PcodeOpcode::IntLeft, vec![r(2), c(3)], Some(r(3))),
-            make_op(PcodeOpcode::IntRight, vec![r(3), c(1)], Some(r(4))),
-            make_op(
-                PcodeOpcode::IntSDiv,
-                vec![r(5), c((-1i64) as u64)],
-                Some(r(6)),
-            ),
-            make_op(
-                PcodeOpcode::IntSRem,
-                vec![r(5), c((-1i64) as u64)],
-                Some(r(7)),
-            ),
-            make_op(PcodeOpcode::IntDiv, vec![r(0), c(0)], Some(r(8))),
-            make_op(PcodeOpcode::IntRem, vec![c(97), c(13)], Some(r(9))),
-            make_op(PcodeOpcode::IntCarry, vec![r(10), c(1)], Some(r(11))),
-            make_op(PcodeOpcode::IntLess, vec![r(1), r(0)], Some(r(12))),
-            make_op(PcodeOpcode::LzCount, vec![c(0x0010_0000)], Some(r(13))),
-        ];
-
-        // Seed identical initial registers on both engines.
-        let seeds = [
-            (0, 0x1234_5678u64),
-            (1, 0x00FF_00AA_5500_1122u64),
-            (5, i64::MIN as u64),
-            (10, u64::MAX),
-        ];
-        for (idx, val) in seeds {
-            interp_state
-                .write_space(reg_sp, idx * 8, &val.to_le_bytes())
-                .unwrap();
-            jit_state
-                .write_space(reg_sp, idx * 8, &val.to_le_bytes())
-                .unwrap();
-        }
-
-        // Run reference p-code interpreter.
-        let mut solver = fission_solver::Solver::new();
-        {
-            let mut eval = Evaluator::new(&mut interp_state, &mut solver);
-            for op in &ops {
-                eval.step(op).unwrap();
-            }
-        }
-
-        // Run opt-in native JIT via safe JitSession.
-        let mut session = JitSession::from_machine_state(&jit_state, 128 * 1024, 1).unwrap();
-        assert!(session.record_hit(0x1000));
-        let (reason, next_pc, _) = session
-            .execute_block(&mut jit_state, 0x1000, &ops, 0x1040, 100)
-            .unwrap();
-        assert_eq!(reason, JitExitReason::Branch);
-        assert_eq!(next_pc, 0x1040);
-
-        // Verify bit-for-bit parity across all 14 registers.
-        for idx in 0..14u64 {
-            let want = interp_state.read_space_u64(reg_sp, idx * 8, 8).unwrap();
-            let got = jit_state.read_space_u64(reg_sp, idx * 8, 8).unwrap();
-            assert_eq!(
-                got, want,
-                "register slot r{idx} diverged: got=0x{got:X} want=0x{want:X}"
-            );
-        }
-
-        session.flush_all().unwrap();
-        assert_eq!(session.engine.block_count(), 0);
+    fn watch(&mut self, pages: Vec<(u64, CodePage)>) {
+        self.pages.extend(pages);
     }
 
-    #[test]
-    fn sleigh_lifted_x64_block_matches_emulator_via_hybrid_jit() {
-        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
-        use fission_sleigh::runtime::RuntimeSleighFrontend;
+    fn is_full(&self) -> bool {
+        self.pages.len() >= MAX_CODE_PAGES
+    }
 
-        if !JitEngine::is_supported_host() {
-            return;
-        }
-        // Real x86-64 machine code:
-        //   mov eax, 0x100
-        //   add rax, 7
-        //   xor rax, rbx
-        //   shl rax, 1
-        //   sub rax, rcx
-        #[rustfmt::skip]
-        let code: &[u8] = &[
-            0xB8, 0x00, 0x01, 0x00, 0x00, // mov eax, 0x100
-            0x48, 0x83, 0xC0, 0x07,       // add rax, 7
-            0x48, 0x31, 0xD8,             // xor rax, rbx
-            0x48, 0xD1, 0xE0,             // shl rax, 1
-            0x48, 0x29, 0xC8,             // sub rax, rcx
-        ];
-
-        let binary = LoadedBinaryBuilder::new("lift.bin".into(), DataBuffer::Heap(code.to_vec()))
-            .format("raw")
-            .is_64bit(true)
-            .image_base(0x10_0000)
-            .entry_point(0x10_0000)
-            .add_section(SectionInfo {
-                name: ".text".into(),
-                virtual_address: 0x10_0000,
-                virtual_size: code.len() as u64,
-                file_offset: 0,
-                file_size: code.len() as u64,
-                is_executable: true,
-                is_readable: true,
-                is_writable: false,
+    /// Whether decoding the same addresses now would give the same code.
+    fn holds(&self, emu: &Emulator) -> bool {
+        Arc::ptr_eq(&self.sleigh, &emu.sleigh)
+            && self.decode_context == emu.decode_context
+            && self.enforce_page_faults == emu.state.enforce_page_faults
+            && self.mappings == emu.state.page_map.generation()
+            && self.pages.iter().all(|(&address, page)| {
+                match (page, concrete_page(&emu.state, address)) {
+                    (Some(then), Some(Some(now))) => Arc::ptr_eq(then, &now),
+                    (None, Some(None)) => true,
+                    _ => false,
+                }
             })
-            .arch_spec("x86:LE:64:default")
-            .build()
-            .unwrap();
-        let load_spec = binary.load_spec().unwrap().clone();
-        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap();
-
-        let mut ops = Vec::new();
-        let mut pc = 0x10_0000u64;
-        let mut off = 0usize;
-        while off < code.len() {
-            let (lifted, len, _) = sleigh
-                .decode_and_lift_with_context_override(&code[off..], pc, None)
-                .unwrap();
-            assert!(len > 0);
-            ops.extend(lifted);
-            off += len as usize;
-            pc += len;
-        }
-        assert!(!ops.is_empty());
-
-        // Build two full x86-64 Emulators so SLA space IDs & register maps are 100% authentic.
-        let make_emu = || {
-            let machine = crate::system::machine::PcMachine::new(0x40_0000).unwrap();
-            let env = crate::system::env::SystemEnv::from_shared(std::sync::Arc::new(
-                std::sync::Mutex::new(machine),
-            ));
-            let s = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-                .unwrap()
-                .into_iter()
-                .next()
-                .unwrap();
-            let arch = crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary))
-                .unwrap();
-            crate::core::Emulator::new(MachineState::new(), binary.clone(), s, arch, Box::new(env))
-                .unwrap()
-        };
-        let mut emu_interp = make_emu();
-        let mut emu_jit = make_emu();
-
-        emu_interp.write_register_u64("RBX", 0x00FF_1234).unwrap();
-        emu_interp.write_register_u64("RCX", 0x42).unwrap();
-        emu_jit.write_register_u64("RBX", 0x00FF_1234).unwrap();
-        emu_jit.write_register_u64("RCX", 0x42).unwrap();
-
-        // Reference pure interpreter execution.
-        let mut solver = fission_solver::Solver::new();
-        {
-            let mut eval = Evaluator::new(&mut emu_interp.state, &mut solver);
-            for op in &ops {
-                eval.step(op).unwrap();
-            }
-        }
-
-        // Hybrid JIT + interpreter execution (compacts SLEIGH unique offsets!).
-        let mut session = JitSession::from_machine_state(&emu_jit.state, 128 * 1024, 1).unwrap();
-        let next_pc = session
-            .execute_block_hybrid(&mut emu_jit.state, 0x10_0000, &ops, pc, 256)
-            .unwrap();
-        assert_eq!(next_pc, pc);
-
-        let want_rax = emu_interp.read_register_u64("RAX").unwrap();
-        let got_rax = emu_jit.read_register_u64("RAX").unwrap();
-        assert_eq!(
-            got_rax, want_rax,
-            "SLEIGH-lifted x64 RAX mismatch: got=0x{got_rax:X} want=0x{want_rax:X}"
-        );
-        assert_eq!(got_rax, (((0x100u64 + 7) ^ 0x00FF_1234) << 1) - 0x42);
-        assert!(
-            session.hybrid_ops_jit > 0,
-            "expected native JIT prefix > 0 ops (jit={}, fallback={})",
-            session.hybrid_ops_jit,
-            session.hybrid_ops_fallback
-        );
     }
+}
 
-    #[test]
-    fn jit_reads_live_modern_pc_mmio_and_ram_without_unsafe() {
-        if !JitEngine::is_supported_host() {
-            return;
-        }
-        use crate::system::devices::{
-            AHCI_DEFAULT_BASE, LAPIC_DEFAULT_BASE, NVME_DEFAULT_BASE, PCIE_ECAM_BASE,
-            XHCI_DEFAULT_BASE,
-        };
-        use crate::system::machine::PcMachine;
-
-        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
-        let mut state = MachineState::new();
-        let reg_sp = state.register_space();
-        let ram_sp = state.ram_space();
-        let r = |idx: u64| Varnode {
-            space_id: reg_sp,
-            offset: idx * 8,
-            size: 8,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let r4 = |idx: u64| Varnode {
-            space_id: reg_sp,
-            offset: idx * 8,
-            size: 4,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let ram_const = Varnode::constant(ram_sp as i64, 8);
-        let mk = |opcode, inputs, output| make_op(opcode, inputs, output);
-
-        // Probe 32-bit MMIO regs: AHCI VS, NVMe VS, xHCI CAPLENGTH/HCIVERSION, PCIe ECAM 00:03.0,
-        // enable Local APIC SVR, deliver MSI 0x45, and echo NVMe VS into flat RAM[0x100].
-        let ops = vec![
-            mk(
-                PcodeOpcode::Load,
-                vec![ram_const.clone(), r(0)],
-                Some(r4(1)),
-            ), // AHCI VS
-            mk(
-                PcodeOpcode::Load,
-                vec![ram_const.clone(), r(2)],
-                Some(r4(3)),
-            ), // NVMe VS
-            mk(
-                PcodeOpcode::Load,
-                vec![ram_const.clone(), r(4)],
-                Some(r4(5)),
-            ), // xHCI CAP
-            mk(
-                PcodeOpcode::Load,
-                vec![ram_const.clone(), r(6)],
-                Some(r4(7)),
-            ), // ECAM 00:03.0
-            mk(
-                PcodeOpcode::Store,
-                vec![ram_const.clone(), r(8), Varnode::constant(0x1FF, 4)],
-                None,
-            ), // LAPIC SVR = enable
-            mk(
-                PcodeOpcode::Store,
-                vec![ram_const.clone(), Varnode::constant(0x100, 8), r4(3)],
-                None,
-            ), // RAM[0x100] = NVMe VS
-            mk(
-                PcodeOpcode::Load,
-                vec![ram_const, Varnode::constant(0x100, 8)],
-                Some(r4(9)),
-            ), // read back from SoftTLB-cached RAM
-        ];
-
-        let seeds = [
-            (0, AHCI_DEFAULT_BASE + 0x10),
-            (2, NVME_DEFAULT_BASE + 0x08),
-            (4, XHCI_DEFAULT_BASE),
-            (6, PCIE_ECAM_BASE + (3 << 15)),
-            (8, LAPIC_DEFAULT_BASE + 0x0F0),
-        ];
-        for (idx, val) in seeds {
-            state
-                .write_space(reg_sp, idx * 8, &val.to_le_bytes())
-                .unwrap();
-        }
-
-        let mut flat_ram = vec![0u8; 4096];
-        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
-        let (reason, next_pc, _, _) = session
-            .execute_block_with_ram_and_bus(
-                &mut state,
-                &mut flat_ram,
-                &mut m.bus,
-                0x4000,
-                &ops,
-                0x4020,
-                64,
-            )
-            .unwrap();
-
-        assert_eq!(reason, JitExitReason::Branch);
-        assert_eq!(next_pc, 0x4020);
-        assert_eq!(state.read_space_u64(reg_sp, 1 * 8, 8).unwrap(), 0x0001_0301); // AHCI 1.3.1
-        assert_eq!(state.read_space_u64(reg_sp, 3 * 8, 8).unwrap(), 0x0001_0400); // NVMe 1.4.0
-        assert_eq!(state.read_space_u64(reg_sp, 5 * 8, 8).unwrap(), 0x0110_0020); // xHCI 1.1
-        assert_eq!(state.read_space_u64(reg_sp, 7 * 8, 8).unwrap(), 0x0010_1B36); // NVMe ECAM ID
-        assert_eq!(state.read_space_u64(reg_sp, 9 * 8, 8).unwrap(), 0x0001_0400); // SoftTLB RAM echo
-        // Confirm LAPIC SVR write took effect on the real device via MSI routing.
-        assert!(m.deliver_msi(0xFEE0_0000, 0x45));
-        let lapic = m
-            .bus
-            .device_mut::<crate::system::devices::LocalApic>(m.lapic)
-            .unwrap();
-        assert_eq!(lapic.highest_pending_vector(), Some(0x45));
+/// The page at `address`, or `None` if its bytes are not plain values.
+fn concrete_page(state: &MachineState, address: u64) -> Option<CodePage> {
+    let ram = state.spaces.get(&state.ram_space());
+    match ram.and_then(|ram| ram.pages.get(&address)) {
+        None => Some(None),
+        Some(MemoryPage::Concrete(bytes)) => Some(Some(Arc::clone(bytes))),
+        Some(MemoryPage::Symbolic { .. } | MemoryPage::ArrayTheory { .. }) => None,
     }
+}
+
+/// The pages the instruction at `pc` was decoded from: one or two.
+fn code_pages(state: &MachineState, pc: u64) -> Option<Vec<(u64, CodePage)>> {
+    let page_size = state
+        .spaces
+        .get(&state.ram_space())
+        .map_or(4096, |ram| ram.page_size);
+    let first = pc & !(page_size - 1);
+    let last = pc.wrapping_add(DECODE_WINDOW - 1) & !(page_size - 1);
+    let mut addresses = vec![first];
+    if last != first {
+        addresses.push(last);
+    }
+    addresses
+        .into_iter()
+        .map(|address| Some((address, concrete_page(state, address)?)))
+        .collect()
+}
+
+/// Whether compiled code can take the interpreter's place on this guest.
+fn applies_to(emu: &Emulator) -> bool {
+    emu.arch.name.starts_with("x86:") && emu.state.system_ram.is_none() && emu.runs_unobserved()
+}
+
+/// What this module asks of an instruction before `fission-jit` does.
+fn is_compilable(insn: &GuestInsn, register_space: u64) -> bool {
+    let allowed = |vn: &Varnode| {
+        vn.is_constant
+            || vn.space_id != register_space
+            || REGISTERS.iter().any(|range| {
+                range.contains(&vn.offset) && u64::from(vn.size) <= range.end - vn.offset
+            })
+    };
+    insn.ops
+        .iter()
+        .all(|op| op.inputs.iter().chain(&op.output).all(allowed) && !branches_to(op, insn.pc))
+}
+
+/// `HLT` is lifted as a branch to itself, and is the runner's to handle.
+fn branches_to(op: &PcodeOp, pc: u64) -> bool {
+    matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+        && op.inputs.first().is_some_and(|target| target.offset == pc)
+}
+
+fn load_registers(state: &MachineState, context: &mut JitContext) -> Result<()> {
+    for range in REGISTERS {
+        let size = (range.end - range.start) as usize;
+        let bytes = state.read_space_readonly(state.register_space(), range.start, size)?;
+        for (offset, byte) in range.zip(bytes) {
+            let (slot, shift) = slot_of(offset);
+            context.regs[slot] |= u64::from(byte) << shift;
+        }
+    }
+    Ok(())
+}
+
+fn store_registers(state: &mut MachineState, context: &JitContext) -> Result<()> {
+    for range in REGISTERS {
+        let start = range.start;
+        let bytes: Vec<u8> = range
+            .map(|offset| {
+                let (slot, shift) = slot_of(offset);
+                (context.regs[slot] >> shift) as u8
+            })
+            .collect();
+        state.write_space(state.register_space(), start, &bytes)?;
+    }
+    Ok(())
+}
+
+/// Where [`JitContext::regs`] keeps the byte at `offset` of register space.
+fn slot_of(offset: u64) -> (usize, u64) {
+    ((offset / 8) as usize, offset % 8 * 8)
 }

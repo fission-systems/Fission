@@ -456,6 +456,18 @@ impl PcMachine {
             .and_then(DualPic8259::ack_next_vector)
     }
 
+    /// Whether [`Self::poll_next_interrupt`] would return a vector.
+    #[cfg(feature = "jit")]
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.bus
+            .device::<LocalApic>(self.lapic)
+            .is_some_and(|lapic| lapic.highest_pending_vector().is_some())
+            || self
+                .bus
+                .device::<DualPic8259>(self.pic)
+                .is_some_and(DualPic8259::has_pending)
+    }
+
     /// Read bytes from guest linear memory through `X86Mmu` -> `SystemBus`.
     /// Coalesces aligned scalar accesses (1/2/4/8 B) within a page so MMIO
     /// registers see exact-width bus transactions. Sets `cpu.cr2` on `#PF`.

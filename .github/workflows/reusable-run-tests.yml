@@ -46,6 +46,11 @@ on:
         required: false
         default: false
         description: "Run the script-emulator feature suite when an owner is affected"
+      run_emulator_jit_tests:
+        type: boolean
+        required: false
+        default: false
+        description: "Run the emulator's JIT feature suite when its owner is affected"
       run_emulator_softfloat_check:
         type: boolean
         required: false
@@ -140,7 +145,7 @@ jobs:
           inputs.partitions == 2 && (inputs.partition_by_package && '{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"}' || '{"lane":"core","part":1},{"lane":"core","part":2}') ||
           inputs.partitions == 3 && '{"lane":"core","part":1,"by":"packages:"},{"lane":"core","part":2,"by":"packages:"},{"lane":"core","part":3,"by":"packages:"}' ||
           '{"lane":"core"}',
-          (inputs.crates == '' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests ||
+          (inputs.crates == '' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_emulator_jit_tests ||
           inputs.run_emulator_softfloat_check || inputs.run_cli_alt_feature_checks || inputs.run_sentry_tests)
           && ',{"lane":"extras"}' || '')) }}
     steps:
@@ -186,9 +191,10 @@ jobs:
 
       - name: Install cargo-nextest
         # The extras lane runs nextest only through feature_suite.sh: the
-        # interactive_runtime, script_emulator and Sentry telemetry suites.
+        # interactive_runtime, script_emulator, emulator_jit and Sentry telemetry
+        # suites.
         # Install it whenever one of those runs.
-        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_sentry_tests }}
+        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_emulator_jit_tests || inputs.run_sentry_tests }}
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -304,6 +310,11 @@ jobs:
         if: ${{ inputs.run_script_emulator_tests && matrix.lane != 'core' }}
         shell: bash
         run: bash scripts/ci/feature_suite.sh script_emulator
+
+      - name: Test optional features (emulator JIT)
+        if: ${{ inputs.run_emulator_jit_tests && matrix.lane != 'core' }}
+        shell: bash
+        run: bash scripts/ci/feature_suite.sh emulator_jit
 
       - name: Check optional feature (emulator softfloat)
         if: ${{ inputs.run_emulator_softfloat_check && matrix.lane != 'core' }}

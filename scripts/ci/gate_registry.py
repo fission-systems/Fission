@@ -49,7 +49,7 @@ GATES = (
     # file path the wasm target does not have.
     Gate("run_wasm", (("built_rust",), ("wasm_match",)), ("wasm",)),
     Gate("run_macos_test", (("rust", "after_merge_or_dispatch"),), ("test-macos",),
-         needs_any=("fission-midend-structuring", "fission-midend-ssa", "fission-pcode", "fission-loader")),
+         needs_any=("fission-midend-structuring", "fission-midend-ssa", "fission-pcode", "fission-loader", "fission-jit")),
     Gate("run_platform_debugger", (("native", "before_merge"),), ("platform-debugger",)),
     Gate("run_solver_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "solver_match")), ("solver-diff",)),
     Gate("run_native_diff", (("premerge_definition",), ("before_merge", "full"), ("before_merge", "native_diff_match")), ("native-diff",)),
@@ -70,6 +70,7 @@ GATES = (
          unless_package="fission-cli"),
     Gate("run_script_emulator_tests", package="fission-script", parent="run_tests",
          unless_package="fission-cli"),
+    Gate("run_emulator_jit_tests", package="fission-emulator", parent="run_tests"),
     Gate("run_emulator_softfloat_check", package="fission-emulator", parent="run_tests"),
     Gate("run_cli_alt_feature_checks", package="fission-cli", parent="run_tests"),
 )

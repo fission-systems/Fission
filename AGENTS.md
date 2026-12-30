@@ -71,7 +71,7 @@ cargo xtask sleigh-patches replay             # the SLEIGH patch series rebuilds
 - Never run `cargo fmt --all` as a separate sweep on unrelated work, and never `rustfmt` a single file (it follows `mod` into submodules).
 - Binaries are `fission_cli`, `fission_preview_worker`, `fission_nir_worker`. Build once, then measure; do not rebuild a binary while a run uses it.
 - For another target directory pass `--target-dir`, not `CARGO_TARGET_DIR`: sccache 0.12.0 hashes the variable, so every new value starts an empty cache ([`docs/BUILD_PERFORMANCE.md`](docs/BUILD_PERFORMANCE.md)). A nested cargo does not inherit the flag.
-- Optional-feature suites CI runs: `fission-dynamic --features interactive_runtime`, `fission-script --features emulator`, `fission-emulator --features softfloat` (check), `fission-cli --no-default-features` (check).
+- Optional-feature suites CI runs: `fission-dynamic --features interactive_runtime`, `fission-script --features emulator`, `fission-emulator --features jit`, `fission-emulator --features softfloat` (check), `fission-cli --no-default-features` (check).
 - For resource-path changes: `cargo nextest run -p fission-core` and smoke `fission_cli resources status`. For CLI: `cargo test -p fission-cli` plus manual `info`/`list`/`disasm`/`decomp --addr`/`inventory`/`resources status`.
 - Typical order for NIR/structuring work: targeted nextest filter -> `cargo nextest run -p fission-pcode` (plus the touched `fission-midend-*` crate) -> `cargo check`.
 - The dev Mac is shared (14 cores / 24 GB; `jobs = 4` and `NEXTEST_TEST_THREADS=4` are set machine-wide). Long runs (mutants, sweeps, exhaustive checks) go to the Azure VM or `cargo xtask remote`; see the `shared-machine` skill.

@@ -81,6 +81,8 @@ check "fission-script +emulator" ok \
   cargo check -p fission-script --features emulator --all-targets --locked
 check "fission-cli, no default features" ok \
   cargo check -p fission-cli --no-default-features --locked
+check "fission-emulator +jit" ok \
+  cargo check -p fission-emulator --features jit --all-targets --locked
 check "fission-emulator +softfloat" ok \
   cargo check -p fission-emulator --features softfloat --all-targets --locked
 check "fission-cli +allocator-jemallocator" ok \

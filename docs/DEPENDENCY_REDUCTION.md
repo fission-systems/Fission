@@ -97,6 +97,7 @@ Notable couplings:
 6. The optional-feature builds CI checks keep working:
    `fission-dynamic --features interactive_runtime`,
    `fission-script --features emulator`,
+   `fission-emulator --features jit`,
    `fission-emulator --features softfloat`,
    `fission-cli --no-default-features`.
 7. One focused PR per dependency or small group, from `main`.
