@@ -78,7 +78,7 @@ in the nightly matrix yet.
 | fission-slacomp | Bounded SLEIGH grammar fragments, no external includes | Planned |
 | fission-static | Synthetic functions: graph and range invariants | Planned |
 | fission-sym | Small bounded symbolic states: path constraints and budget classification | Planned |
-| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | Added; scheduled, smoke not run |
+| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | PR build; scheduled, smoke not run |
 | fission-sleigh/specs | Resource-only member: assess deterministic spec manifest/lookup contract; no empty harness | Planned |
 | xtask | Pure command/config parsing without dispatching commands or changing files | Planned |
 
@@ -94,5 +94,6 @@ in the nightly matrix yet.
    crate cannot accidentally disappear from the coverage ledger.
 
 The scheduled workflow now runs nine targets: the original seven plus the
-WASM request and binary boundaries. These two additions are scheduled but
-have not had a local smoke campaign in this change.
+WASM request and binary boundaries. Pull requests that change `fission-wasm`
+also build both new fuzz targets; the bounded fuzz smoke campaign remains
+unrun in this change.

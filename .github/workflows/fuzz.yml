@@ -3,6 +3,10 @@ name: Fuzz
 # Fuzzing is not a gate: a run finds what it finds in its time budget, so it
 # runs on a schedule and reports into an issue instead of turning a push red.
 on:
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
+      - crates/fission-wasm/**
   schedule:
     # Run nightly at 02:00 UTC
     - cron: "0 2 * * *"
@@ -26,6 +30,7 @@ concurrency:
 
 jobs:
   fuzz:
+    if: github.event_name != 'pull_request'
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -178,10 +183,48 @@ jobs:
           path: ${{ matrix.crate_dir }}/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
 
+  build-wasm-fuzz:
+    if: github.event_name == 'pull_request'
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_wasm_request
+          - fuzz_wasm_binary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          lfs: false
+          submodules: recursive
+
+      - name: Setup Utils
+        uses: ./.github/actions/setup-utils
+      - name: Install Rust (nightly)
+        uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        with:
+          toolchain: nightly
+          components: llvm-tools-preview
+      - name: Cache cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-v1
+      - name: Install cargo-fuzz
+        run: |
+          if ! command -v cargo-fuzz &> /dev/null; then
+            cargo install cargo-fuzz --locked
+          fi
+      - name: Build fuzz target
+        working-directory: crates/fission-wasm
+        run: cargo fuzz build ${{ matrix.target }}
+
   # Report-only: each crash input as a Sentry event (reusable-sentry-defects.yml).
   sentry-defects:
     needs: fuzz
-    if: always() && github.repository == 'fission-systems/Fission'
+    if: always() && github.event_name != 'pull_request' && github.repository == 'fission-systems/Fission'
     uses: ./.github/workflows/reusable-sentry-defects.yml
     with:
       pattern: fuzz-crashes-*
@@ -190,7 +233,7 @@ jobs:
 
   report:
     needs: fuzz
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     permissions:
       issues: write
     uses: ./.github/workflows/reusable-report-red.yml

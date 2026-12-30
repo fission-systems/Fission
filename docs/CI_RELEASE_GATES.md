@@ -244,6 +244,8 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   memory ceiling on the eight largest FreshBench M1 binaries; decompiler determinism. Weekly: mutation
   testing of lines changed on main, four of 48 rotating slices, report-only.
   Each reports into a `ci-red` issue when it fails.
+- Pull requests changing `fission-wasm` build its two cargo-fuzz targets;
+  the time-bounded fuzz campaign remains scheduled and report-only.
 
 - Workflows: every third-party action is pinned to a commit SHA (Dependabot
   updates the pins monthly), inputs reach shell code through `env`, and no
