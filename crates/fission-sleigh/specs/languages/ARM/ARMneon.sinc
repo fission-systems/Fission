@@ -1918,14 +1918,39 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	Sd = cv;
 }
 
-:vcvt^roundMode^COND^".s32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=3 &     c0606=1 &     c0404=0) | 
-                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0404=0) ) & COND & Sd & roundMode & Dm
+@ifndef VERSION_8
+:vcvt^roundMode^COND^".s32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=3 &     c0606=1 & c0707=1 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0707=1 & thv_c0404=0) ) & COND & Sd & roundMode & Dm
 {
 	build COND;
 	build Sd;
 	build Dm;
 	build roundMode;
-	Sd = VectorFloatToSigned(Dm,roundMode);
+	# Fission: VFP conversion to a 32-bit integer
+	local cl:1 = Dm f< 0xc1e0000000000000:8;
+	local cg:1 = Dm f>= 0x41e0000000000000:8;
+	local ci:1 = !(nan(Dm) || cl || cg);
+	local ct:8 = trunc(Dm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+}
+@endif # VERSION_8
+
+:vcvt^roundMode^COND^".s32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=3 &     c0606=1 & c0707=0 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0707=0 & thv_c0404=0) ) & COND & Sd & roundMode & Dm
+{
+	build COND;
+	build Sd;
+	build Dm;
+	build roundMode;
+	# RMode 0 nearest even, 1 up, 2 down, 3 zero, as round_to_integral's mode
+	local rmode:1 = (0x78:1 >> (roundMode * 2)) & 3;
+	local rounded:8 = round_to_integral(Dm, rmode);
+	# Fission: VFP conversion to a 32-bit integer
+	local cl:1 = rounded f< 0xc1e0000000000000:8;
+	local cg:1 = rounded f>= 0x41e0000000000000:8;
+	local ci:1 = !(nan(rounded) || cl || cg);
+	local ct:8 = trunc(rounded) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
 }
 
 :vcvt^roundMode^COND^".u32.f16" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=1 &     c0606=1 &     c0404=0) | 
@@ -1947,7 +1972,12 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build Sd;
 	build Sm;
 	build roundMode;
-	Sd = VectorFloatToUnsigned(Sm,roundMode);
+	# Fission: VFP conversion to a 32-bit integer
+	local cl:1 = Sm f< 0:4;
+	local cg:1 = Sm f>= 0x4f800000:4;
+	local ci:1 = !(nan(Sm) || cl || cg);
+	local ct:8 = trunc(Sm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0xffffffff:4);
 }
 @endif # VERSION_8
 
@@ -1970,14 +2000,39 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	Sd = cv;
 }
 
-:vcvt^roundMode^COND^".u32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=3 &     c0606=1 &     c0404=0) | 
-                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0404=0)) & COND & roundMode & Sd & Dm
+@ifndef VERSION_8
+:vcvt^roundMode^COND^".u32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=3 &     c0606=1 & c0707=1 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0707=1 & thv_c0404=0)) & COND & roundMode & Sd & Dm
 {
 	build COND;
 	build Sd;
 	build Dm;
 	build roundMode;
-	Sd = VectorFloatToUnsigned(Dm,roundMode);
+	# Fission: VFP conversion to a 32-bit integer
+	local cl:1 = Dm f< 0:8;
+	local cg:1 = Dm f>= 0x41f0000000000000:8;
+	local ci:1 = !(nan(Dm) || cl || cg);
+	local ct:8 = trunc(Dm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0xffffffff:4);
+}
+@endif # VERSION_8
+
+:vcvt^roundMode^COND^".u32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=3 &     c0606=1 & c0707=0 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0707=0 & thv_c0404=0)) & COND & roundMode & Sd & Dm
+{
+	build COND;
+	build Sd;
+	build Dm;
+	build roundMode;
+	# RMode 0 nearest even, 1 up, 2 down, 3 zero, as round_to_integral's mode
+	local rmode:1 = (0x78:1 >> (roundMode * 2)) & 3;
+	local rounded:8 = round_to_integral(Dm, rmode);
+	# Fission: VFP conversion to a 32-bit integer
+	local cl:1 = rounded f< 0:8;
+	local cg:1 = rounded f>= 0x41f0000000000000:8;
+	local ci:1 = !(nan(rounded) || cl || cg);
+	local ct:8 = trunc(rounded) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0xffffffff:4);
 }
 
 :vcvt^COND^".f16.s32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=1 &     c0707=1 &     c0606=1 &     c0404=0) |

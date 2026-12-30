@@ -797,6 +797,21 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
             .is_none_or(|&prev| op_at(prev).address != target.address);
         instruction_entry.then_some((location, Some(target.address)))
     };
+    // Where a jump from inside an instruction to the address of the next one lands (`goto
+    // inst_next`). It says what an end-of-instruction label says, so in an instruction that is
+    // split it ends a block as well; left inside one, the arms after it would run regardless.
+    let next_instruction_exit = |op: &crate::pcode::PcodeOp| -> Option<(usize, usize)> {
+        let target = op.inputs.first().filter(|target| !target.is_constant)?;
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            return None;
+        }
+        let mut after = (op.seq_num + 1..).map_while(|seq| seq_location.get(&seq).copied());
+        if op_at(after.next()?).address != op.address {
+            return None;
+        }
+        let next = after.find(|&location| op_at(location).address != op.address)?;
+        (op_at(next).address == target.offset).then_some(next)
+    };
 
     // An instruction is split only if every one of its relative branches has
     // an exact target; otherwise it stays as lifted.
@@ -820,11 +835,15 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         let qualifying = &qualifying_per_block[block_idx];
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if !qualifying.contains(&op.address) || !is_relative_branch_in_block(block, op_idx, op)
-            {
+            if !qualifying.contains(&op.address) {
                 continue;
             }
-            let Some(((target_block, target_op), exit_address)) = exact_target(op) else {
+            let landing = if is_relative_branch_in_block(block, op_idx, op) {
+                exact_target(op)
+            } else {
+                next_instruction_exit(op).map(|location| (location, None))
+            };
+            let Some(((target_block, target_op), exit_address)) = landing else {
                 continue;
             };
             if op_idx + 1 < block.ops.len() {

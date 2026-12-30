@@ -154,6 +154,7 @@ define context contextreg
 #    branchIsCall    = (9,9) noflow
  branchIsReturn  = (10,10) noflow # used for returns
  setsNullify   = (11,11) noflow # the parsed instruction nullifies conditionally
+ leavesNow     = (12,12) noflow # the parsed instruction branches without a delay slot
  padding = (10,31) noflow
  branchImmDest = (32,63) noflow  
  temp32 = (64,95) noflow
@@ -429,23 +430,27 @@ attach names [ fusedfmt ] [
 # These all also assume that the instruction following a branch (in the delay slot)
 # does not nullify its succeeding instruction 
 #######################################################################################
+# the instruction decides whether the next one is nullified, unless it has already branched
+passNullify: is leavesNow=0 { nullifyCond=nullifyNextCond; }
+passNullify: is leavesNow=1 { }
+
 # no branch, no nullify
 # previous instruction was not a branch and did not nullify this instruction
-:^instruction is phase=0 & branchEnable=0 & nullifyEnable=0 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=0 & nullifyEnable=0 & instruction & passNullify [ phase=1; ] {
 	nullifyNextCond=0;
 		build instruction;
-	nullifyCond=nullifyNextCond;
+	build passNullify;
 }
 
 # previous instruction was not a branch, but may have conditionally nullified this instruction
-:^instruction is phase=0 & branchEnable=0 & nullifyEnable=1 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=0 & nullifyEnable=1 & instruction & passNullify [ phase=1; ] {
 	local wasNullified = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond=0;
-	if (wasNullified) goto <skip>;
+	branchExecuted = 0;
+	if (wasNullified) goto inst_next;
 		build instruction;
-		nullifyCond=nullifyNextCond;
-	<skip>	
+		build passNullify;
 }
 
 #
@@ -496,8 +501,8 @@ delayReturn: is setsNullify=0 { }
 	build instruction;
 	branchTaken = previousBranchExecuted;
 	build delayGoto;
-	if ( previousBranchExecuted ) goto immediateDest;
 	nullifyCond=nullifyNextCond;
+	if ( previousBranchExecuted ) goto immediateDest;
 }
 
 # previous instruction was a branch, but this instruction was not nullified
@@ -553,8 +558,8 @@ delayReturn: is setsNullify=0 { }
 	build instruction;
 	branchTaken = previousBranchCond && previousBranchExecuted;
 	build delayGoto;
-	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 	nullifyCond=nullifyNextCond;
+	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 }
 
 # branchType = 2, conditional immediate branch
@@ -570,8 +575,9 @@ delayReturn: is setsNullify=0 { }
 	build instruction;
 	branchTaken = previousBranchCond;
 	build delayGoto;
+	nullifyCond=nullifyNextCond;
 	if (previousBranchCond) goto immediateDest;
-	nullifyCond=nullifyNextCond;}
+}
 
 # branchType = 3, conditional immediate call, (currently not used, may not exist in PA-RISC)
 :^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=3 & branchCouldBeNullified=1 & instruction & immediateDest [ phase=1; ] {
@@ -746,8 +752,8 @@ delayReturn: is setsNullify=0 { }
 	<skip>
 	branchTaken = previousBranchExecuted;
 	build delayGoto;
-	if ( previousBranchExecuted ) goto immediateDest;
 	nullifyCond=nullifyNextCond;
+	if ( previousBranchExecuted ) goto immediateDest;
 }
 
 # branchType = 0, unconditional immediate branch
@@ -806,8 +812,8 @@ delayReturn: is setsNullify=0 { }
 	<skip>
 	branchTaken = previousBranchCond && previousBranchExecuted;
 	build delayGoto;
-	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 	nullifyCond=nullifyNextCond;
+	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 }
 
 # branchType = 2, conditional immediate branch
@@ -823,8 +829,8 @@ delayReturn: is setsNullify=0 { }
 	<skip>
 	branchTaken = previousBranchCond;
 	build delayGoto;
-	if (previousBranchCond) goto immediateDest;
 	nullifyCond=nullifyNextCond;
+	if (previousBranchCond) goto immediateDest;
 }
 
 # branchType = 3, conditional immediate call

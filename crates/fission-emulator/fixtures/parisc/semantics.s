@@ -16,6 +16,7 @@
 _start:
 	SET %r18,results
 	OUT %r25			; argc
+	OUT %r23			; rtld_fini, which glibc calls at exit when it is not 0
 
 ; nullification set in a delay slot applies to the branch target
 	ldi 0,%r20
@@ -40,6 +41,20 @@ _start:
 	comclr,= %r0,%r0,%r0
 	ldi 1,%r20
 1:	OUT %r20
+	ldi 0,%r20			; so does ftest: the target is nullified
+	SET %r19,doubles
+	fldds 0(%r19),%fr4
+	fcmp,dbl,= %fr4,%fr4
+	b 1f
+	ftest
+1:	ldi 1,%r20
+	OUT %r20
+	ldi 0,%r20			; and does not with a false condition
+	fcmp,dbl,!= %fr4,%fr4
+	b 1f
+	ftest
+1:	ldi 1,%r20
+	OUT %r20
 
 ; add conditions
 	SET %r3,5

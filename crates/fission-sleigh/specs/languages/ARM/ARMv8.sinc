@@ -1056,15 +1056,12 @@ vcvt_56_128_dt: ".u32.f32"  is ((TMode=0 &     c0708=0b11) | (TMode=1 & thv_c070
 	& COND & Sd & Sm
 	{
 	build COND;
-	# Fission: FPToFixed (F6.1.61 VCVT, unsigned: NaN and negative -> 0, >= 2^32 -> 0xFFFFFFFF).
-	# A signed 4-byte trunc cannot hold [2^31, 2^32): subtract 2^31 first, then restore the bit.
+	# Fission: VFP conversion to a 32-bit integer
 	local cl:1 = Sm f< 0:4;
 	local cg:1 = Sm f>= 0x4f800000:4;
-	local cb:1 = Sm f>= 0x4f000000:4;
 	local ci:1 = !(nan(Sm) || cl || cg);
-	local ct:4 = trunc(Sm f- (zext(cb) * 0x4f000000:4)) ^ (zext(cb) * 0x80000000:4);
-	local cv:4 = (ct * zext(ci)) | (zext(cg) * 0xffffffff:4);
-	Sd = cv;
+	local ct:8 = trunc(Sm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0xffffffff:4);
 	}
 
 # F6.1.61 p8005 A1 opc2==101 && size==10 (c1618, c0809)

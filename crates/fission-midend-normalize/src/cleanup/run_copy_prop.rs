@@ -1552,6 +1552,38 @@ mod tests {
         );
     }
 
+    /// `xVar1:int = (uint)(a + b); (long)xVar1` extends the sign the temp has,
+    /// not the zeros of the value folded into it. A cast that extends the way
+    /// the value does, or does not extend, takes the bare value.
+    #[test]
+    fn a_folded_value_is_widened_with_the_sign_of_its_temp() {
+        let word = |signed| (32, signed);
+        let value = |signed| cast_to(word(signed), add(var("a"), var("b")));
+        for (temp_signed, value_signed, outer, operand) in [
+            (true, false, (64, true), cast_to(word(true), value(false))),
+            (false, true, (64, false), cast_to(word(false), value(true))),
+            (true, false, (64, false), value(false)),
+            (true, true, (64, true), value(true)),
+            (false, false, (64, false), value(false)),
+            (true, false, (16, true), value(false)),
+        ] {
+            let mut f = func(
+                vec![
+                    binding("xVar1", word(temp_signed), true),
+                    local("a"),
+                    local("b"),
+                    binding("out", outer, false),
+                ],
+                vec![
+                    set("xVar1", value(value_signed)),
+                    set("out", cast_to(outer, var("xVar1"))),
+                ],
+            );
+            assert!(propagate_copies_in_runs(&mut f));
+            assert_eq!(f.body, vec![set("out", cast_to(outer, operand))]);
+        }
+    }
+
     /// Same-width and non-cast uses get no view: the bare source replaces the
     /// alias exactly as before.
     #[test]

@@ -2,6 +2,7 @@ mod fallthrough_exit;
 mod llvm_only_arches;
 mod register_snapshot;
 mod return_thunk;
+mod upward_stack;
 
 use super::{
     CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,

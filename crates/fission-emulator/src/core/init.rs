@@ -356,6 +356,10 @@ impl Emulator {
         // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
         // register-window save area there below the top of the stack.
         let sp_init = emu.arch.fixed_stack_reset().unwrap_or_else(|| {
+            if emu.arch.cc.stack_grows_up() {
+                // The bottom, with a page for the caller's frame below it.
+                return sp_base - crate::loader::DEFAULT_STACK_SIZE + 0x1000;
+            }
             sp_base
                 .saturating_sub(emu.arch.cc.register_window_save_bytes())
                 .saturating_sub(emu.arch.cc.stack_bias())

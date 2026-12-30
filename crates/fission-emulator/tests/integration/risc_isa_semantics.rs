@@ -398,6 +398,77 @@ const A32_CASES: &[Case] = &[Case {
     out: ("r0", 0x0),
 }];
 
+/// VFP to a 32-bit integer, which the ARMv7 and ARMv8 specs define apart.
+const VCVT_CASES: &[Case] = &[
+    Case {
+        name: "vcvt.u32.f32 of 3e9",
+        code: "bceec01a",
+        regs: &[("s0", 0x4f32d05e)],
+        mem: 0x0,
+        out: ("s2", 0xb2d05e00),
+    },
+    Case {
+        name: "vcvt.u32.f32 of a negative is 0",
+        code: "bceec01a",
+        regs: &[("s0", 0xbf800000)],
+        mem: 0x0,
+        out: ("s2", 0x0),
+    },
+    Case {
+        name: "vcvt.u32.f32 of 2^32 saturates",
+        code: "bceec01a",
+        regs: &[("s0", 0x4f800000)],
+        mem: 0x0,
+        out: ("s2", 0xffffffff),
+    },
+    Case {
+        name: "vcvt.s32.f64 truncates",
+        code: "bdeec01b",
+        regs: &[("d0", 0xc00d99999999999a)],
+        mem: 0x0,
+        out: ("s2", 0xfffffffd),
+    },
+    Case {
+        name: "vcvt.s32.f64 of a NaN is 0",
+        code: "bdeec01b",
+        regs: &[("d0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x0),
+    },
+    Case {
+        name: "vcvt.u32.f64 of 3e9",
+        code: "bceec01b",
+        regs: &[("d0", 0x41e65a0bc0000000)],
+        mem: 0x0,
+        out: ("s2", 0xb2d05e00),
+    },
+    Case {
+        name: "vcvtr.s32.f64 rounds 2.5 to even",
+        code: "bdee401b",
+        regs: &[("d0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr.u32.f64 rounds 3.5 to even",
+        code: "bcee401b",
+        regs: &[("d0", 0x400c000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x4),
+    },
+];
+
+const VCVT_V7M: Isa = Isa {
+    language: "ARM:LE:32:Cortex",
+    cases: VCVT_CASES,
+    ..THUMB
+};
+
+const VCVT_V8M: Isa = Isa {
+    cases: VCVT_CASES,
+    ..THUMB
+};
+
 const THUMB: Isa = Isa {
     language: "ARM:LE:32:v8-m",
     big_endian: false,
@@ -3972,6 +4043,13 @@ fn arm_thumb_mprofile_and_vfp() {
     check(&THUMB);
 }
 
+/// `apply_arm_vfp_integer_conversions.py`.
+#[test]
+fn arm_vfp_to_integer_conversions() {
+    check(&VCVT_V7M);
+    check(&VCVT_V8M);
+}
+
 #[test]
 fn arm_a32_load_exclusive_opens_the_monitor() {
     check(&A32);
@@ -4044,6 +4122,15 @@ const MIPS32_R6: Isa = Isa {
             mem: 0x0,
             out: ("f0", 0x3f800000),
         },
+        // A signaling operand is still signaling when the operation sees it, so
+        // it leads over the quiet addend.
+        Case {
+            name: "msubf_leaves_a_nan_factor_unnegated",
+            code: "46020819",
+            regs: &[("f0", 0x7fc00003), ("f1", 0x7f800005), ("f2", 0x40400000)],
+            mem: 0x0,
+            out: ("f0", 0x7fc00005),
+        },
         Case {
             name: "selnez_takes_any_ft",
             code: "46020817",
@@ -4063,6 +4150,13 @@ const LOONG_FLAGS_AND_SIGNS: Isa = Isa {
             regs: &[("fa0", 0xffffffffffffffff), ("fcc0", 0x0)],
             mem: 0x0,
             out: ("fa0", 0x0),
+        },
+        Case {
+            name: "fnmadd_negates_a_zero_sum",
+            code: "2088a108",
+            regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x0), ("fa2", 0x0)],
+            mem: 0x0,
+            out: ("fa0", 0x8000000000000000),
         },
         Case {
             name: "fnmadd_leaves_a_nan_unnegated",

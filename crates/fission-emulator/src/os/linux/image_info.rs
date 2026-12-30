@@ -61,6 +61,7 @@ pub struct ImageInfo {
     #[serde(default)]
     pub big_endian: bool,
     /// PA-RISC: the stack grows toward higher addresses.
+    #[serde(default)]
     pub stack_grows_up: bool,
     /// Dynamic linker scaffolding result (static / hle_got / interpreter).
     pub dynlink: DynlinkInfo,
@@ -512,12 +513,14 @@ pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) ->
         .saturating_sub(emu.arch.cc.stack_bias());
     if info.stack_grows_up {
         // PA-RISC (`start_thread` with an upward stack): `sp` is above the
-        // tables, and argc, argv and envp arrive in `r25`, `r24` and `r23`.
+        // tables, argc and argv arrive in `r25` and `r24`, and `r23` is zero
+        // (`ELF_PLAT_INIT`). glibc's `_start` passes `r23` on as `rtld_fini`
+        // and calls it at exit when it is not.
         let frame = (info.stack_limit + UPWARD_STACK_TABLES + 64).next_multiple_of(64);
         emu.write_register_u64(sp_reg, frame)?;
         emu.write_register_u64("r25", info.argc)?;
         emu.write_register_u64("r24", info.argv)?;
-        emu.write_register_u64("r23", info.envp)?;
+        emu.write_register_u64("r23", 0)?;
         return Ok(());
     }
     emu.write_register_u64(sp_reg, sp)?;

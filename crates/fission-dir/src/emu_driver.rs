@@ -703,6 +703,9 @@ pub struct EmulatorHarness {
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
+    /// The data pointer register the ABI fixes, and its value from the
+    /// image's symbols (loader address).
+    global_pointer: Option<(&'static str, u64)>,
     /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`): zero
     /// unless it was built with [`PiePlacement::Process`].
     image_bias: u64,
@@ -983,6 +986,16 @@ fn link_reg_call_frame_sp(sp: u64, ptr_size: u64, base_offset: u64, stack_args: 
     sp.saturating_sub(frame)
 }
 
+/// Stack pointer at the callee's entry where the stack grows up (PA-RISC):
+/// above baseline `sp` by the frame marker, the register arguments' home slots
+/// and the stack arguments. `base_offset` is the first stack argument's
+/// (negative) offset. The ABI keeps the stack pointer 64-byte aligned.
+fn upward_call_frame_sp(sp: u64, ptr_size: u64, base_offset: u64, stack_args: u64) -> u64 {
+    let below_the_arguments = base_offset.wrapping_neg().saturating_sub(ptr_size);
+    let outgoing = below_the_arguments + stack_args * ptr_size;
+    (sp + outgoing).next_multiple_of(64)
+}
+
 fn encode_word(value: u64, ptr_size: u8, endian: Endianness) -> Vec<u8> {
     let size = usize::from(ptr_size).min(8);
     match endian {
@@ -1042,8 +1055,26 @@ impl EmulatorHarness {
     /// A position-independent image is mapped at its link-time addresses
     /// ([`PiePlacement::LinkTime`]): a decompiled tree names those, so what
     /// the machine computes from an address is what the tree computes (#3172).
+    ///
+    /// A target whose stack grows up is refused, for its frame cannot be
+    /// audited (see [`Self::ensure_the_frame_is_below_entry`]).
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
-        Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)
+        let harness = Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)?;
+        harness.ensure_the_frame_is_below_entry()?;
+        Ok(harness)
+    }
+
+    /// The frame audit ([`FrameExclusionSpec`], [`Self::frame_range`]) places a
+    /// function's locals below its entry stack pointer and its caller's
+    /// storage above. On PA-RISC they are the other way round, so it would
+    /// call the function's stores observable and the caller's private.
+    fn ensure_the_frame_is_below_entry(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.emu.arch.cc.stack_grows_up(),
+            "unsupported architecture: {}: a frame on a stack that grows up is not audited",
+            self.emu.arch.name
+        );
+        Ok(())
     }
 
     /// [`EmulatorHarness::from_binary`] with a position-independent image
@@ -1136,6 +1167,12 @@ impl EmulatorHarness {
 
         fission_emulator::os::linux::irelative::fill_irelative_slots(&mut emu)?;
 
+        let global_pointer = emu.arch.cc.global_pointer().and_then(|(register, symbol)| {
+            let symbols = &emu.binary.inner().global_symbols;
+            let value = symbols.iter().find(|(_, name)| *name == symbol)?.0;
+            Some((register, *value))
+        });
+
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
@@ -1155,6 +1192,7 @@ impl EmulatorHarness {
             zero_init_unseeded,
             seeded: None,
             ppc64_toc,
+            global_pointer,
             image_bias,
             image_end,
         })
@@ -2039,6 +2077,7 @@ impl EmulatorHarness {
         calls: &mut Vec<ObservedCall>,
         calls_before_unanswered: &mut Option<usize>,
     ) -> Result<StubbedRun> {
+        self.ensure_the_frame_is_below_entry()?;
         let unanswered_total_before: u64 = unanswered_before.values().sum();
         let sp_reg = self.emu.arch.sp_reg;
         let pc_reg = self.emu.arch.pc_reg;
@@ -2625,13 +2664,21 @@ impl EmulatorHarness {
                 }
             }
         }
+        if let Some((register, value)) = self.global_pointer {
+            self.emu
+                .write_register_u64(register, self.guest_addr(value))?;
+        }
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
             // The callee returns to the link plus the ABI's offset
             // (MicroBlaze `rtsd r15, 8`).
             let link = SENTINEL_RET.wrapping_sub(self.emu.arch.cc.return_addr_offset());
             self.emu.write_register_u64(lr, link)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
-            let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
+            let new_sp = if self.emu.arch.cc.stack_grows_up() {
+                upward_call_frame_sp(sp, ptr_size, base_offset, stack_args)
+            } else {
+                link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args)
+            };
             if new_sp != sp {
                 self.emu.write_register_u64(sp_reg, new_sp)?;
             }
@@ -2678,7 +2725,9 @@ impl EmulatorHarness {
                 let sp = self.emu.read_register_u64(sp_reg)?;
                 let ram = self.emu.state.ram_space();
                 let bytes = encode_word(value, ptr_size_u8, endian);
-                self.emu.state.write_space(ram, sp + stack_off, &bytes)?;
+                self.emu
+                    .state
+                    .write_space(ram, sp.wrapping_add(stack_off), &bytes)?;
             }
         }
 
