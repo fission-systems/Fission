@@ -2221,32 +2221,34 @@ fn normalize_resources(resources: ResourcesArgs) -> ParsedInvocation {
     }
 }
 
+fn normalize_script(script: ScriptArgs) -> ParsedInvocation {
+    let invocation = match script.command {
+        ScriptCommand::Check(c) => ScriptInvocation {
+            verbose: c.verbose,
+            cmd: ScriptCmd::Check { script: c.script },
+        },
+        ScriptCommand::Run(r) => ScriptInvocation {
+            verbose: r.verbose,
+            cmd: ScriptCmd::Run {
+                binary: r.binary,
+                script: r.script,
+                json: r.json,
+                emulator: r.emulator,
+                relations: r.relations,
+                record_interval: if r.record { r.record_interval } else { 0 },
+                timeout_ms: r.timeout_ms,
+                max_ops: r.max_ops,
+                max_output_bytes: r.max_output_bytes,
+                max_findings: r.max_findings,
+            },
+        },
+    };
+    ParsedInvocation::Script(invocation)
+}
+
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
     match cli.command {
-        CliCommand::Script(script) => {
-            let invocation = match script.command {
-                ScriptCommand::Check(c) => ScriptInvocation {
-                    verbose: c.verbose,
-                    cmd: ScriptCmd::Check { script: c.script },
-                },
-                ScriptCommand::Run(r) => ScriptInvocation {
-                    verbose: r.verbose,
-                    cmd: ScriptCmd::Run {
-                        binary: r.binary,
-                        script: r.script,
-                        json: r.json,
-                        emulator: r.emulator,
-                        relations: r.relations,
-                        record_interval: if r.record { r.record_interval } else { 0 },
-                        timeout_ms: r.timeout_ms,
-                        max_ops: r.max_ops,
-                        max_output_bytes: r.max_output_bytes,
-                        max_findings: r.max_findings,
-                    },
-                },
-            };
-            ParsedInvocation::Script(invocation)
-        }
+        CliCommand::Script(script) => normalize_script(script),
         CliCommand::Db(db) => ParsedInvocation::Db(db),
         CliCommand::DecompDir(run) => ParsedInvocation::DecompDir(run),
         CliCommand::Resources(resources) => normalize_resources(resources),
