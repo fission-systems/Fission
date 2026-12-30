@@ -48,7 +48,7 @@ enum GuestKind {
 fn guest_kind(format: &str) -> FissionResult<GuestKind> {
     match format {
         "PE" => Ok(GuestKind::Pe),
-        "ELF" | "ELF64" => Ok(GuestKind::Elf),
+        "ELF" | "ELF32" | "ELF64" => Ok(GuestKind::Elf),
         // Loading anything else as an ELF maps garbage and fails far from the
         // cause; the emulator has no loader for it, so say so.
         other => Err(fission_core::err!(

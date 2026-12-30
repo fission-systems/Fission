@@ -470,6 +470,9 @@ pub enum ScriptCmd {
         /// Launch the binary under the emulator and give the script a
         /// `machine` to drive.
         emulator: bool,
+        /// Precompute the disassembly-backed static call graph and xref index
+        /// for script relation queries.
+        relations: bool,
         /// Snapshot interval for a recorded machine; 0 records nothing.
         record_interval: u64,
         /// Wall-clock budget in milliseconds.
@@ -1825,8 +1828,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. `--relations` enables static caller/callee and xref queries; without it, the script only receives the binary inventory. `--emulator` also gives the script `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.exe --script callers.rhai --relations --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1867,6 +1870,11 @@ struct ScriptRunArgs {
     /// only reads the file.
     #[arg(long)]
     emulator: bool,
+
+    /// Build static caller/callee and xref relations for the script.
+    /// This decodes the binary's functions and is disabled by default.
+    #[arg(long)]
+    relations: bool,
 
     /// Record the machine's execution so the script can call
     /// `machine.seek(step)` and `machine.back_step()` (needs `--emulator`)
@@ -2213,31 +2221,34 @@ fn normalize_resources(resources: ResourcesArgs) -> ParsedInvocation {
     }
 }
 
+fn normalize_script(script: ScriptArgs) -> ParsedInvocation {
+    let invocation = match script.command {
+        ScriptCommand::Check(c) => ScriptInvocation {
+            verbose: c.verbose,
+            cmd: ScriptCmd::Check { script: c.script },
+        },
+        ScriptCommand::Run(r) => ScriptInvocation {
+            verbose: r.verbose,
+            cmd: ScriptCmd::Run {
+                binary: r.binary,
+                script: r.script,
+                json: r.json,
+                emulator: r.emulator,
+                relations: r.relations,
+                record_interval: if r.record { r.record_interval } else { 0 },
+                timeout_ms: r.timeout_ms,
+                max_ops: r.max_ops,
+                max_output_bytes: r.max_output_bytes,
+                max_findings: r.max_findings,
+            },
+        },
+    };
+    ParsedInvocation::Script(invocation)
+}
+
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
     match cli.command {
-        CliCommand::Script(script) => {
-            let invocation = match script.command {
-                ScriptCommand::Check(c) => ScriptInvocation {
-                    verbose: c.verbose,
-                    cmd: ScriptCmd::Check { script: c.script },
-                },
-                ScriptCommand::Run(r) => ScriptInvocation {
-                    verbose: r.verbose,
-                    cmd: ScriptCmd::Run {
-                        binary: r.binary,
-                        script: r.script,
-                        json: r.json,
-                        emulator: r.emulator,
-                        record_interval: if r.record { r.record_interval } else { 0 },
-                        timeout_ms: r.timeout_ms,
-                        max_ops: r.max_ops,
-                        max_output_bytes: r.max_output_bytes,
-                        max_findings: r.max_findings,
-                    },
-                },
-            };
-            ParsedInvocation::Script(invocation)
-        }
+        CliCommand::Script(script) => normalize_script(script),
         CliCommand::Db(db) => ParsedInvocation::Db(db),
         CliCommand::DecompDir(run) => ParsedInvocation::DecompDir(run),
         CliCommand::Resources(resources) => normalize_resources(resources),

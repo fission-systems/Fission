@@ -2199,20 +2199,11 @@ fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Re
     push_sec(".jtab", JTAB_BASE, &jtab_out, true, false, false);
     push_sec(".globals", GLOBAL_BASE, &globals_out, true, true, false);
 
-    let entry_idx = module
-        .start_func
-        .or(module.export_start_candidate)
-        .or_else(|| {
-            if !module.codes.is_empty() {
-                Some(module.imported_funcs.len() as u32)
-            } else {
-                None
-            }
-        });
+    let entry_idx = module.start_func.or(module.export_start_candidate);
     let entry_point = entry_idx
         .and_then(|idx| func_vas.get(idx as usize).copied())
         .map(u64::from)
-        .unwrap_or(CODE_BASE);
+        .unwrap_or(0);
 
     let mut function_exports_by_va = BTreeMap::new();
     for (&idx, name) in &module.func_exports {
@@ -2728,5 +2719,20 @@ mod tests {
         );
         let err = parse_err(oob);
         assert!(err.contains("SectionOutOfBounds"), "{err}");
+    }
+
+    #[test]
+    fn module_without_start_or_entry_export_reports_zero_entry_point() {
+        let wasm = build_minimal_wasm(
+            &[(&[0x7f, 0x7f], &[0x7f])],
+            &[0],
+            &[("add", 0)],
+            &[&[0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b]],
+            None,
+            &[],
+        );
+        let loaded = WasmLoader::parse(DataBuffer::Heap(wasm), "library.wasm".to_string())
+            .expect("parse library wasm");
+        assert_eq!(loaded.entry_point, 0);
     }
 }

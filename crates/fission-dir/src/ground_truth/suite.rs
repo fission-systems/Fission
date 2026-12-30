@@ -175,6 +175,7 @@ pub(super) fn run_ground_truth_suite(
     free.dedup();
     free.retain(|name| !grounding.globals.contains_key(name));
     let slot_bits = harness.pointer_bits();
+    let word32_extension = harness.word32_extension(hir.calling_convention);
     let slots = param_slots(hir.params.iter().map(|p| (p.name.as_str(), p.origin)));
     let prehir_slots = param_slots(prehir.params.iter().map(|p| (p.name.as_str(), p.origin)));
     let slot_count = slots
@@ -258,7 +259,9 @@ pub(super) fn run_ground_truth_suite(
     let unextended_param = hir
         .params
         .iter()
-        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, hir.calling_convention));
+        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, word32_extension));
+    let comparison_constants = collect_comparison_constants(prehir, hir);
+    let mut const_run_cursor = 0usize;
 
     for run_idx in 0..=planned_runs {
         if let Some(pending) = unextended_pending.take() {
@@ -300,18 +303,44 @@ pub(super) fn run_ground_truth_suite(
         let (raw_slots, seed_opt, run_opt, state_opt, image_slice) = match suite {
             RunSuiteKind::SyntheticPlan(plan) => {
                 let state = InitialState::new(plan.seed, run_idx as u32);
+                let const_override = (!unextended
+                    && run_idx >= crate::initial_state::EDGE_RUNS as usize
+                    && const_run_cursor < comparison_constants.len())
+                .then(|| {
+                    let value = comparison_constants[const_run_cursor];
+                    const_run_cursor += 1;
+                    value
+                });
                 let raw: Vec<u64> = (0..slot_count)
                     .map(|slot| match slots.iter().position(|&s| s == slot) {
                         Some(i) if unextended => {
                             state.argument_word_unextended(slot, &hir.params[i].ty, slot_bits)
                         }
-                        Some(i) => state.argument_word_for_abi(
-                            slot,
-                            &hir.params[i].ty,
-                            slot_bits,
-                            hir.calling_convention,
-                        ),
-                        None => state.argument_word(slot, &NirType::Unknown, slot_bits),
+                        Some(i) => match const_override {
+                            Some(value) if !matches!(hir.params[i].ty, NirType::Ptr(_)) => {
+                                InitialState::shape_argument_word_for_abi(
+                                    value,
+                                    &hir.params[i].ty,
+                                    slot_bits,
+                                    word32_extension,
+                                )
+                            }
+                            _ => state.argument_word_for_abi(
+                                slot,
+                                &hir.params[i].ty,
+                                slot_bits,
+                                word32_extension,
+                            ),
+                        },
+                        None => match const_override {
+                            Some(value) => InitialState::shape_argument_word_for_abi(
+                                value,
+                                &NirType::Unknown,
+                                slot_bits,
+                                word32_extension,
+                            ),
+                            None => state.argument_word(slot, &NirType::Unknown, slot_bits),
+                        },
                     })
                     .collect();
                 (
@@ -2054,5 +2083,327 @@ pub(super) fn run_ground_truth_suite(
         assumptions,
         unresolved_effects,
         witnesses,
+    }
+}
+
+/// Cap on function-specific boundary constants injected into drawn runs so
+/// giant switch tables never crowd out general random coverage.
+const MAX_COMPARISON_CONSTANTS: usize = 24;
+
+/// Collect integer constants appearing in comparison operators or `switch`
+/// cases across both `prehir` and `hir`, along with `c - 1` and `c + 1` to
+/// expose off-by-one boundary defects (`x > 3` vs `x >= 3`). Values already
+/// in `EDGES` are skipped so the budget covers new boundaries.
+fn collect_comparison_constants(prehir: &PreHirFunction, hir: &HirFunction) -> Vec<u64> {
+    use fission_midend_core::ir::{HirBinaryOp, HirExpr, HirStmt};
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirStmt};
+
+    let mut out = BTreeSet::<u64>::new();
+    let mut record = |raw: i64| {
+        let val = raw as u64;
+        for cand in [val, val.wrapping_sub(1), val.wrapping_add(1)] {
+            if !InitialState::is_edge_value(cand) {
+                out.insert(cand);
+            }
+        }
+    };
+    fn is_hir_cmp(op: HirBinaryOp) -> bool {
+        matches!(
+            op,
+            HirBinaryOp::Eq
+                | HirBinaryOp::Ne
+                | HirBinaryOp::Lt
+                | HirBinaryOp::Le
+                | HirBinaryOp::Gt
+                | HirBinaryOp::Ge
+                | HirBinaryOp::SLt
+                | HirBinaryOp::SLe
+                | HirBinaryOp::SGt
+                | HirBinaryOp::SGe
+        )
+    }
+    fn is_prehir_cmp(op: PreHirBinaryOp) -> bool {
+        matches!(
+            op,
+            PreHirBinaryOp::Eq
+                | PreHirBinaryOp::Ne
+                | PreHirBinaryOp::Lt
+                | PreHirBinaryOp::Le
+                | PreHirBinaryOp::Gt
+                | PreHirBinaryOp::Ge
+                | PreHirBinaryOp::SLt
+                | PreHirBinaryOp::SLe
+                | PreHirBinaryOp::SGt
+                | PreHirBinaryOp::SGe
+        )
+    }
+    fn visit_hir_expr(expr: &HirExpr, record: &mut impl FnMut(i64)) {
+        match expr {
+            HirExpr::Binary { op, lhs, rhs, .. } => {
+                if is_hir_cmp(*op) {
+                    for side in [lhs.as_ref(), rhs.as_ref()] {
+                        let mut inner = side;
+                        while let HirExpr::Cast { expr: e, .. } = inner {
+                            inner = e;
+                        }
+                        if let HirExpr::Const(val, _) = inner {
+                            record(*val);
+                        }
+                    }
+                }
+                visit_hir_expr(lhs, record);
+                visit_hir_expr(rhs, record);
+            }
+            HirExpr::Unary { expr, .. }
+            | HirExpr::Cast { expr, .. }
+            | HirExpr::Load { ptr: expr, .. }
+            | HirExpr::PtrOffset { base: expr, .. }
+            | HirExpr::FieldAccess { base: expr, .. }
+            | HirExpr::AggregateCopy { src: expr, .. } => visit_hir_expr(expr, record),
+            HirExpr::Index { base, index, .. } => {
+                visit_hir_expr(base, record);
+                visit_hir_expr(index, record);
+            }
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                visit_hir_expr(cond, record);
+                visit_hir_expr(then_expr, record);
+                visit_hir_expr(else_expr, record);
+            }
+            HirExpr::Call { args, .. } => {
+                for arg in args {
+                    visit_hir_expr(arg, record);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_hir_stmt(stmt: &HirStmt, record: &mut impl FnMut(i64)) {
+        match stmt {
+            HirStmt::Assign { rhs, .. }
+            | HirStmt::Expr(rhs, _)
+            | HirStmt::VaStart { va_list: rhs, .. } => visit_hir_expr(rhs, record),
+            HirStmt::Return(Some(expr), _) => visit_hir_expr(expr, record),
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                visit_hir_expr(cond, record);
+                for s in then_body.iter().chain(else_body.iter()) {
+                    visit_hir_stmt(s, record);
+                }
+            }
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+                visit_hir_expr(cond, record);
+                for s in body {
+                    visit_hir_stmt(s, record);
+                }
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    visit_hir_stmt(init, record);
+                }
+                if let Some(cond) = cond {
+                    visit_hir_expr(cond, record);
+                }
+                if let Some(update) = update {
+                    visit_hir_stmt(update, record);
+                }
+                for s in body {
+                    visit_hir_stmt(s, record);
+                }
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                visit_hir_expr(expr, record);
+                for case in cases {
+                    for &val in &case.values {
+                        record(val);
+                    }
+                    for s in &case.body {
+                        visit_hir_stmt(s, record);
+                    }
+                }
+                for s in default {
+                    visit_hir_stmt(s, record);
+                }
+            }
+            HirStmt::Block(body) => {
+                for s in body {
+                    visit_hir_stmt(s, record);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_prehir_expr(expr: &PreHirExpr, record: &mut impl FnMut(i64)) {
+        match expr {
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                if is_prehir_cmp(*op) {
+                    for side in [lhs.as_ref(), rhs.as_ref()] {
+                        let mut inner = side;
+                        while let PreHirExpr::Cast { expr: e, .. } = inner {
+                            inner = e;
+                        }
+                        if let PreHirExpr::Const(val, _) = inner {
+                            record(*val);
+                        }
+                    }
+                }
+                visit_prehir_expr(lhs, record);
+                visit_prehir_expr(rhs, record);
+            }
+            PreHirExpr::Unary { expr, .. }
+            | PreHirExpr::Cast { expr, .. }
+            | PreHirExpr::Load { ptr: expr, .. }
+            | PreHirExpr::PtrOffset { base: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. }
+            | PreHirExpr::AggregateCopy { src: expr, .. } => visit_prehir_expr(expr, record),
+            PreHirExpr::Index { base, index, .. } => {
+                visit_prehir_expr(base, record);
+                visit_prehir_expr(index, record);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                visit_prehir_expr(cond, record);
+                visit_prehir_expr(then_expr, record);
+                visit_prehir_expr(else_expr, record);
+            }
+            PreHirExpr::Call { args, .. } => {
+                for arg in args {
+                    visit_prehir_expr(arg, record);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_prehir_stmt(stmt: &PreHirStmt, record: &mut impl FnMut(i64)) {
+        match stmt {
+            PreHirStmt::Assign { rhs, .. }
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::VaStart { va_list: rhs, .. } => visit_prehir_expr(rhs, record),
+            PreHirStmt::Return(Some(expr), _) => visit_prehir_expr(expr, record),
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                visit_prehir_expr(cond, record);
+                for s in then_body.iter().chain(else_body.iter()) {
+                    visit_prehir_stmt(s, record);
+                }
+            }
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+                visit_prehir_expr(cond, record);
+                for s in body.iter() {
+                    visit_prehir_stmt(s, record);
+                }
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    visit_prehir_stmt(init, record);
+                }
+                if let Some(cond) = cond {
+                    visit_prehir_expr(cond, record);
+                }
+                if let Some(update) = update {
+                    visit_prehir_stmt(update, record);
+                }
+                for s in body.iter() {
+                    visit_prehir_stmt(s, record);
+                }
+            }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                visit_prehir_expr(expr, record);
+                for case in cases {
+                    for &val in &case.values {
+                        record(val);
+                    }
+                    for s in case.body.iter() {
+                        visit_prehir_stmt(s, record);
+                    }
+                }
+                for s in default.iter() {
+                    visit_prehir_stmt(s, record);
+                }
+            }
+            PreHirStmt::Block(body) => {
+                for s in body.iter() {
+                    visit_prehir_stmt(s, record);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for stmt in &prehir.body {
+        visit_prehir_stmt(stmt, &mut record);
+    }
+    for stmt in &hir.body {
+        visit_hir_stmt(stmt, &mut record);
+    }
+    out.into_iter().take(MAX_COMPARISON_CONSTANTS).collect()
+}
+
+#[cfg(test)]
+mod comparison_constant_tests {
+    use super::*;
+    use fission_midend_core::ir::{HirBinaryOp, HirExpr, HirStmt};
+
+    #[test]
+    fn collects_comparison_constants_and_neighbors_excluding_edges() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let hir = HirFunction {
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::SGt,
+                    lhs: Box::new(HirExpr::Var("x".into())),
+                    rhs: Box::new(HirExpr::Const(3, i32_ty)),
+                    ty: NirType::Bool,
+                }),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let prehir = PreHirFunction::default();
+        let consts = collect_comparison_constants(&prehir, &hir);
+        assert!(consts.contains(&3), "missing boundary 3: {consts:?}");
+        assert!(consts.contains(&4), "missing neighbor 4: {consts:?}");
+        assert!(!consts.contains(&2), "2 is already in EDGES: {consts:?}");
     }
 }
