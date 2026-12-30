@@ -10,6 +10,7 @@ use fission_emulator::arch::vector::{
     apply_vector_write, describe_vector_op,
 };
 use fission_emulator::core::Emulator;
+use fission_emulator::observe::ShadowMode;
 use fission_emulator::os::LinuxEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::LoadedBinary;
@@ -1423,30 +1424,24 @@ fn x87_integer_rounding_follows_the_control_word() {
     ];
     for (value, expected) in cases {
         for (rc, &want) in expected.iter().enumerate() {
-            // FISTP m64 [rax], then FRNDINT.
-            for code in [[0xdfu8, 0x38], [0xd9, 0xfc]] {
-                let mut emu = x64_machine(&code, 1);
-                emu.write_register_u64("RAX", DATA).unwrap();
-                emu.write_register_u64("FPUControlWord", 0x037f | ((rc as u64) << 10))
-                    .unwrap();
-                emu.write_register_u64("FPUStatusWord", 0).unwrap();
-                write_reg(&mut emu, "ST0", &ext_from_f64(value));
-                emu.run().unwrap();
-                if code[0] == 0xdf {
-                    let ram = emu.state.ram_space();
-                    let got = emu.state.read_space(ram, DATA, 8).unwrap();
-                    assert_eq!(got, want.to_le_bytes(), "fistp {value} rc={rc}");
-                } else {
-                    let want = (want as f64).copysign(value);
-                    assert_eq!(
-                        read_reg(&mut emu, "ST0", 10),
-                        ext_from_f64(want),
-                        "frndint {value} rc={rc}"
-                    );
-                }
-            }
+            let control = 0x037f | ((rc as u64) << 10);
+            let input = ext_from_f64(value);
+            let (stored, _) = x87_store_integer(FISTP_M64, &input, control, ShadowMode::Off);
+            assert_eq!(stored, Some(want as u64), "fistp {value} rc={rc}");
+            let rounded = ext_from_f64((want as f64).copysign(value));
+            assert_eq!(frndint(&input, control), rounded, "frndint {value} rc={rc}");
         }
     }
+}
+
+/// `ST0` after FRNDINT of `value` under `control`.
+fn frndint(value: &[u8], control: u64) -> Vec<u8> {
+    let mut emu = x64_machine(&[0xd9, 0xfc], 1);
+    emu.write_register_u64("FPUControlWord", control).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0).unwrap();
+    write_reg(&mut emu, "ST0", value);
+    emu.run().unwrap();
+    read_reg(&mut emu, "ST0", 10)
 }
 
 /// FPREM1's quotient is rounded to nearest-even whatever FCW.RC says:
@@ -1462,6 +1457,157 @@ fn x87_fprem1_quotient_ignores_the_rounding_control() {
         write_reg(&mut emu, "ST1", &ext_from_f64(2.0));
         emu.run().unwrap();
         assert_eq!(read_reg(&mut emu, "ST0", 10), ext_from_f64(1.0), "rc={rc}");
+        // The quotient 2.5 is inexact, FPREM1 is not: PE stays clear.
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
+    }
+}
+
+/// An ext80 value from its sign/exponent word and significand.
+fn ext(se: u16, significand: u64) -> Vec<u8> {
+    let mut bytes = significand.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&se.to_le_bytes());
+    bytes
+}
+
+/// Of two NaNs with equal significands the positive one is returned, in
+/// either operand order (as hardware and QEMU do).
+#[test]
+fn x87_nan_significand_tie_returns_the_positive_nan() {
+    for (significand, status) in [
+        (0xc000_0000_0000_0000u64, 0x00u64),
+        (0x8000_0000_0000_0001, 0x01),
+    ] {
+        for (a, b) in [(0xffffu16, 0x7fffu16), (0x7fff, 0xffff)] {
+            let mut emu = x64_machine(&[0xd8, 0xc1], 1);
+            emu.write_register_u64("FPUControlWord", 0x037f).unwrap();
+            emu.write_register_u64("FPUStatusWord", 0).unwrap();
+            write_reg(&mut emu, "ST0", &ext(a, significand));
+            write_reg(&mut emu, "ST1", &ext(b, significand));
+            emu.run().unwrap();
+            assert_eq!(
+                read_reg(&mut emu, "ST0", 10),
+                ext(0x7fff, significand | 0x4000_0000_0000_0000),
+                "{a:x} {b:x}"
+            );
+            assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), status);
+        }
+    }
+}
+
+/// `FIST(P)`/`FISTTP` to `[rax]` under `control`: the stored bytes and the
+/// status word, or the status word of a run that stopped.
+fn x87_store_integer(
+    (code, bytes): ([u8; 2], usize),
+    value: &[u8],
+    control: u64,
+    mode: ShadowMode,
+) -> (Option<u64>, u64) {
+    let mut emu = x64_machine(&code, 1);
+    emu.set_shadow_mode(mode);
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.write_register_u64("FPUControlWord", control).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0).unwrap();
+    write_reg(&mut emu, "ST0", value);
+    let ran = emu.run().is_ok();
+    let stored = ran.then(|| {
+        let ram = emu.state.ram_space();
+        let mut wide = [0u8; 8];
+        wide[..bytes].copy_from_slice(&emu.state.read_space(ram, DATA, bytes).unwrap());
+        u64::from_le_bytes(wide)
+    });
+    (stored, emu.read_register_u64("FPUStatusWord").unwrap())
+}
+
+const FISTP_M16: ([u8; 2], usize) = ([0xdf, 0x18], 2);
+const FISTP_M32: ([u8; 2], usize) = ([0xdb, 0x18], 4);
+const FISTP_M64: ([u8; 2], usize) = ([0xdf, 0x38], 8);
+const FISTTP_M32: ([u8; 2], usize) = ([0xdb, 0x08], 4);
+
+/// Expected values and status words are native x86-64 results. An integer
+/// that does not fit raises IE and not PE; a denormal raises only PE.
+#[test]
+fn x87_integer_stores_report_invalid_and_precision_as_hardware_does() {
+    // 3000000000.5 and 2147483647.5.
+    let large = ext(0x401e, 0xb2d0_5e00_8000_0000);
+    let edge = ext(0x401d, 0xffff_ffff_0000_0000);
+    let infinity = ext(0x7fff, 1 << 63);
+    let nan = ext(0x7fff, 0xc000_0000_0000_0000);
+    let unnormal = ext(0x3fff, 0x4000_0000_0000_0000);
+    let denormal = ext(0, 1);
+    for (insn, value, rc, want, status) in [
+        (FISTP_M32, &large, 0u64, 0x8000_0000u64, 0x01u64),
+        (FISTP_M16, &large, 0, 0x8000, 0x01),
+        (FISTP_M64, &large, 2, 3_000_000_001, 0x220),
+        (FISTTP_M32, &large, 0, 0x8000_0000, 0x01),
+        (FISTP_M32, &edge, 0, 0x8000_0000, 0x01),
+        (FISTTP_M32, &edge, 0, 0x7fff_ffff, 0x20),
+        (FISTP_M32, &infinity, 0, 0x8000_0000, 0x01),
+        (FISTTP_M32, &nan, 0, 0x8000_0000, 0x01),
+        (FISTP_M32, &unnormal, 0, 0x8000_0000, 0x01),
+        (FISTP_M32, &denormal, 0, 0, 0x20),
+        (FISTP_M32, &denormal, 2, 1, 0x220),
+        (FISTTP_M32, &denormal, 2, 0, 0x20),
+    ] {
+        let control = 0x037f | (rc << 10);
+        let (stored, got) = x87_store_integer(insn, value, control, ShadowMode::Off);
+        // TOP moves with the pop.
+        assert_eq!(
+            (stored, got & !0x3800),
+            (Some(want), status),
+            "{insn:x?} {value:x?} rc={rc}"
+        );
+    }
+    // With the invalid exception unmasked nothing is stored or popped.
+    for insn in [FISTP_M32, FISTTP_M32] {
+        let got = x87_store_integer(insn, &nan, 0x037e, ShadowMode::Off);
+        assert_eq!(got, (None, 0), "{insn:x?}");
+    }
+}
+
+/// FRNDINT of a denormal completes with DE and PE; unmasked DE stops it.
+#[test]
+fn x87_frndint_of_a_denormal_rounds_and_reports_it() {
+    for (se, rc, want, status) in [
+        (0u16, 0u64, ext(0, 0), 0x22u64),
+        (0, 2, ext(0x3fff, 1 << 63), 0x222),
+        (0x8000, 0, ext(0x8000, 0), 0x22),
+    ] {
+        let mut emu = x64_machine(&[0xd9, 0xfc], 1);
+        emu.write_register_u64("FPUControlWord", 0x037f | (rc << 10))
+            .unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", &ext(se, 1));
+        emu.run().unwrap();
+        assert_eq!(read_reg(&mut emu, "ST0", 10), want, "{se:x} rc={rc}");
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), status);
+    }
+    let mut emu = x64_machine(&[0xd9, 0xfc], 1);
+    emu.write_register_u64("FPUControlWord", 0x037d).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0).unwrap();
+    write_reg(&mut emu, "ST0", &ext(0, 1));
+    assert!(emu.run().is_err());
+}
+
+/// No symbolic value models an x87 operand, so rounding one to an integer
+/// claims nothing symbolic and runs whatever FCW.RC says.
+#[test]
+fn x87_integer_rounding_runs_under_symbolic_execution() {
+    let value = ext_from_f64(2.5);
+    for (insn, want) in [(FISTP_M32, 3), (FISTTP_M32, 2)] {
+        let (stored, _) = x87_store_integer(insn, &value, 0x0b7f, ShadowMode::Symbolic);
+        assert_eq!(stored, Some(want), "{insn:x?}");
+    }
+    for code in [[0xd9, 0xfc], [0xd9, 0xf5]] {
+        let mut emu = x64_machine(&code, 1);
+        emu.set_shadow_mode(ShadowMode::Symbolic);
+        emu.write_register_u64("FPUControlWord", 0x037f).unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", &ext_from_f64(5.0));
+        write_reg(&mut emu, "ST1", &ext_from_f64(2.0));
+        // FPREM1's divide and multiply still take the arithmetic domain,
+        // which symbolic execution refuses.
+        let ran = emu.run();
+        assert_eq!(ran.is_ok(), code == [0xd9, 0xfc], "{code:x?}: {ran:?}");
     }
 }
 
@@ -1469,11 +1615,6 @@ fn x87_fprem1_quotient_ignores_the_rounding_control() {
 /// for invalid, a signed infinity for divide-by-zero, NaN propagation.
 #[test]
 fn x87_masked_exceptions_deliver_the_default_response() {
-    let ext = |se: u16, significand: u64| {
-        let mut bytes = significand.to_le_bytes().to_vec();
-        bytes.extend_from_slice(&se.to_le_bytes());
-        bytes
-    };
     let one = ext(0x3fff, 1 << 63);
     let zero = ext(0, 0);
     let inf = ext(0x7fff, 1 << 63);

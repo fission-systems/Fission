@@ -1,5 +1,7 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
-use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_modelled};
+use crate::fp_environment::{
+    FpEnvironment, FpRegisters, X87Integral, is_subnormal, is_x87_denormal, is_x87_modelled,
+};
 use crate::pcode::state::MachineState;
 use crate::softfloat::{self, Format, IntegralRound};
 use anyhow::Result;
@@ -1575,6 +1577,12 @@ impl<'a> Evaluator<'a> {
         ) {
             self.refuse_an_unverified_nan_propagation(op.opcode, &[(op.inputs[0].size, a)])?;
         }
+        if let Some(env) = self.fp_environment
+            && let Some(kind) = env.integral
+        {
+            let bits = self.x87_integral_step(env, kind, a, out.size)?;
+            return self.write_float_bits(out, bits);
+        }
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
@@ -1593,9 +1601,6 @@ impl<'a> Evaluator<'a> {
                 );
             }
             let bits = match fop {
-                FloatUnOp::Round if env.registers == FpRegisters::X87Arithmetic => {
-                    Some(softfloat::x87_round_integral(a, &mut ctx))
-                }
                 FloatUnOp::Sqrt => softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx),
                 FloatUnOp::Float2Float => {
                     let src = Format::from_size(in_size).expect("validated FP source format");
@@ -1690,6 +1695,52 @@ impl<'a> Evaluator<'a> {
             )?;
         }
         self.write_float_bits(out, res)
+    }
+
+    /// One step of an x87 rounding to an integer: the result of the `round`
+    /// or `trunc` op, leaving the status word in `fp_status`. Denormals and
+    /// unsupported encodings complete here, as they do on hardware.
+    fn x87_integral_step(
+        &mut self,
+        env: FpEnvironment,
+        kind: X87Integral,
+        a: u128,
+        out_size: u32,
+    ) -> Result<u128> {
+        let mut ctx = env.context();
+        let rounded = softfloat::x87_round_integral(a, &mut ctx);
+        let fits = |bytes| {
+            matches!(
+                softfloat::float_to_int(Format::X87, rounded, bytes),
+                softfloat::Truncated::Value(_)
+            )
+        };
+        let (result, invalid) = match kind {
+            X87Integral::Quotient => return Ok(rounded),
+            X87Integral::Frndint => (rounded, false),
+            X87Integral::Fist { bytes } => (rounded, !fits(bytes)),
+            X87Integral::Fisttp => (
+                u128::from(crate::float_ops::float_trunc(
+                    Format::X87,
+                    rounded,
+                    out_size,
+                    self.trunc_overflow,
+                )),
+                !fits(out_size),
+            ),
+        };
+        // An integer that does not fit raises invalid and nothing else.
+        if invalid {
+            ctx.flags = softfloat::FpFlags {
+                invalid: true,
+                ..Default::default()
+            };
+            ctx.rounded_up = false;
+        }
+        // Of the three, only FRNDINT reports a denormal operand.
+        let denormal = kind == X87Integral::Frndint && is_x87_denormal(a);
+        self.fp_status = Some(env.finish(ctx.flags, denormal)? | (u64::from(ctx.rounded_up) << 9));
+        Ok(result)
     }
 
     /// With [`crate::arch::FloatArithmetic::NotModelled`] the guest's float

@@ -932,10 +932,16 @@ pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
     }
 }
 
-/// FIST(P)/FRNDINT on an ext80 value: integral by the context's rounding
-/// direction, with invalid for a signaling NaN, inexact when the value
-/// changes and `rounded_up` when its magnitude grew (C1).
+/// An ext80 value made integral by the context's rounding direction, as
+/// FIST(P), FISTTP and FRNDINT do: invalid for a signaling NaN or an
+/// unsupported encoding (which gives the real indefinite), inexact when the
+/// value changes and `rounded_up` when its magnitude grew (C1).
 pub(crate) fn x87_round_integral(a: u128, ctx: &mut FpContext) -> u128 {
+    if unsupported_x87(Format::X87, a) {
+        ctx.flags.invalid = true;
+        ctx.rounded_up = false;
+        return default_nan(Format::X87, DefaultNan::Negative);
+    }
     let mode = match ctx.rounding {
         RoundingMode::NearestEven => IntegralRound::NearestEven,
         RoundingMode::TowardNegative => IntegralRound::Floor,
@@ -953,8 +959,9 @@ pub(crate) fn x87_round_integral(a: u128, ctx: &mut FpContext) -> u128 {
 
 /// The x87 NaN result of a two-operand instruction (Intel SDM vol. 1,
 /// "Rules for handling NaNs"): a lone NaN is quieted; of a signaling and a
-/// quiet one the quiet one wins; otherwise the larger significand. `None`
-/// when neither operand is a NaN.
+/// quiet one the quiet one wins; otherwise the larger significand, and of
+/// two equal significands the positive one. `None` when neither operand is a
+/// NaN.
 pub(crate) fn x87_propagated_nan(a: u128, b: u128, ctx: &mut FpContext) -> Option<u128> {
     let fmt = Format::X87;
     let chosen = match (is_nan(fmt, a), is_nan(fmt, b)) {
@@ -969,11 +976,8 @@ pub(crate) fn x87_propagated_nan(a: u128, b: u128, ctx: &mut FpContext) -> Optio
             }
         }
         (true, true) => {
-            if (b as u64) > (a as u64) {
-                b
-            } else {
-                a
-            }
+            let rank = |v: u128| (v as u64, v >> 79 == 0);
+            if rank(b) > rank(a) { b } else { a }
         }
     };
     ctx.flags.invalid |= is_snan(fmt, a) || is_snan(fmt, b);

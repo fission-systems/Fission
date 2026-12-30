@@ -761,8 +761,6 @@ impl LoadedBinary {
         (row.line != 0).then_some(row)
     }
 
-    /// Get immutable reference to inner data
-    #[inline]
     /// The TOC pointer a linked PowerPC64 ELFv1 image starts with: the second
     /// doubleword of the `.opd` descriptor `e_entry` names, before any load
     /// bias. `entry_point` already holds the descriptor's code address, and the
@@ -789,6 +787,8 @@ impl LoadedBinary {
         Some(u64::from_be_bytes(word.try_into().ok()?))
     }
 
+    /// Get immutable reference to inner data
+    #[inline]
     pub fn inner(&self) -> &LoadedBinaryInner {
         &self.inner
     }
