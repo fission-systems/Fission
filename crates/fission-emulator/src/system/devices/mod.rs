@@ -17,6 +17,7 @@ pub mod uart16550;
 pub mod vga;
 pub mod virtio_blk;
 pub mod virtio_net;
+pub mod xhci;
 
 pub use acpi::{
     ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, AcpiLayout, AcpiPmDevice,
@@ -40,3 +41,4 @@ pub use uart16550::Uart16550;
 pub use vga::{VGA_TEXT_BASE, VGA_TEXT_SIZE, VgaDevice};
 pub use virtio_blk::VirtioBlk;
 pub use virtio_net::VirtioNet;
+pub use xhci::{XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, XhciController};

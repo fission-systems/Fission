@@ -8,7 +8,8 @@ use crate::system::devices::{
     IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, IoApic, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic,
     MemoryDisk, MsiTarget, NVME_DEFAULT_BASE, NVME_MMIO_SIZE, NvmeController, PCIE_ECAM_BASE,
     PCIE_ECAM_SIZE, PciBus, Pit8254, Ps2Controller, Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE,
-    VgaDevice, VirtioBlk, VirtioNet, install_acpi_tables,
+    VgaDevice, VirtioBlk, VirtioNet, XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, XhciController,
+    install_acpi_tables,
 };
 use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
 
@@ -215,6 +216,15 @@ impl PcMachine {
             .bus
             .register_device(Box::new(VirtioNet::new(mac, irq_line)));
         self.bus.map_mmio(mmio_base, 0x1000, id)?;
+        Ok(id)
+    }
+
+    /// Attach a cleanroom xHCI 1.1 USB 3.0 controller at `XHCI_DEFAULT_BASE`.
+    pub fn attach_xhci(&mut self, irq_line: u8) -> Result<DeviceId, BusError> {
+        let id = self
+            .bus
+            .register_device(Box::new(XhciController::new(irq_line)));
+        self.bus.map_mmio(XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, id)?;
         Ok(id)
     }
 }
