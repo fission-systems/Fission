@@ -399,15 +399,6 @@ impl<'a> PreviewBuilder<'a> {
                 self.ensure_temp_binding_for_output(&source_op, &source_output, true)
                     .name
             };
-            // Only the definition takes the name: the register's value on
-            // entry to the block that holds it is another value.
-            if !self.materialized_vns.contains_key(&source_key) {
-                self.materialized_vns
-                    .insert(source_key.clone(), name.clone());
-            }
-            self.merged_read_name_claims
-                .entry(source_key)
-                .or_insert_with(|| name.clone());
             self.materialized_vns.insert(materialized_key, name.clone());
             self.invalidate_materialization_dependent_caches();
             return Some(name);
