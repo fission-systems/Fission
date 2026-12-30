@@ -493,6 +493,8 @@ impl<'a> PreviewBuilder<'a> {
             register_origins: HashMap::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
+            halved_join_carriers: HashMap::default(),
+            halved_join_registers: std::cell::OnceCell::new(),
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),

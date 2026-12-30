@@ -195,7 +195,7 @@ pub(super) fn generated_function(rng: &mut Rng, block_count: usize) -> crate::pc
 /// it is, so a test that needs one runs itself again in a process of its own,
 /// with the variables set, and gets `false` here. `test` is the calling test's
 /// `module_path!()` and name.
-pub(super) fn in_forced_fcs_run(test: &str) -> bool {
+pub(in crate::midend) fn in_forced_fcs_run(test: &str) -> bool {
     in_run_with(
         test,
         &[

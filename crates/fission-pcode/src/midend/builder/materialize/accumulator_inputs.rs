@@ -154,6 +154,10 @@ impl<'a> PreviewBuilder<'a> {
             .get(&(block_idx, key.clone()))
             .map(|name| (key.clone(), name))
             .or_else(|| {
+                (self.halved_join_carriers.get(&(block_idx, key.clone())))
+                    .map(|name| (key.clone(), name))
+            })
+            .or_else(|| {
                 // `explicit_merge_bindings` is a HashMap: iteration order is
                 // randomized per-process. When more than one covering/
                 // zero-extending candidate exists for `block_idx`, an

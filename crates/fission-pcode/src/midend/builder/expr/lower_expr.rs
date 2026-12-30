@@ -776,6 +776,7 @@ impl<'a> PreviewBuilder<'a> {
         self.with_lowering_trace(false, |this| {
             let mut result = this.lower_varnode_inner(vn, visiting);
             if let Ok(read) = &mut result {
+                this.narrow_param_held_read(vn, read);
                 this.note_named_read(vn, read);
             }
             if !this.join_web.applied_is_empty() {
@@ -1434,6 +1435,11 @@ impl<'a> PreviewBuilder<'a> {
                     .get(&(site.block_idx, key.clone()))
                 {
                     return Ok(PreHirExpr::Var(name.clone()));
+                }
+                // Before a half: the half would be zero-extended into the
+                // register.
+                if let Some(carrier) = self.halved_join_at_head(vn, site) {
+                    return Ok(PreHirExpr::Var(carrier.to_string()));
                 }
                 if let Some(((_, candidate_key), name)) =
                     self.explicit_merge_bindings

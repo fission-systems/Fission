@@ -5,6 +5,7 @@ use super::*;
 use fission_midend_core::ir::{NirPhiNode, SsaUseSite, SsaValueDefinition, SsaValueId};
 use std::collections::BTreeSet;
 
+mod halved_join;
 mod missing_merge_proofs;
 mod missing_pred_proofs;
 mod paths;

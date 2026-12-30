@@ -259,56 +259,95 @@ impl<'a> PreviewBuilder<'a> {
         // so gating on "is this merge block a loop head" alone missed it;
         // the real invariant has to live at the operand, not the merge
         // site).
-        if let Some(phis) = self.scalar_ssa.phis.get(&(block_idx as u32)).cloned() {
-            for phi in &phis {
-                if self.ssa_emission.storages.contains(&phi.storage) {
-                    continue;
-                }
-                if !self.phi_output_is_consumed_in_block(block_idx, phi.output) {
-                    continue;
-                }
-                let varnode = Varnode {
-                    space_id: phi.storage.space_id,
-                    offset: phi.storage.offset,
-                    size: phi.storage.size,
-                    is_constant: false,
-                    constant_val: 0,
-                };
-                let key = VarnodeKey::from(&varnode);
-                let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
-                    entry.predecessor_blocks.len() == 2
-                        && entry
-                            .predecessor_blocks
-                            .iter()
-                            .all(|pred| entry.incoming_by_pred.contains_key(pred))
-                });
-                if scan_result_is_usable {
-                    continue;
-                }
-                let Some((predecessor_blocks, incoming_by_pred)) =
-                    self.resolve_ssa_phi_incoming_by_pred(phi, block_idx)
-                else {
-                    continue;
-                };
-                pending.insert(
-                    key,
-                    PendingMergeBinding {
-                        output: varnode,
-                        predecessor_blocks,
-                        incoming_value_kinds: Vec::new(),
-                        incoming_values: vec!["<scalar_ssa phi>".to_string()],
-                        rhs_kind: DisallowedSingleConsumerRhsKind::Other,
-                        incoming_by_pred,
-                    },
-                );
+        let mut from_phis: HashSet<VarnodeKey> = HashSet::default();
+        let phis = (self.scalar_ssa.phis.get(&(block_idx as u32)).cloned()).unwrap_or_default();
+        for phi in &phis {
+            if self.ssa_emission.storages.contains(&phi.storage) {
+                continue;
             }
+            if !self.phi_output_is_consumed_in_block(block_idx, phi.output) {
+                continue;
+            }
+            let varnode = Varnode {
+                space_id: phi.storage.space_id,
+                offset: phi.storage.offset,
+                size: phi.storage.size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let key = VarnodeKey::from(&varnode);
+            let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
+                entry.predecessor_blocks.len() == 2
+                    && entry
+                        .predecessor_blocks
+                        .iter()
+                        .all(|pred| entry.incoming_by_pred.contains_key(pred))
+            });
+            if scan_result_is_usable {
+                continue;
+            }
+            let Some((predecessor_blocks, incoming_by_pred)) =
+                self.resolve_ssa_phi_incoming_by_pred(phi, block_idx)
+            else {
+                continue;
+            };
+            from_phis.insert(key.clone());
+            pending.insert(
+                key,
+                PendingMergeBinding {
+                    output: varnode,
+                    predecessor_blocks,
+                    incoming_value_kinds: Vec::new(),
+                    incoming_values: vec!["<scalar_ssa phi>".to_string()],
+                    rhs_kind: DisallowedSingleConsumerRhsKind::Other,
+                    incoming_by_pred,
+                },
+            );
+        }
+
+        let mut stmts = Vec::new();
+        // The whole value of each half of a halved join, and the half's place
+        // in the register.
+        let mut halves: HashMap<VarnodeKey, (String, u64)> = HashMap::default();
+        for join in self.halved_joins(&phis) {
+            let keys = [&join.halves[0], &join.halves[1]].map(VarnodeKey::from);
+            // A whole binding with a value for every predecessor already
+            // holds it.
+            let has_whole_binding =
+                pending
+                    .get(&VarnodeKey::from(&join.whole))
+                    .is_some_and(|entry| {
+                        entry.incoming_by_pred.len() == entry.predecessor_blocks.len()
+                    });
+            if has_whole_binding || !keys.iter().all(|key| from_phis.contains(key)) {
+                continue;
+            }
+            let Some(low) = pending.get(&keys[0]) else {
+                continue;
+            };
+            let Some(select) = self.synthesize_explicit_merge_select(
+                block_idx,
+                &low.predecessor_blocks,
+                &low.incoming_by_pred,
+                &join.whole,
+            ) else {
+                continue;
+            };
+            let name = self.halved_join_carrier(block_idx, &join);
+            for (at, key) in [0, 4].into_iter().zip(keys) {
+                halves.insert(key, (name.clone(), at));
+            }
+            stmts.push(PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var(name),
+                rhs: select,
+            });
         }
 
         let mut entries = pending.into_iter().collect::<Vec<_>>();
         entries.sort_by_key(|(key, _)| (key.space_id, key.offset, key.size));
 
-        let mut stmts = Vec::new();
-        for (_key, pending) in entries {
+        for (key, pending) in entries {
             if pending.predecessor_blocks.len() != 2
                 || !pending
                     .predecessor_blocks
@@ -325,16 +364,41 @@ impl<'a> PreviewBuilder<'a> {
             if args.len() != 2 {
                 continue;
             }
-            let select_rhs = self.synthesize_explicit_merge_select(
-                block_idx,
-                &pending.predecessor_blocks,
-                &pending.incoming_by_pred,
-                &pending.output,
-            );
-            if select_rhs.is_none() && !allow_fallback_intrinsic {
+            let half = halves.remove(&key);
+            let select_rhs = match half {
+                Some(_) => None,
+                None => self.synthesize_explicit_merge_select(
+                    block_idx,
+                    &pending.predecessor_blocks,
+                    &pending.incoming_by_pred,
+                    &pending.output,
+                ),
+            };
+            if half.is_none() && select_rhs.is_none() && !allow_fallback_intrinsic {
                 continue;
             }
-            let binding = self.ensure_explicit_merge_binding_for_block(block_idx, &pending.output);
+            let param = match half {
+                Some(_) => self.param_beside_half(block_idx, &pending.output),
+                None => None,
+            };
+            let binding = match &param {
+                Some(param) => self.half_binding_beside_param(block_idx, &pending.output, param),
+                None => self.ensure_explicit_merge_binding_for_block(block_idx, &pending.output),
+            };
+            let select_rhs = match half {
+                Some((carrier, at)) => {
+                    // The parameter stands for the whole register.
+                    if let Some(param) = param {
+                        stmts.push(PreHirStmt::Assign {
+                            origin: Default::default(),
+                            lhs: PreHirLValue::Var(param),
+                            rhs: PreHirExpr::Var(carrier.clone()),
+                        });
+                    }
+                    Some(self.half_of_carrier(&carrier, at))
+                }
+                None => select_rhs,
+            };
             self.trace_explicit_merge_binding_trial(
                 block.start_address,
                 &pending.output,
