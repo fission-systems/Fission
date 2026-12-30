@@ -516,20 +516,20 @@ impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
 impl PcMachine {
     fn raise_vector_on_apic(&mut self, dest: u8, vector: u8) -> bool {
         if dest == 0 {
-            if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
-                lapic.raise_vector(vector);
-                return true;
-            }
-            return false;
-        }
-        if let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == dest) {
-            vcpu.lapic.raise_vector(vector);
-            if vcpu.activity == VcpuActivity::Halted {
-                vcpu.activity = VcpuActivity::Active;
-            }
+            let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
+                return false;
+            };
+            lapic.raise_vector(vector);
             return true;
         }
-        false
+        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == dest) else {
+            return false;
+        };
+        vcpu.lapic.raise_vector(vector);
+        if vcpu.activity == VcpuActivity::Halted {
+            vcpu.activity = VcpuActivity::Active;
+        }
+        true
     }
 
     /// Synchronize legacy bus IRQ lines into both Dual 8259A PIC and I/O APIC,
