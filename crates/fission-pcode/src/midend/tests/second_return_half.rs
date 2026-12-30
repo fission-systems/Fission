@@ -506,6 +506,35 @@ fn each_way_into_a_shared_return_carries_both_halves() {
     assert_eq!(code.matches("<< 64").count(), returns, "{code}");
 }
 
+/// `movsxd rax, ecx; movsxd rdx, r8d; ret`, which two ways lead to. A copy of
+/// it for one of them widened the unsigned view of `ecx` and `r8d`:
+/// `(unsigned __int128)(uint)v1` for `(long long)(int)v1`.
+#[test]
+fn a_shared_return_extends_its_halves_as_it_does_for_every_way() {
+    let extend = |to, extension, from| set(reg(to, 8), extension, vec![reg(from, 4)]);
+    for (extension, as_signed) in [(PcodeOpcode::IntSExt, 2), (PcodeOpcode::IntZExt, 0)] {
+        let code = render_flow(
+            &[
+                (vec![mov(RCX, RDI), mov(R8, RSI)], End::IfZero(2)),
+                (
+                    vec![load(RCX, reg(RSI, 8)), load(R8, reg(RDI, 8))],
+                    End::Next,
+                ),
+                (
+                    vec![extend(RAX, extension, RCX), extend(RDX, extension, R8)],
+                    End::Return,
+                ),
+            ],
+            None,
+        );
+        assert!(returns_two_halves(&code), "{code}");
+        for line in code.lines().filter(|line| line.contains("return ")) {
+            assert!(line.contains("<< 64"), "{code}");
+            assert_eq!(line.matches("(int)").count(), as_signed, "{code}");
+        }
+    }
+}
+
 /// `mov rax, rdi; mov al, cl` leaves seven bytes of `rdi` in `rax`, and the
 /// same goes for `rdx`. The byte alone was returned as the whole half.
 #[test]

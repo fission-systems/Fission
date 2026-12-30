@@ -187,13 +187,19 @@ impl<'a> PreviewBuilder<'a> {
         let halves = self.with_lowering_site(site, |this| {
             sources.map(|(source, extensions)| {
                 let value = this.lower_wrapped_varnode(&source, &mut HashSet::default());
+                // A cast extends by the sign of what it widens, so that is
+                // named first.
+                let mut width = source.size;
                 value.map(|value| {
-                    extensions
-                        .into_iter()
-                        .fold(value, |value, (size, signed)| PreHirExpr::Cast {
-                            ty: type_from_size(size, signed),
-                            expr: Box::new(value),
-                        })
+                    extensions.into_iter().fold(value, |value, (size, signed)| {
+                        let widths = [std::mem::replace(&mut width, size), size];
+                        widths
+                            .into_iter()
+                            .fold(value, |value, size| PreHirExpr::Cast {
+                                ty: type_from_size(size, signed),
+                                expr: Box::new(value),
+                            })
+                    })
                 })
             })
         });

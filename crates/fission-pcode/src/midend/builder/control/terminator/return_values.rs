@@ -132,12 +132,25 @@ impl<'a> PreviewBuilder<'a> {
             bits: pair_bits,
             signed: false,
         };
+        // Neither half reaches into the other, whatever its own type says: the
+        // sign of a `(long long)(int)x` would fill the high half.
+        let part_ty = type_from_size(part_bytes, false);
+        let widened = |half: PreHirExpr| {
+            let half = match expr_type(&half) == part_ty {
+                true => half,
+                false => PreHirExpr::Cast {
+                    ty: part_ty.clone(),
+                    expr: Box::new(half),
+                },
+            };
+            Box::new(PreHirExpr::Cast {
+                ty: pair_ty.clone(),
+                expr: Box::new(half),
+            })
+        };
         let shifted_high = PreHirExpr::Binary {
             op: PreHirBinaryOp::Shl,
-            lhs: Box::new(PreHirExpr::Cast {
-                ty: pair_ty.clone(),
-                expr: Box::new(high),
-            }),
+            lhs: widened(high),
             rhs: Box::new(PreHirExpr::Const(
                 i64::from(part_bytes * 8),
                 pair_ty.clone(),
@@ -147,10 +160,7 @@ impl<'a> PreviewBuilder<'a> {
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Or,
             lhs: Box::new(shifted_high),
-            rhs: Box::new(PreHirExpr::Cast {
-                ty: pair_ty.clone(),
-                expr: Box::new(low),
-            }),
+            rhs: widened(low),
             ty: pair_ty,
         }
     }
