@@ -1113,6 +1113,28 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             (lhs, rhs)
         };
+        // A value equals itself unless it is a NaN. Written as `x == x`, the
+        // test looks like an integer one, which is constant.
+        if let PcodeOpcode::FloatEqual | PcodeOpcode::FloatNotEqual = op.opcode
+            && lhs == rhs
+            && !expr_has_side_effecting_call(&lhs)
+        {
+            let is_nan = PreHirExpr::Call {
+                origin: None,
+                target: "__isnan".to_string(),
+                args: vec![lhs],
+                ty: NirType::Bool,
+            };
+            return Ok(if op.opcode == PcodeOpcode::FloatNotEqual {
+                is_nan
+            } else {
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(is_nan),
+                    ty: NirType::Bool,
+                }
+            });
+        }
         let output = op
             .output
             .as_ref()
