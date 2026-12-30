@@ -16,6 +16,10 @@ pub mod runner;
 pub mod smp;
 pub mod x86;
 
+pub use boot::{
+    SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes, boot_system_file,
+    detect_boot_kind,
+};
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
 pub use env::SystemEnv;
 pub use machine::{PcMachine, SystemBusRamAdapter};
