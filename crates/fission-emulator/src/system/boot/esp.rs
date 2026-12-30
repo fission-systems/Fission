@@ -206,6 +206,9 @@ impl Fat32Volume {
         let mut cur = start_cluster;
         let mut tmp = vec![0u8; self.cluster_bytes()];
         for _ in 0..65_536 {
+            if cur < 2 {
+                return Err(EspError::BadClusterChain);
+            }
             disk.read_sectors(self.cluster_lba(cur), &mut tmp)
                 .map_err(EspError::Io)?;
             out.extend_from_slice(&tmp);
@@ -323,7 +326,12 @@ impl Fat32Volume {
             if !is_dir {
                 return Err(EspError::FileNotFound(path.to_string()));
             }
-            dir_cluster = cluster;
+            // Per FAT32 spec, cluster 0 in a directory entry aliases the root directory.
+            dir_cluster = if cluster == 0 {
+                self.root_cluster
+            } else {
+                cluster
+            };
         }
         Err(EspError::FileNotFound(path.to_string()))
     }
@@ -830,5 +838,15 @@ mod tests {
         let vol = Fat32Volume::mount(&mem, 0).unwrap();
         assert_eq!(vol.read_path(&mem, "bcd").unwrap(), b"HELLO");
         assert!(vol.read_path(&mem, "bcdX").is_err());
+
+        // Cluster 0/1 in read_chain must return BadClusterChain rather than underflowing `cluster - 2`.
+        assert!(matches!(
+            vol.read_chain(&mem, 0, Some(16)),
+            Err(EspError::BadClusterChain)
+        ));
+        assert!(matches!(
+            vol.read_chain(&mem, 1, Some(16)),
+            Err(EspError::BadClusterChain)
+        ));
     }
 }
