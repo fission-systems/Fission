@@ -104,7 +104,6 @@ impl PcMachine {
         let vga = bus.register_device(Box::new(VgaDevice::new()));
         bus.map_mmio(VGA_TEXT_BASE, VGA_TEXT_SIZE as u64, vga)?;
         bus.map_pio(0x3D4, 0x3D5, vga)?;
-        bus.map_pio(0x1CE, 0x1CF, vga)?;
 
         let ata = bus.register_device(Box::new(AtaController::primary(Box::new(MemoryDisk::new(
             64,
@@ -156,17 +155,32 @@ impl PcMachine {
             .map_or_else(Vec::new, VgaDevice::text_lines)
     }
 
-    /// Deliver an x86 MSI/MSI-X message (`addr` in `0xFEE0_0000..0xFEF0_0000`)
-    /// directly into the Local APIC.
+    /// Inject an x86 MSI message (`addr` in `0xFEE0_0000..0xFEF0_0000`) into the
+    /// Local APIC, on behalf of the host: no device of this machine sends any.
+    /// Returns whether the message is valid and addressed to this Local APIC,
+    /// which still ignores it while software-disabled.
     pub fn deliver_msi(&mut self, msi_addr: u64, msi_data: u32) -> bool {
         let Some(target) = MsiTarget::decode(msi_addr, msi_data) else {
             return false;
         };
-        if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
-            lapic.raise_vector(target.vector);
-            true
-        } else {
-            false
+        let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
+            return false;
+        };
+        let addressed = lapic.is_destination(message_destination(target.dest_apic_id), false);
+        if addressed {
+            lapic.accept(target.vector, target.level_triggered);
+        }
+        addressed
+    }
+
+    /// Set the PIC input of `irq_line` to level-triggered (ELCR), as firmware
+    /// does for a line that a PCI function drives. The fixed ISA lines (0..=2,
+    /// 8 and 13) stay edge-triggered.
+    fn set_level_triggered(&mut self, irq_line: u8) {
+        if irq_line < 16 {
+            let port = 0x4D0 + u16::from(irq_line >> 3);
+            let elcr = self.bus.read_pio(port, 1);
+            self.bus.write_pio(port, 1, elcr | (1 << (irq_line & 7)));
         }
     }
 
@@ -188,6 +202,7 @@ impl PcMachine {
             .bus
             .register_device(Box::new(AhciController::new(disk, irq_line)));
         self.bus.map_mmio(AHCI_DEFAULT_BASE, AHCI_MMIO_SIZE, id)?;
+        self.set_level_triggered(irq_line);
         Ok(id)
     }
 
@@ -201,6 +216,7 @@ impl PcMachine {
             .bus
             .register_device(Box::new(NvmeController::new(disk, irq_line)));
         self.bus.map_mmio(NVME_DEFAULT_BASE, NVME_MMIO_SIZE, id)?;
+        self.set_level_triggered(irq_line);
         Ok(id)
     }
 
@@ -215,6 +231,7 @@ impl PcMachine {
             .bus
             .register_device(Box::new(VirtioBlk::new(disk, irq_line)));
         self.bus.map_mmio(mmio_base, 0x1000, id)?;
+        self.set_level_triggered(irq_line);
         Ok(id)
     }
 
@@ -229,22 +246,28 @@ impl PcMachine {
             .bus
             .register_device(Box::new(VirtioNet::new(mac, irq_line)));
         self.bus.map_mmio(mmio_base, 0x1000, id)?;
+        self.set_level_triggered(irq_line);
         Ok(id)
     }
 
-    /// Attach a cleanroom xHCI 1.1 USB 3.0 controller at `XHCI_DEFAULT_BASE`.
+    /// Attach a cleanroom xHCI 1.1 controller with no USB devices at `XHCI_DEFAULT_BASE`.
     pub fn attach_xhci(&mut self, irq_line: u8) -> Result<DeviceId, BusError> {
         let id = self
             .bus
             .register_device(Box::new(XhciController::new(irq_line)));
         self.bus.map_mmio(XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, id)?;
+        self.set_level_triggered(irq_line);
         Ok(id)
     }
 
-    /// Build a QEMU-`q35`-equivalent modern PC preset ready for Linux/Windows boot:
-    /// `fw_cfg` + `AHCI` + `NVMe 1.4` + `VirtIO-blk` + `VirtIO-net` + `xHCI 1.1` +
-    /// PCIe ECAM (`0xB000_0000`) with 64-bit MSI caps + ACPI v2 (`HPET` + `DSDT _S5_`)
-    /// + UEFI 2.70 `SystemTable`/GOP/BootServices/RuntimeServices.
+    /// Build a PC with AHCI, NVMe 1.4, VirtIO-blk, VirtIO-net, xHCI 1.1,
+    /// `fw_cfg`, PCIe ECAM (`0xB000_0000`), ACPI v2 tables and the UEFI 2.70
+    /// environment, on top of the devices of [`Self::new`].
+    ///
+    /// No operating system has been booted on it. What a driver will miss:
+    /// interrupts are delivered on lines only (no MSI), the ACPI namespace has
+    /// no PCI routing (`_PRT`), the USB ports are empty, and the RTC stands
+    /// still. Each device module lists its own limits.
     ///
     /// One processor: no other one would ever start.
     pub fn standard_modern(
@@ -258,27 +281,28 @@ impl PcMachine {
         let virtio_blk =
             m.attach_virtio_blk(0xFEB2_0000, Box::new(MemoryDisk::new(disk_sectors)), 12)?;
         let virtio_net =
-            m.attach_virtio_net(0xFEB3_0000, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 13)?;
-        let xhci = m.attach_xhci(14)?;
+            m.attach_virtio_net(0xFEB3_0000, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 15)?;
+        // IRQ14 belongs to the ATA controller.
+        let xhci = m.attach_xhci(5)?;
 
-        // Register PCIe ECAM functions (AHCI 00:02.0, NVMe 00:03.0, xHCI 00:04.0) with 64-bit MSI caps.
+        // PCIe ECAM functions AHCI 00:02.0, NVMe 00:03.0 and xHCI 00:04.0, on INTA#.
         if let Some(pci) = m.bus.device_mut::<PciBus>(m.pci) {
             let mut ahci_cfg =
                 crate::system::devices::PciDeviceConfig::new(0x8086, 0x2922, 0x0106_01, 0x00);
             ahci_cfg.set_bar(5, AHCI_DEFAULT_BASE as u32, 0xFFFF_E000);
-            ahci_cfg.add_msi_cap(0x40);
+            ahci_cfg.set_irq(10, 1);
             pci.register(0, 2, 0, ahci_cfg);
 
             let mut nvme_cfg =
                 crate::system::devices::PciDeviceConfig::new(0x1B36, 0x0010, 0x0108_02, 0x00);
             nvme_cfg.set_bar(0, NVME_DEFAULT_BASE as u32, 0xFFFF_E000);
-            nvme_cfg.add_msi_cap(0x40);
+            nvme_cfg.set_irq(11, 1);
             pci.register(0, 3, 0, nvme_cfg);
 
             let mut xhci_cfg =
                 crate::system::devices::PciDeviceConfig::new(0x1B36, 0x000D, 0x0C03_30, 0x00);
             xhci_cfg.set_bar(0, XHCI_DEFAULT_BASE as u32, 0xFFFF_C000);
-            xhci_cfg.add_msi_cap(0x40);
+            xhci_cfg.set_irq(5, 1);
             pci.register(0, 4, 0, xhci_cfg);
         }
 
@@ -373,6 +397,23 @@ mod tests {
     }
 }
 
+/// I/O APIC inputs driven by bus IRQ `lines`: identity for GSI 0..24, except
+/// that the MADT override moves IRQ0 to GSI2, the 8259A cascade input, which no
+/// device drives.
+fn ioapic_inputs(lines: u64) -> u32 {
+    let gsis = lines as u32 & 0x00FF_FFFF;
+    (gsis & !0b101) | ((gsis & 1) << 2)
+}
+
+/// Widen the 8-bit physical destination of an I/O APIC or MSI message, where 0xFF is
+/// the physical broadcast even when the Local APIC is in x2APIC mode.
+fn message_destination(dest: u8) -> u32 {
+    match dest {
+        0xFF => u32::MAX,
+        id => u32::from(id),
+    }
+}
+
 /// Adapter implementing [`crate::pcode::state::SystemRamAccess`] over a shared
 /// [`PcMachine`] so `Emulator` p-code `LOAD`/`STORE` instructions flow directly
 /// through `X86Mmu` → `SystemBus` (RAM, ROM, LAPIC, IOAPIC, HPET, VGA MMIO).
@@ -416,32 +457,57 @@ impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
 }
 
 impl PcMachine {
-    /// Synchronize legacy bus IRQ lines into both Dual 8259A PIC and I/O APIC,
-    /// then forward any unmasked I/O APIC deliveries into the Local APIC.
+    /// Present the bus IRQ lines to the 8259A pair and the I/O APIC, and pass
+    /// messages between the I/O APIC and the Local APIC.
+    ///
+    /// The 8259A output reaches the processor directly, not through LINT0, so
+    /// a guest that uses the I/O APIC has to mask the 8259A, as they all do.
     pub fn route_irqs(&mut self) {
         let lines = self.bus.irq_lines();
+        let rises = self.bus.take_irq_rises();
         if let Some(pic) = self.bus.device_mut::<DualPic8259>(self.pic) {
-            for irq in 0..16u8 {
-                let asserted = (lines & (1u64 << irq)) != 0;
-                pic.set_irq(irq, asserted);
-            }
+            pic.update_inputs(lines as u16, rises as u16);
         }
-        let deliveries = if let Some(ioapic) = self.bus.device_mut::<IoApic>(self.ioapic) {
-            for irq in 0..24u8 {
-                let asserted = (lines & (1u64 << irq)) != 0;
-                ioapic.set_irq(irq, asserted);
-            }
-            ioapic.drain_deliveries()
-        } else {
-            Vec::new()
-        };
-        if !deliveries.is_empty()
-            && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)
+        while let Some(vector) = self
+            .bus
+            .device_mut::<LocalApic>(self.lapic)
+            .and_then(LocalApic::take_level_eoi)
         {
-            for d in deliveries {
-                lapic.raise_vector(d.vector);
+            if let Some(ioapic) = self.bus.device_mut::<IoApic>(self.ioapic) {
+                ioapic.eoi(vector);
             }
         }
+        let messages = self
+            .bus
+            .device::<IoApic>(self.ioapic)
+            .map_or_else(Vec::new, |ioapic| {
+                ioapic.deliveries(ioapic_inputs(lines), ioapic_inputs(rises))
+            });
+        for message in messages {
+            let destination = if message.logical_dest {
+                u32::from(message.dest)
+            } else {
+                message_destination(message.dest)
+            };
+            let accepted = self
+                .bus
+                .device_mut::<LocalApic>(self.lapic)
+                .is_some_and(|lapic| {
+                    lapic.is_destination(destination, message.logical_dest)
+                        && lapic.accept(message.vector, message.level_triggered)
+                });
+            if accepted
+                && message.level_triggered
+                && let Some(ioapic) = self.bus.device_mut::<IoApic>(self.ioapic)
+            {
+                ioapic.accept_level(message.pin);
+            }
+        }
+    }
+
+    /// What the guest last asked of a device that the machine does not model.
+    pub(crate) fn refused_request(&self) -> Option<&'static str> {
+        self.bus.device::<LocalApic>(self.lapic)?.refused()
     }
 
     /// Advance all attached devices by `cycles` and route resulting IRQs.

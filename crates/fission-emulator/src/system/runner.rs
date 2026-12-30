@@ -11,7 +11,7 @@ use crate::system::devices::{AcpiPmDevice, Ps2Controller};
 #[cfg(feature = "jit")]
 use crate::system::jit::JitSession;
 use crate::system::machine::PcMachine;
-use crate::system::step::{Stepper, mirror_registers};
+use crate::system::step::{Stepper, UnsupportedGuest, mirror_registers};
 use crate::system::x86::Event;
 use crate::system::x86::insn::CodeWidth;
 
@@ -192,6 +192,7 @@ impl SystemRunner {
                 .expect("PcMachine lock poisoned")
                 .cpu
                 .halted;
+            let pc = emu.pc;
             if !halted {
                 let width = self.code_width(emu)?;
                 let compiled = self.run_compiled(emu, width, steps_left + 1)?;
@@ -208,10 +209,12 @@ impl SystemRunner {
 
             // 5. Give the devices the time of one instruction, run or halted, and route
             // IRQs into PIC/IOAPIC/LAPIC.
-            self.machine
-                .lock()
-                .expect("PcMachine lock poisoned")
-                .tick_and_route(self.cycles_per_instruction);
+            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+            if let Some(what) = m.refused_request() {
+                emu.pc = pc;
+                return Err(UnsupportedGuest { pc, what }.into());
+            }
+            m.tick_and_route(self.cycles_per_instruction);
         }
 
         stats.serial_output = self

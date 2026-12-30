@@ -40,6 +40,9 @@ const MSR_DSR: u8 = 1 << 5;
 const MSR_DCD: u8 = 1 << 7;
 
 const RX_FIFO_LIMIT: usize = 64;
+/// Transmitted bytes kept until [`Uart16550::take_output`]; later ones are
+/// counted and dropped.
+const TX_CAPTURE_LIMIT: usize = 16 << 20;
 
 /// Cleanroom 16550A UART model capturing transmitted bytes and serving queued input.
 pub struct Uart16550 {
@@ -57,6 +60,7 @@ pub struct Uart16550 {
     pending_irqs: Vec<IrqEvent>,
     rx_queue: VecDeque<u8>,
     tx_output: Vec<u8>,
+    tx_dropped: u64,
 }
 
 impl Uart16550 {
@@ -76,6 +80,7 @@ impl Uart16550 {
             pending_irqs: Vec::new(),
             rx_queue: VecDeque::new(),
             tx_output: Vec::new(),
+            tx_dropped: 0,
         }
     }
 
@@ -87,9 +92,15 @@ impl Uart16550 {
         Self::new(COM2_BASE, COM2_IRQ)
     }
 
-    /// Bytes transmitted by the guest since creation or [`Self::take_output`].
+    /// Bytes transmitted by the guest since creation or [`Self::take_output`],
+    /// up to 16 MiB.
     pub fn output(&self) -> &[u8] {
         &self.tx_output
+    }
+
+    /// Transmitted bytes lost because nobody drained the full capture buffer.
+    pub fn dropped_output(&self) -> u64 {
+        self.tx_dropped
     }
 
     /// Drain transmitted bytes as a UTF-8 lossy string (convenience for logs/tests).
@@ -213,7 +224,11 @@ impl Uart16550 {
                     self.thre_pending = true;
                     self.update_irq();
                 } else {
-                    self.tx_output.push(value);
+                    if self.tx_output.len() < TX_CAPTURE_LIMIT {
+                        self.tx_output.push(value);
+                    } else {
+                        self.tx_dropped += 1;
+                    }
                     self.thre_pending = true;
                     self.update_irq();
                 }

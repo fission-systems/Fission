@@ -2,6 +2,13 @@
 //!
 //! Master ports: `0x20` (cmd), `0x21` (data) — IRQs 0..=7 (cascade on IRQ2).
 //! Slave ports:  `0xA0` (cmd), `0xA1` (data) — IRQs 8..=15.
+//! Edge/level control (ELCR): `0x4D0`, `0x4D1`.
+//!
+//! An edge-triggered input requests once per rising edge; an input whose ELCR
+//! bit is set requests for as long as its line is high. Priorities are fixed
+//! (IRQ0 highest): the rotate commands end the interrupt they name but do not
+//! rotate. Poll mode is not modelled, and the PIC output drives the CPU
+//! directly rather than through the Local APIC's LINT0.
 
 use std::any::Any;
 
@@ -19,11 +26,15 @@ struct Pic8259Chip {
     irr: u8,
     isr: u8,
     icw_step: u8,
+    icw3_needed: bool,
     icw4_needed: bool,
     read_isr: bool,
     auto_eoi: bool,
     special_mask: bool,
+    /// Inputs that request by level (1) rather than by edge (0).
     elcr: u8,
+    /// Current level of the inputs.
+    lines: u8,
 }
 
 impl Pic8259Chip {
@@ -34,27 +45,21 @@ impl Pic8259Chip {
             irr: 0,
             isr: 0,
             icw_step: 0,
+            icw3_needed: false,
             icw4_needed: false,
             read_isr: false,
             auto_eoi: false,
             special_mask: false,
             elcr: 0,
+            lines: 0,
         }
     }
 
-    fn reset(&mut self) {
-        self.imr = 0xFF;
-        self.irr = 0;
-        self.isr = 0;
-        self.icw_step = 0;
-        self.icw4_needed = false;
-        self.read_isr = false;
-        self.auto_eoi = false;
-        self.special_mask = false;
-    }
-
     fn highest_pending(&self) -> Option<u8> {
-        let eligible = self.irr & !self.imr;
+        let mut eligible = self.irr & !self.imr;
+        if self.special_mask {
+            eligible &= !self.isr;
+        }
         if eligible == 0 {
             return None;
         }
@@ -72,10 +77,13 @@ impl Pic8259Chip {
         if (value & 0x10) != 0 {
             // ICW1: begin initialization sequence.
             self.icw_step = 1;
+            self.icw3_needed = (value & 0x02) == 0;
             self.icw4_needed = (value & 0x01) != 0;
+            self.auto_eoi = false;
             self.imr = 0;
             self.isr = 0;
-            self.irr = 0;
+            // A line that is already high must fall and rise again to request.
+            self.irr = self.lines & self.elcr;
             self.read_isr = false;
             self.special_mask = false;
             return;
@@ -84,14 +92,14 @@ impl Pic8259Chip {
             // OCW2: EOI commands.
             let eoi_cmd = value & 0xE0;
             match eoi_cmd {
-                0x20 => {
+                0x20 | 0xA0 => {
                     // Non-specific EOI: clear highest-priority ISR bit.
                     if self.isr != 0 {
                         let bit = self.isr.trailing_zeros();
                         self.isr &= !(1u8 << bit);
                     }
                 }
-                0x60 => {
+                0x60 | 0xE0 => {
                     // Specific EOI.
                     let level = value & 0x07;
                     self.isr &= !(1u8 << level);
@@ -114,7 +122,11 @@ impl Pic8259Chip {
             1 => {
                 // ICW2: vector base (low 3 bits ignored).
                 self.vector_offset = value & 0xF8;
-                self.icw_step = 2;
+                self.icw_step = match (self.icw3_needed, self.icw4_needed) {
+                    (true, _) => 2,
+                    (false, true) => 3,
+                    (false, false) => 0,
+                };
             }
             2 => {
                 // ICW3: cascade wiring (handled implicitly via master IRQ2).
@@ -140,17 +152,25 @@ impl Pic8259Chip {
         self.imr
     }
 
-    fn set_irq(&mut self, pin: u8, asserted: bool) {
-        if pin >= 8 {
-            return;
-        }
+    /// Apply the current input levels, and the inputs that rose since the last call.
+    fn update_inputs(&mut self, lines: u8, rises: u8) {
+        self.lines = lines;
+        self.irr = (self.irr & !self.elcr) | (rises & !self.elcr) | (lines & self.elcr);
+    }
+
+    /// Take `pin` into service. A level request stays up until its line falls.
+    fn acknowledge(&mut self, pin: u8) {
         let bit = 1u8 << pin;
-        if asserted {
-            self.irr |= bit;
-        } else if (self.elcr & bit) != 0 {
-            // Level-triggered clears when deasserted.
-            self.irr &= !bit;
+        self.irr &= !(bit & !self.elcr);
+        if !self.auto_eoi {
+            self.isr |= bit;
         }
+    }
+
+    fn set_elcr(&mut self, value: u8) {
+        let changed = self.elcr ^ value;
+        self.elcr = value;
+        self.irr = (self.irr & !changed) | (self.lines & value);
     }
 }
 
@@ -175,45 +195,31 @@ impl DualPic8259 {
         }
     }
 
-    /// Assert or deassert legacy IRQ `0..=15`.
-    pub fn set_irq(&mut self, irq: u8, asserted: bool) {
-        if irq < 8 {
-            self.master.set_irq(irq, asserted);
-        } else if irq < 16 {
-            self.slave.set_irq(irq - 8, asserted);
-            self.sync_cascade();
-        }
+    /// Apply the level of IRQ lines `0..=15` and the lines that rose since the
+    /// last call.
+    pub fn update_inputs(&mut self, lines: u16, rises: u16) {
+        // IRQ2 is the cascade input, not a device line.
+        self.master
+            .update_inputs((lines & 0xFB) as u8, (rises & 0xFB) as u8);
+        self.slave
+            .update_inputs((lines >> 8) as u8, (rises >> 8) as u8);
+        self.sync_cascade();
     }
 
     /// Acknowledge and return the highest-priority unmasked interrupt vector, if any.
     pub fn ack_next_vector(&mut self) -> Option<u8> {
         self.sync_cascade();
         let m_pin = self.master.highest_pending()?;
-        if m_pin == 2
-            && let Some(s_pin) = self.slave.highest_pending()
-        {
-            let s_bit = 1u8 << s_pin;
-            self.slave.irr &= !s_bit;
-            if !self.slave.auto_eoi {
-                self.slave.isr |= s_bit;
-            }
-            let m_bit = 1u8 << 2;
-            if !self.master.auto_eoi {
-                self.master.isr |= m_bit;
-            }
-            self.sync_cascade();
-            return Some(self.slave.vector_offset + s_pin);
+        if m_pin != 2 {
+            self.master.acknowledge(m_pin);
+            return Some(self.master.vector_offset | m_pin);
         }
-        if m_pin == 2 {
-            // Spurious cascade IRQ.
-            return None;
-        }
-        let m_bit = 1u8 << m_pin;
-        self.master.irr &= !m_bit;
-        if !self.master.auto_eoi {
-            self.master.isr |= m_bit;
-        }
-        Some(self.master.vector_offset + m_pin)
+        // `sync_cascade` raises the cascade input only for a pending slave input.
+        let s_pin = self.slave.highest_pending()?;
+        self.slave.acknowledge(s_pin);
+        self.master.acknowledge(2);
+        self.sync_cascade();
+        Some(self.slave.vector_offset | s_pin)
     }
 
     /// Whether an unmasked interrupt is currently deliverable to the CPU.
@@ -274,17 +280,20 @@ impl IoDevice for DualPic8259 {
                 self.slave.write_data(b);
                 self.sync_cascade();
             }
-            0x4D0 => self.master.elcr = b,
-            0x4D1 => self.slave.elcr = b,
+            // IRQ0..=2, IRQ8 and IRQ13 are always edge-triggered.
+            0x4D0 => self.master.set_elcr(b & 0xF8),
+            0x4D1 => self.slave.set_elcr(b & 0xDE),
             _ => {}
         }
     }
 
     fn reset(&mut self) {
-        self.master.reset();
-        self.slave.reset();
-        self.master.vector_offset = 0x08;
-        self.slave.vector_offset = 0x70;
+        // The board wiring recorded in ELCR is set up by the machine preset,
+        // which does not run again on a reset.
+        let (master_elcr, slave_elcr) = (self.master.elcr, self.slave.elcr);
+        *self = Self::new();
+        self.master.elcr = master_elcr;
+        self.slave.elcr = slave_elcr;
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -321,11 +330,11 @@ mod tests {
         assert_eq!(pic.slave_offset(), 0x28);
 
         // Slave IRQ14 (ATA primary) cascades via master IRQ2.
-        pic.set_irq(14, true);
+        pic.update_inputs(1 << 14, 1 << 14);
         assert!(pic.has_pending());
         assert_eq!(pic.ack_next_vector(), Some(0x2E));
         // Higher-priority IRQ0 preempts in-service IRQ2.
-        pic.set_irq(0, true);
+        pic.update_inputs((1 << 14) | 1, 1);
         assert_eq!(pic.ack_next_vector(), Some(0x20));
         // EOI clears IRQ0, then IRQ14.
         pic.pio_write(PIC1_CMD, 1, 0x20);

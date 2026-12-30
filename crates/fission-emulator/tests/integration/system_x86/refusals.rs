@@ -48,6 +48,13 @@ fn legal_requests_that_are_not_modelled_stop_the_run() {
             12,
             "local APIC",
         ),
+        (
+            &[
+                0xBA, 0x00, 0x03, 0xE0, 0xFE, 0xC7, 0x02, 0x00, 0x44, 0x00, 0x00,
+            ][..], /* mov edx, 0xFEE00300; mov dword [rdx], 0x4400 */
+            5,
+            "NMI",
+        ),
         (&[0x0F, 0x00, 0xE1][..] /* verr cx */, 0, "VERR"),
         (&[0x0F, 0x02, 0xC1][..] /* lar eax, ecx */, 0, "LAR"),
     ] {

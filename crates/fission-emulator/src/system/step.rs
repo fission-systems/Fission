@@ -501,9 +501,8 @@ pub(super) fn mirror_registers(emu: &mut Emulator, m: &mut PcMachine) {
 /// `CR8`: the priority class of the local APIC's task-priority register.
 fn task_priority(m: &mut PcMachine) -> u64 {
     m.bus
-        .device_mut::<LocalApic>(m.lapic)
-        .and_then(|lapic| lapic.read_x2apic_msr(0x808))
-        .map_or(0, |priority| (priority >> 4) & 0xF)
+        .device::<LocalApic>(m.lapic)
+        .map_or(0, |lapic| u64::from(lapic.task_priority() >> 4))
 }
 
 fn saved_gpr(emu: &Emulator, saved_registers: &[u8], number: u8) -> u64 {
@@ -1053,7 +1052,7 @@ impl Instruction<'_> {
                     return Err(Exception::general_protection(0).into());
                 }
                 if let Some(lapic) = self.m.bus.device_mut::<LocalApic>(self.m.lapic) {
-                    lapic.write_x2apic_msr(0x808, value << 4);
+                    lapic.set_task_priority((value << 4) as u8);
                 }
             }
         }
@@ -1105,6 +1104,12 @@ impl Instruction<'_> {
         let now = self.time_stamp();
         let old_efer = self.m.cpu.msrs.efer;
         self.m.cpu.write_msr(index, value, now)?;
+        if index == msr::IA32_APIC_BASE {
+            let enabled = self.m.cpu.x2apic_enabled();
+            if let Some(lapic) = self.m.bus.device_mut::<LocalApic>(self.m.lapic) {
+                lapic.set_x2apic_mode(enabled);
+            }
+        }
         if ((old_efer ^ self.m.cpu.msrs.efer) & efer::NXE) != 0 {
             self.m.mmu.flush_tlb(true);
         }
@@ -1114,17 +1119,19 @@ impl Instruction<'_> {
     /// The local APIC's registers as MSRs (Intel SDM Vol. 3A table 10-6).
     fn read_x2apic(&mut self, index: u32) -> Result<u64, Abort> {
         let refused = Abort::from(Exception::general_protection(0));
-        if !self.m.cpu.x2apic_enabled() {
-            return Err(refused);
-        }
         match index {
-            // The logical ID of APIC ID 0: cluster 0, first member.
-            0x80D => Ok(1),
-            0x830 => Ok(self.m.cpu.msrs.x2apic_icr),
-            0x802 | 0x803 | 0x808 | 0x80A | 0x80F..=0x828 | 0x832..=0x839 | 0x83E => self
+            0x802
+            | 0x803
+            | 0x808
+            | 0x80A
+            | 0x80D
+            | 0x80F..=0x828
+            | 0x830
+            | 0x832..=0x839
+            | 0x83E => self
                 .m
                 .bus
-                .device_mut::<LocalApic>(self.m.lapic)
+                .device::<LocalApic>(self.m.lapic)
                 .and_then(|lapic| lapic.read_x2apic_msr(index))
                 .ok_or(refused),
             _ => Err(refused),
@@ -1132,10 +1139,6 @@ impl Instruction<'_> {
     }
 
     fn write_x2apic(&mut self, index: u32, value: u64) -> Result<(), Abort> {
-        let refused = Abort::from(Exception::general_protection(0));
-        if !self.m.cpu.x2apic_enabled() {
-            return Err(refused);
-        }
         let allowed = match index {
             // EOI and ESR take nothing but zero.
             0x80B | 0x828 => value == 0,
@@ -1144,46 +1147,17 @@ impl Instruction<'_> {
             0x830 => true,
             _ => false,
         };
-        if !allowed {
-            return Err(refused);
+        let written = allowed
+            && self
+                .m
+                .bus
+                .device_mut::<LocalApic>(self.m.lapic)
+                .is_some_and(|lapic| lapic.write_x2apic_msr(index, value));
+        if written {
+            Ok(())
+        } else {
+            Err(Exception::general_protection(0).into())
         }
-        if index == 0x830 {
-            return self.send_interrupt(value);
-        }
-        if let Some(lapic) = self.m.bus.device_mut::<LocalApic>(self.m.lapic) {
-            if index == 0x83F {
-                lapic.raise_vector(value as u8);
-            } else {
-                lapic.write_x2apic_msr(index, value);
-            }
-        }
-        Ok(())
-    }
-
-    /// The interrupt command register in x2APIC mode. This processor, with
-    /// APIC ID 0, is the only one, so a message to any other goes nowhere.
-    fn send_interrupt(&mut self, command: u64) -> Result<(), Abort> {
-        let destination = (command >> 32) as u32;
-        let logical = (command & (1 << 11)) != 0;
-        let to_self = match (command >> 18) & 3 {
-            0 if destination == u32::MAX => true,
-            0 if logical => (destination >> 16) == 0 && (destination & 1) != 0,
-            0 => destination == 0,
-            shorthand => shorthand != 3,
-        };
-        if to_self {
-            // Fixed or lowest priority.
-            if ((command >> 8) & 7) > 1 {
-                return Err(Abort::Unsupported(
-                    "an NMI, SMI, INIT or start-up message to the only processor",
-                ));
-            }
-            if let Some(lapic) = self.m.bus.device_mut::<LocalApic>(self.m.lapic) {
-                lapic.raise_vector(command as u8);
-            }
-        }
-        self.cpu().msrs.x2apic_icr = command;
-        Ok(())
     }
 
     // ── Transfers that change the segment or the privilege level ────────────

@@ -1,4 +1,13 @@
 //! I/O APIC (MMIO at `0xFEC0_0000`, 24 redirection table entries).
+//!
+//! An edge-triggered entry sends one message per rising edge; an edge that
+//! arrives while the entry is masked is lost. A level-triggered entry sends
+//! while its input is high, then waits (Remote IRR) until the Local APIC
+//! broadcasts the EOI for its vector.
+//!
+//! Only Fixed and Lowest Priority messages are delivered. Entries programmed
+//! for SMI, NMI, INIT or ExtINT send nothing. Inputs are logical levels, so
+//! the polarity bit is stored but has no effect.
 
 use std::any::Any;
 
@@ -11,12 +20,23 @@ const IOREGSEL: u64 = 0x00;
 const IOWIN: u64 = 0x10;
 const NUM_REDIR_ENTRIES: usize = 24;
 
-/// Routed interrupt ready for delivery to a Local APIC.
+const ENTRY_LOGICAL_DEST: u64 = 1 << 11;
+const ENTRY_REMOTE_IRR: u64 = 1 << 14;
+const ENTRY_LEVEL: u64 = 1 << 15;
+const ENTRY_MASKED: u64 = 1 << 16;
+/// Software-writable bits of an entry: vector, delivery mode, destination mode,
+/// polarity, trigger mode, mask, and the destination field.
+const ENTRY_WRITABLE: u64 = 0xFF00_0000_0001_AFFF;
+
+/// Interrupt message on its way from an I/O APIC input to a Local APIC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoApicDelivery {
+    /// Input that sent the message.
+    pub pin: u8,
     pub vector: u8,
     pub dest: u8,
-    pub delivery_mode: u8,
+    /// `dest` is a logical (LDR) rather than a physical (APIC ID) destination.
+    pub logical_dest: bool,
     pub level_triggered: bool,
 }
 
@@ -25,8 +45,6 @@ pub struct IoApic {
     id: u8,
     regsel: u8,
     redir: [u64; NUM_REDIR_ENTRIES],
-    irq_state: u32,
-    pending: Vec<IoApicDelivery>,
 }
 
 impl Default for IoApic {
@@ -37,51 +55,58 @@ impl Default for IoApic {
 
 impl IoApic {
     pub fn new(id: u8) -> Self {
-        // Mask all entries (bit 16) at reset.
         Self {
             id,
             regsel: 0,
-            redir: [1 << 16; NUM_REDIR_ENTRIES],
-            irq_state: 0,
-            pending: Vec::new(),
+            redir: [ENTRY_MASKED; NUM_REDIR_ENTRIES],
         }
     }
 
-    /// Update GSI `irq` (0..24); edge-triggered inputs fire only on rising edges.
-    pub fn set_irq(&mut self, irq: u8, asserted: bool) {
-        if usize::from(irq) >= NUM_REDIR_ENTRIES {
-            return;
+    /// Messages the inputs request now: `lines` are the current levels of GSI
+    /// 0..24 and `rises` the ones that rose since the last call.
+    ///
+    /// A level-triggered message is offered again on every call until
+    /// [`IoApic::accept_level`] records that a Local APIC took it.
+    pub fn deliveries(&self, lines: u32, rises: u32) -> Vec<IoApicDelivery> {
+        let mut out = Vec::new();
+        if lines | rises == 0 {
+            return out;
         }
-        let bit = 1u32 << irq;
-        let was_asserted = (self.irq_state & bit) != 0;
-        if asserted {
-            self.irq_state |= bit;
-        } else {
-            self.irq_state &= !bit;
-            return;
+        for (pin, &entry) in self.redir.iter().enumerate() {
+            let level_triggered = (entry & ENTRY_LEVEL) != 0;
+            let requests = if level_triggered {
+                (entry & ENTRY_REMOTE_IRR) == 0 && (lines & (1 << pin)) != 0
+            } else {
+                (rises & (1 << pin)) != 0
+            };
+            let fixed_or_lowest = matches!((entry >> 8) & 0x07, 0 | 1);
+            if requests && fixed_or_lowest && (entry & ENTRY_MASKED) == 0 {
+                out.push(IoApicDelivery {
+                    pin: pin as u8,
+                    vector: entry as u8,
+                    dest: (entry >> 56) as u8,
+                    logical_dest: (entry & ENTRY_LOGICAL_DEST) != 0,
+                    level_triggered,
+                });
+            }
         }
-        let entry = self.redir[usize::from(irq)];
-        // Masked?
-        if (entry & (1 << 16)) != 0 {
-            return;
-        }
-        let level_triggered = (entry & (1 << 15)) != 0;
-        if !level_triggered && was_asserted {
-            return;
-        }
-        let vector = (entry & 0xFF) as u8;
-        let delivery_mode = ((entry >> 8) & 0x07) as u8;
-        let dest = ((entry >> 56) & 0xFF) as u8;
-        self.pending.push(IoApicDelivery {
-            vector,
-            dest,
-            delivery_mode,
-            level_triggered,
-        });
+        out
     }
 
-    pub fn drain_deliveries(&mut self) -> Vec<IoApicDelivery> {
-        std::mem::take(&mut self.pending)
+    /// A Local APIC accepted the level-triggered message of `pin`.
+    pub fn accept_level(&mut self, pin: u8) {
+        if let Some(entry) = self.redir.get_mut(usize::from(pin)) {
+            *entry |= ENTRY_REMOTE_IRR;
+        }
+    }
+
+    /// EOI broadcast from a Local APIC: let entries with `vector` request again.
+    pub fn eoi(&mut self, vector: u8) {
+        for entry in &mut self.redir {
+            if (*entry & ENTRY_LEVEL) != 0 && *entry as u8 == vector {
+                *entry &= !ENTRY_REMOTE_IRR;
+            }
+        }
     }
 
     fn read_indirect(&self) -> u32 {
@@ -107,13 +132,20 @@ impl IoApic {
         match self.regsel {
             0x00 => self.id = ((value >> 24) & 0x0F) as u8,
             reg @ 0x10..=0x3F => {
-                let idx = ((reg - 0x10) / 2) as usize;
-                if (reg & 1) == 0 {
-                    self.redir[idx] = (self.redir[idx] & 0xFFFF_FFFF_0000_0000) | u64::from(value);
+                let old = self.redir[((reg - 0x10) / 2) as usize];
+                let new = if (reg & 1) == 0 {
+                    (old & 0xFFFF_FFFF_0000_0000) | u64::from(value)
                 } else {
-                    self.redir[idx] =
-                        (self.redir[idx] & 0x0000_0000_FFFF_FFFF) | (u64::from(value) << 32);
-                }
+                    (old & 0x0000_0000_FFFF_FFFF) | (u64::from(value) << 32)
+                };
+                // Remote IRR is read-only and means nothing for an edge entry,
+                // so switching to edge clears it.
+                let remote_irr = if (new & ENTRY_LEVEL) != 0 {
+                    old & ENTRY_REMOTE_IRR
+                } else {
+                    0
+                };
+                self.redir[((reg - 0x10) / 2) as usize] = (new & ENTRY_WRITABLE) | remote_irr;
             }
             _ => {}
         }
@@ -170,16 +202,44 @@ mod tests {
         ioapic.mmio_write(IOREGSEL, 4, 0x15);
         ioapic.mmio_write(IOWIN, 4, 0x00);
 
-        ioapic.set_irq(2, true);
+        let pin2 = 1 << 2;
+        let sent = ioapic.deliveries(pin2, pin2);
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].vector, sent[0].dest, sent[0].pin), (0x20, 0, 2));
         // Holding an edge-triggered line high must not duplicate deliveries.
-        ioapic.set_irq(2, true);
-        let del = ioapic.drain_deliveries();
-        assert_eq!(del.len(), 1);
-        assert_eq!(del[0].vector, 0x20);
-        assert_eq!(del[0].dest, 0);
-        // Falling then rising edge delivers again.
-        ioapic.set_irq(2, false);
-        ioapic.set_irq(2, true);
-        assert_eq!(ioapic.drain_deliveries().len(), 1);
+        assert!(ioapic.deliveries(pin2, 0).is_empty());
+        assert_eq!(ioapic.deliveries(pin2, pin2).len(), 1);
+    }
+
+    #[test]
+    fn level_entry_waits_for_eoi_and_remote_irr_is_read_only() {
+        let mut ioapic = IoApic::new(0);
+        let pin10 = 1 << 10;
+        let write_low = |ioapic: &mut IoApic, value: u64| {
+            ioapic.mmio_write(IOREGSEL, 4, 0x24);
+            ioapic.mmio_write(IOWIN, 4, value);
+        };
+        write_low(&mut ioapic, 0x8000 | 0x45);
+        // Offered until a Local APIC takes it.
+        assert_eq!(ioapic.deliveries(pin10, 0).len(), 1);
+        assert_eq!(ioapic.deliveries(pin10, 0).len(), 1);
+        ioapic.accept_level(10);
+        assert_eq!(ioapic.mmio_read(IOWIN, 4), 0xC045);
+        write_low(&mut ioapic, 0x8000 | 0x45);
+        assert!(ioapic.deliveries(pin10, 0).is_empty());
+
+        ioapic.eoi(0x46);
+        assert!(ioapic.deliveries(pin10, 0).is_empty());
+        ioapic.eoi(0x45);
+        assert_eq!(ioapic.deliveries(pin10, 0).len(), 1);
+
+        // Switching to edge and back clears a stuck Remote IRR.
+        ioapic.accept_level(10);
+        write_low(&mut ioapic, 0x1_0045);
+        write_low(&mut ioapic, 0x8045);
+        assert_eq!(ioapic.deliveries(pin10, 0).len(), 1);
+        // An NMI-mode entry sends nothing rather than a wrong vector.
+        write_low(&mut ioapic, 0x8000 | (4 << 8) | 0x45);
+        assert!(ioapic.deliveries(pin10, 0).is_empty());
     }
 }

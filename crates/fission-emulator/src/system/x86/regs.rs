@@ -307,8 +307,6 @@ pub struct MsrState {
     pub fs_base: u64,
     pub gs_base: u64,
     pub kernel_gs_base: u64,
-    /// The last interprocessor interrupt sent in x2APIC mode.
-    pub x2apic_icr: u64,
 }
 
 impl Default for MsrState {
@@ -335,7 +333,6 @@ impl Default for MsrState {
             fs_base: 0,
             gs_base: 0,
             kernel_gs_base: 0,
-            x2apic_icr: 0,
         }
     }
 }

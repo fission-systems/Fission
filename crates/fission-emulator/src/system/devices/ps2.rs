@@ -1,13 +1,24 @@
 //! 8042 PS/2 keyboard controller (`0x60`/`0x64`) and Fast A20 gate (`0x92`).
+//!
+//! IRQ1 follows the output buffer: it is high while a byte waits and the
+//! configuration byte enables it, with a new edge for every byte. There is no
+//! mouse. The port disable bits are stored but do not hold the keyboard back.
 
 use std::any::Any;
 use std::collections::VecDeque;
 
 use crate::system::bus::{IoDevice, IrqEvent};
+use crate::system::devices::dma::IrqPin;
 
 pub const PS2_DATA: u16 = 0x60;
 pub const PS2_STATUS_CMD: u16 = 0x64;
 pub const FAST_A20_PORT: u16 = 0x92;
+
+const CONFIG_IRQ1: u8 = 1 << 0;
+const CONFIG_PORT1_DISABLED: u8 = 1 << 4;
+const CONFIG_PORT2_DISABLED: u8 = 1 << 5;
+/// Bytes waiting for the guest. A guest that never reads loses the rest.
+const OUTPUT_LIMIT: usize = 16;
 
 const STATUS_OBF: u8 = 1 << 0;
 const STATUS_SYS: u8 = 1 << 2;
@@ -20,7 +31,7 @@ pub struct Ps2Controller {
     output_port: u8,
     a20_enabled: bool,
     reset_requested: bool,
-    pending_irqs: Vec<IrqEvent>,
+    irq1: IrqPin,
 }
 
 impl Default for Ps2Controller {
@@ -34,11 +45,11 @@ impl Ps2Controller {
         Self {
             output_queue: VecDeque::new(),
             pending_cmd: None,
-            config_byte: 0x01,
+            config_byte: CONFIG_IRQ1,
             output_port: 0x03, // A20 enabled by default for modern kernels.
             a20_enabled: true,
             reset_requested: false,
-            pending_irqs: Vec::new(),
+            irq1: IrqPin::new(1),
         }
     }
 
@@ -52,23 +63,32 @@ impl Ps2Controller {
 
     /// Push a keyboard scancode into the controller output buffer and assert IRQ1.
     pub fn push_scancode(&mut self, scancode: u8) {
-        self.output_queue.push_back(scancode);
-        if (self.config_byte & 0x01) != 0 {
-            self.pending_irqs.push(IrqEvent {
-                line: 1,
-                asserted: true,
-            });
+        self.output(scancode);
+    }
+
+    fn output(&mut self, byte: u8) {
+        if self.output_queue.len() < OUTPUT_LIMIT {
+            self.output_queue.push_back(byte);
         }
+        self.update_irq();
+    }
+
+    fn update_irq(&mut self) {
+        self.irq1
+            .set(!self.output_queue.is_empty() && self.config_byte & CONFIG_IRQ1 != 0);
     }
 
     fn handle_cmd(&mut self, cmd: u8) {
         match cmd {
-            0x20 => self.output_queue.push_back(self.config_byte),
+            0x20 => self.output(self.config_byte),
             0x60 => self.pending_cmd = Some(0x60),
-            0xAA => self.output_queue.push_back(0x55), // Self-test passed.
-            0xAB => self.output_queue.push_back(0x00), // Port 1 test passed.
-            0xAD | 0xAE | 0xA7 | 0xA8 => {}            // Enable/disable ports.
-            0xD0 => self.output_queue.push_back(self.output_port),
+            0xAA => self.output(0x55), // Self-test passed.
+            0xAB => self.output(0x00), // Port 1 test passed.
+            0xAD => self.config_byte |= CONFIG_PORT1_DISABLED,
+            0xAE => self.config_byte &= !CONFIG_PORT1_DISABLED,
+            0xA7 => self.config_byte |= CONFIG_PORT2_DISABLED,
+            0xA8 => self.config_byte &= !CONFIG_PORT2_DISABLED,
+            0xD0 => self.output((self.output_port & !0x02) | (u8::from(self.a20_enabled) << 1)),
             0xD1 => self.pending_cmd = Some(0xD1),
             0xFE => self.reset_requested = true, // Pulse CPU reset line.
             _ => {}
@@ -78,7 +98,10 @@ impl Ps2Controller {
     fn handle_data(&mut self, value: u8) {
         if let Some(cmd) = self.pending_cmd.take() {
             match cmd {
-                0x60 => self.config_byte = value,
+                0x60 => {
+                    self.config_byte = value;
+                    self.update_irq();
+                }
                 0xD1 => {
                     self.output_port = value;
                     self.a20_enabled = (value & 0x02) != 0;
@@ -91,11 +114,9 @@ impl Ps2Controller {
             return;
         }
         // Keyboard device command fallback: ACK (0xFA).
+        self.output(0xFA);
         if value == 0xFF {
-            self.output_queue.push_back(0xFA);
-            self.output_queue.push_back(0xAA);
-        } else {
-            self.output_queue.push_back(0xFA);
+            self.output(0xAA);
         }
     }
 }
@@ -109,12 +130,9 @@ impl IoDevice for Ps2Controller {
         match port {
             PS2_DATA => {
                 let b = self.output_queue.pop_front().unwrap_or(0);
-                if self.output_queue.is_empty() {
-                    self.pending_irqs.push(IrqEvent {
-                        line: 1,
-                        asserted: false,
-                    });
-                }
+                // The next byte, if any, is a new event.
+                self.irq1.set(false);
+                self.update_irq();
                 u64::from(b)
             }
             PS2_STATUS_CMD => {
@@ -149,7 +167,7 @@ impl IoDevice for Ps2Controller {
     }
 
     fn poll_irqs(&mut self) -> Vec<IrqEvent> {
-        std::mem::take(&mut self.pending_irqs)
+        self.irq1.take_events()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -199,5 +217,29 @@ mod tests {
         // CPU reset pulse via 0xFE.
         ps2.pio_write(PS2_STATUS_CMD, 1, 0xFE);
         assert!(ps2.reset_requested());
+    }
+
+    #[test]
+    fn every_queued_byte_has_its_own_irq1_edge_and_the_queue_is_bounded() {
+        let edges = |ps2: &mut Ps2Controller| -> Vec<bool> {
+            ps2.poll_irqs().iter().map(|event| event.asserted).collect()
+        };
+        let mut ps2 = Ps2Controller::new();
+        ps2.pio_write(PS2_DATA, 1, 0xFF);
+        assert_eq!(edges(&mut ps2), [true]);
+        assert_eq!(ps2.pio_read(PS2_DATA, 1), 0xFA);
+        assert_eq!(edges(&mut ps2), [false, true]);
+        assert_eq!(ps2.pio_read(PS2_DATA, 1), 0xAA);
+        assert_eq!(edges(&mut ps2), [false]);
+
+        for _ in 0..1000 {
+            ps2.pio_write(PS2_DATA, 1, 0xF4);
+        }
+        assert_eq!(ps2.output_queue.len(), OUTPUT_LIMIT);
+
+        ps2.reset();
+        ps2.pio_write(PS2_STATUS_CMD, 1, 0xAD);
+        ps2.pio_write(PS2_STATUS_CMD, 1, 0x20);
+        assert_eq!(ps2.pio_read(PS2_DATA, 1), 0x11);
     }
 }

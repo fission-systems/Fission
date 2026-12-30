@@ -298,6 +298,25 @@ fn x2apic_mode_answers_at_its_msrs() {
     assert_eq!((guest.get("R8"), guest.get("R9")), (0x20, 0x40051));
 }
 
+/// The runner looks at the task priority after every system instruction, which
+/// must not make the APIC take the guest's xAPIC destinations for x2APIC ones.
+#[test]
+fn an_ipi_in_xapic_mode_is_addressed_as_that_mode_has_it() {
+    #[rustfmt::skip]
+    let code: &[u8] = &[
+        0xBA, 0x00, 0x00, 0xE0, 0xFE,                               // mov edx, 0xFEE00000
+        0xC7, 0x82, 0xF0, 0x00, 0x00, 0x00, 0xFF, 0x01, 0x00, 0x00, // mov dword [rdx+0xF0], 0x1FF
+        0xC7, 0x82, 0xD0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // mov dword [rdx+0xD0], 0x02000000
+        0xFB,                                                       // sti
+        0xC7, 0x82, 0x10, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // mov dword [rdx+0x310], 0x02000000
+        0xC7, 0x82, 0x00, 0x03, 0x00, 0x00, 0x51, 0x08, 0x00, 0x00, // mov dword [rdx+0x300], 0x851
+        0xFA,                                                       // cli
+        0xF4,                                                       // hlt
+    ];
+    let mut guest = Guest::new(code);
+    assert_eq!(guest.takes(0x51).rip, KERNEL + 46);
+}
+
 #[test]
 fn fs_and_gs_bases_follow_their_msrs_and_swapgs() {
     #[rustfmt::skip]

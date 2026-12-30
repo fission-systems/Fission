@@ -1,8 +1,15 @@
 //! Cleanroom ACPI v2 table generator (RSDP, RSDT, XSDT, FADT, MADT, MCFG, HPET, DSDT) and PM timer.
+//!
+//! The namespace holds only `_S5_`. There is no PM1 event block, no FACS and no
+//! PCI host bridge object with `_PRT`, so an ACPI operating system finds the PM
+//! timer, the reset register, soft-off, the APICs, the HPET and ECAM here, and
+//! nothing else: SCI events are never raised, and PCI interrupt routing has to
+//! come from the Interrupt Line registers.
 
 use std::any::Any;
 
 use crate::system::bus::{BusError, IoDevice, SystemBus};
+use crate::system::devices::hpet::HPET_BLOCK_ID;
 use crate::system::devices::ioapic::IOAPIC_DEFAULT_BASE;
 use crate::system::devices::lapic::LAPIC_DEFAULT_BASE;
 
@@ -47,6 +54,9 @@ fn finalize_table(buf: &mut [u8]) {
 }
 
 /// Write minimal valid ACPI v2 tables into `bus` starting at `base_phys` (e.g. `0xE0000`).
+///
+/// The MADT comes last because its length grows with `cpu_count`; with 255
+/// CPUs the tables end below `base_phys + 0xB00`.
 pub fn install_acpi_tables(
     bus: &mut SystemBus,
     base_phys: u64,
@@ -56,10 +66,10 @@ pub fn install_acpi_tables(
     let rsdt_addr = base_phys + 0x0040;
     let xsdt_addr = base_phys + 0x0080;
     let fadt_addr = base_phys + 0x0100;
-    let madt_addr = base_phys + 0x0240;
-    let mcfg_addr = base_phys + 0x0340;
-    let hpet_addr = base_phys + 0x0380;
-    let dsdt_addr = base_phys + 0x03C0;
+    let mcfg_addr = base_phys + 0x0200;
+    let hpet_addr = base_phys + 0x0240;
+    let dsdt_addr = base_phys + 0x0280;
+    let madt_addr = base_phys + 0x02C0;
 
     // DSDT (36-byte header + minimal AML `Name(_S5_, Package(4){0,0,0,0})`).
     let mut dsdt = Vec::with_capacity(48);
@@ -74,7 +84,7 @@ pub fn install_acpi_tables(
 
     // HPET table (56 bytes per IA-PC HPET Spec 1.0a §3.2.4, base `0xFED0_0000`).
     let mut hpet = vec![0u8; 56];
-    hpet[36..40].copy_from_slice(&0x8086_A201u32.to_le_bytes()); // Event Timer Block ID
+    hpet[36..40].copy_from_slice(&HPET_BLOCK_ID.to_le_bytes()); // Event Timer Block ID
     hpet[40] = 0; // System Memory
     hpet[41] = 64; // Register bit width
     hpet[43] = 4; // QWORD access
@@ -97,6 +107,8 @@ pub fn install_acpi_tables(
     // PM_TMR_BLK = 0x608 (len 4)
     fadt[76..80].copy_from_slice(&u32::from(ACPI_PM_TIMER_PORT).to_le_bytes());
     fadt[91] = 4;
+    // IAPC_BOOT_ARCH: ISA legacy devices and an 8042 keyboard controller.
+    fadt[109..111].copy_from_slice(&0b11u16.to_le_bytes());
     // Flags: WBINVD (0) | RESET_REG_SUP (10)
     fadt[112..116].copy_from_slice(&((1u32 << 0) | (1u32 << 10)).to_le_bytes());
     // RESET_REG GAS (System I/O, 8-bit, port 0xCF9)
@@ -322,6 +334,8 @@ mod tests {
         bus.read_phys_bytes(layout.dsdt + 36, &mut s5).unwrap();
         assert_eq!(&s5, b"\x08_S5_");
 
+        assert_eq!(bus.read_phys_u32(layout.hpet + 36), HPET_BLOCK_ID);
+
         let mut pm = AcpiPmDevice::new();
         pm.tick(2800);
         assert_eq!(pm.pio_read(ACPI_PM_TIMER_PORT, 4), 10);
@@ -329,5 +343,30 @@ mod tests {
         assert!(pm.poweroff_requested());
         pm.pio_write(ACPI_RESET_PORT, 1, 0x06);
         assert!(pm.reset_requested());
+    }
+
+    #[test]
+    fn tables_stay_disjoint_for_every_cpu_count() {
+        for cpus in [1, 24, 255] {
+            let mut bus = SystemBus::new();
+            bus.map_ram(0xE0000, 0x1000).unwrap();
+            let layout = install_acpi_tables(&mut bus, 0xE0000, cpus).unwrap();
+            let mut spans = vec![(layout.rsdp, layout.rsdp + 36)];
+            for table in [
+                layout.rsdt,
+                layout.xsdt,
+                layout.fadt,
+                layout.mcfg,
+                layout.hpet,
+                layout.dsdt,
+                layout.madt,
+            ] {
+                let len = bus.read_phys_u32(table + 4);
+                assert_eq!(sum_bytes(&bus, table, len as usize), 0, "{cpus} CPUs");
+                spans.push((table, table + u64::from(len)));
+            }
+            spans.sort_unstable();
+            assert!(spans.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+        }
     }
 }
