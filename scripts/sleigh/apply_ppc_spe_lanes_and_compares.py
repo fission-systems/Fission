@@ -8,6 +8,8 @@ EREF (Book E and e500), SPE APU:
   evsubfw, evand and evandc also wrote ACC, which they do not. evxor wrote an AltiVec register.
 - evslw, evrlw, evsrws and evsrwu take the count from the low 6 bits (evrlw: 5) of the same lane
   of rB. evslw and evrlw read the high bits of the lane, evsrws/evsrwu read 5 bits.
+- evextsb and evextsh extended the most significant byte or halfword of each lane instead of the
+  least significant one.
 - evcntlsw, evsrwis, evsrwiu, evsplati, evsplatfi and evrlw(i) were opaque userops, and evabs and
   evrndw computed wrong values.
 - evcmp{eq,gts,gtu,lts,ltu} wrote the CR field number (a constant) instead of the CR field, always
@@ -15,7 +17,8 @@ EREF (Book E and e500), SPE APU:
 - evmwsmi, evmwsmia, evmwsmiaa and evmwsmian multiply the low words of rA and rB as signed values.
 - efscfui and evfscfui convert an unsigned word.
 - efscfsi and evfscfsi converted 0x80000000 to +2^31.
-- brinc (16 bits, as e500 implements it) was not reachable from the e500 languages.
+- brinc (16 bits, as e500 implements it) was not reachable from the e500 languages. It writes the
+  low word of rD only.
 
 Usage: apply_ppc_spe_lanes_and_compares.py PowerPC   (in place; idempotent)
 After it, recompile the PowerPC slaspecs and refresh compiled.sha256 and MANIFEST.sha256.json
@@ -73,6 +76,8 @@ def word_ops():
     yield "evabs", lanes(
         d_a % ("evabs", 0x208),
         ["local sign_{lane}:4 = {a} s>> 31;", "{r} = ({a} ^ sign_{lane}) - sign_{lane};"], "a")
+    yield "evextsb", lanes(d_a % ("evextsb", 0x20A), ["{r} = sext({a}:1);"], "a")
+    yield "evextsh", lanes(d_a % ("evextsh", 0x20B), ["{r} = sext({a}:2);"], "a")
     yield "evslw", lanes(d_ab % ("evslw", 0x224), ["{r} = {a} << ({b} & 0x3f);"])
     yield "evrlw", lanes(
         d_ab % ("evrlw", 0x228),
@@ -153,7 +158,8 @@ macro reverse16(value) {
 	reverse16(value);
 	value = value + 1;
 	reverse16(value);
-	D = (A & 0xffffffffffff0000) | zext(value & mask);
+	local low:4 = (A:4 & 0xffff0000) | zext(value & mask);
+	D = (D & 0xffffffff00000000) | zext(low);
 }
 @endif
 """

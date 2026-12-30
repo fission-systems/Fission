@@ -4,8 +4,8 @@ macro macchw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro macchws_op(res, acc, ra_in, rb_in, ovf) {
@@ -14,8 +14,8 @@ macro macchws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;
@@ -29,8 +29,8 @@ macro macchwsu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 	local keep:4 = 0 - zext(ovf);
 	res = res | keep;
@@ -41,8 +41,8 @@ macro macchwu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 }
 macro machhw_op(res, acc, ra_in, rb_in, ovf) {
@@ -51,8 +51,8 @@ macro machhw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro machhws_op(res, acc, ra_in, rb_in, ovf) {
@@ -61,8 +61,8 @@ macro machhws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;
@@ -76,8 +76,8 @@ macro machhwsu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 	local keep:4 = 0 - zext(ovf);
 	res = res | keep;
@@ -88,8 +88,8 @@ macro machhwu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 }
 macro maclhw_op(res, acc, ra_in, rb_in, ovf) {
@@ -98,8 +98,8 @@ macro maclhw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro maclhws_op(res, acc, ra_in, rb_in, ovf) {
@@ -108,8 +108,8 @@ macro maclhws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = sext(x) * sext(y);
+	res = acc + prod;
 	local wide:8 = sext(acc) + sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;
@@ -123,8 +123,8 @@ macro maclhwsu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 	local keep:4 = 0 - zext(ovf);
 	res = res | keep;
@@ -135,8 +135,8 @@ macro maclhwu_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = zext(x) * zext(y);
+	res = acc + prod;
 	local wide:8 = zext(acc) + zext(prod);
-	res = wide:4;
 	ovf = wide > 0xffffffff;
 }
 macro mulchw_op(res, acc, ra_in, rb_in, ovf) {
@@ -199,8 +199,8 @@ macro nmacchw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro nmacchws_op(res, acc, ra_in, rb_in, ovf) {
@@ -209,8 +209,8 @@ macro nmacchws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;
@@ -224,8 +224,8 @@ macro nmachhw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro nmachhws_op(res, acc, ra_in, rb_in, ovf) {
@@ -234,8 +234,8 @@ macro nmachhws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra(2);
 	local y:2 = rb(2);
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;
@@ -249,8 +249,8 @@ macro nmaclhw_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 }
 macro nmaclhws_op(res, acc, ra_in, rb_in, ovf) {
@@ -259,8 +259,8 @@ macro nmaclhws_op(res, acc, ra_in, rb_in, ovf) {
 	local x:2 = ra:2;
 	local y:2 = rb:2;
 	local prod:4 = sext(x) * sext(y);
+	res = acc - prod;
 	local wide:8 = sext(acc) - sext(prod);
-	res = wide:4;
 	ovf = wide != sext(res);
 	if (ovf == 0) goto <done>;
 	res = 0x7fffffff;

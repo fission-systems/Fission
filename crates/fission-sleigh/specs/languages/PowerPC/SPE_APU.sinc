@@ -416,28 +416,26 @@ define pcodeop VectorDivideWordUnsigned2;
 # ISA-cmt: Vector Extend Sign Byte
 # evextsb rD,rA 010 0000 1010
 :evextsb D,A is OP=4 & D & A & XOP_0_10=0x20A & BITS_11_15=0 {
-    # RT.l  = EXTS(RA.B3);
-    # RT.h  = EXTS(RA.B7);
-
-    lo:$(REGISTER_SIZE)      = (( A & (0x00000000FF000000) ) >> 24);
-    hi:$(REGISTER_SIZE)      = (( A & (0xFF00000000000000) ) >> 56);
-    lo      = sext(lo:1);
-    hi      = sext(hi:1);
-    D       = (( zext(hi) << 32) | zext(lo)  );
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = sext(alo:1);
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = sext(ahi:1);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evextsh RT,RA
 # ISA-cmt: Vector Extend Sign Halfword
 # evextsh rD,rA, 010 0000 1011
-:evextsh D,A is OP=4 & D & A & XOP_0_10=0x20B & BITS_11_15=0 { 
-    # RT.l  = EXTS(RA.S1);
-    # RT.h  = EXTS(RA.S3);
-
-    lo:$(REGISTER_SIZE)      = (( A & (0x00000000FFFF0000) ) >> 16);
-    hi:$(REGISTER_SIZE)      = (( A & (0xFFFF000000000000) ) >> 48);
-    lo      = sext(lo:2);
-    hi      = sext(hi:2);
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evextsh D,A is OP=4 & D & A & XOP_0_10=0x20B & BITS_11_15=0 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = sext(alo:2);
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = sext(ahi:2);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # =======================================================================
@@ -2856,6 +2854,7 @@ macro reverse16(value) {
 	reverse16(value);
 	value = value + 1;
 	reverse16(value);
-	D = (A & 0xffffffffffff0000) | zext(value & mask);
+	local low:4 = (A:4 & 0xffff0000) | zext(value & mask);
+	D = (D & 0xffffffff00000000) | zext(low);
 }
 @endif

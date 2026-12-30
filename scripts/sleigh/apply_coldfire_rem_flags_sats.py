@@ -32,7 +32,8 @@ def divide_32(sign):
             "\tlocal quot = divis s/ denom;",
             "\tVF = (divis == 0x80000000) && (denom == 0xffffffff);",
         ]
-        remainder = "\tregdr = rem | (regdr & (0 - zext(VF)));"
+        # The old value on overflow; the decompiler reads this userop as the remainder.
+        remainder = "\tregdr = division_result(VF, regdr, rem);"
     head = ["\tlocal divis = regdq;", "\tlocal denom = glbdenom;"] + divide
     out = []
     # Dw != Dx: the remainder form.
@@ -77,7 +78,7 @@ def rewrite(text):
         text = swap(text, line, line[:-len(old)] +
                     "{ reg9dn = %s(%s); resflags(reg9dn); logflags(); }" % (extend, size))
     text = swap(text, "{ eal = d911; }",
-                "{ local value:4 = d911; eal = value; resflags(value); logflags(); }")
+                "{ eal = d911; local value:4 = d911; resflags(value); logflags(); }")
     text = swap(
         text,
         "{ if (VF == 0) goto inst_next; regdn = (zext(regdn == 0 ) * 0x80000000) + "

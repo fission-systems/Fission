@@ -1994,7 +1994,7 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	local rem = divis s% denom;
 	local quot = divis s/ denom;
 	VF = (divis == 0x80000000) && (denom == 0xffffffff);
-	regdr = rem | (regdr & (0 - zext(VF)));
+	regdr = division_result(VF, regdr, rem);
 	export quot;
 }
 
@@ -2256,7 +2256,7 @@ macro move16(src, dst)
 :mvz.b: eab, reg9dn		is (op=0x7 & op68=6 & reg9dn )... & eab		{ reg9dn = zext(eab); resflags(reg9dn); logflags(); }
 :mvz.w: eaw, reg9dn		is (op=0x7 & op68=7 & reg9dn )... & eaw		{ reg9dn = zext(eaw); resflags(reg9dn); logflags(); }
 
-:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ local value:4 = d911; eal = value; resflags(value); logflags(); }
+:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ eal = d911; local value:4 = d911; resflags(value); logflags(); }
 
 :sats.l regdn			is opbig=0x4c & op37=0x10 & regdn	{
 	if (VF == 0) goto <flags>;

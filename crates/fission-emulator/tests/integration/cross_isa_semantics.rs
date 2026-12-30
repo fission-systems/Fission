@@ -1238,27 +1238,33 @@ const SPE: &[Case] = &[
         expected: &[0x48d159e0, 0x91a2b3c0, 0x91a2b3d0, 0x48d159e0],
     },
     Case {
+        name: "evextsb_evextsh",
+        sr: 0,
+        code: "3c6089ab606380013d601234616b5680106b1a2d10a3020a10c3020b3d608765616b43fe3c807fff60847f7f108b222d10e4020a1104020b",
+        expected: &[
+            0xffffff8000000001,
+            0x5680ffff8001,
+            0xfffffffe0000007f,
+            0x43fe00007f7f,
+        ],
+    },
+    Case {
         name: "brinc_x",
         sr: 0,
         code: "3c60ffff6063ffff3d608000616b0001106b1a2d3c800000608400023d607fff616bffff108b222d10a3220f10c5220f10e41a0f",
-        expected: &[
-            0x80000001ffff0000,
-            0x80000001ffff0002,
-            0x7fffffff00008002,
-            0x0,
-        ],
+        expected: &[0xffff0000, 0xffff0002, 0x8002, 0x0],
     },
     Case {
         name: "brinc_y",
         sr: 0,
         code: "3c608000606300003d600000616b0001106b1a2d3c807fff6084ffff3d600000616b0002108b222d10a3220f10c5220f10e41a0f",
-        expected: &[0x180008000, 0x180004000, 0x27fff0000, 0x0],
+        expected: &[0x80008000, 0x80004000, 0x7fff0000, 0x0],
     },
     Case {
         name: "brinc_z",
         sr: 0,
         code: "3c601234606356783d60ffff616bfffe106b1a2d3c800000608400043d600000616b0021108b222d10a3220f10c5220f10e41a0f",
-        expected: &[0xfffffffe12340004, 0xfffffffe12340000, 0x2100004000, 0x0],
+        expected: &[0x12340004, 0x12340000, 0x4000, 0x0],
     },
     Case {
         name: "efscfui_x",

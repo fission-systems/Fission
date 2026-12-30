@@ -514,3 +514,8 @@ args = ["PowerPC"]
 id = "ppc_halfword_multiply"
 form = "in-place"
 args = ["PowerPC/mulhwInstructions.sinc"]
+
+[[patch]]
+id = "ppc32_isel"
+form = "in-place"
+args = ["PowerPC"]

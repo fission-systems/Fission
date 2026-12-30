@@ -197,6 +197,7 @@ and logged here.
 | 2026-12-30 | `68000/*` (5; semantics change in `68000/coldfire` only) | ColdFire `rems.l`/`remu.l` leave Dx, `mvs`/`mvz`/`mov3q` set N and Z, `sats` picks by sign; control: unchanged source reproduced all five digests first | `apply_coldfire_rem_flags_sats.py` |
 | 2026-12-30 | `SuperH/sh-{1,2,2a}` | `shad`/`shld` by zero, `shld` by -33 and below, `mac.w`/`mac.l` accumulate; control: unchanged source reproduced all three digests first | `apply_sh2_shift_and_mac.py` |
 | 2026-12-30 | `PowerPC/ppc_*` (18 of 21; the three `isa_altivec` entries do not move) | SPE word lanes, `evcmp*`, `evmwsmi*`, `efscfui`/`evfscfui`, `brinc` on e500; 4xx 16x16 multiply and MAC semantics; control: unchanged source reproduced all 21 digests first | `apply_ppc_spe_lanes_and_compares.py`, `apply_ppc_halfword_multiply.py` |
+| 2026-12-31 | `PowerPC/ppc_32_{be,le}` | Power ISA `isel`, which `gcc -mcpu=e500mc`, `e5500` and `e6500` emit in objects that load as `PowerPC:BE:32:default` | `apply_ppc32_isel.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -674,7 +675,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
   instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
   `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
-  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`. The default 32-bit specs
+  `ppc_32_{be,le}.slaspec` have it too (`scripts/sleigh/apply_ppc32_isel.py`).
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61

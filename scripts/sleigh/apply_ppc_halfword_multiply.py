@@ -45,16 +45,17 @@ def body(operation):
     if kind == "mul":
         return out + ["res = prod;", "ovf = 0;"]
     sign = "-" if kind == "nmac" else "+"
+    extend = "zext" if mode in ("u", "su") else "sext"
+    # `res` is the 32-bit sum, so a modulo form reads as plain 32-bit arithmetic; only the
+    # overflow and saturation tests need the exact 64-bit value.
+    out += ["res = acc %s prod;" % sign,
+            "local wide:8 = %s(acc) %s %s(prod);" % (extend, sign, extend)]
     if mode in ("u", "su"):
-        out += ["local wide:8 = zext(acc) %s zext(prod);" % sign,
-                "res = wide:4;",
-                "ovf = wide > 0xffffffff;"]
+        out += ["ovf = wide > 0xffffffff;"]
         if mode == "su":
             out += ["local keep:4 = 0 - zext(ovf);", "res = res | keep;"]
         return out
-    out += ["local wide:8 = sext(acc) %s sext(prod);" % sign,
-            "res = wide:4;",
-            "ovf = wide != sext(res);"]
+    out += ["ovf = wide != sext(res);"]
     if mode == "s":
         out += ["if (ovf == 0) goto <done>;",
                 "res = 0x7fffffff;",
