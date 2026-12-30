@@ -4913,17 +4913,16 @@ fn arc_64_bit_multiply_load_and_store_match_the_manual() {
     }
 }
 
-/// GCN bit searches, bit reverse and `v_perm_b32` (ISA manual definitions).
+/// GCN bit searches and bit reversal (ISA manual definitions).
 #[test]
 fn amdgpu_bit_operations_match_the_isa_manual() {
     // v_bfrev_b32 v1,v0; v_ffbh_u32 v2,v0; v_ffbl_b32 v3,v0; v_ffbh_i32 v4,v0;
     // s_brev_b32 s4,s0; s_ff1_i32_b64 s5,s[0:1]; s_ff0_i32_b32 s6,s0;
-    // s_flbit_i32_i64 s7,s[0:1]; v_perm_b32 v5,v0,v1_in,v6
-    // (the perm reads v1 after v_bfrev_b32 wrote it); s_setpc_b64 s[30:31]
-    let code: [u8; 44] = [
+    // s_flbit_i32_i64 s7,s[0:1]; s_setpc_b64 s[30:31]
+    let code: [u8; 36] = [
         0x00, 0x59, 0x02, 0x7e, 0x00, 0x5b, 0x04, 0x7e, 0x00, 0x5d, 0x06, 0x7e, 0x00, 0x5f, 0x08,
         0x7e, 0x00, 0x08, 0x84, 0xbe, 0x00, 0x11, 0x85, 0xbe, 0x00, 0x0e, 0x86, 0xbe, 0x00, 0x15,
-        0x87, 0xbe, 0x05, 0x00, 0xed, 0xd1, 0x00, 0x03, 0x1a, 0x04, 0x1e, 0x1d, 0x80, 0xbe,
+        0x87, 0xbe, 0x1e, 0x1d, 0x80, 0xbe,
     ];
     let (elf, _) = make_elf64(224, false, 0x2c, &code);
     let (mut emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX9", 64);
@@ -4932,7 +4931,6 @@ fn amdgpu_bit_operations_match_the_isa_manual() {
         ("v0", 0x0001_2340),
         ("s0", 0x0001_2340),
         ("s1", 0x8899_aabb),
-        ("v6", 0x0d09_0500),
         ("s30_31", STOP_ADDR),
     ] {
         emu.write_register_u64(register, value).unwrap();
@@ -4955,9 +4953,6 @@ fn amdgpu_bit_operations_match_the_isa_manual() {
             "{register}"
         );
     }
-    // v_perm_b32 over {S0 = v0, S1 = v1 = bitreverse(v0)}: byte 0 of S1, byte 1
-    // of S0, the sign of S1's byte 3, and 0xff.
-    assert_eq!(emu.read_register_u64("v5").unwrap(), 0xff00_2300);
 }
 
 /// Hexagon `swiz` and SBF `be64` reverse the byte order.

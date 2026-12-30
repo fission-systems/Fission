@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "0689185a222bd7c7daf654378a95c60981c93bd4ee812371abfbcb9269caf969",
-      "size": 90437,
+      "sha256": "1c97e8dcd73d0eaf4aad5b6392e86722378e4c92ca72fade68b6ea3bbebf9e8b",
+      "size": 92261,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "ed9390148d1944368911908e8277a258ab4d104c358f75655fdecd01d86ac9c7",
+      "sha256": "4f4843255ac86a3df01a57de8a1d0ff1a4eb2a916df7bb1f1596694d7d4bd6d9",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -81,8 +81,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/6502/6502.cspec",
-      "sha256": "9f60d6f843a9fdd6518d3cd12d1455d08d91b3a174bc611722bbd01eda11a337",
-      "size": 893,
+      "sha256": "b86c9e1d5185cf406fa7104a3fa34a6f582ebc96016567e4f41414798d66dc75",
+      "size": 1310,
       "source_path": "crates/fission-sleigh/specs/languages/6502/6502.cspec"
     },
     {
@@ -706,20 +706,20 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx10.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "2d3b4c3df75136a1ee36b713b7c9dc851df090ab53bd2e4e22460e6bc72340e3",
-      "size": 224069
+      "sha256": "8c8b2b1cd6ef0beb2da6499d52a060e1f4a3222030a1e977b8d6f0c4514b738b",
+      "size": 221731
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx10_w64.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "6b404f19566370ba171ffeb299fe0da9a956618b665738c23775484ea2a7b22a",
-      "size": 224111
+      "sha256": "b2a3c6503990bfe35f7fa16e2ffb1e65153b73811887dffdee872b437d943b2c",
+      "size": 221773
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "d003db8c8b43d4d6e0990e32380e49b06a6a27a0ad2b19373502c4f89cc435e0",
-      "size": 232746
+      "sha256": "bb1f89dd6338073ec140e2b361c9f31c3f43ee9f66ce33d2b911f6b9b23970b8",
+      "size": 230408
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11_mimg.sinc",
@@ -742,14 +742,14 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11_w64.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "0d8d3f9b178b04909965b618b0f461602ccf2e36bb323141d691f33099fcb2f5",
-      "size": 533338
+      "sha256": "bab5e071e824f58ecf83f2a4245e134e7daf8fa607f5c1a122dc0f2527378d26",
+      "size": 531000
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "9feccd8062ac44cf0f584f6480a8d5eb2a25656456a768c12d9601ccb9f53a60",
-      "size": 224030
+      "sha256": "3026f6f8cc4bb54420842875689066d18c68d2d309e5362a3940266ab7849ce3",
+      "size": 221692
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12_mem.sinc",
@@ -772,20 +772,20 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12_w64.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "8de9df56a911b7cf6c539f112eb0e5b58937ba437b341a3528e865dacf4a8117",
-      "size": 1520652
+      "sha256": "95720beaee6d14ca108a4d56e292f661647157a9af61348bec2d054b21d5fcc5",
+      "size": 1518314
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "0c5eecb706e1ffc6abda416be5722e70fa7525e0635cb4b25ca80a3a411be455",
-      "size": 224734
+      "sha256": "6fda6f0d931421667b63d1f77d92d1e431631104fc6f09009c1f4e2c23c0571f",
+      "size": 222396
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx90a.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx90a.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "6e63dd5a1b3533101ca2fe902555d26b22a213af5c1bf6cf4842153d73086a14",
-      "size": 1275772
+      "sha256": "e2a6264ed75fb63948e0ac264125c98e2aaab08da2c921b765c9e255275f46e8",
+      "size": 1272890
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx90a_cdna.sinc",
@@ -796,8 +796,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx942.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx942.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "56944a6ec341c55e8cada998a0a3e16f7bed73e1b65dc322ed5194746f20813c",
-      "size": 1274456
+      "sha256": "14cdaca5f2b1e4eca344a9d5682c1114c07adf385d87155c26f8521693d802ca",
+      "size": 1271574
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx942_cdna.sinc",
@@ -808,8 +808,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9_dpp.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9_dpp.sinc + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
-      "sha256": "1d05beb9e98e2baf4bbe908907ecfda4e8a337fe36bbefd8439ac359609e7640",
-      "size": 180735
+      "sha256": "1b4608f7d66eb2e55fd5558d025aa7f71e2867c4c5fe4fd94fe40bd890db84cb",
+      "size": 180191
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9_mem.sinc",
@@ -1515,8 +1515,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc",
-      "sha256": "81764d738a48dc8e5e307598661f0077596d28d9483bf7e3997a252a7f80c0df",
-      "size": 38320,
+      "sha256": "fc158fecbb99ca0c50e1bb75505ee68ae7f77c54f440ce8292a5c9f80f1f2d9d",
+      "size": 38358,
       "source_path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc"
     },
     {
@@ -3232,8 +3232,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/HuC6280/huc6280.cspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/HuC6280/data/languages/huc6280.cspec",
-      "sha256": "adb4520a5e933a208c6332062e8bb4a4bdf572671def2caf033d14b6912f1193",
-      "size": 1089
+      "sha256": "1a31956db6c17eb44b6c7df1e030e56889a734e3297ef1e8916bff07e654524b",
+      "size": 1506
     },
     {
       "path": "crates/fission-sleigh/specs/languages/HuC6280/huc6280.ldefs",

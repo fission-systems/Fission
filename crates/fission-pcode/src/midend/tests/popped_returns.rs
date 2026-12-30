@@ -159,12 +159,15 @@ fn a_callee_that_drops_its_arguments_returns_its_value() {
         vec![(PcodeOpcode::IntAdd, Some(esp.clone()), vec![esp, cst(8, 4)])],
         vec![(PcodeOpcode::BranchInd, None, vec![ecx])],
     ]);
-    let code = render_mlil_preview(
-        &func,
-        "f",
-        BASE,
-        &preview_options_for(CallingConvention::X86_32),
-    )
-    .expect("preview render");
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: false,
+        pointer_size: 4,
+        format: "ELF".to_string(),
+        calling_convention: CallingConvention::X86_32,
+        ..Default::default()
+    };
+    apply_cspec_for_convention(&mut options);
+    let code = render_mlil_preview(&func, "f", BASE, &options).expect("preview render");
     assert!(code.contains("return 7;"), "{code}");
 }

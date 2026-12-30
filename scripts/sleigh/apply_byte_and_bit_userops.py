@@ -7,14 +7,15 @@ unknown userop with zero then computes a silently wrong result.
 - Hexagon `swiz` (Programmer's Reference Manual, "Swizzle bytes"): the four bytes reversed.
 - sBPF `be64` (Solana sBPF ISA, byte swap): the eight bytes reversed.
 - AMD GCN / RDNA instruction set architecture:
-  `*_BFREV_*` reverses the bits; `*_FF1_*` / `V_FFBL_B32` count from bit 0 to the first set
+  `*_BFREV_*` reverses the bits, which is the extended operation `lane_bit_reverse`
+  (ADR 0036) on one lane; `*_FF1_*` / `V_FFBL_B32` count from bit 0 to the first set
   bit (`*_FF0_*`: clear bit) and `*_FLBIT_I32_B*` / `V_FFBH_U32` count from the top bit,
   both -1 when there is none; `*_FLBIT_I32[_I64]` / `V_FFBH_I32` count from the top to the
-  first bit that differs from the sign, -1 when every bit equals it; `V_PERM_B32` selects
-  each result byte from {S0, S1} (0-7), a replicated sign bit of bytes 1, 3, 5, 7 (8-11),
-  0x00 (12) or 0xff (13 and above).
+  first bit that differs from the sign, -1 when every bit equals it.
 
-The other userops of these specs stay opaque.
+The other userops of these specs stay opaque. That includes `V_PERM_B32`: spelled out, its
+four selections of thirteen cases each hide a byte swap that `perm(0, x, 0x00010203)` shows,
+and `call` reports a run that went past it.
 
 Usage: apply_byte_and_bit_userops.py PATH...   (files or language dirs; in place; idempotent)
 """
@@ -31,18 +32,7 @@ def reverse_bytes(name, width):
 
 
 def reverse_bits(source, width):
-    """p-code statements leaving the bit reversal of `source` in r."""
-    bits = 8 * width
-    out = [f"local qv:{width} = {source};"]
-    step = 1
-    while step < bits:
-        mask = 0
-        for i in range(0, bits, 2 * step):
-            mask |= ((1 << step) - 1) << i
-        out.append(f"qv = ((qv >> {step}) & {mask:#x}) | ((qv & {mask:#x}) << {step});")
-        step *= 2
-    out.append("r = qv;")
-    return " ".join(out)
+    return f"r = lane_bit_reverse({source}, {width}:1);"
 
 
 def first_set(source, width):
@@ -58,21 +48,6 @@ def last_differs_from_sign(source, width):
             "r = lzcount(qv) | (0 - zext(qv == 0));")
 
 
-def permute(a, b, c):
-    out = [f"local qd:8 = (zext({a}) << 32) | zext({b});", "r = 0;"]
-    for lane in range(4):
-        sel = f"qs{lane}"
-        out.append(f"local {sel}:4 = ({c} >> {8 * lane}) & 0xff;")
-        # A shift by 64 or more is 0, so each arm only has to clear itself when not selected.
-        out.append(f"local qp{lane}:8 = (qd >> ({sel} * 8)) & (0xff * zext({sel} < 8));")
-        out.append(f"local qg{lane}:8 = (qd >> ((({sel} - 8) * 16) + 15)) & "
-                   f"zext(({sel} >= 8) && ({sel} < 12));")
-        out.append(f"local qb{lane}:8 = qp{lane} | (qg{lane} * 0xff) | (0xff * zext({sel} >= 13));")
-        out.append(f"local qt{lane}:4 = qb{lane}:4;")
-        out.append(f"r = r | (qt{lane} << {8 * lane});")
-    return " ".join(out)
-
-
 BIT_CALL = re.compile(r"r = (bitreverse|find_first|find_last|find_last_signed)\((~?)a\);")
 BIT_BODIES = {
     "bitreverse": reverse_bits,
@@ -83,8 +58,8 @@ BIT_BODIES = {
 
 
 def amdgpu_line(line):
-    if "r = perm(a, b, c);" in line:
-        return line.replace("r = perm(a, b, c);", permute("a", "b", "c"))
+    if line == "define pcodeop bitreverse;\n":
+        return "define pcodeop lane_bit_reverse;\n"
     match = BIT_CALL.search(line)
     if not match:
         return line
