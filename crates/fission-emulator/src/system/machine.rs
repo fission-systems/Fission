@@ -137,7 +137,36 @@ impl PcMachine {
             .device::<VgaDevice>(self.vga)
             .map_or_else(Vec::new, VgaDevice::text_lines)
     }
+}
 
+/// Adapter implementing [`crate::pcode::state::SystemRamAccess`] over a shared
+/// [`PcMachine`] so `Emulator` p-code `LOAD`/`STORE` instructions flow directly
+/// through `X86Mmu` → `SystemBus` (RAM, ROM, LAPIC, IOAPIC, HPET, VGA MMIO).
+pub struct SystemBusRamAdapter {
+    machine: std::sync::Arc<std::sync::Mutex<PcMachine>>,
+}
+
+impl SystemBusRamAdapter {
+    pub fn new(machine: std::sync::Arc<std::sync::Mutex<PcMachine>>) -> Self {
+        Self { machine }
+    }
+}
+
+impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
+    fn read_ram(&self, addr: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+        m.read_virt_bytes(addr, buf, 0)
+            .map_err(|fault| anyhow::anyhow!("{fault}"))
+    }
+
+    fn write_ram(&self, addr: u64, data: &[u8]) -> anyhow::Result<()> {
+        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+        m.write_virt_bytes(addr, data, 0)
+            .map_err(|fault| anyhow::anyhow!("{fault}"))
+    }
+}
+
+impl PcMachine {
     /// Synchronize legacy bus IRQ lines into both Dual 8259A PIC and I/O APIC,
     /// then forward any unmasked I/O APIC deliveries into the Local APIC.
     pub fn route_irqs(&mut self) {
@@ -188,7 +217,8 @@ impl PcMachine {
     }
 
     /// Read bytes from guest linear memory through `X86Mmu` -> `SystemBus`.
-    /// Records the faulting linear address in `cpu.cr2` on `#PF`.
+    /// Coalesces aligned scalar accesses (1/2/4/8 B) within a page so MMIO
+    /// registers see exact-width bus transactions. Sets `cpu.cr2` on `#PF`.
     pub fn read_virt_bytes(
         &mut self,
         linear_addr: u64,
@@ -196,8 +226,9 @@ impl PcMachine {
         current_rflags: u64,
     ) -> Result<(), crate::system::x86::PageWalkFault> {
         use crate::system::x86::AccessType;
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let va = linear_addr.wrapping_add(i as u64);
+        let mut off = 0usize;
+        while off < buf.len() {
+            let va = linear_addr.wrapping_add(off as u64);
             let tr = match self.mmu.translate(
                 &self.cpu,
                 &mut self.bus,
@@ -211,13 +242,24 @@ impl PcMachine {
                     return Err(fault);
                 }
             };
-            *byte = self.bus.read_phys_u8(tr.phys_addr);
+            let rem_in_page = (4096 - (va & 0x0FFF)) as usize;
+            let rem = (buf.len() - off).min(rem_in_page);
+            let chunk = match rem {
+                n if n >= 8 => 8,
+                n if n >= 4 => 4,
+                n if n >= 2 => 2,
+                _ => 1,
+            };
+            let val = self.bus.read_phys(tr.phys_addr, chunk as u8).to_le_bytes();
+            buf[off..off + chunk].copy_from_slice(&val[..chunk]);
+            off += chunk;
         }
         Ok(())
     }
 
     /// Write bytes to guest linear memory through `X86Mmu` -> `SystemBus`.
-    /// Records the faulting linear address in `cpu.cr2` on `#PF`.
+    /// Coalesces aligned scalar accesses (1/2/4/8 B) within a page so MMIO
+    /// registers see exact-width bus transactions. Sets `cpu.cr2` on `#PF`.
     pub fn write_virt_bytes(
         &mut self,
         linear_addr: u64,
@@ -225,8 +267,9 @@ impl PcMachine {
         current_rflags: u64,
     ) -> Result<(), crate::system::x86::PageWalkFault> {
         use crate::system::x86::AccessType;
-        for (i, &byte) in data.iter().enumerate() {
-            let va = linear_addr.wrapping_add(i as u64);
+        let mut off = 0usize;
+        while off < data.len() {
+            let va = linear_addr.wrapping_add(off as u64);
             let tr = match self.mmu.translate(
                 &self.cpu,
                 &mut self.bus,
@@ -240,7 +283,19 @@ impl PcMachine {
                     return Err(fault);
                 }
             };
-            self.bus.write_phys_u8(tr.phys_addr, byte);
+            let rem_in_page = (4096 - (va & 0x0FFF)) as usize;
+            let rem = (data.len() - off).min(rem_in_page);
+            let chunk = match rem {
+                n if n >= 8 => 8,
+                n if n >= 4 => 4,
+                n if n >= 2 => 2,
+                _ => 1,
+            };
+            let mut raw = [0u8; 8];
+            raw[..chunk].copy_from_slice(&data[off..off + chunk]);
+            self.bus
+                .write_phys(tr.phys_addr, chunk as u8, u64::from_le_bytes(raw));
+            off += chunk;
         }
         Ok(())
     }

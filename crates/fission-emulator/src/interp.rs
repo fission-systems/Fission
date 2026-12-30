@@ -905,7 +905,11 @@ impl Emulator {
     fn compact_path(&self, shadow_off: bool) -> CompactPath {
         // A shadow on registers or temporaries carries taint through every
         // op, and the compact path does none of that bookkeeping.
-        if !shadow_off || self.state.register_shadowed || self.state.unique_shadowed {
+        if !shadow_off
+            || self.state.register_shadowed
+            || self.state.unique_shadowed
+            || self.state.system_ram.is_some()
+        {
             return CompactPath::Closed;
         }
         // Something is called per op: the comparison observer hears every

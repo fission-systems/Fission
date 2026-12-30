@@ -452,4 +452,85 @@ mod tests {
         assert_eq!(stats.serial_output, b"FISS\n");
         assert_eq!(emu.metrics.unhandled_userops.len(), 0);
     }
+
+    #[test]
+    fn inline_mmio_reads_lapic_writes_vga_and_translates_paged_memory() {
+        // Real x86-64 code running with SystemBusRamAdapter attached to MachineState:
+        //   1. Read LAPIC version register at 0xFEE0_0030 -> EAX (0x0005_0014)
+        //   2. Write "HI" (with white-on-black attr 0x0F) directly to VGA 0xB8000
+        //   3. Write 0xCAFEBABE to virtual 0x0020_0000 (mapped to physical 0x0030_0000 via 4-level PML4)
+        //   4. Power off via ACPI PM1a (0x604 <- 0x2000)
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB9, 0x30, 0x00, 0xE0, 0xFE,                   // mov ecx, 0xFEE00030
+            0x44, 0x8B, 0x01,                               // mov r8d, [rcx]
+            0xB9, 0x00, 0x80, 0x0B, 0x00,                   // mov ecx, 0x000B8000
+            0x66, 0xC7, 0x01, b'H', 0x0F,                   // mov word [rcx], 0x0F48
+            0x66, 0xC7, 0x41, 0x02, b'I', 0x0F,             // mov word [rcx+2], 0x0F49
+            0xB9, 0x00, 0x00, 0x20, 0x00,                   // mov ecx, 0x00200000
+            0xC7, 0x01, 0xBE, 0xBA, 0xFE, 0xCA,             // mov dword [rcx], 0xCAFEBABE
+            0x66, 0xBA, 0x04, 0x06,                         // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                         // mov ax, 0x2000
+            0x66, 0xEF,                                     // out dx, ax
+            0xF4,                                           // hlt
+        ];
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        // Set up 4-level PML4 identity mapping first 1 GiB + remapping VA 0x20_0000 -> PA 0x30_0000.
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        let pt_remap = 0x4000u64;
+        // Identity-map PDPT[0] -> PD, and PD[0] = 0..2MB, PD[1] -> PT (maps VA 0x20_0000 -> PA 0x30_0000).
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        // Identity-map PDPT[3] (0xC000_0000..0xFFFF_FFFF, covers LAPIC 0xFEE0_0000) as 1 GiB huge page.
+        machine.bus.write_phys_u64(pdpt + 3 * 8, 0xC000_0000 | 0x83);
+        machine.bus.write_phys_u64(pd, 0x0000_0000 | 0x83); // 0..2MB identity (code at 0x10_0000, VGA at 0xB8000)
+        machine.bus.write_phys_u64(pd + 8, pt_remap | 0x03);
+        machine.bus.write_phys_u64(pt_remap, 0x0030_0000 | 0x03); // VA 0x20_0000 -> PA 0x30_0000
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        machine.cpu = crate::system::x86::X86SystemState::long_mode_flat(pml4);
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("mmio.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 32).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x0005_0014);
+        let mut m = shared.lock().unwrap();
+        assert_eq!(m.vga_lines()[0], "HI");
+        assert_eq!(m.bus.read_phys_u32(0x0030_0000), 0xCAFE_BABE);
+        assert_eq!(m.bus.read_phys_u32(0x0020_0000), 0);
+    }
 }

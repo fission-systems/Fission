@@ -301,8 +301,10 @@ impl IoDevice for LocalApic {
         "lapic"
     }
 
-    fn mmio_read(&mut self, offset: u64, _size: u8) -> u64 {
-        u64::from(self.read_reg(offset & !0x0F))
+    fn mmio_read(&mut self, offset: u64, size: u8) -> u64 {
+        let aligned = offset & !0x0F;
+        let shift = ((offset & 0x03) * 8) as u32;
+        (u64::from(self.read_reg(aligned)) >> shift) & crate::system::bus::width_mask(size)
     }
 
     fn mmio_write(&mut self, offset: u64, _size: u8, value: u64) {

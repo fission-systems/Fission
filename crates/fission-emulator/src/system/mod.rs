@@ -14,5 +14,5 @@ pub mod x86;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
 pub use env::SystemEnv;
-pub use machine::PcMachine;
+pub use machine::{PcMachine, SystemBusRamAdapter};
 pub use runner::{SystemRunStats, SystemRunner};
