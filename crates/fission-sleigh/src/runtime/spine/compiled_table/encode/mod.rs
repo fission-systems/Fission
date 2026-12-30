@@ -3,8 +3,9 @@
 //!
 //! The request is matched against constructor display pieces, the pattern and
 //! operand bits are written, and the result is read back: the requested
-//! constructors are matched against the bytes and printed, and the decoder's
-//! own choice must agree. Bytes that do not read back are never returned.
+//! constructors are matched against the bytes and printed, and what the
+//! decoder's own choice prints must be the request or a declared alias of it.
+//! Bytes that do not read back are never returned.
 
 mod assemble;
 mod bits;
@@ -47,8 +48,74 @@ pub struct InstructionRequest<'a> {
     /// be written out.
     pub syntax: &'a str,
     pub operands: &'a [Operand],
-    /// Mnemonics the normal decoder may read the bytes back as instead.
-    pub accept_aliases: &'a [&'a str],
+    /// Other ways the normal decoder may print these bytes.
+    pub accept_aliases: &'a [Alias<'a>],
+}
+
+/// What a request operand must be for an [`Alias`] to stand for the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Required {
+    Register(&'static str),
+    Immediate(i64),
+}
+
+/// Another spelling of a request, such as `mv {0}, {1}` for an `addi` of 0.
+///
+/// An alias stands for a request only when every request operand is shown by
+/// its syntax or named by a requirement, so none is dropped unseen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alias<'a> {
+    pub mnemonic: &'a str,
+    /// As [`InstructionRequest::syntax`], with `{N}` for request operand `N`.
+    pub syntax: &'a str,
+    /// Operands, by index, and what they must be.
+    pub requires: &'a [(usize, Required)],
+}
+
+/// How a printed instruction says what a request asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadsAs {
+    /// The request's own mnemonic and syntax.
+    Request,
+    /// One of [`InstructionRequest::accept_aliases`].
+    Alias,
+}
+
+/// Whether the decoder's `mnemonic` and `operands_text` say `request`.
+pub fn reads_as(
+    request: &InstructionRequest<'_>,
+    mnemonic: &str,
+    operands_text: &str,
+) -> Option<ReadsAs> {
+    let tokens = Tokens::new(request.mnemonic, request.syntax, request.operands)?;
+    if tokens.reading(mnemonic, operands_text).is_some() {
+        return Some(ReadsAs::Request);
+    }
+    reads_as_alias(request, mnemonic, operands_text).then_some(ReadsAs::Alias)
+}
+
+fn reads_as_alias(request: &InstructionRequest<'_>, mnemonic: &str, operands_text: &str) -> bool {
+    request.accept_aliases.iter().any(|alias| {
+        Tokens::alias(alias, request.operands)
+            .is_some_and(|tokens| tokens.reading(mnemonic, operands_text).is_some())
+    })
+}
+
+/// Bytes that read as the request, and how well.
+enum Read {
+    /// By the requested constructors or as a declared alias, as written.
+    Exact(Encoded),
+    /// The same, with a written number printed in another form.
+    Respelled(Encoded),
+    /// As written, by constructors other than the requested ones.
+    SameText(Encoded),
+}
+
+/// What to return when no bytes read [`Read::Exact`].
+#[derive(Default)]
+struct Fallbacks {
+    respelled: Option<Encoded>,
+    same_text: Option<Encoded>,
 }
 
 /// Encoded bytes and how the decoder reads them.
@@ -248,9 +315,7 @@ impl Encoder {
         let spelled = self.roots.get(&normalized(request.mnemonic));
         let mut known = spelled.is_some();
         let mut failure = EncodeError::NoMatchingSyntax;
-        // Bytes that read as the request with a number in another form, in
-        // case no bytes read as it was written.
-        let mut respelled = None;
+        let mut fallbacks = Fallbacks::default();
         let candidates = self.orders.get(ROOT).into_iter().flatten().filter(|index| {
             self.computed.contains(index) || spelled.is_some_and(|set| set.contains(index))
         });
@@ -258,13 +323,13 @@ impl Encoder {
             let (nodes, mnemonic_matched) = parser.root(ROOT, index);
             known |= mnemonic_matched;
             for node in &nodes {
-                match self.realize(node, &tokens, request, address, &mut respelled) {
+                match self.realize(node, &tokens, request, address, &mut fallbacks) {
                     Ok(encoded) => return Ok(encoded),
                     Err(error) => failure.keep(error),
                 }
             }
         }
-        if let Some(encoded) = respelled {
+        if let Some(encoded) = fallbacks.respelled.or(fallbacks.same_text) {
             return Ok(encoded);
         }
         if !known {
@@ -280,14 +345,14 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
-        respelled: &mut Option<Encoded>,
+        fallbacks: &mut Fallbacks,
     ) -> Result<Encoded, EncodeError> {
-        let mut failure = match self.write(node, tokens, request, address, respelled) {
+        let mut failure = match self.write(node, tokens, request, address, fallbacks) {
             Ok(encoded) => return Ok(encoded),
             Err(error) => error,
         };
         for wrapper in &self.wrappers {
-            match self.write(&wrapper.wrap(node), tokens, request, address, respelled) {
+            match self.write(&wrapper.wrap(node), tokens, request, address, fallbacks) {
                 Ok(encoded) => return Ok(encoded),
                 Err(error) => failure.keep(error),
             }
@@ -302,7 +367,7 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
-        respelled: &mut Option<Encoded>,
+        fallbacks: &mut Fallbacks,
     ) -> Result<Encoded, EncodeError> {
         let reject = |rejection| match rejection {
             Rejection::NotRepresentable { operand } => EncodeError::NotRepresentable {
@@ -319,9 +384,12 @@ impl Encoder {
                 .map_err(reject)
                 .and_then(|candidate| self.read_back(candidate, tokens, request, address));
             match read {
-                Ok((Reading::Exact, encoded)) => return Ok(encoded),
-                Ok((Reading::Respelled, encoded)) => {
-                    respelled.get_or_insert(encoded);
+                Ok(Read::Exact(encoded)) => return Ok(encoded),
+                Ok(Read::Respelled(encoded)) => {
+                    fallbacks.respelled.get_or_insert(encoded);
+                }
+                Ok(Read::SameText(encoded)) => {
+                    fallbacks.same_text.get_or_insert(encoded);
                 }
                 Err(error) => failure.keep(error),
             }
@@ -335,7 +403,7 @@ impl Encoder {
         tokens: &Tokens<'_>,
         request: &InstructionRequest<'_>,
         address: u64,
-    ) -> Result<(Reading, Encoded), EncodeError> {
+    ) -> Result<Read, EncodeError> {
         let compiled = self.tracer.compiled();
         let length = candidate.bytes.len();
         let mut window = candidate.bytes.clone();
@@ -362,28 +430,39 @@ impl Encoder {
         };
         let mut wanted = candidate.constructors;
         wanted.sort();
-        let same_constructors = self
-            .tracer
-            .trace(&window, address)
-            .is_ok_and(|(mut found, _)| {
-                found.sort();
-                found == wanted
-            });
-        let listed = request
-            .accept_aliases
-            .iter()
-            .any(|alias| alias.eq_ignore_ascii_case(&decoded.mnemonic));
-        if decoded.length == length && (same_constructors || listed) {
-            let encoded = Encoded {
-                bytes: candidate.bytes,
-                unspecified: candidate.unspecified,
-                decoded,
-            };
-            Ok((reading, encoded))
-        } else {
-            Err(EncodeError::Shadowed {
-                decoded_as: decoded.mnemonic,
-            })
+        let same_constructors = || {
+            self.tracer
+                .trace(&window, address)
+                .is_ok_and(|(mut found, _)| {
+                    found.sort();
+                    found == wanted
+                })
+        };
+        let shadowed = EncodeError::Shadowed {
+            decoded_as: decoded.mnemonic.clone(),
+        };
+        if decoded.length != length {
+            return Err(shadowed);
         }
+        // Whether the decoder's choice says the request by the requested
+        // constructors or as a declared alias.
+        let requested = match tokens.reading(&decoded.mnemonic, &decoded.operands_text) {
+            None if reads_as_alias(request, &decoded.mnemonic, &decoded.operands_text) => true,
+            None => return Err(shadowed),
+            Some(_) if same_constructors() => true,
+            // Other constructors print the request as it was written.
+            Some(Reading::Exact) => false,
+            Some(Reading::Respelled) => return Err(shadowed),
+        };
+        let encoded = Encoded {
+            bytes: candidate.bytes,
+            unspecified: candidate.unspecified,
+            decoded,
+        };
+        Ok(match reading {
+            _ if !requested => Read::SameText(encoded),
+            Reading::Exact => Read::Exact(encoded),
+            Reading::Respelled => Read::Respelled(encoded),
+        })
     }
 }

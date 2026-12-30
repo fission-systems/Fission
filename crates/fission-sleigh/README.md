@@ -46,8 +46,9 @@ Supporting types/functions:
 
 `runtime::Encoder` writes one instruction's bytes from the same tables the decoder
 reads: a mnemonic, the operand syntax as the decoder prints it (`{}` where an
-`Operand` goes, or the operand written out) and an address. It never returns bytes
-it did not decode back as the request, and it has no per-ISA code.
+`Operand` goes, or the operand written out) and an address. It returns only bytes
+the decoder prints back as the request or as a declared alias of it, and it has no
+per-ISA code.
 
 ```rust
 let frontend = RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default")?;
@@ -71,13 +72,32 @@ value, compared modulo 2^64. A written number keeps its sign (`-0xd` can be a
 negation, which `0xfffffffffffffff3` is not); it may be read back in another
 form (`16` as `0x10`) when no bytes read back as it was written.
 
+The decoder often prints an instruction as a pseudo-instruction. Each `Alias` in
+`accept_aliases` declares one such spelling, with `{N}` for request operand `N`
+and the values the spelling leaves out:
+
+```rust
+// `addi a0, a1, 0` prints as `mv a0,a1`.
+let mv = Alias {
+    mnemonic: "mv",
+    syntax: "{0}, {1}",
+    requires: &[(2, Required::Immediate(0))],
+};
+```
+
+An alias stands for a request only when every operand is shown or required, so a
+value cannot be lost unseen. When the decoder prints the request itself but picks
+other constructors than the ones written, those bytes are returned only if no
+others are. `runtime::reads_as` answers the same question for a decoded
+instruction.
+
 Limits:
 
 - `Encoded::unspecified` marks the bits that neither the tables nor the request
   decided. They are zero; some hardware wants ones there (AArch64 `ldar`).
 - Only the language's default context is encoded, so a mode selected by context,
   such as Thumb, is out of reach, as are prefixes that consume bytes.
-- A mnemonic listed in `accept_aliases` is trusted to mean the same.
+- A declared alias is trusted to mean the same as the request.
 - The search is bounded, so a form can be missed, or found longer than it has
   to be.
 

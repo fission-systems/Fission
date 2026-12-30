@@ -4,16 +4,15 @@
 
 use std::sync::OnceLock;
 
-use fission_sleigh::runtime::{Encoder, InstructionRequest, Operand, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{Alias, Encoder, InstructionRequest, Operand, RuntimeSleighFrontend};
 
 use super::asm::Pending;
 
-/// An instruction's mnemonic and the pseudo-instructions its bytes may be read
-/// back as.
+/// An instruction's mnemonic and the other ways its bytes may be printed.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Insn {
     pub mnemonic: &'static str,
-    pub aliases: &'static [&'static str],
+    pub aliases: &'static [Alias<'static>],
 }
 
 impl Insn {
@@ -24,7 +23,7 @@ impl Insn {
         }
     }
 
-    pub const fn or_read_as(mut self, aliases: &'static [&'static str]) -> Self {
+    pub const fn or_read_as(mut self, aliases: &'static [Alias<'static>]) -> Self {
         self.aliases = aliases;
         self
     }

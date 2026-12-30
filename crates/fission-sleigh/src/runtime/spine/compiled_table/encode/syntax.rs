@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use super::Operand;
+use super::{Alias, Operand, Required};
 
 #[derive(Debug, Clone, Copy)]
 enum Token<'a> {
@@ -48,18 +48,37 @@ fn significant(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().filter(|c| !c.is_whitespace())
 }
 
+/// `N` and what follows `}`, when `text` is the inside of `{N}` and the rest.
+fn placeholder(text: &str) -> Option<(usize, &str)> {
+    let (digits, rest) = text.split_once('}')?;
+    let all_digits = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    all_digits
+        .then(|| digits.parse().ok())
+        .flatten()
+        .map(|n| (n, rest))
+}
+
 fn continues_a_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
 impl<'a> Tokens<'a> {
-    /// `None` when `{}` and `operands` do not pair up.
-    pub(super) fn new(mnemonic: &str, syntax: &str, operands: &'a [Operand]) -> Option<Self> {
+    /// The mnemonic's tokens, then the boundary when `syntax` has operands.
+    fn start(mnemonic: &str, syntax: &str) -> Self {
         let mut tokens: Vec<Token<'a>> = normalized(mnemonic).chars().map(Token::Char).collect();
         let mnemonic = tokens.len();
         if significant(syntax).next().is_some() {
             tokens.push(Token::Boundary);
         }
+        Self { tokens, mnemonic }
+    }
+
+    /// `None` when `{}` and `operands` do not pair up.
+    pub(super) fn new(mnemonic: &str, syntax: &str, operands: &'a [Operand]) -> Option<Self> {
+        let Self {
+            mut tokens,
+            mnemonic,
+        } = Self::start(mnemonic, syntax);
         let mut operands = operands.iter();
         for (index, part) in syntax.split("{}").enumerate() {
             if index > 0 {
@@ -70,6 +89,45 @@ impl<'a> Tokens<'a> {
         operands
             .next()
             .is_none()
+            .then_some(Self { tokens, mnemonic })
+    }
+
+    /// What `alias` prints for a request's `operands`. `None` unless every
+    /// requirement holds and every operand is shown or required.
+    pub(super) fn alias(alias: &Alias<'_>, operands: &'a [Operand]) -> Option<Self> {
+        let mut seen = vec![false; operands.len()];
+        for &(index, required) in alias.requires {
+            let holds = match (required, operands.get(index)?) {
+                (Required::Register(name), Operand::Register(found)) => name == found,
+                (Required::Immediate(value), Operand::Immediate(found)) => value == *found,
+                _ => false,
+            };
+            if !holds {
+                return None;
+            }
+            seen[index] = true;
+        }
+        let Self {
+            mut tokens,
+            mnemonic,
+        } = Self::start(alias.mnemonic, alias.syntax);
+        let mut rest = alias.syntax;
+        while let Some(open) = rest.find('{') {
+            tokens.extend(significant(&rest[..open]).map(Token::Char));
+            rest = &rest[open + 1..];
+            match placeholder(rest) {
+                Some((index, after)) => {
+                    tokens.push(Token::Hole(operands.get(index)?));
+                    seen[index] = true;
+                    rest = after;
+                }
+                // A brace the display prints, as around a register list.
+                None => tokens.push(Token::Char('{')),
+            }
+        }
+        tokens.extend(significant(rest).map(Token::Char));
+        seen.iter()
+            .all(|&seen| seen)
             .then_some(Self { tokens, mnemonic })
     }
 
@@ -334,6 +392,24 @@ mod tests {
         assert_eq!(tokens.literal(start, "BL"), None);
         let number = tokens.literal(comma, ", ").unwrap();
         assert_eq!(tokens.number(number), Some((tokens.len(), 5)));
+    }
+
+    #[test]
+    fn a_brace_the_display_prints_is_not_a_placeholder() {
+        let ops = [reg("sp"), reg("lr")];
+        let alias = Alias {
+            mnemonic: "push",
+            syntax: "{0}!,{r4,{1}}",
+            requires: &[],
+        };
+        let tokens = Tokens::alias(&alias, &ops).unwrap();
+        assert!(tokens.matches("push", "sp!,{r4,lr}"));
+        assert!(!tokens.matches("push", "sp!,{r4,r5}"));
+        let out_of_range = Alias {
+            syntax: "{0}, {2}",
+            ..alias
+        };
+        assert!(Tokens::alias(&out_of_range, &ops).is_none());
     }
 
     #[test]

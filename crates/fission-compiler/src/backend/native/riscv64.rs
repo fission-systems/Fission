@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use fission_sleigh::runtime::Operand;
+use fission_sleigh::runtime::{Alias, Operand, Required};
 
 use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, LocalSymbol, Pending, Reg};
 use super::sleigh::{Insn, Sleigh};
@@ -31,8 +31,25 @@ const T5: u32 = 30;
 /// Address scratch of large stack offsets.
 const T6: u32 = 31;
 
+/// A pseudo-instruction the tables print for a base instruction.
+const fn alias(
+    mnemonic: &'static str,
+    syntax: &'static str,
+    requires: &'static [(usize, Required)],
+) -> Alias<'static> {
+    Alias {
+        mnemonic,
+        syntax,
+        requires,
+    }
+}
+
+const IS_ZERO: Required = Required::Register("zero");
+const IS_RA: Required = Required::Register("ra");
+const NO_IMMEDIATE: Required = Required::Immediate(0);
+
 const ADD: Insn = Insn::new("add");
-const SUB: Insn = Insn::new("sub").or_read_as(&["neg"]);
+const SUB: Insn = Insn::new("sub").or_read_as(&[alias("neg", "{0}, {2}", &[(1, IS_ZERO)])]);
 const SLL: Insn = Insn::new("sll");
 const SLT: Insn = Insn::new("slt");
 const SLTU: Insn = Insn::new("sltu");
@@ -41,19 +58,29 @@ const SRL: Insn = Insn::new("srl");
 const SRA: Insn = Insn::new("sra");
 const OR: Insn = Insn::new("or");
 const AND: Insn = Insn::new("and");
-const ADDI: Insn = Insn::new("addi").or_read_as(&["nop", "mv", "li"]);
-const ADDIW: Insn = Insn::new("addiw").or_read_as(&["sext.w"]);
+const ADDI: Insn = Insn::new("addi").or_read_as(&[
+    alias("nop", "", &[(0, IS_ZERO), (1, IS_ZERO), (2, NO_IMMEDIATE)]),
+    alias("mv", "{0}, {1}", &[(2, NO_IMMEDIATE)]),
+    alias("li", "{0}, {2}", &[(1, IS_ZERO)]),
+]);
+const ADDIW: Insn =
+    Insn::new("addiw").or_read_as(&[alias("sext.w", "{0}, {1}", &[(2, NO_IMMEDIATE)])]);
 const ANDI: Insn = Insn::new("andi");
 const ORI: Insn = Insn::new("ori");
-const XORI: Insn = Insn::new("xori").or_read_as(&["not"]);
+const XORI: Insn =
+    Insn::new("xori").or_read_as(&[alias("not", "{0}, {1}", &[(2, Required::Immediate(-1))])]);
 const SLTIU: Insn = Insn::new("sltiu");
 const SLLI: Insn = Insn::new("slli");
 const SRLI: Insn = Insn::new("srli");
 const SRAI: Insn = Insn::new("srai");
 const LUI: Insn = Insn::new("lui");
 const AUIPC: Insn = Insn::new("auipc");
-const JAL: Insn = Insn::new("jal").or_read_as(&["j"]);
-const JALR: Insn = Insn::new("jalr").or_read_as(&["ret", "jr"]);
+const JAL: Insn = Insn::new("jal").or_read_as(&[alias("j", "{1}", &[(0, IS_ZERO)])]);
+const JALR: Insn = Insn::new("jalr").or_read_as(&[
+    alias("ret", "", &[(0, IS_ZERO), (1, IS_RA), (2, NO_IMMEDIATE)]),
+    alias("jr", "{1}", &[(0, IS_ZERO), (2, NO_IMMEDIATE)]),
+    alias("jr", "{2}({1})", &[(0, IS_ZERO)]),
+]);
 const EBREAK: Insn = Insn::new("ebreak");
 const BEQ: Insn = Insn::new("beq");
 const BNE: Insn = Insn::new("bne");

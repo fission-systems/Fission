@@ -2,8 +2,53 @@
 //! `llvm-mc`'s.
 
 use fission_sleigh::runtime::{
-    EncodeError, Encoder, InstructionRequest, Operand, RuntimeSleighFrontend,
+    reads_as, Alias, EncodeError, Encoder, InstructionRequest, Operand, ReadsAs, Required,
+    RuntimeSleighFrontend,
 };
+
+/// AArch64 prints an `add` of `#0` to or from `sp` as `mov`.
+const MOV_FROM_ADD: Alias<'static> = Alias {
+    mnemonic: "mov",
+    syntax: "{0}, {1}",
+    requires: &[(2, Required::Immediate(0))],
+};
+/// AArch64 prints an offset of zero as no offset.
+const LDR_BARE: Alias<'static> = Alias {
+    mnemonic: "ldr",
+    syntax: "{0}, [{1}]",
+    requires: &[(2, Required::Immediate(0))],
+};
+const MV: Alias<'static> = Alias {
+    mnemonic: "mv",
+    syntax: "{0}, {1}",
+    requires: &[(2, Required::Immediate(0))],
+};
+const LI: Alias<'static> = Alias {
+    mnemonic: "li",
+    syntax: "{0}, {2}",
+    requires: &[(1, Required::Register("zero"))],
+};
+
+fn request<'a>(
+    mnemonic: &'a str,
+    syntax: &'a str,
+    operands: &'a [Operand],
+    accept_aliases: &'a [Alias<'a>],
+) -> InstructionRequest<'a> {
+    InstructionRequest {
+        mnemonic,
+        syntax,
+        operands,
+        accept_aliases,
+    }
+}
+
+/// The word `request` encodes to at `0x1000`.
+fn word(encoder: &Encoder, request: &InstructionRequest<'_>) -> Result<u32, EncodeError> {
+    encoder
+        .encode(request, 0x1000)
+        .map(|encoded| u32::from_le_bytes(encoded.bytes.try_into().expect("one word")))
+}
 
 fn reg(name: &str) -> Operand {
     Operand::Register(name.into())
@@ -180,7 +225,7 @@ fn a_more_specific_reading_is_an_error_unless_listed() {
             decoded_as: "mv".into()
         }
     );
-    request.accept_aliases = &["mv"];
+    request.accept_aliases = &[MV];
     let encoded = e.encode(&request, 0).unwrap();
     assert_eq!(
         (encoded.bytes, encoded.decoded.mnemonic.as_str()),
@@ -288,10 +333,125 @@ fn aarch64_forms_that_cannot_be_encoded_are_errors() {
         e.encode(&request, 0),
         Err(EncodeError::Shadowed { .. })
     ));
-    request.accept_aliases = &["ldr"];
+    request.accept_aliases = &[LDR_BARE];
     assert_eq!(
         e.encode(&request, 0).map(|x| x.bytes),
         Ok(vec![0xe9, 0x03, 0x40, 0xf9])
+    );
+}
+
+/// Register 31 as a base is `sp`, so no bytes mean `[xzr]`.
+#[test]
+fn a_zero_register_base_is_refused() {
+    let e = aarch64();
+    for mnemonic in ["ldr", "str"] {
+        let operands = [reg("x1"), reg("xzr")];
+        assert_eq!(
+            word(&e, &request(mnemonic, "{}, [{}]", &operands, &[])),
+            Err(EncodeError::Shadowed {
+                decoded_as: mnemonic.into()
+            })
+        );
+    }
+}
+
+#[test]
+fn an_alias_must_show_the_operands_asked_for() {
+    let e = aarch64();
+    for (rd, rn) in [("x1", "xzr"), ("sp", "xzr"), ("xzr", "sp")] {
+        let operands = [reg(rd), reg(rn), imm(0)];
+        assert_eq!(
+            word(
+                &e,
+                &request("add", "{}, {}, #{}", &operands, &[MOV_FROM_ADD])
+            ),
+            Err(EncodeError::Shadowed {
+                decoded_as: "mov".into()
+            }),
+            "add {rd}, {rn}, #0"
+        );
+    }
+    let operands = [reg("x1"), reg("xzr"), imm(0)];
+    assert_eq!(
+        word(&e, &request("ldr", "{}, [{}, #{}]", &operands, &[LDR_BARE])),
+        Err(EncodeError::Shadowed {
+            decoded_as: "ldr".into()
+        })
+    );
+}
+
+#[test]
+fn a_declared_alias_is_accepted() {
+    let e = aarch64();
+    let add = [reg("x9"), reg("sp"), imm(0)];
+    assert_eq!(
+        word(&e, &request("add", "{}, {}, #{}", &add, &[MOV_FROM_ADD])),
+        Ok(0x9100_03e9)
+    );
+    let ldr = [reg("x1"), reg("x2"), imm(0)];
+    assert_eq!(
+        word(&e, &request("ldr", "{}, [{}, #{}]", &ldr, &[LDR_BARE])),
+        Ok(0xf940_0041)
+    );
+}
+
+/// Constructors other than the requested ones print these exactly.
+#[test]
+fn a_same_text_reading_is_accepted() {
+    let e = aarch64();
+    let add = [reg("x1"), reg("sp"), reg("xzr")];
+    assert_eq!(
+        word(&e, &request("add", "{}, {}, {}", &add, &[])),
+        Ok(0x8b3f_63e1)
+    );
+    let ubfx = [reg("x0"), reg("xzr"), imm(0), imm(8)];
+    assert_eq!(
+        word(&e, &request("ubfx", "{}, {}, #{}, #{}", &ubfx, &[])),
+        Ok(0xd340_1fe0)
+    );
+}
+
+/// The bytes of `cmp xzr, x1` read as `negs`, and those that read as `cmp`
+/// compare `sp`.
+#[test]
+fn another_mnemonic_is_still_refused() {
+    let e = aarch64();
+    let operands = [reg("xzr"), reg("x1")];
+    let got = word(&e, &request("cmp", "{}, {}", &operands, &[]));
+    assert!(matches!(got, Err(EncodeError::Shadowed { .. })), "{got:x?}");
+}
+
+#[test]
+fn an_alias_cannot_drop_an_operand_silently() {
+    const DROPS_THE_IMMEDIATE: Alias<'static> = Alias {
+        mnemonic: "mv",
+        syntax: "{0}, {1}",
+        requires: &[],
+    };
+    let addi = "{}, {}, {}";
+    let five = [reg("a0"), reg("a1"), imm(5)];
+    for aliases in [[DROPS_THE_IMMEDIATE], [MV]] {
+        assert_eq!(
+            reads_as(&request("addi", addi, &five, &aliases), "mv", "a0,a1"),
+            None,
+            "{aliases:?}"
+        );
+    }
+    let zero = [reg("a0"), reg("a1"), imm(0)];
+    let moved = request("addi", addi, &zero, &[MV]);
+    assert_eq!(reads_as(&moved, "mv", "a0,a1"), Some(ReadsAs::Alias));
+    assert_eq!(
+        reads_as(&moved, "addi", "a0,a1,0x0"),
+        Some(ReadsAs::Request)
+    );
+    let loaded = [reg("a0"), reg("zero"), imm(5)];
+    assert_eq!(
+        reads_as(&request("addi", addi, &loaded, &[LI]), "li", "a0,0x5"),
+        Some(ReadsAs::Alias)
+    );
+    assert_eq!(
+        reads_as(&request("addi", addi, &five, &[LI]), "li", "a0,0x5"),
+        None
     );
 }
 

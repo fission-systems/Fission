@@ -106,7 +106,7 @@ pub use sla_maps::{
     SlaRuntimeMaps,
 };
 pub use spine::compiled_table::encode::{
-    EncodeError, Encoded, Encoder, InstructionRequest, Operand,
+    reads_as, Alias, EncodeError, Encoded, Encoder, InstructionRequest, Operand, ReadsAs, Required,
 };
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
 pub use userop_classes::{classed_userop_names, userop_class_of, userop_classes};

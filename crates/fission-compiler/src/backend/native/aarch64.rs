@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use fission_sleigh::runtime::Operand;
+use fission_sleigh::runtime::{Alias, Operand, Required};
 
 use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, Pending, Reg};
 use super::sleigh::{Insn, Sleigh};
@@ -18,10 +18,25 @@ const T2: u32 = 11;
 const SCRATCH: u32 = 17;
 const LR: u32 = 30;
 
+/// An `add` of `#0` to or from `sp` prints as `mov`.
+const MOV_FROM_ADD: Alias<'static> = Alias {
+    mnemonic: "mov",
+    syntax: "{0}, {1}",
+    requires: &[(2, Required::Immediate(0))],
+};
+
+/// The tables do not print an offset of zero.
+const fn bare(mnemonic: &'static str) -> Alias<'static> {
+    Alias {
+        mnemonic,
+        syntax: "{0}, [{1}]",
+        requires: &[(2, Required::Immediate(0))],
+    }
+}
+
 const MOV: Insn = Insn::new("mov");
 const MOVK: Insn = Insn::new("movk");
-/// Adding `#0` to or from `SP` is read as `mov`.
-const ADD: Insn = Insn::new("add").or_read_as(&["mov"]);
+const ADD: Insn = Insn::new("add").or_read_as(&[MOV_FROM_ADD]);
 const SUB: Insn = Insn::new("sub");
 const AND: Insn = Insn::new("and");
 const ORR: Insn = Insn::new("orr");
@@ -40,16 +55,15 @@ const SBFX: Insn = Insn::new("sbfx");
 const UBFX: Insn = Insn::new("ubfx");
 const CMP: Insn = Insn::new("cmp");
 const CSET: Insn = Insn::new("cset");
-// Offset zero has a form of its own, under the same mnemonic.
-const LDR: Insn = Insn::new("ldr").or_read_as(&["ldr"]);
-const LDRB: Insn = Insn::new("ldrb").or_read_as(&["ldrb"]);
-const LDRH: Insn = Insn::new("ldrh").or_read_as(&["ldrh"]);
-const LDRSB: Insn = Insn::new("ldrsb").or_read_as(&["ldrsb"]);
-const LDRSH: Insn = Insn::new("ldrsh").or_read_as(&["ldrsh"]);
-const LDRSW: Insn = Insn::new("ldrsw").or_read_as(&["ldrsw"]);
-const STR: Insn = Insn::new("str").or_read_as(&["str"]);
-const STRB: Insn = Insn::new("strb").or_read_as(&["strb"]);
-const STRH: Insn = Insn::new("strh").or_read_as(&["strh"]);
+const LDR: Insn = Insn::new("ldr").or_read_as(&[bare("ldr")]);
+const LDRB: Insn = Insn::new("ldrb").or_read_as(&[bare("ldrb")]);
+const LDRH: Insn = Insn::new("ldrh").or_read_as(&[bare("ldrh")]);
+const LDRSB: Insn = Insn::new("ldrsb").or_read_as(&[bare("ldrsb")]);
+const LDRSH: Insn = Insn::new("ldrsh").or_read_as(&[bare("ldrsh")]);
+const LDRSW: Insn = Insn::new("ldrsw").or_read_as(&[bare("ldrsw")]);
+const STR: Insn = Insn::new("str").or_read_as(&[bare("str")]);
+const STRB: Insn = Insn::new("strb").or_read_as(&[bare("strb")]);
+const STRH: Insn = Insn::new("strh").or_read_as(&[bare("strh")]);
 const ADRP: Insn = Insn::new("adrp");
 const B: Insn = Insn::new("b");
 const BL: Insn = Insn::new("bl");
