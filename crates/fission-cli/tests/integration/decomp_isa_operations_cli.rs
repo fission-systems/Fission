@@ -80,13 +80,16 @@ fn a_mips_r6_quotient_survives_its_divisor_check() {
     let jrc_ra = [0xd8, 0x1f, 0x00, 0x00];
     let check = [0x00, 0xa0, 0x01, 0xf4];
     for (divide, value) in [
-        ([0x00, 0x85, 0x10, 0x9b], "return a1 / a2;"),
-        ([0x00, 0x85, 0x10, 0xda], "return a1 % a2;"),
+        ([0x00, 0x85, 0x10, 0x9b], "v1 = a1 / a2;"),
+        ([0x00, 0x85, 0x10, 0xda], "v1 = a1 % a2;"),
     ] {
         let code = [divide, check, jrc_ra].concat();
         let code = decompile("r6-divide", "MIPS:BE:32:R6", &jrc_ra, &code);
         assert!(code.contains("trap(7);"), "{code}");
-        assert!(code.contains(value), "{code}");
+        assert!(
+            code.contains(value) && code.contains("return v1;"),
+            "{code}"
+        );
     }
 }
 
