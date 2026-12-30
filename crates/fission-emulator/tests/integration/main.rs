@@ -93,6 +93,7 @@ mod srd_semantic_replay;
 mod static_crt_profile;
 mod symbolic_control_flow;
 mod symbolic_in_place;
+mod system_x86;
 mod taint_flow;
 mod taint_through_memory;
 mod threaded_runs;
