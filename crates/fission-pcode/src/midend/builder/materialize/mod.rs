@@ -1024,7 +1024,7 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend::builder) fn output_is_mapped_global_memory(
+    pub(in crate::midend) fn output_is_mapped_global_memory(
         &self,
         output: &Varnode,
     ) -> bool {
