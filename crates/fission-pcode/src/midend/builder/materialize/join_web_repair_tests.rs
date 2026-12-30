@@ -15,7 +15,7 @@ use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_S
 
 const LR: u64 = 0x58;
 
-fn reg(offset: u64) -> Varnode {
+pub(super) fn reg(offset: u64) -> Varnode {
     Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
         offset,
@@ -180,7 +180,7 @@ fn join_block(index: u32, start: u64) -> PcodeBasicBlock {
     )
 }
 
-fn options() -> MlilPreviewOptions {
+pub(super) fn options() -> MlilPreviewOptions {
     let mut options = test_options();
     options.calling_convention = CallingConvention::Arm32;
     options.is_64bit = false;
@@ -306,7 +306,7 @@ fn movw_movt_then_join(base: u64, lo: i64, hi: i64) -> Vec<PcodeOp> {
     ops
 }
 
-fn two_nested_movw_movt_arms() -> PcodeFunction {
+pub(super) fn two_nested_movw_movt_arms() -> PcodeFunction {
     nested_arms(
         movw_movt_then_join(0x3000, 0x4530, 6),
         movw_movt_then_join(0x4000, 0x1111, 7),

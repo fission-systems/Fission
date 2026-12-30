@@ -4,6 +4,7 @@
 //! `li r3,42; blr`.
 
 use fission_loader::loader::LoadedBinary;
+use fission_loader::loader::pipeline::LoaderPipeline;
 use std::path::Path;
 
 const TEXT_ADDRESS: u64 = 0x8000_3100;
@@ -157,4 +158,15 @@ fn dol_refuses_truncated_or_out_of_bounds_headers() {
     let mut bad = bytes;
     bad[0x00..0x04].copy_from_slice(&0xe0u32.to_be_bytes());
     assert!(LoadedBinary::from_bytes(bad, "bad.dol".to_string()).is_err());
+}
+
+/// A DOL has no magic, so routing has to check the header whole: every text
+/// file longer than the header has non-zero words where the section tables are.
+#[test]
+fn a_text_file_is_not_routed_to_the_dol_loader() {
+    let mut text = b"{\n  \"schema_version\": 2,\n".to_vec();
+    while text.len() < 0x555 {
+        text.extend_from_slice(b"  \"name\": \"value\",\n");
+    }
+    assert!(LoaderPipeline::route(&text).is_err());
 }

@@ -12,11 +12,11 @@ Run `fission_cli --help` for the installed command list and
 | Task | Commands |
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
-| Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Decompile and examine IR | `decomp`, `decomp-dir`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
 | Compile a strict C subset to P-code, LLVM IR, or a RV64I/AArch64 object | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
-| Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Run and verify behavior | `debug`, `sandbox`, `call`, `verify`, `boot` |
 | Record runtime evidence | `evidence` |
 | Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
@@ -583,11 +583,35 @@ step the run never reaches, or a replay that cannot be made exact is a script
 error. Recording must start at launch, so there is no `record(on)`; snapshot
 and restore are not exposed to scripts yet.
 `--emulator` needs a build with the default `debugger` feature.
+`--relations` enables static relation queries. It builds the canonical
+disassembly-backed xref index once and derives the call graph from it; this is
+off by default because it decodes the binary's discovered functions. With it,
+scripts can call `binary.callers(address)`, `binary.callees(address)`,
+`binary.tail_callers(address)`, `binary.tail_callees(address)`,
+`binary.call_sites_to(address)`, `binary.xrefs_to(address)`, and
+`binary.xrefs_from(address)`. Addresses are integers; use `addr("0x...")` for
+addresses read from `binary.functions()` or xref records. Call graph rows have
+`address`, `name`, and `count`; call-site rows have `site` and `caller`; xref
+rows match the nested JSON records from `fission_cli xrefs --json`.
+
+```rhai
+let target = addr("0x401000");
+for caller in binary.callers(target) {
+    emit(#{ kind: "caller", address: caller.address, name: caller.name, count: caller.count });
+}
+for reference in binary.xrefs_to(target) {
+    emit(#{ kind: "xref", address: reference.source.address, relation: reference.kind });
+}
+```
+
+Without `--relations`, a call-graph or xref query reports that static
+relations are disabled. `ScriptOptions::static_relations` enables the same API
+for Rust callers.
+
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
 `--max-ops`, `--max-output-bytes`, and `--max-findings` override the rest of `ScriptLimits`.
 
-Scripts cannot decompile or query xrefs; run those commands and feed their
-JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
+Scripts cannot decompile. `crates/fission-script/examples/list_imports.rhai`
 is a small example.
 
 ## Debug Command
@@ -1812,6 +1836,108 @@ recovered variables/mappings. Conflicts with `--benchmark`.
 Adds timing metadata in JSON output.
 
 This is useful for benchmark/reporting workflows, but it does not turn `decomp` into the corpus benchmark runner.
+
+---
+
+## Decomp-dir Command
+
+`decomp-dir` decompiles every program under a folder, recursively, in one
+process.
+
+```bash
+fission_cli decomp-dir rootfs -o out
+fission_cli decomp-dir rootfs -o out --jobs 8 --skip lib/huge.so
+fission_cli decomp-dir rootfs -o out --json --no-stats
+```
+
+Each program gets the output `decomp <file> --project` would print, or with
+`--json` the output of `decomp <file> --all --json`. Saved decisions beside a
+file are applied as `decomp` applies them.
+
+`OUT` holds:
+
+- `files/<relative path>.c` (`.json` with `--json`), one per program that
+  produced output. Paths that differ only in letter case (`Foo`, `foo`) each
+  get `~` and 8 hex digits before the extension, on every system, so that
+  neither replaces the other where case is ignored; a row's `output` names its
+  file;
+- `summary.json`: `results`, one row per attempted file; `skipped`, the files
+  left out with the reason; `still_running`, functions abandoned at their
+  deadline that never ended; and `not_reproduced`, work that was in flight when
+  an earlier run died and did not fail alone. `--json` prints the same object to
+  stdout;
+- `journal.jsonl`: what was started and finished. Keep it to resume.
+
+A row's `status` is `ok`, `partial` (there is output; some functions failed or
+timed out), `failed` (no output; see `error`) or `crashed`. A binary that
+fails does not stop the others. The exit status is non-zero only when every
+attempted file failed; under `--contract v1` some failures are
+`partial_failure` with `--fail-on-partial`, and all of them is
+`all_items_failed`.
+
+A second run over the same `OUT` reuses `ok` results while the input, its saved
+decisions, the debug files loading it reads (PDB, split DWARF, split parts),
+this `fission_cli` build and the output options are unchanged, and the output
+file is as it was written. `--force` redoes everything; use it after changing
+libraries, signature files or the configuration. Two runs cannot share an `OUT`
+at once.
+
+Options:
+
+- `--jobs <N>`: functions rendered at once across all binaries (default: all
+  cores). At most four binaries are held in memory at once, and never more than
+  `N`;
+- `--skip <PATH>`: leave out a file or a folder, relative to `DIR`
+  (repeatable);
+- `--timeout-ms`, `--work-limit`, `--no-warnings`,
+  `--include-nonuser-functions`, `--no-stats`: as for `decomp`.
+
+Symbolic links are not followed, containers (zip, ar, gzip, universal
+archives, ...) are not expanded, files that are not programs are listed as
+skipped, `OUT` must be outside `DIR`, and `OUT/files`, where outputs go, must
+not overlap it. `--library-path`, `--no-db`,
+`--no-unpack` and `--resource-root` apply to every file. `--language`,
+`--arch`, `--member`, `--base`, `--entry` and `--db` describe one program and
+are ignored with a warning.
+
+### Finding what stopped a run
+
+While it runs, a line on stderr every ten seconds names the unit that has been
+running longest, a function or a stage (`load`, `discover`, `facts`,
+`assemble`):
+
+```text
+[files 3/214] [functions 1840] longest: lib/libx.so 0x4012a0 parse_header 94s
+```
+
+**A hang.** A function that passes its deadline (`--timeout-ms`, five minutes
+unless the configuration says otherwise) is abandoned, counted as timed out and
+listed in `still_running` if it never ends. A stage has no deadline: press
+Ctrl+C. That (and SIGTERM) prints everything in flight, records that the run
+was interrupted so that nothing is blamed for it, and exits with status 130.
+SIGHUP (a closed terminal) does the same unless the process ignores it, as under
+`nohup`.
+Each unit comes with the `decomp` command that runs it alone; `--skip` the file
+to go on without it.
+
+**A crash** ends the whole process. Run the same command again:
+
+1. What was in flight is run alone first: each suspect function by itself, and
+   a file whose stage was in flight by itself. What survives is cleared and
+   listed in `not_reproduced`, and on stderr before the rest of the run.
+2. What the process dies in while alone is proven. The run after that leaves a
+   proven function out (the row is `partial` and lists `crashed_functions`), or
+   does not run a file whose stage crashed (the row is `crashed`).
+3. The row's `reproduce` commands, also printed, show the same death with
+   `decomp` alone. The `--addr` one is quicker but builds fewer facts, so it may
+   not die.
+
+Proven crashes are kept in `journal.jsonl` until `--force`, a new
+`fission_cli` build or different output options. `kill -9` and the system's
+out-of-memory killer cannot be told from a crash. A death that takes several
+things in flight at once, such as running out of memory, does not happen alone:
+the next run clears the suspects and goes on as before, so lower `--jobs` or
+`--skip` the largest files.
 
 ---
 

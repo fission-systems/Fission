@@ -383,7 +383,7 @@ impl Emulator {
             SyscallErrorConvention::NegativeErrno => {
                 crate::os::linux::decode_linux_syscall_errno(ret, self.arch.pointer_size)
             }
-            SyscallErrorConvention::MipsA3Flag => {
+            SyscallErrorConvention::A3Flag => {
                 (self.read_register_u64("a3").unwrap_or(0) != 0).then(|| abi.errno_from_guest(ret))
             }
             SyscallErrorConvention::PowerPcCr0So => {
