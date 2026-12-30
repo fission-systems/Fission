@@ -1,5 +1,6 @@
 //! Standard PC/AT + APIC/ACPI machine preset wiring bus, CPU state, MMU, and devices.
 
+use crate::system::boot::{GopMode, UefiFirmware, UefiInstalledEnv, install_uefi_dispatch_env};
 use crate::system::bus::{BusError, DeviceId, SystemBus};
 use crate::system::devices::{
     ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, AHCI_DEFAULT_BASE, AHCI_MMIO_SIZE,
@@ -226,6 +227,120 @@ impl PcMachine {
             .register_device(Box::new(XhciController::new(irq_line)));
         self.bus.map_mmio(XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, id)?;
         Ok(id)
+    }
+
+    /// Build a QEMU-`q35`-equivalent modern PC preset ready for Linux/Windows boot:
+    /// `fw_cfg` + `AHCI` + `NVMe 1.4` + `VirtIO-blk` + `VirtIO-net` + `xHCI 1.1` +
+    /// PCIe ECAM (`0xB000_0000`) with 64-bit MSI caps + ACPI v2 (`HPET` + `DSDT _S5_`)
+    /// + UEFI 2.70 `SystemTable`/GOP/BootServices/RuntimeServices.
+    pub fn standard_modern(
+        ram_bytes: u64,
+        cpu_count: u16,
+        disk_sectors: u64,
+    ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
+        let mut m = Self::new(ram_bytes)?;
+        let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, cpu_count))?;
+        let ahci = m.attach_ahci(Box::new(MemoryDisk::new(disk_sectors)), 10)?;
+        let nvme = m.attach_nvme(Box::new(MemoryDisk::new(disk_sectors)), 11)?;
+        let virtio_blk =
+            m.attach_virtio_blk(0xFEB2_0000, Box::new(MemoryDisk::new(disk_sectors)), 12)?;
+        let virtio_net =
+            m.attach_virtio_net(0xFEB3_0000, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 13)?;
+        let xhci = m.attach_xhci(14)?;
+
+        // Register PCIe ECAM functions (AHCI 00:02.0, NVMe 00:03.0, xHCI 00:04.0) with 64-bit MSI caps.
+        if let Some(pci) = m.bus.device_mut::<PciBus>(m.pci) {
+            let mut ahci_cfg =
+                crate::system::devices::PciDeviceConfig::new(0x8086, 0x2922, 0x0106_01, 0x00);
+            ahci_cfg.set_bar(5, AHCI_DEFAULT_BASE as u32, 0xFFFF_E000);
+            ahci_cfg.add_msi_cap(0x40);
+            pci.register(0, 2, 0, ahci_cfg);
+
+            let mut nvme_cfg =
+                crate::system::devices::PciDeviceConfig::new(0x1B36, 0x0010, 0x0108_02, 0x00);
+            nvme_cfg.set_bar(0, NVME_DEFAULT_BASE as u32, 0xFFFF_E000);
+            nvme_cfg.add_msi_cap(0x40);
+            pci.register(0, 3, 0, nvme_cfg);
+
+            let mut xhci_cfg =
+                crate::system::devices::PciDeviceConfig::new(0x1B36, 0x000D, 0x0C03_30, 0x00);
+            xhci_cfg.set_bar(0, XHCI_DEFAULT_BASE as u32, 0xFFFF_C000);
+            xhci_cfg.add_msi_cap(0x40);
+            pci.register(0, 4, 0, xhci_cfg);
+        }
+
+        let rsdp = m.acpi_layout.map_or(0, |a| a.rsdp);
+        let heap_base = 0x20_0000u64.min(ram_bytes);
+        let heap_size = ram_bytes.saturating_sub(heap_base).min(0x40_0000);
+        let (uefi_env, uefi_fw) = install_uefi_dispatch_env(
+            &mut m.bus,
+            0xE1000,
+            rsdp,
+            heap_base,
+            heap_size,
+            GopMode::default_1024x768(0xE000_0000),
+        )?;
+
+        Ok((
+            m,
+            ModernDeviceIds {
+                fw_cfg,
+                ahci,
+                nvme,
+                virtio_blk,
+                virtio_net,
+                xhci,
+            },
+            uefi_env,
+            uefi_fw,
+        ))
+    }
+}
+
+/// Device handles returned by [`PcMachine::standard_modern`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModernDeviceIds {
+    pub fw_cfg: DeviceId,
+    pub ahci: DeviceId,
+    pub nvme: DeviceId,
+    pub virtio_blk: DeviceId,
+    pub virtio_net: DeviceId,
+    pub xhci: DeviceId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_modern_preset_wires_all_devices_without_overlap() {
+        let (mut m, ids, uefi_env, uefi_fw) =
+            PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        let _ = (ids, uefi_fw);
+        // ACPI tables + UEFI SystemTable.
+        assert!(m.acpi_layout.is_some());
+        assert_eq!(
+            m.bus.read_phys_u64(uefi_env.system_table),
+            crate::system::boot::EFI_SYSTEM_TABLE_SIG
+        );
+        // Storage, USB, and ECAM PCIe functions all respond cleanly.
+        assert_eq!(m.bus.read_phys_u32(AHCI_DEFAULT_BASE + 0x10), 0x0001_0301);
+        assert_eq!(m.bus.read_phys_u32(NVME_DEFAULT_BASE + 0x08), 0x0001_0400);
+        assert_eq!(m.bus.read_phys_u32(XHCI_DEFAULT_BASE), 0x0110_0020);
+        // PCIe ECAM IDs: AHCI 00:02.0, NVMe 00:03.0, xHCI 00:04.0.
+        assert_eq!(m.bus.read_phys_u32(PCIE_ECAM_BASE + (2 << 15)), 0x2922_8086);
+        assert_eq!(m.bus.read_phys_u32(PCIE_ECAM_BASE + (3 << 15)), 0x0010_1B36);
+        assert_eq!(m.bus.read_phys_u32(PCIE_ECAM_BASE + (4 << 15)), 0x000D_1B36);
+        // MSI delivery is ignored while LAPIC is software-disabled, then routes once SVR enables it.
+        assert!(m.deliver_msi(0xFEE0_0000, 0x45));
+        {
+            let lapic = m.bus.device_mut::<LocalApic>(m.lapic).unwrap();
+            assert_eq!(lapic.highest_pending_vector(), None);
+        }
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+        assert!(m.deliver_msi(0xFEE0_0000, 0x45));
+        let lapic = m.bus.device_mut::<LocalApic>(m.lapic).unwrap();
+        assert_eq!(lapic.highest_pending_vector(), Some(0x45));
     }
 }
 
