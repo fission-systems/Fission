@@ -222,6 +222,7 @@ pub struct UefiFirmware {
     virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
     next_event_id: u64,
+    monotonic_count: u64,
     events: BTreeMap<u64, UefiEventState>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
@@ -247,6 +248,7 @@ impl UefiFirmware {
             virtual_mappings: Vec::new(),
             reset_request: None,
             next_event_id: 1,
+            monotonic_count: 0,
             events: BTreeMap::new(),
             esp: None,
             key_queue: std::collections::VecDeque::new(),
@@ -626,6 +628,12 @@ impl UefiFirmware {
         } else {
             None
         }
+    }
+
+    /// `EFI_BOOT_SERVICES::GetNextMonotonicCount` (UEFI 2.70 §7.5).
+    pub fn get_next_monotonic_count(&mut self) -> u64 {
+        self.monotonic_count = self.monotonic_count.wrapping_add(1);
+        self.monotonic_count
     }
 
     /// `EFI_BOOT_SERVICES::AllocatePages`.
