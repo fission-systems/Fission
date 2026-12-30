@@ -377,6 +377,7 @@ const LOADING: &[&[&str]] = &[
         "evidence", "explain", "{in}", "--addr", "0x0", "--store", "{out}", "--json",
     ],
     &["sandbox", "{in}", "--json"],
+    &["boot", "{in}", "--json"],
     &["fuzz", "{in}", "--execs", "1", "--json"],
     &["call", "{in}", "--addr", "0x0", "--json"],
     &["verify", "{in}", "--addr", "0x0", "--json"],

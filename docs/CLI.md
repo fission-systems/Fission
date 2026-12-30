@@ -2120,7 +2120,7 @@ metadata entries and elements per array; tensor rank 32; nesting depth 64.
 ### Program commands refuse model files
 
 A command that loads a program (`list`, `decomp`, `disasm`, `strings`,
-`sandbox`, `debug`, `db` and the rest) fails on a model file with
+`sandbox`, `boot`, `debug`, `db` and the rest) fails on a model file with
 `input_is_model`, also for a model selected with `--member` from an archive and
 for one that is the payload of a gzip or xz file. `model` does not read a model
 where it is inside one of these: extract it first. `decomp-dir` counts a model
