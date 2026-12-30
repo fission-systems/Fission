@@ -51,6 +51,8 @@ pub struct SystemBusJitIo<'a> {
     code_bounds: Option<(u64, u64)>,
     pub smc_detected: bool,
     pub paging: Option<PagedJitState<'a>>,
+    pub undo_log: Option<&'a mut Vec<(u64, [u8; 8], u8)>>,
+    pub mmio_written: bool,
 }
 
 impl<'a> SystemBusJitIo<'a> {
@@ -60,6 +62,8 @@ impl<'a> SystemBusJitIo<'a> {
             code_bounds: None,
             smc_detected: false,
             paging: None,
+            undo_log: None,
+            mmio_written: false,
         }
     }
 
@@ -69,6 +73,23 @@ impl<'a> SystemBusJitIo<'a> {
             code_bounds,
             smc_detected: false,
             paging: None,
+            undo_log: None,
+            mmio_written: false,
+        }
+    }
+
+    pub fn with_code_bounds_and_undo(
+        bus: &'a mut SystemBus,
+        code_bounds: Option<(u64, u64)>,
+        undo_log: &'a mut Vec<(u64, [u8; 8], u8)>,
+    ) -> Self {
+        Self {
+            bus,
+            code_bounds,
+            smc_detected: false,
+            paging: None,
+            undo_log: Some(undo_log),
+            mmio_written: false,
         }
     }
 
@@ -82,6 +103,8 @@ impl<'a> SystemBusJitIo<'a> {
             code_bounds,
             smc_detected: false,
             paging: Some(paging),
+            undo_log: None,
+            mmio_written: false,
         }
     }
 
@@ -147,6 +170,20 @@ impl JitIoBus for SystemBusJitIo<'_> {
     fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
         let Some(ref mut paging) = self.paging else {
             self.check_smc(addr, size);
+            if let Some(log) = self.undo_log.as_deref_mut() {
+                if self.bus.is_ram_range(addr, u64::from(size)) {
+                    let mut old = [0u8; 8];
+                    if self
+                        .bus
+                        .read_phys_bytes(addr, &mut old[..size as usize])
+                        .is_ok()
+                    {
+                        log.push((addr, old, size));
+                    }
+                } else {
+                    self.mmio_written = true;
+                }
+            }
             match size {
                 1 => self.bus.write_phys_u8(addr, value as u8),
                 2 => self.bus.write_phys_u16(addr, value as u16),
@@ -288,6 +325,8 @@ pub struct JitSession {
     phys_code_bounds: Option<(u64, u64)>,
     /// Reusable per-burst undo buffer for rolling back RAM writes on a mid-TB `#PF`.
     undo_log: Vec<(u64, [u8; 8], u8)>,
+    /// Entry PCs known to hit JIT `Fallback` (skipped until `flush_all()`).
+    fallback_pcs: std::collections::HashSet<u64>,
     pub fallback_exits: u64,
     pub budget_exits: u64,
     pub branch_exits: u64,
@@ -319,6 +358,7 @@ impl JitSession {
             code_bounds: None,
             phys_code_bounds: None,
             undo_log: Vec::new(),
+            fallback_pcs: std::collections::HashSet::new(),
             fallback_exits: 0,
             budget_exits: 0,
             branch_exits: 0,
@@ -339,6 +379,9 @@ impl JitSession {
     /// Increment execution counter for `guest_pc` and return `true` once it reaches
     /// [`Self::hot_threshold`].
     pub fn record_hit(&mut self, guest_pc: u64) -> bool {
+        if self.fallback_pcs.contains(&guest_pc) {
+            return false;
+        }
         let count = self.hit_counts.entry(guest_pc).or_insert(0);
         *count = count.saturating_add(1);
         *count >= self.hot_threshold
@@ -568,6 +611,16 @@ impl JitSession {
             }
             return Ok(PagedJitOutcome::PageFaultAfterMmio { fault });
         }
+        if reason == JitExitReason::Fallback {
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+            } else {
+                self.undo_log.clear();
+            }
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok(PagedJitOutcome::Fallback);
+        }
         self.undo_log.clear();
         self.sync_ctx_to_regs(&ctx, state);
         if smc {
@@ -575,12 +628,8 @@ impl JitSession {
             self.flush_all()?;
         }
         let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
-        if reason == JitExitReason::Fallback || consumed == 0 {
-            if reason == JitExitReason::Fallback {
-                self.fallback_exits += 1;
-            } else {
-                self.budget_exits += 1;
-            }
+        if consumed == 0 {
+            self.budget_exits += 1;
             return Ok(PagedJitOutcome::Fallback);
         }
         if reason == JitExitReason::BudgetExhausted {
@@ -660,28 +709,26 @@ impl JitSession {
             }
             return Ok(PagedJitOutcome::PageFaultAfterMmio { fault });
         }
+        if reason == JitExitReason::Fallback {
+            // Never commit partial registers or RAM writes before single-step
+            // interpreter replay — doing so double-executes the block prefix.
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+            } else {
+                self.undo_log.clear();
+            }
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok(PagedJitOutcome::Fallback);
+        }
         self.undo_log.clear();
         self.sync_ctx_to_regs(&ctx, state);
-        if reason == JitExitReason::Fallback
-            && let Some(reverse) = self.unique_maps.get(&entry_pc)
-        {
-            for (slot, &orig_off) in reverse.iter().enumerate() {
-                let _ = state.write_space(
-                    self.unique_space,
-                    orig_off,
-                    &ctx.uniques[slot].to_le_bytes(),
-                );
-            }
-        }
         if smc {
             self.smc_flushes = self.smc_flushes.saturating_add(1);
             self.flush_all()?;
         }
         match reason {
-            JitExitReason::Fallback => {
-                self.fallback_exits += 1;
-                Ok(PagedJitOutcome::Fallback)
-            }
+            JitExitReason::Fallback => unreachable!(),
             JitExitReason::BudgetExhausted => {
                 self.budget_exits += 1;
                 let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
@@ -720,23 +767,33 @@ impl JitSession {
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
-        let mut io = SystemBusJitIo::with_code_bounds(bus, self.code_bounds);
+        self.undo_log.clear();
+        let mut io =
+            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
         let smc = io.smc_detected;
+        let mmio_written = io.mmio_written;
+        if reason == JitExitReason::Fallback {
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+            } else {
+                self.undo_log.clear();
+            }
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok(None);
+        }
+        self.undo_log.clear();
         self.sync_ctx_to_regs(&ctx, state);
         if smc {
             self.smc_flushes = self.smc_flushes.saturating_add(1);
             self.flush_all()?;
         }
         let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
-        if reason == JitExitReason::Fallback || consumed == 0 {
-            if reason == JitExitReason::Fallback {
-                self.fallback_exits += 1;
-            } else {
-                self.budget_exits += 1;
-            }
+        if consumed == 0 {
+            self.budget_exits += 1;
             return Ok(None);
         }
         if reason == JitExitReason::BudgetExhausted {
@@ -776,29 +833,32 @@ impl JitSession {
             (None, true) => Some((entry_pc, fallthrough_pc)),
             (existing, false) => existing,
         };
-        let mut io = SystemBusJitIo::with_code_bounds(bus, bounds);
+        self.undo_log.clear();
+        let mut io = SystemBusJitIo::with_code_bounds_and_undo(bus, bounds, &mut self.undo_log);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
         let smc = io.smc_detected;
-        self.sync_ctx_to_regs(&ctx, state);
-        if reason == JitExitReason::Fallback
-            && let Some(reverse) = self.unique_maps.get(&entry_pc)
-        {
-            for (slot, &orig_off) in reverse.iter().enumerate() {
-                let _ = state.write_space(
-                    self.unique_space,
-                    orig_off,
-                    &ctx.uniques[slot].to_le_bytes(),
-                );
+        let mmio_written = io.mmio_written;
+        if reason == JitExitReason::Fallback {
+            // Never commit partial registers or RAM writes before interpreter replay.
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+            } else {
+                self.undo_log.clear();
             }
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok((reason, entry_pc, ctx.exit_op_index, 0));
         }
+        self.undo_log.clear();
+        self.sync_ctx_to_regs(&ctx, state);
         if smc {
             self.smc_flushes = self.smc_flushes.saturating_add(1);
             self.flush_all()?;
         }
         match reason {
-            JitExitReason::Fallback => self.fallback_exits += 1,
+            JitExitReason::Fallback => unreachable!(),
             JitExitReason::BudgetExhausted => self.budget_exits += 1,
             JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
         }
@@ -902,6 +962,7 @@ impl JitSession {
         self.code_bounds = None;
         self.phys_code_bounds = None;
         self.undo_log.clear();
+        self.fallback_pcs.clear();
         self.engine.flush_all()?;
         Ok(())
     }
