@@ -106,6 +106,16 @@ sparc64 fsubd f0~nan qemu as fadds
 sparc64 fmuld f0~nan qemu as fadds
 sparc64 fdivd f0~nan qemu as fadds
 sparc64 fsmuld mem,r0 qemu as fadds
+sparc64 rd1.faddd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd1.fdivd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd1.fadds f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd2.faddd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd2.fdivd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd2.fadds f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd3.faddd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd3.fdivd f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 rd3.fadds f0~nan qemu as fadds: FSR.RD does not choose the NaN
+sparc64 ld.fsr.rd f0~nan qemu as fadds: FSR.RD does not choose the NaN
 
 # hexagon: no manual at hand, QEMU alone
 hexagon d_decbin_d_d refused unsupported CABAC decoding, a user operation of its own
