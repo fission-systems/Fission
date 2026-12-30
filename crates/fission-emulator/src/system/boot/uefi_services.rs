@@ -439,10 +439,14 @@ impl UefiFirmware {
                     return Err(EFI_INVALID_PARAMETER);
                 }
                 let end = requested.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
-                if end > self.alloc_limit {
+                if requested < self.heap_start || end > self.alloc_limit {
                     return Err(EFI_OUT_OF_RESOURCES);
                 }
-                if self.allocated_pages.contains_key(&requested) {
+                let overlaps = self.allocated_pages.iter().any(|(&s, &(cnt, _))| {
+                    let s_end = s.saturating_add(cnt.saturating_mul(EFI_PAGE_SIZE));
+                    requested < s_end && end > s
+                });
+                if overlaps {
                     return Err(EFI_OUT_OF_RESOURCES);
                 }
                 if end > self.alloc_cursor {
@@ -686,5 +690,66 @@ mod tests {
             fw.get_variable(EFI_GOP_GUID, "BootOrder"),
             Ok(&[1u8, 0][..])
         );
+    }
+
+    #[test]
+    fn allocate_pages_address_rejects_under_heap_and_overlapping_ranges() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let mut fw = UefiFirmware::new(0x20_0000, 0x10_0000, gop, 0x10_0000);
+
+        // Below heap_start must be rejected so bootloader .text/.data is protected.
+        assert_eq!(
+            fw.allocate_pages(
+                EfiAllocateType::Address,
+                EfiMemoryType::LoaderData,
+                2,
+                0x10_0000
+            ),
+            Err(EFI_OUT_OF_RESOURCES)
+        );
+        // First valid fixed allocation: [0x20_0000, 0x20_4000).
+        assert_eq!(
+            fw.allocate_pages(
+                EfiAllocateType::Address,
+                EfiMemoryType::RuntimeServicesData,
+                4,
+                0x20_0000
+            ),
+            Ok(0x20_0000)
+        );
+        // Partially overlapping range [0x20_2000, 0x20_6000) must be rejected.
+        assert_eq!(
+            fw.allocate_pages(
+                EfiAllocateType::Address,
+                EfiMemoryType::LoaderData,
+                4,
+                0x20_2000
+            ),
+            Err(EFI_OUT_OF_RESOURCES)
+        );
+        // Adjacent non-overlapping range [0x20_4000, 0x20_6000) succeeds.
+        assert_eq!(
+            fw.allocate_pages(
+                EfiAllocateType::Address,
+                EfiMemoryType::LoaderData,
+                2,
+                0x20_4000
+            ),
+            Ok(0x20_4000)
+        );
+        // Verify GetMemoryMap descriptors remain strictly sorted and non-overlapping.
+        let (st, need, _) = fw.get_memory_map(&mut bus, 0x11_0000, 512);
+        assert_eq!(st, EFI_SUCCESS);
+        let count = need / EFI_MEMORY_DESCRIPTOR_SIZE;
+        let mut prev_end = 0u64;
+        for i in 0..count {
+            let base = 0x11_0000 + (i * EFI_MEMORY_DESCRIPTOR_SIZE) as u64;
+            let phys = bus.read_phys_u64(base + 8);
+            let pages = bus.read_phys_u64(base + 24);
+            assert!(phys >= prev_end, "memory map descriptors must not overlap");
+            prev_end = phys + pages * EFI_PAGE_SIZE;
+        }
     }
 }
