@@ -295,6 +295,20 @@ fn stm8_indirect_jumps_and_calls_branch_to_the_effective_address() {
     }
 }
 
+/// A flat image gets the part's memory: compiled code writes peripherals and
+/// reads addresses the image does not cover.
+#[test]
+fn stm8_flat_image_reads_and_writes_outside_the_image() {
+    // ld a,#0x42; ld 0x5000,a; clr a; ld a,0x5000; bcp a,0xa601 (SDCC's skip
+    // idiom); ld 0x0100,a; jra .
+    let code = [
+        0xA6, 0x42, 0xC7, 0x50, 0x00, 0x4F, 0xC6, 0x50, 0x00, 0xC5, 0xA6, 0x01, 0xC7, 0x01, 0x00,
+        0x20, 0xFE,
+    ];
+    let emu = run(STM8, STM8_BASE, &code, 10);
+    assert_eq!(read(&emu, "RAM", 0x100, 1), [0x42]);
+}
+
 // ── HC08 / HCS08 ────────────────────────────────────────────────────────────
 
 const HC_BASE: u64 = 0x8000;

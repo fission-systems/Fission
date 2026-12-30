@@ -43,9 +43,16 @@ pub enum ResetEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McuReset {
     pub stack_pointer: u64,
-    /// On-chip RAM a flat image does not carry, mapped read-write. Empty where
-    /// data lives in spaces that need no mapping (MCS-51).
-    pub ram: std::ops::Range<u64>,
+    /// Addresses a flat image does not carry that exist on the part, mapped
+    /// read-write. Empty where data lives in spaces that need no mapping
+    /// (MCS-51).
+    ///
+    /// For STM8 and HC05/HC08/HCS08 it is the whole 64 KiB space: RAM size and
+    /// stack address are device facts a flat image does not state, and
+    /// compiled code reads addresses nothing is at (SDCC skips an instruction
+    /// with a `bit a, longmem`). No peripheral is modelled: such an address
+    /// holds what was last written there, and zero before that.
+    pub memory: std::ops::Range<u64>,
     pub entry: ResetEntry,
 }
 
@@ -109,7 +116,7 @@ impl ArchInfo {
     /// - MCS-51: SP is 07H and execution starts at 0000H (Intel MCS-51 User's
     ///   Manual, "Reset").
     /// - HC05/HC08/HCS08: SP is $00FF and PC comes from $FFFE (CPU08 and HCS08
-    ///   Reference Manuals, "Reset"). The RAM range is the first 4 KiB.
+    ///   Reference Manuals, "Reset").
     /// - STM8: reset enters at 0x8000 (PM0044). SP is the last RAM address,
     ///   which the device sets; 0x17FF is that of the 6 KiB STM8S parts.
     pub fn mcu_reset(&self) -> Option<McuReset> {
@@ -117,17 +124,17 @@ impl ArchInfo {
         match family {
             "8051" | "80390" => Some(McuReset {
                 stack_pointer: 0x07,
-                ram: 0..0,
+                memory: 0..0,
                 entry: ResetEntry::At(0),
             }),
             "HC05" | "HC08" | "HCS08" => Some(McuReset {
                 stack_pointer: 0x00FF,
-                ram: 0..0x1000,
+                memory: 0..0x1_0000,
                 entry: ResetEntry::Vector16(0xFFFE),
             }),
             "STM8" => Some(McuReset {
                 stack_pointer: 0x17FF,
-                ram: 0..0x1800,
+                memory: 0..0x1_0000,
                 entry: ResetEntry::At(0x8000),
             }),
             _ => None,

@@ -388,7 +388,7 @@ impl Emulator {
 
     /// Put a microcontroller in its reset state. An OS image applied later
     /// replaces the stack pointer. A flat image (raw, Intel HEX, S-record)
-    /// also gets the on-chip RAM it does not carry, and the reset entry when
+    /// also gets the memory it does not carry, and the reset entry when
     /// its own entry names no byte of the image.
     fn apply_mcu_reset(&mut self, reset: &McuReset) -> Result<()> {
         self.write_register_u64(self.arch.sp_reg, reset.stack_pointer)?;
@@ -412,7 +412,7 @@ impl Emulator {
             }
         };
         let page = crate::pcode::page_map::PAGE_SIZE;
-        for address in reset.ram.clone().step_by(page as usize) {
+        for address in reset.memory.clone().step_by(page as usize) {
             if !self.state.page_map.is_mapped(address) {
                 self.state.page_map.map_region(
                     address,
