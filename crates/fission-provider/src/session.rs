@@ -23,7 +23,10 @@ use crate::framing::{Incoming, read_frames};
 use crate::manifest::Manifest;
 use crate::provenance::{Confinement, Provenance};
 
-const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A `debug/1` provider waits up to 30 s for its target within one request,
+/// and killing a debugger can end that target.
+const DEFAULT_DEBUG_REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 const NOTIFICATIONS_PER_SECOND: u32 = 1000;
 /// The most notifications a session keeps for a caller that reads none.
@@ -173,20 +176,22 @@ impl Pipes {
     }
 }
 
-/// How long a request may take: the host's override, else the manifest's
-/// `request_timeout_ms`, never more than the ceiling.
-fn request_timeout(manifest: &Manifest, options: &LaunchOptions) -> Duration {
-    options
-        .timeouts
-        .request
-        .unwrap_or_else(|| {
-            Duration::from_millis(
-                manifest
-                    .limits
-                    .request_timeout_ms
-                    .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
-            )
-        })
+/// How long `method` may take (RFC 0001 section 6.4): `configured`, which is
+/// the host's override or the manifest's `request_timeout_ms`, else the
+/// default of the namespace, never more than the ceiling.
+fn request_deadline(configured: Option<Duration>, method: &str, params: &Value) -> Duration {
+    let limit = configured.unwrap_or(if method.starts_with("debug.") {
+        DEFAULT_DEBUG_REQUEST_TIMEOUT
+    } else {
+        DEFAULT_REQUEST_TIMEOUT
+    });
+    // A poll's `timeout_ms` is how long the provider waits for an event.
+    let wait = match method {
+        "debug.events.poll" => params["timeout_ms"].as_u64().unwrap_or(0),
+        _ => 0,
+    };
+    limit
+        .saturating_add(Duration::from_millis(wait))
         .min(MAX_REQUEST_TIMEOUT)
 }
 
@@ -201,7 +206,8 @@ pub struct Session {
     stderr: Arc<Mutex<VecDeque<u8>>>,
     stderr_done: Arc<AtomicBool>,
     next_id: u64,
-    request_timeout: Duration,
+    /// The deadline of every request, when the host or the manifest sets one.
+    request_timeout: Option<Duration>,
     cancel_grace: Duration,
     shutdown_grace: Duration,
     /// The largest frame the provider accepts.
@@ -250,7 +256,10 @@ impl Session {
             stderr: pipes.stderr,
             stderr_done: pipes.stderr_done,
             next_id: 0,
-            request_timeout: request_timeout(manifest, options),
+            request_timeout: options.timeouts.request.or(manifest
+                .limits
+                .request_timeout_ms
+                .map(Duration::from_millis)),
             cancel_grace: options.timeouts.cancel_grace,
             shutdown_grace: options.timeouts.shutdown_grace,
             max_send: DEFAULT_MAX_FRAME_BYTES as usize,
@@ -396,6 +405,7 @@ impl Session {
         if self.dead || self.shut_down {
             return Err(CallError::Broken(self.gone()));
         }
+        let limit = request_deadline(self.request_timeout, method, &params);
         let frame = self.request_frame(method, params);
         if frame.len() > self.max_send {
             return Err(CallError::Remote(Error::new(
@@ -410,18 +420,17 @@ impl Session {
         let id = self.next_id;
         self.next_id += 1;
         self.send(frame).map_err(CallError::Broken)?;
-        match self.wait(id, Instant::now() + self.request_timeout) {
+        match self.wait(id, Instant::now() + limit) {
             Ok(Outcome::Ok { result }) => Ok(result),
             Ok(Outcome::Err { error }) => Err(CallError::Remote(error.normalized())),
             Err(Wait::Broken(error)) => Err(CallError::Broken(error)),
-            Err(Wait::Deadline) => self.cancel(method, id),
+            Err(Wait::Deadline) => self.cancel(method, id, limit),
         }
     }
 
     /// The deadline passed: ask the provider to stop, and kill it if it does
     /// not answer.
-    fn cancel(&mut self, method: &str, id: u64) -> Result<Value, CallError> {
-        let waited = self.request_timeout;
+    fn cancel(&mut self, method: &str, id: u64, waited: Duration) -> Result<Value, CallError> {
         self.send(line(&json!({
             "version": VERSION_V1, "method": "$/cancel", "params": {"id": id},
         })))
@@ -800,7 +809,7 @@ mod tests {
             stderr: Arc::default(),
             stderr_done: Arc::new(AtomicBool::new(true)),
             next_id: 0,
-            request_timeout: Duration::ZERO,
+            request_timeout: Some(Duration::ZERO),
             cancel_grace: Duration::ZERO,
             shutdown_grace: Duration::ZERO,
             max_send: DEFAULT_MAX_FRAME_BYTES as usize,
@@ -822,6 +831,28 @@ mod tests {
             _scratch: tempdir().expect("scratch"),
         };
         (session, sent)
+    }
+
+    #[test]
+    fn a_debug_request_outlasts_the_waits_of_its_provider() {
+        let seconds = |configured: Option<u64>, method| {
+            let configured = configured.map(Duration::from_secs);
+            request_deadline(configured, method, &json!({})).as_secs()
+        };
+        assert_eq!(seconds(None, "debug.attach"), 40);
+        assert_eq!(seconds(None, "prove.solve"), 10);
+        assert_eq!(seconds(Some(15), "debug.step"), 15);
+        assert_eq!(seconds(Some(3600), "debug.step"), 600);
+    }
+
+    #[test]
+    fn only_an_event_poll_adds_its_wait_to_the_deadline() {
+        let seconds = |method, wait: u64| {
+            request_deadline(None, method, &json!({"timeout_ms": wait})).as_secs()
+        };
+        assert_eq!(seconds("debug.events.poll", 5000), 45);
+        assert_eq!(seconds("debug.step", 5000), 40);
+        assert_eq!(seconds("debug.events.poll", u64::MAX), 600);
     }
 
     #[test]

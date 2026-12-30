@@ -47,9 +47,6 @@ use std::collections::{BTreeSet, HashMap};
 use super::buffer_file::{BufferFile, NodeType, i32_at, i64_at, read_string};
 use super::keyint;
 
-const HEADER: usize = 13;
-/// Built-in table entry: key(8) + data offset(4) + indirect flag(1).
-const BUILTIN_ENTRY: usize = 13;
 /// A built-in table is small (14 entries typical).
 const MAX_BUILTIN_KEYS: i32 = 200;
 const MAX_NAME_LEN: usize = 256;
@@ -133,57 +130,44 @@ fn key_int(key: &[u8]) -> i128 {
     }
 }
 
-/// The built-in type table: `{type id: name}` (`extract_builtin_type_map`).
+/// The built-in type table: `{type id: name}` (`extract_builtin_type_map`),
+/// built on [`BufferFile::leaves`] so leaf-node bounds checks live in one place.
 fn builtin_type_map(bf: &BufferFile) -> HashMap<i64, String> {
     let mut type_map = HashMap::new();
-    for index in 0..bf.num_user_buffers() {
-        let Some(buf) = bf.buffer(index) else {
-            continue;
-        };
-        if buf.len() < HEADER || buf[0] != NodeType::LongKeyVarRec as u8 {
-            continue;
-        }
-        let Some(count) = i32_at(buf, 1).filter(|n| (1..=MAX_BUILTIN_KEYS).contains(n)) else {
-            continue;
-        };
-        let mut local: HashMap<i64, String> = HashMap::new();
-        for i in 0..count as usize {
-            let base = HEADER + i * BUILTIN_ENTRY;
-            if base + BUILTIN_ENTRY > buf.len() {
-                break;
-            }
-            let (Some(key), Some(data_off)) = (i64_at(buf, base), i32_at(buf, base + 8)) else {
-                break;
-            };
-            if buf[base + 12] != 0 || !(0..buf.len() as i64).contains(&i64::from(data_off)) {
-                continue;
-            }
-            let rec_end = if i == 0 {
-                buf.len() as i64
-            } else {
-                match i32_at(buf, HEADER + (i - 1) * BUILTIN_ENTRY + 8) {
-                    Some(prev) => i64::from(prev),
-                    None => continue,
-                }
-            };
-            if i64::from(data_off) >= rec_end {
-                continue;
-            }
-            let end = usize::try_from(rec_end).map_or(buf.len(), |e| e.min(buf.len()));
-            let rec = &buf[data_off as usize..end];
-            let (name, pos) = read_string(rec, 0);
-            let Some(name) = name.filter(|n| !n.is_empty()) else {
-                continue;
-            };
-            let (class, _) = read_string(rec, pos);
-            if class.is_some_and(|c| c.contains("DataType")) {
-                local.insert(key, name);
-            }
-        }
+    let mut current_buffer: Option<usize> = None;
+    let mut local: HashMap<i64, String> = HashMap::new();
+    let flush = |local: &mut HashMap<i64, String>, type_map: &mut HashMap<i64, String>| {
         if local.values().any(|v| PRIMITIVE.contains(&v.as_str())) {
-            type_map.extend(local);
+            type_map.extend(local.drain());
+        } else {
+            local.clear();
+        }
+    };
+    for leaf in bf.leaves() {
+        if leaf.node_type != NodeType::LongKeyVarRec {
+            continue;
+        }
+        if bf
+            .buffer(leaf.buffer)
+            .and_then(|buf| i32_at(buf, 1))
+            .is_none_or(|n| !(1..=MAX_BUILTIN_KEYS).contains(&n))
+        {
+            continue;
+        }
+        if current_buffer != Some(leaf.buffer) {
+            flush(&mut local, &mut type_map);
+            current_buffer = Some(leaf.buffer);
+        }
+        let (name, pos) = read_string(leaf.bytes, 0);
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let (class, _) = read_string(leaf.bytes, pos);
+        if class.is_some_and(|c| c.contains("DataType")) {
+            local.insert(leaf.key(), name);
         }
     }
+    flush(&mut local, &mut type_map);
     type_map
 }
 
@@ -397,7 +381,7 @@ mod tests {
 
     fn file(buffers: Vec<Vec<u8>>) -> BufferFile {
         let blocks: Vec<(u8, Vec<u8>)> = buffers.into_iter().map(|b| (0, b)).collect();
-        BufferFile::parse(&buffer_file(&blocks)).expect("buffer file")
+        BufferFile::parse(buffer_file(&blocks)).expect("buffer file")
     }
 
     /// `Name | Comment | CategoryID | ReturnTypeID | Flags | CallConvID`.
@@ -513,7 +497,7 @@ mod tests {
             raw.extend_from_slice(&[0u8; 5]);
             raw.extend_from_slice(&data);
         }
-        BufferFile::parse(&raw).expect("buffer file")
+        BufferFile::parse(raw).expect("buffer file")
     }
 
     #[test]

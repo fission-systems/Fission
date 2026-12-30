@@ -1736,6 +1736,16 @@ impl SatSolver {
 
                     if let crate::theory::TheoryStatus::Lemmas(lemmas) = th.check(&assignments) {
                         if !lemmas.is_empty() {
+                            // Charge theory conflict/lemma work against the
+                            // caller's shared budget before installing it so
+                            // theory loops cannot run unbounded under a budget.
+                            if let Some(left) = remaining.as_mut() {
+                                if *left == 0 {
+                                    self.cancel_until(0);
+                                    return None;
+                                }
+                                *left -= 1;
+                            }
                             // A lemma every literal of which is false right now
                             // is a conflict of the search itself: analyse it
                             // where it stands, as a clause BCP had found,

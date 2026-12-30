@@ -1632,6 +1632,135 @@ fn arm32_declared_32bit_return_does_not_compose_pair() {
     }
 }
 
+#[test]
+fn widens_lane_expanded_16_byte_vector_return_but_keeps_scalar_lane0() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let sysv_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let xmm0_lanes: Vec<PcodeOp> = (0..4u64)
+        .map(|lane| PcodeOp {
+            seq_num: lane as u32,
+            opcode: PcodeOpcode::FloatAdd,
+            address: 0x1000,
+            output: Some(reg(0x1200 + lane * 4, 4)),
+            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1240 + lane * 4, 4)],
+            asm_mnemonic: None,
+        })
+        .collect();
+    let pcode_vec = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: xmm0_lanes,
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_vec, &sysv_options, None);
+    let widened = b.widen_lane0_of_vector_return_def(&pcode_vec.blocks[0], 0, 4, &reg(0x1200, 4));
+    assert_eq!(
+        widened.as_ref().map(|vn| (vn.offset, vn.size)),
+        Some((0x1200, 16)),
+        "expected 4-lane addps to widen to 16 bytes"
+    );
+
+    // Negative control: scalar `addss` writes only lane 0 (4 bytes).
+    let pcode_scalar = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::FloatAdd,
+                address: 0x1000,
+                output: Some(reg(0x1200, 4)),
+                inputs: vec![reg(0x1200, 4), reg(0x1240, 4)],
+                asm_mnemonic: None,
+            }],
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_scalar, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_scalar.blocks[0], 0, 1, &reg(0x1200, 4))
+            .is_none(),
+        "scalar addss must not widen to 16 bytes"
+    );
+
+    // Negative control: all-lane self-clearing `xorps xmm0, xmm0` must not widen.
+    let zero_lanes: Vec<PcodeOp> = (0..4u64)
+        .map(|lane| PcodeOp {
+            seq_num: lane as u32,
+            opcode: PcodeOpcode::IntXor,
+            address: 0x1000,
+            output: Some(reg(0x1200 + lane * 4, 4)),
+            inputs: vec![reg(0x1200 + lane * 4, 4), reg(0x1200 + lane * 4, 4)],
+            asm_mnemonic: None,
+        })
+        .collect();
+    let pcode_zero = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: zero_lanes,
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_zero, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_zero.blocks[0], 0, 4, &reg(0x1200, 4))
+            .is_none(),
+        "all-lane self-clearing xorps must not widen"
+    );
+
+    // Negative control: scalar AArch64 `fadd d0, d0, d1` plus upper-64 zero
+    // clear has only one non-zeroing write and must stay scalar `double`.
+    let pcode_scalar_zext = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::FloatAdd,
+                    address: 0x1000,
+                    output: Some(reg(0x1200, 8)),
+                    inputs: vec![reg(0x1200, 8), reg(0x1240, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(reg(0x1208, 8)),
+                    inputs: vec![Varnode::constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let b = PreviewBuilder::new(&pcode_scalar_zext, &sysv_options, None);
+    assert!(
+        b.widen_lane0_of_vector_return_def(&pcode_scalar_zext.blocks[0], 0, 2, &reg(0x1200, 8))
+            .is_none(),
+        "scalar float op with upper-half zero clear must not widen"
+    );
+}
+
 /// A shared x64 return block can copy a non-primary register into RAX. The
 /// edge-specific return recovery must inspect that copy itself; skipping the
 /// current primary-return definition makes the recovery fall back to a
@@ -1772,7 +1901,17 @@ fn x64_return_join_copy_uses_edge_source_register() {
             }),
             vec![constant(9, 8)],
         ),
+        // It keeps every register, so only the effect guard sees it.
+        (
+            "ordered user operation",
+            PcodeOpcode::CallOther,
+            None,
+            vec![constant(7, 4)],
+        ),
     ];
+    let mut options = options;
+    options.userop_classes =
+        std::collections::HashMap::from([(7, fission_pcode_ir::UseropClass::Ordered)]).into();
     for (name, opcode, output, inputs) in exit_effects {
         let mut effectful_pcode = pcode.clone();
         effectful_pcode.blocks[2].ops.insert(
@@ -2209,11 +2348,11 @@ fn a_dispatch_already_being_bounded_gets_no_bound_on_re_entry() {
     let selector = builder
         .lower_wrapped_varnode(&selector_vn, &mut visiting)
         .expect("selector");
-    builder.branchind_bound_probes.insert(1);
+    builder.dispatch.bound_probes.insert(1);
     let bound = builder.infer_branchind_selector_upper_bound(1, &selector, Some(&selector_vn), 0);
     assert_eq!(bound, None);
     // The probe that was already running is not ours to clear.
-    assert!(builder.branchind_bound_probes.contains(&1));
+    assert!(builder.dispatch.bound_probes.contains(&1));
 }
 
 #[test]
@@ -2950,9 +3089,9 @@ fn lower_wrapped_varnode_caps_peel_depth_on_failing_chain() {
     // Uncapped peeling through all 40 copies + Load takes 41+40+...+1 = 861
     // varnode lowerings; stopping at depth 32 takes 41+40+...+9 = 825.
     assert!(
-        builder.varnode_lowering_work <= 825,
+        builder.lowering.varnode_lowering_work <= 825,
         "expected peel depth cap to bound varnode work (got {})",
-        builder.varnode_lowering_work
+        builder.lowering.varnode_lowering_work
     );
 }
 
@@ -3998,4 +4137,674 @@ fn a_loaded_register_is_kept_only_when_its_loaded_bytes_are_read_after_a_write()
             copy(&rcx, rax.clone()),
         ],
     ));
+}
+
+#[test]
+fn drop_return_values_keeps_return_when_caller_observes_return() {
+    let rax = reg(0x0, 8);
+    let rdi = reg(0x38, 8);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+    let cond = uniq(0x100, 1);
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![
+                    pop(
+                        0,
+                        0x1000,
+                        PcodeOpcode::IntEqual,
+                        Some(cond.clone()),
+                        vec![rdi, Varnode::constant(0, 8)],
+                    ),
+                    pop(
+                        1,
+                        0x1004,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(0x1010, 8), cond],
+                    ),
+                ],
+                successors: vec![1, 2],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1008,
+                ops: vec![pop(
+                    2,
+                    0x1008,
+                    PcodeOpcode::Copy,
+                    Some(rax),
+                    vec![Varnode::constant(42, 8)],
+                )],
+                successors: vec![2],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1010,
+                ops: vec![
+                    pop(
+                        3,
+                        0x1010,
+                        PcodeOpcode::Load,
+                        Some(rip.clone()),
+                        vec![Varnode::constant(0, 4), rsp],
+                    ),
+                    pop(4, 0x1010, PcodeOpcode::Return, None, vec![rip]),
+                ],
+                successors: vec![],
+            },
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let sample_body = || {
+        vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("v1".to_string())),
+            fission_midend_core::ir::StmtOrigin::default(),
+        )]
+    };
+
+    let without_observer = PreviewBuilder::new(&pcode, &options, None);
+    assert!(without_observer.return_register_unwritten_on_a_return_path());
+    let mut dropped = sample_body();
+    without_observer.drop_return_values(&mut dropped);
+    assert!(matches!(dropped.as_slice(), [PreHirStmt::Return(None, _)]));
+
+    let observer_ctx = crate::midend::PreviewTypeContext {
+        caller_observes_return: true,
+        ..Default::default()
+    };
+    let with_observer = PreviewBuilder::new(&pcode, &options, Some(&observer_ctx));
+    let mut kept = sample_body();
+    with_observer.drop_return_values(&mut kept);
+    assert!(matches!(
+        kept.as_slice(),
+        [PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)] if name == "v1"
+    ));
+}
+
+#[test]
+fn narrow_primary_return_write_splices_into_covering_wide_def() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let eax = reg(0x0, 4);
+    let rax = reg(0x0, 8);
+    let ax = reg(0x0, 2);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![eax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSRight,
+                    address: 0x1002,
+                    output: Some(ax.clone()),
+                    inputs: vec![ax, constant(15, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![constant(0, 8), constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = builder
+        .lower_primary_return_expr_from_block(0, &pcode.blocks[0], 3)
+        .expect("return lowering")
+        .expect("return expr");
+    let rendered = format!("{expr:?}");
+    assert!(
+        rendered.contains("Or") && rendered.contains("And") && rendered.contains("Sar"),
+        "expected spliced wide return preserving upper 16 bits, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("-65536") || rendered.contains("4294901760"),
+        "expected upper-half keep mask (~0xffff), got: {rendered}"
+    );
+}
+
+#[test]
+fn single_block_narrow_return_write_preserves_upper_shift_bits() {
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let (rax, eax, al) = (x86_register(0, 8), x86_register(0, 4), x86_register(0, 1));
+    let cl = x86_register(8, 1);
+    let rdi = x86_register(0x38, 4);
+    let sil = x86_register(0x30, 1);
+    let rdx = x86_register(0x10, 8);
+    let loaded = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x2000,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let shifted_ops = vec![
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(eax.clone()),
+            inputs: vec![sil.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax.clone()),
+            inputs: vec![eax.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 2,
+            opcode: PcodeOpcode::SubPiece,
+            address: 0x1004,
+            output: Some(cl.clone()),
+            inputs: vec![rdi.clone(), Varnode::constant(0, 4)],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 3,
+            opcode: PcodeOpcode::IntLeft,
+            address: 0x1006,
+            output: Some(eax.clone()),
+            inputs: vec![eax.clone(), cl.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 4,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1006,
+            output: Some(rax.clone()),
+            inputs: vec![eax.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 5,
+            opcode: PcodeOpcode::Load,
+            address: 0x1008,
+            output: Some(loaded.clone()),
+            inputs: vec![Varnode::constant(0, 8), rdx.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 6,
+            opcode: PcodeOpcode::IntOr,
+            address: 0x1008,
+            output: Some(al.clone()),
+            inputs: vec![al.clone(), loaded.clone()],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 7,
+            opcode: PcodeOpcode::Return,
+            address: 0x100a,
+            output: None,
+            inputs: vec![Varnode::constant(0, 8)],
+            asm_mnemonic: None,
+        },
+    ];
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: shifted_ops,
+        }],
+    };
+    let code = crate::midend::render_mechanical_preview(&pcode, "shl_or_al", 0x1000, &options)
+        .expect("render shl_or_al");
+    // The low 32 bits of -256 are 0xffffff00.
+    let has_upper_mask = |text: &str| {
+        ["& 4294967040", "& 0xffffff00", "& -256"]
+            .iter()
+            .any(|mask| text.contains(mask))
+    };
+    assert!(
+        has_upper_mask(&code),
+        "expected upper bytes of shifted eax to be preserved:\n{code}"
+    );
+    assert!(
+        code.contains("<<"),
+        "expected shift expression in upper part:\n{code}"
+    );
+
+    // Negative control: movzx eax, sil; or al, [rdx]; ret proves bits 8..31 are
+    // zero, so the narrow byte return needs no upper-byte mask.
+    let zero_upper_ops = vec![
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(eax.clone()),
+            inputs: vec![sil],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax),
+            inputs: vec![eax],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 2,
+            opcode: PcodeOpcode::Load,
+            address: 0x1004,
+            output: Some(loaded.clone()),
+            inputs: vec![Varnode::constant(0, 8), rdx],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 3,
+            opcode: PcodeOpcode::IntOr,
+            address: 0x1004,
+            output: Some(al.clone()),
+            inputs: vec![al, loaded],
+            asm_mnemonic: None,
+        },
+        PcodeOp {
+            seq_num: 4,
+            opcode: PcodeOpcode::Return,
+            address: 0x1006,
+            output: None,
+            inputs: vec![Varnode::constant(0, 8)],
+            asm_mnemonic: None,
+        },
+    ];
+    let zero_pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: zero_upper_ops,
+        }],
+    };
+    let zero_code =
+        crate::midend::render_mechanical_preview(&zero_pcode, "zext_or_al", 0x1000, &options)
+            .expect("render zext_or_al");
+    assert!(
+        !has_upper_mask(&zero_code),
+        "zero-extended upper bytes should not be masked:\n{zero_code}"
+    );
+}
+
+#[test]
+fn x64_partial_return_write_splices_into_covering_return_register() {
+    let rax = reg(0x0, 8);
+    let eax = reg(0x0, 4);
+    let ax = reg(0x0, 2);
+    let ah = reg(0x1, 1);
+    let edi = reg(0x38, 4);
+    let dl = reg(0x10, 1);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+
+    let make_fn = |partial_op: PcodeOp| PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![
+                pop(
+                    0,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![edi.clone()],
+                ),
+                pop(
+                    1,
+                    0x1000,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                partial_op,
+                pop(
+                    3,
+                    0x1008,
+                    PcodeOpcode::Load,
+                    Some(rip.clone()),
+                    vec![Varnode::constant(0, 4), rsp.clone()],
+                ),
+                pop(4, 0x1008, PcodeOpcode::Return, None, vec![rip.clone()]),
+            ],
+            successors: vec![],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+
+    // `mov eax, edi; mov ah, dl; ret` must preserve both the untouched bytes of
+    // `eax` and the updated byte in `ah`.
+    let ah_pcode = make_fn(pop(2, 0x1004, PcodeOpcode::Copy, Some(ah), vec![dl]));
+    let ah_code =
+        render_mlil_preview(&ah_pcode, "splice_ah", 0x1000, &options).expect("render splice_ah");
+    assert!(
+        ah_code.contains("-65281") || ah_code.contains("ff00ff"),
+        "expected ah splice mask in:\n{ah_code}"
+    );
+    assert!(
+        ah_code.contains("<< 8"),
+        "expected ah shifted by 8 in:\n{ah_code}"
+    );
+
+    // `mov eax, edi; mov ax, 0x1234; ret` must keep the upper half of `eax`.
+    let ax_pcode = make_fn(pop(
+        2,
+        0x1004,
+        PcodeOpcode::Copy,
+        Some(ax),
+        vec![Varnode::constant(0x1234, 2)],
+    ));
+    let ax_code =
+        render_mlil_preview(&ax_pcode, "splice_ax", 0x1000, &options).expect("render splice_ax");
+    assert!(
+        ax_code.contains("-65536") || ax_code.contains("ffff0000"),
+        "expected ax splice mask in:\n{ax_code}"
+    );
+}
+
+#[test]
+fn recovers_whole_vector_return_and_rejects_zeroing_store_or_scalar() {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let constant = |value, size| Varnode::constant(value, size);
+    let sysv_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let xmm0 = reg(0x1200, 16);
+    let xmm1 = reg(0x1240, 16);
+    let rsi = reg(0x30, 8);
+    let rdi = reg(0x38, 8);
+    let rax = reg(0x0, 8);
+    let rsp = reg(0x20, 8);
+    let rip = reg(0x288, 8);
+    let load_ret_addr = PcodeOp {
+        seq_num: 8,
+        opcode: PcodeOpcode::Load,
+        address: 0x1008,
+        output: Some(rip.clone()),
+        inputs: vec![constant(3, 8), rsp],
+        asm_mnemonic: None,
+    };
+    let ret_op = PcodeOp {
+        seq_num: 9,
+        opcode: PcodeOpcode::Return,
+        address: 0x1008,
+        output: None,
+        inputs: vec![rip],
+        asm_mnemonic: None,
+    };
+
+    // 1. x86-64 `pxor xmm1, xmm0; ret` recovers the vector return expression.
+    let pcode_xor = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm1.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_xor, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_xor.blocks[0], 2)
+        .expect("vector xor return");
+    assert!(got.is_some(), "expected vector return for pxor xmm1, xmm0");
+    let rendered = format!("{got:?}");
+    assert!(
+        rendered.contains("xmm") || rendered.contains("Xor"),
+        "expected vector xor expression, got: {rendered}"
+    );
+
+    // 2. Negative control: self-clearing `pxor xmm0, xmm0; ret` stays void.
+    let pcode_zero = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm0.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_zero, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_zero.blocks[0], 2)
+        .expect("zeroing return");
+    assert!(
+        got.is_none(),
+        "self-clearing pxor must stay void, got: {got:?}"
+    );
+
+    // 3. Negative control: `Load xmm0 <- [rsi]; Store [rdi] <- xmm0; ret` stays void.
+    let pcode_copy = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![constant(3, 8), rsi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![constant(3, 8), rdi, xmm0.clone()],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr.clone(),
+                ret_op.clone(),
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_copy, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_copy.blocks[0], 3)
+        .expect("store-consumed vector return");
+    assert!(
+        got.is_none(),
+        "vector flowing to later store must stay void, got: {got:?}"
+    );
+
+    // 4. Negative control: scalar primary return (`rax`) takes precedence.
+    let pcode_scalar = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntXor,
+                    address: 0x1000,
+                    output: Some(xmm0.clone()),
+                    inputs: vec![xmm0.clone(), xmm1],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(rax),
+                    inputs: vec![constant(7, 8)],
+                    asm_mnemonic: None,
+                },
+                load_ret_addr,
+                ret_op,
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_scalar, &sysv_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_scalar.blocks[0], 3)
+        .expect("scalar return precedence")
+        .expect("expected scalar return");
+    assert_eq!(
+        format!("{got:?}"),
+        "Const(7, Int { bits: 64, signed: false })"
+    );
+
+    // 5. AArch64 `CallOther` writing `v0:16` (e.g. `NEON_fpmuladd`) recovers return.
+    let a64_options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    });
+    let v0 = reg(0x5000, 16);
+    let v1 = reg(0x5020, 16);
+    let v2 = reg(0x5040, 16);
+    let pcode_fma = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::CallOther,
+                    address: 0x1000,
+                    output: Some(v0.clone()),
+                    inputs: vec![constant(0xb3, 4), v0, v2, v1, constant(4, 1)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(reg(0x5010, 8)),
+                    inputs: vec![constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![reg(0x40f0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let mut b = PreviewBuilder::new(&pcode_fma, &a64_options, None);
+    let got = b
+        .lower_return_terminator(0, &pcode_fma.blocks[0], 2)
+        .expect("aarch64 vector CallOther return");
+    assert!(
+        got.is_some(),
+        "expected vector return for AArch64 CallOther writing v0:16"
+    );
+    let rendered = format!("{got:?}");
+    assert!(
+        !rendered.contains("x30") && !rendered.contains("Const(0"),
+        "expected real vector CallOther return, got: {rendered}"
+    );
 }

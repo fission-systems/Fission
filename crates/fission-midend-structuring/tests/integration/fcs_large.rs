@@ -68,7 +68,7 @@ fn four_thousand_blocks_are_checked_as_jumps() {
     on_a_small_stack(|| {
         let cfg = diamonds(1_365);
         assert_eq!(cfg.n(), 4_096);
-        let (tables, cert) = (tables(&cfg), all_gotos(&cfg));
+        let (tables, cert) = (tables(&cfg), all_gotos(&cfg, cfg.n()));
         let stmts = materialize(&cfg, &cert, &tables).expect("materialized");
         assert_eq!(check(&cfg, &tables, &cert, &stmts), Ok(()));
         assert!(follows(&cfg, &stmts, 4));

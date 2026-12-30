@@ -284,17 +284,38 @@ done
         assert_eq!(frames.last().expect("end")["cleanup"]["status"], "detached");
     }
 
+    /// `features.pull_events`: nothing is pushed, so the stop after `continue`
+    /// is the one `debug.events.poll` answers.
     #[test]
-    fn a_provider_that_must_be_polled_is_provider_unavailable() {
-        let polled = SCRIPT.replace(r#""features":{}"#, r#""features":{"pull_events":true}"#);
+    fn a_provider_that_must_be_polled_is_polled() {
+        let polled = SCRIPT
+            .replace(
+                r#""debug.step"],"notifications":["debug.stopped"],"features":{}"#,
+                r#""debug.step","debug.continue","debug.events.poll"],"notifications":[],"features":{"pull_events":true}"#,
+            )
+            .replace(
+                r#"    *'"method":"debug.detach"'*)"#,
+                r#"    *'"method":"debug.continue"'*) reply '{}' ;;
+    *'"method":"debug.events.poll"'*) reply '{"event":{"type":"stop","stop":{"reason":"breakpoint","context":7,"pc":"0x401010"}}}' ;;
+    *'"method":"debug.detach"'*)"#,
+            );
+        assert_eq!(polled.matches("debug.events.poll").count(), 2, "{polled}");
         let fake = Fake::with_script(&polled);
         let output = fake.debug(
-            &["--contract", "v1"],
+            &[],
             TARGET,
-            &["session", "-c", "regs", "--json"],
+            &[
+                "session",
+                "-c",
+                "continue",
+                "-c",
+                "event --timeout-ms 100",
+                "--json",
+            ],
         );
-        assert_eq!(output.status.code(), Some(6));
-        assert_eq!(report(&output)["error"]["code"], "provider_unavailable");
+        let report = report(&output);
+        assert!(output.status.success(), "{report:#}");
+        assert_eq!(report["final"]["stop"], "breakpoint:0x401010", "{report:#}");
     }
 
     #[test]

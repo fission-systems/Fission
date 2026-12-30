@@ -190,3 +190,46 @@ pub(super) fn generated_function(rng: &mut Rng, block_count: usize) -> crate::pc
     }
     pcode_function(blocks)
 }
+
+/// Whether this process is a forced FCS run. A process decides once which run
+/// it is, so a test that needs one runs itself again in a process of its own,
+/// with the variables set, and gets `false` here. `test` is the calling test's
+/// `module_path!()` and name.
+pub(super) fn in_forced_fcs_run(test: &str) -> bool {
+    in_run_with(
+        test,
+        &[
+            ("FISSION_FCS", "1"),
+            ("FISSION_EXPERIMENTAL_STRUCTURING_ORACLE", "1"),
+            ("FISSION_EXPERIMENTAL_STRUCTURING_FORCE", "FCS"),
+        ],
+    )
+}
+
+/// [`in_forced_fcs_run`] for a run in which FCS is the only structurer.
+pub(super) fn in_fcs_only_run(test: &str) -> bool {
+    in_run_with(test, &[("FISSION_FCS", "only")])
+}
+
+fn in_run_with(test: &str, variables: &[(&str, &str)]) -> bool {
+    const AGAIN: &str = "FISSION_TEST_FCS_RUN";
+    if std::env::var_os(AGAIN).is_some() {
+        return true;
+    }
+    let (_, name) = test.split_once("::").expect("a path in this crate");
+    let run = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", name, "--nocapture"])
+        .env(AGAIN, "1")
+        .envs(variables.iter().copied())
+        .env_remove("FISSION_FCS_SEED")
+        .output()
+        .expect("run the test again");
+    let out = String::from_utf8_lossy(&run.stdout);
+    // A name that matches no test passes too, having run nothing.
+    assert!(
+        run.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    false
+}

@@ -347,8 +347,10 @@ hdisp_regz: mdisp is mdisp & regb=31 { val:8 = sext(mdisp:2) * 65536; export *[c
 :LDQ_L  Ra_lhs, disp_regb is opcode=0x2b & Ra_lhs & disp_regb { Ra_lhs = *disp_regb; }
 
 # store to memory conditional
-:STL_C  Ra, disp_regb is opcode=0x2e & Ra & disp_regb { *:4 disp_regb = Ra:4; }
-:STQ_C  Ra, disp_regb is opcode=0x2f & Ra & disp_regb { *disp_regb = Ra; }
+:STL_C  Ra, disp_regb is opcode=0x2e & Ra & Ra_lhs & disp_regb { *:4 disp_regb = Ra:4; Ra_lhs = 1; }
+:STL_C  Ra, disp_regb is opcode=0x2e & Ra & rega=31 & disp_regb { *:4 disp_regb = Ra:4; }
+:STQ_C  Ra, disp_regb is opcode=0x2f & Ra & Ra_lhs & disp_regb { *disp_regb = Ra; Ra_lhs = 1; }
+:STQ_C  Ra, disp_regb is opcode=0x2f & Ra & rega=31 & disp_regb { *disp_regb = Ra; }
 
 # store to memory
 :STB  Ra, disp_regb is opcode=0x0e & Ra & disp_regb { *:1 disp_regb = Ra:1; }
