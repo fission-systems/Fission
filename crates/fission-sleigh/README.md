@@ -105,6 +105,32 @@ Limits:
 reports, for each language, how much of the decoder's output encodes back, and
 counts any bytes that read as something else.
 
+### Instruction templates
+
+A search takes tens of microseconds per instruction, too slow for a compiler to
+run for every one. For 4-byte instructions, `instruction_form` finds once what
+the search would find, as a *template*: a fixed word and, for each operand,
+where its value goes.
+
+- A `Form` is one way to write an instruction: mnemonic, syntax, accepted
+  aliases, and a `Domain` for each operand (register names, integer ranges, or
+  address displacements from a `Base`).
+- `Generator::derive` builds a form's `InstructionTemplate` from the encoder's
+  bytes. It fails on a bit the tables leave undecided, on operands that
+  interact and on a value no rule explains. `render_table` writes templates as
+  Rust source under a `TableHeader` naming the spec digest and context.
+- `InstructionTemplate::encode` is the only code that places operands, and it
+  refuses a value outside the operand's domain.
+- `Prover` decodes what a template makes: `check_shard` every word, in parts,
+  and `check_addresses` the edges of an address form across the address space.
+  A word must be one 4-byte instruction that reads as the request, through the
+  constructors of its kind, and the encoder writes the same bytes for one
+  representative of each kind.
+
+`fission-compiler` declares the forms of its targets and runs generation and the
+proof (`src/backend/native/template_gates.rs` there). This crate names no ISA or
+instruction.
+
 ## Current structure
 
 ```text

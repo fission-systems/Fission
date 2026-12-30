@@ -1,6 +1,6 @@
 # Fission Compiler — COMP-08 Instruction Templates
 
-**Status:** Approved by the owner, 2026-12-29; the amendments at the end, found while planning, approved 2026-12-30.
+**Status:** Implemented, 2026-12-30 (see Results). Approved by the owner, 2026-12-29; amendments 1-7 at the end, found while planning, approved 2026-12-30.
 **Related:** [COMP-07](2026-12-29-fission-compiler-comp07.md) (the search encoder this builds on; this document changes one of its rules), [COMP-06](2026-12-27-fission-compiler-comp06.md), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent
@@ -270,6 +270,25 @@ For the owner to check:
 - The sample sweep that `AGENTS.md` and the frozen M2 corpora require runs
   before the pull request.
 
+## Results
+
+Measured on 2026-12-30 with `quick-release` on the shared dev Mac (load about
+19), compiling one small C function to an ELF object. The hand encoders' times
+are those of *Intent*.
+
+| Mean | Hand encoders | COMP-07 | Templates |
+|---|---|---|---|
+| AArch64 object | 11.5 µs | 6.9 ms | 22.5 µs (p50 19.5 µs) |
+| RV64 object | 29.6 µs | 1.08 ms | 18.2 µs (p50 18.0 µs) |
+| First compile in a process, AArch64 | not measured | 85.7 ms | 0.1 ms |
+| First compile in a process, RV64 | not measured | 14.1 ms | 0.1 ms |
+
+The tables hold 57 AArch64 and 38 RV64I forms. The proof covers 289,418,403
+words in 32 shards, and 292 more across the address space; `llvm-mc` 22.1.8
+assembled 25,151 printed instructions to the same words. Four shards running
+together on an `ubuntu-24.04` runner took 83 s each, about 11 minutes for the
+whole proof on one runner. CI splits it over two.
+
 ## Limits
 
 - "Proof" means exhaustive over words at one address, relative to the spec and
@@ -310,3 +329,12 @@ above, they replace it.
    ignored tests in `fission-compiler`**, which owns the form lists.
 7. **`llvm-mc` in CI is 18.1.3.** The 1,076-word evidence in section 5 is from
    22.1.8; the first CI run is the evidence for 18.1.3.
+
+Added while implementing:
+
+8. **Numbers make regions too** (section 5; the owner's decision, 2026-12-30):
+   a number that binds other constructors than most values of its operand, such
+   as the width 1 of `sbfx`, has a region of its own.
+9. **A region is held to one representative** (section 5; the builder's call):
+   the constructors recorded for it are those of a fixed tuple, not of the first
+   word a shard meets.
