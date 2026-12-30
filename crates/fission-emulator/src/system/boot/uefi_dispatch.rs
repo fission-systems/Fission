@@ -70,6 +70,7 @@ pub enum UefiServiceId {
     BsSignalEvent = 44,
     BsCloseEvent = 45,
     BsCheckEvent = 46,
+    BsCreateEventEx = 47,
 }
 
 impl UefiServiceId {
@@ -129,6 +130,7 @@ impl UefiServiceId {
             44 => Some(Self::BsSignalEvent),
             45 => Some(Self::BsCloseEvent),
             46 => Some(Self::BsCheckEvent),
+            47 => Some(Self::BsCreateEventEx),
             _ => None,
         }
     }
@@ -411,6 +413,7 @@ pub fn install_uefi_dispatch_env(
         (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
         (0x168, UefiServiceId::BsSetMem),
+        (0x170, UefiServiceId::BsCreateEventEx),
     ];
     for (off, id) in bs_entries {
         bs[off..off + 8].copy_from_slice(&id.trap_addr().to_le_bytes());
@@ -478,6 +481,28 @@ pub fn install_uefi_dispatch_env(
     };
     let fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
     Ok((env, fw))
+}
+
+fn dispatch_create_event_ex(fw: &mut UefiFirmware, bus: &mut SystemBus, rcx: u64, rsp: u64) -> u64 {
+    // Win64 ABI: RCX=Type, RDX=NotifyTpl, R8=NotifyFunction, R9=NotifyContext,
+    //            [RSP+0x28]=EventGroup (nullable), [RSP+0x30]=Event
+    let group_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+    let event_ptr = bus.read_phys_u64(rsp.wrapping_add(0x30));
+    if event_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let group = if group_ptr != 0 {
+        let mut guid = [0u8; 16];
+        if bus.read_phys_bytes(group_ptr, &mut guid).is_err() {
+            return EFI_INVALID_PARAMETER;
+        }
+        Some(guid)
+    } else {
+        None
+    };
+    let handle = fw.create_event_ex(rcx as u32, group);
+    let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
+    EFI_SUCCESS
 }
 
 fn dispatch_wait_for_event(
@@ -840,6 +865,7 @@ pub fn dispatch_uefi_call(
             let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
             EFI_SUCCESS
         }
+        UefiServiceId::BsCreateEventEx => dispatch_create_event_ex(fw, bus, rcx, rsp),
         UefiServiceId::BsSetTimer => {
             // Win64 ABI: RCX=Event, RDX=Type, R8=TriggerTime
             fw.set_timer(rcx, rdx as u32, r8)
@@ -2753,5 +2779,120 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             ),
             EFI_INVALID_PARAMETER
         );
+    }
+
+    #[test]
+    fn uefi_create_event_ex_signals_exit_bs_and_va_change_groups() {
+        use crate::system::boot::uefi_services::{
+            EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE,
+            EVT_NOTIFY_SIGNAL, EVT_SIGNAL_EXIT_BOOT_SERVICES,
+        };
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        // BootServices table CRC32 remains valid with CreateEventEx at +0x170.
+        let mut bs = [0u8; 376];
+        bus.read_phys_bytes(env.boot_services, &mut bs).unwrap();
+        let stored_crc = u32::from_le_bytes(bs[16..20].try_into().unwrap());
+        bs[16..20].fill(0);
+        assert_eq!(efi_crc32(&bs), stored_crc);
+        assert_eq!(
+            UefiServiceId::from_trap_addr(bus.read_phys_u64(env.boot_services + 0x170)),
+            Some(UefiServiceId::BsCreateEventEx)
+        );
+
+        let rsp = 0x18_0000u64;
+        let out_ev = 0x19_0000u64;
+        let ebs_guid_addr = 0x19_0020u64;
+        let vac_guid_addr = 0x19_0040u64;
+        bus.write_phys_bytes(ebs_guid_addr, &EFI_EVENT_GROUP_EXIT_BOOT_SERVICES)
+            .unwrap();
+        bus.write_phys_bytes(vac_guid_addr, &EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE)
+            .unwrap();
+
+        // Register legacy ExitBootServices event via CreateEvent.
+        bus.write_phys_bytes(rsp + 0x28, &out_ev.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEvent,
+                u64::from(EVT_SIGNAL_EXIT_BOOT_SERVICES),
+                0x10,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        let ev_legacy_ebs = bus.read_phys_u64(out_ev);
+
+        // Register group ExitBootServices event via CreateEventEx.
+        bus.write_phys_bytes(rsp + 0x28, &ebs_guid_addr.to_le_bytes())
+            .unwrap();
+        bus.write_phys_bytes(rsp + 0x30, &out_ev.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEventEx,
+                u64::from(EVT_NOTIFY_SIGNAL),
+                0x10,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        let ev_group_ebs = bus.read_phys_u64(out_ev);
+
+        // Register group VirtualAddressChange event via CreateEventEx.
+        bus.write_phys_bytes(rsp + 0x28, &vac_guid_addr.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEventEx,
+                u64::from(EVT_NOTIFY_SIGNAL),
+                0x10,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        let ev_group_vac = bus.read_phys_u64(out_ev);
+
+        // Stale ExitBootServices key must NOT signal any event.
+        assert_eq!(
+            fw.exit_boot_services(fw.map_key.wrapping_add(1)),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(fw.is_event_signaled(ev_legacy_ebs), Some(false));
+        assert_eq!(fw.is_event_signaled(ev_group_ebs), Some(false));
+        assert_eq!(fw.is_event_signaled(ev_group_vac), Some(false));
+
+        // Exact ExitBootServices signals both legacy and group EBS events only.
+        assert_eq!(fw.exit_boot_services(fw.map_key), EFI_SUCCESS);
+        assert_eq!(fw.is_event_signaled(ev_legacy_ebs), Some(true));
+        assert_eq!(fw.is_event_signaled(ev_group_ebs), Some(true));
+        assert_eq!(fw.is_event_signaled(ev_group_vac), Some(false));
+
+        // SetVirtualAddressMap signals the VirtualAddressChange group event.
+        assert_eq!(fw.set_virtual_address_map(), EFI_SUCCESS);
+        assert_eq!(fw.is_event_signaled(ev_group_vac), Some(true));
     }
 }
