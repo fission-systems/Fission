@@ -480,6 +480,40 @@ pub fn install_uefi_dispatch_env(
     Ok((env, fw))
 }
 
+fn dispatch_wait_for_event(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    count: u64,
+    events_ptr: u64,
+    index_ptr: u64,
+) -> u64 {
+    if count == 0 || events_ptr == 0 || index_ptr == 0 || count > 1024 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mut handles = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let mut raw = [0u8; 8];
+        if bus
+            .read_phys_bytes(events_ptr.wrapping_add(i * 8), &mut raw)
+            .is_err()
+        {
+            return EFI_INVALID_PARAMETER;
+        }
+        handles.push(u64::from_le_bytes(raw));
+    }
+    match fw.wait_for_event(&handles) {
+        Ok(idx)
+            if bus
+                .write_phys_bytes(index_ptr, &(idx as u64).to_le_bytes())
+                .is_ok() =>
+        {
+            EFI_SUCCESS
+        }
+        Ok(_) => EFI_INVALID_PARAMETER,
+        Err(status) => status,
+    }
+}
+
 /// Dispatch a trapped Win64 ABI UEFI firmware call (`RCX, RDX, R8, R9, [RSP+0x28]`),
 /// returning the `EFI_STATUS` value to place in `RAX`.
 pub fn dispatch_uefi_call(
@@ -814,36 +848,7 @@ pub fn dispatch_uefi_call(
         UefiServiceId::BsCloseEvent => fw.close_event(rcx),
         UefiServiceId::BsCheckEvent => fw.check_event(rcx),
         UefiServiceId::BsEventNoop => EFI_SUCCESS,
-        UefiServiceId::BsWaitForEvent => {
-            // Win64 ABI: RCX=NumberOfEvents, RDX=Event*, R8=Index*
-            if rcx == 0 || rdx == 0 || r8 == 0 || rcx > 1024 {
-                return EFI_INVALID_PARAMETER;
-            }
-            let count = rcx as usize;
-            let mut handles = Vec::with_capacity(count);
-            for i in 0..count {
-                let mut raw = [0u8; 8];
-                if bus
-                    .read_phys_bytes(rdx.wrapping_add((i as u64) * 8), &mut raw)
-                    .is_err()
-                {
-                    return EFI_INVALID_PARAMETER;
-                }
-                handles.push(u64::from_le_bytes(raw));
-            }
-            match fw.wait_for_event(&handles) {
-                Ok(idx) => {
-                    if bus
-                        .write_phys_bytes(r8, &(idx as u64).to_le_bytes())
-                        .is_err()
-                    {
-                        return EFI_INVALID_PARAMETER;
-                    }
-                    EFI_SUCCESS
-                }
-                Err(status) => status,
-            }
-        }
+        UefiServiceId::BsWaitForEvent => dispatch_wait_for_event(fw, bus, rcx, rdx, r8),
         UefiServiceId::BsLocateHandle => {
             // SearchType == 2 (ByProtocol); return handle 1 if protocol exists.
             if rcx != 2 {

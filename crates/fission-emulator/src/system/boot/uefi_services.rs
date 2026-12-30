@@ -333,34 +333,46 @@ impl UefiFirmware {
     /// `EFI_BOOT_SERVICES::WaitForEvent` (UEFI 2.70 §7.1).
     /// Returns the index of the first signaled event (clearing its signaled state).
     pub fn wait_for_event(&mut self, handles: &[u64]) -> Result<usize, u64> {
-        if handles.is_empty() {
+        if handles.is_empty() || handles.iter().any(|h| !self.is_waitable_event(*h)) {
             return Err(EFI_INVALID_PARAMETER);
         }
-        for &h in handles {
-            let Some(ev) = self.events.get(&h) else {
-                return Err(EFI_INVALID_PARAMETER);
-            };
-            if (ev.event_type & EVT_NOTIFY_SIGNAL) != 0 {
-                return Err(EFI_INVALID_PARAMETER);
-            }
+        if let Some(idx) = handles.iter().position(|h| self.take_signaled(*h)) {
+            return Ok(idx);
         }
-        for (idx, &h) in handles.iter().enumerate() {
-            let ev = self.events.get_mut(&h).ok_or(EFI_INVALID_PARAMETER)?;
-            if ev.signaled {
-                ev.signaled = false;
-                return Ok(idx);
-            }
-        }
-        for (idx, &h) in handles.iter().enumerate() {
-            let ev = self.events.get_mut(&h).ok_or(EFI_INVALID_PARAMETER)?;
-            if ev.timer_active {
-                if !ev.timer_periodic {
-                    ev.timer_active = false;
-                }
-                return Ok(idx);
-            }
+        if let Some(idx) = handles.iter().position(|h| self.take_active_timer(*h)) {
+            return Ok(idx);
         }
         Err(EFI_NOT_READY)
+    }
+
+    fn is_waitable_event(&self, handle: u64) -> bool {
+        self.events
+            .get(&handle)
+            .is_some_and(|ev| (ev.event_type & EVT_NOTIFY_SIGNAL) == 0)
+    }
+
+    fn take_signaled(&mut self, handle: u64) -> bool {
+        let Some(ev) = self.events.get_mut(&handle) else {
+            return false;
+        };
+        if !ev.signaled {
+            return false;
+        }
+        ev.signaled = false;
+        true
+    }
+
+    fn take_active_timer(&mut self, handle: u64) -> bool {
+        let Some(ev) = self.events.get_mut(&handle) else {
+            return false;
+        };
+        if !ev.timer_active {
+            return false;
+        }
+        if !ev.timer_periodic {
+            ev.timer_active = false;
+        }
+        true
     }
 
     /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
