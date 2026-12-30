@@ -237,10 +237,12 @@ impl PcMachine {
         Ok(id)
     }
 
-    /// Build a QEMU-`q35`-equivalent modern PC preset ready for Linux/Windows boot:
+    /// Build a modern PC preset with `q35`-like devices:
     /// `fw_cfg` + `AHCI` + `NVMe 1.4` + `VirtIO-blk` + `VirtIO-net` + `xHCI 1.1` +
     /// PCIe ECAM (`0xB000_0000`) with 64-bit MSI caps + ACPI v2 (`HPET` + `DSDT _S5_`)
-    /// + UEFI 2.70 `SystemTable`/GOP/BootServices/RuntimeServices.
+    /// + the part of UEFI 2.70 that [`crate::system::boot`] describes, whose memory
+    /// allocations come from the RAM above 2 MiB. No released Linux or Windows has
+    /// been booted on it.
     pub fn standard_modern(
         ram_bytes: u64,
         cpu_count: u16,
@@ -287,7 +289,7 @@ impl PcMachine {
 
         let rsdp = m.acpi_layout.map_or(0, |a| a.rsdp);
         let heap_base = 0x20_0000u64.min(ram_bytes);
-        let heap_size = ram_bytes.saturating_sub(heap_base).min(0x40_0000);
+        let heap_size = ram_bytes.saturating_sub(heap_base);
         let (uefi_env, uefi_fw) = install_uefi_dispatch_env(
             &mut m.bus,
             0xE1000,
