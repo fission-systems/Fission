@@ -4,6 +4,7 @@ pub mod acpi;
 pub mod ahci;
 pub mod ata;
 pub mod cmos_rtc;
+pub mod fw_cfg;
 pub mod hpet;
 pub mod ioapic;
 pub mod lapic;
@@ -25,6 +26,7 @@ pub use ata::{
     ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL, ATA_PRIMARY_IRQ, AtaController, BlockBackend, MemoryDisk,
 };
 pub use cmos_rtc::CmosRtc;
+pub use fw_cfg::{FW_CFG_DATA, FW_CFG_SELECTOR, FwCfgDevice};
 pub use hpet::Hpet;
 pub use ioapic::{IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, IoApic, IoApicDelivery};
 pub use lapic::{IpiCommand, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic};

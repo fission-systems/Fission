@@ -11,6 +11,7 @@ pub mod env;
 pub mod machine;
 pub mod mode_switch;
 pub mod runner;
+pub mod smp;
 pub mod x86;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
@@ -18,3 +19,4 @@ pub use env::SystemEnv;
 pub use machine::{PcMachine, SystemBusRamAdapter};
 pub use mode_switch::{DecodeWidth, ModeSwitcher};
 pub use runner::{SystemRunStats, SystemRunner};
+pub use smp::{SmpCluster, VcpuActivity, VcpuState};
