@@ -137,6 +137,17 @@ impl SystemRunner {
 
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
+        #[cfg(feature = "jit")]
+        let mut replay_interp_pc: Option<u64> = None;
+        #[cfg(feature = "jit")]
+        let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR3", "CR4", "XCR0"]
+            .into_iter()
+            .filter_map(|name| {
+                emu.register_location(name)
+                    .ok()
+                    .map(|(sp, off, _)| (sp, off))
+            })
+            .collect();
 
         for _ in 0..max_steps {
             // 1. Check poweroff / reset / triple-fault flags before stepping.
@@ -326,184 +337,392 @@ impl SystemRunner {
                     continue;
                 } else {
                     #[cfg(feature = "jit")]
+                    let mut jit_pf_after_mmio: Option<
+                        crate::system::x86::PageWalkFault,
+                    > = None;
+                    #[cfg(feature = "jit")]
                     let jit_stepped: Option<u64> = if !is_sti
+                        && replay_interp_pc != Some(emu.pc)
                         && let Some(jit_arc) = &self.jit
                         && JitSession::can_accelerate(
                             emu.shadow_mode == crate::observe::ShadowMode::Off,
                             emu.observers.is_empty(),
                         ) {
+                        replay_interp_pc = None;
                         const JIT_CYCLE_BUDGET: i64 = 4096;
-                        let allow_bus_mem = emu.state.system_ram.is_some()
-                            && (self
-                                .machine
-                                .lock()
-                                .expect("PcMachine lock poisoned")
-                                .cpu
-                                .cr0
-                                & crate::system::x86::cr0::PG)
-                                == 0;
+                        let has_sys_ram = emu.state.system_ram.is_some();
+                        let paging_on = (self
+                            .machine
+                            .lock()
+                            .expect("PcMachine lock poisoned")
+                            .cpu
+                            .cr0
+                            & crate::system::x86::cr0::PG)
+                            != 0;
+                        let allow_bus_mem = has_sys_ram;
+                        let cur_rflags = if paging_on { pack_live_rflags(emu) } else { 0 };
                         let mut session = jit_arc.lock().expect("JitSession lock poisoned");
                         let start_pc = emu.pc;
                         // Fast path: execute already-compiled TB (including direct self-loops
                         // and chained successor TBs) with zero SLEIGH re-lifting.
-                        let cached_res = if allow_bus_mem {
+                        enum CachedDispatch {
+                            Hit(u64, u64),
+                            FaultRollback,
+                            FaultAfterMmio(crate::system::x86::PageWalkFault),
+                            Miss,
+                        }
+                        let cached_res = if allow_bus_mem && paging_on {
                             let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                            session.try_run_cached_tb_with_bus(
+                            let m_ref = &mut *m;
+                            match session.try_run_cached_tb_paged(
+                                &mut emu.state,
+                                &mut m_ref.cpu,
+                                &mut m_ref.mmu,
+                                &mut m_ref.bus,
+                                cur_rflags,
+                                start_pc,
+                                JIT_CYCLE_BUDGET,
+                            ) {
+                                Ok(crate::system::jit::PagedJitOutcome::Completed {
+                                    next_pc,
+                                    cycles,
+                                }) => CachedDispatch::Hit(next_pc, cycles),
+                                Ok(crate::system::jit::PagedJitOutcome::PageFaultRollback {
+                                    ..
+                                }) => CachedDispatch::FaultRollback,
+                                Ok(crate::system::jit::PagedJitOutcome::PageFaultAfterMmio {
+                                    fault,
+                                }) => CachedDispatch::FaultAfterMmio(fault),
+                                _ => CachedDispatch::Miss,
+                            }
+                        } else if allow_bus_mem {
+                            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                            match session.try_run_cached_tb_with_bus(
                                 &mut emu.state,
                                 &mut m.bus,
                                 start_pc,
                                 JIT_CYCLE_BUDGET,
-                            )
-                        } else {
-                            session.try_run_cached_tb(&mut emu.state, start_pc, JIT_CYCLE_BUDGET)
-                        };
-                        if let Ok(Some((next_pc, insns_run))) = cached_res {
-                            emu.pc = next_pc;
-                            stats.instructions = stats.instructions.saturating_add(insns_run);
-                            stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
-                            self.sync_control_regs(emu);
-                            Some(insns_run)
-                        } else if session.record_hit(start_pc) {
-                            // Lift a multi-instruction basic block (up to 32 insns),
-                            // allowing a trailing direct Branch/CBranch so hot loops
-                            // self-chain natively inside the executable slab.
-                            // Speculative peeking stays within the current 4 KiB page and
-                            // clears `last_page_fault` so it never triggers a spurious #PF.
-                            const MAX_TB_INSNS: u64 = 32;
-                            let mut tb_ops = Vec::new();
-                            let mut cur_pc = start_pc;
-                            let mut insn_count = 0u64;
-                            while insn_count < MAX_TB_INSNS {
-                                let avail = (4096 - (cur_pc & 0x0FFF)).min(15) as usize;
-                                let read = emu.state.read_space_readonly(ram, cur_pc, avail);
-                                self.machine
-                                    .lock()
-                                    .expect("PcMachine lock poisoned")
-                                    .last_page_fault = None;
-                                let Ok(bytes) = read else {
-                                    break;
-                                };
-                                if matches!(bytes.first(), Some(0xF4 | 0xFA | 0xFB | 0xCF))
-                                    || (bytes.len() >= 2
-                                        && (bytes[0] & 0xF8) == 0x48
-                                        && bytes[1] == 0xCF)
-                                {
-                                    break;
-                                }
-                                let Ok((ops, len, _)) = emu
-                                    .sleigh
-                                    .decode_and_lift_with_context_override(&bytes, cur_pc, None)
-                                else {
-                                    break;
-                                };
-                                if len == 0 {
-                                    break;
-                                }
-                                let unsafe_for_tb = ops.iter().any(|op| {
-                                    matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::BranchInd
-                                            | fission_pcode_ir::ir::PcodeOpcode::Return
-                                            | fission_pcode_ir::ir::PcodeOpcode::Call
-                                            | fission_pcode_ir::ir::PcodeOpcode::CallInd
-                                            | fission_pcode_ir::ir::PcodeOpcode::CallOther
-                                    ) || (!allow_bus_mem
-                                        && matches!(
-                                            op.opcode,
-                                            fission_pcode_ir::ir::PcodeOpcode::Load
-                                                | fission_pcode_ir::ir::PcodeOpcode::Store
-                                        ))
-                                });
-                                if unsafe_for_tb {
-                                    break;
-                                }
-                                let has_branch = ops.iter().any(|op| {
-                                    matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::Branch
-                                            | fission_pcode_ir::ir::PcodeOpcode::CBranch
-                                    )
-                                });
-                                let branch_ok = ops.iter().all(|op| {
-                                    if matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::Branch
-                                            | fission_pcode_ir::ir::PcodeOpcode::CBranch
-                                    ) {
-                                        op.inputs.first().is_some_and(|t| !t.is_constant)
-                                    } else {
-                                        true
-                                    }
-                                });
-                                if has_branch && !branch_ok {
-                                    break;
-                                }
-                                tb_ops.extend(ops);
-                                cur_pc = cur_pc.wrapping_add(len);
-                                insn_count += 1;
-                                if has_branch {
-                                    break;
-                                }
+                            ) {
+                                Ok(Some((next_pc, cycles))) => CachedDispatch::Hit(next_pc, cycles),
+                                _ => CachedDispatch::Miss,
                             }
-                            if insn_count > 0 {
-                                let prev_fb = session.fallback_exits;
-                                let run_res = if allow_bus_mem {
-                                    let mut m =
-                                        self.machine.lock().expect("PcMachine lock poisoned");
-                                    session
-                                        .execute_block_with_bus_and_cost(
+                        } else {
+                            match session.try_run_cached_tb(
+                                &mut emu.state,
+                                start_pc,
+                                JIT_CYCLE_BUDGET,
+                            ) {
+                                Ok(Some((next_pc, cycles))) => CachedDispatch::Hit(next_pc, cycles),
+                                _ => CachedDispatch::Miss,
+                            }
+                        };
+                        match cached_res {
+                            CachedDispatch::Hit(next_pc, insns_run) => {
+                                emu.pc = next_pc;
+                                stats.instructions = stats.instructions.saturating_add(insns_run);
+                                stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
+                                self.sync_control_regs(emu);
+                                Some(insns_run)
+                            }
+                            CachedDispatch::FaultRollback => {
+                                replay_interp_pc = Some(start_pc);
+                                None
+                            }
+                            CachedDispatch::FaultAfterMmio(fault) => {
+                                jit_pf_after_mmio = Some(fault);
+                                None
+                            }
+                            CachedDispatch::Miss if session.record_hit(start_pc) => {
+                                // Lift a multi-instruction basic block (up to 32 insns),
+                                // allowing a trailing direct Branch/CBranch so hot loops
+                                // self-chain natively inside the executable slab.
+                                // Speculative peeking stays within the current 4 KiB page and
+                                // clears `last_page_fault` so it never triggers a spurious #PF.
+                                const MAX_TB_INSNS: u64 = 32;
+                                let mut tb_ops = Vec::new();
+                                let mut cur_pc = start_pc;
+                                let mut insn_count = 0u64;
+                                while insn_count < MAX_TB_INSNS {
+                                    let avail = (4096 - (cur_pc & 0x0FFF)).min(15) as usize;
+                                    let read = emu.state.read_space_readonly(ram, cur_pc, avail);
+                                    self.machine
+                                        .lock()
+                                        .expect("PcMachine lock poisoned")
+                                        .last_page_fault = None;
+                                    let Ok(bytes) = read else {
+                                        break;
+                                    };
+                                    if matches!(bytes.first(), Some(0xF4 | 0xFA | 0xFB | 0xCF))
+                                        || (bytes.len() >= 2
+                                            && (bytes[0] & 0xF8) == 0x48
+                                            && bytes[1] == 0xCF)
+                                    {
+                                        break;
+                                    }
+                                    let Ok((ops, len, _)) =
+                                        emu.sleigh.decode_and_lift_with_context_override(
+                                            &bytes, cur_pc, None,
+                                        )
+                                    else {
+                                        break;
+                                    };
+                                    if len == 0 {
+                                        break;
+                                    }
+                                    let unsafe_for_tb = ops.iter().any(|op| {
+                                        matches!(
+                                            op.opcode,
+                                            fission_pcode_ir::ir::PcodeOpcode::BranchInd
+                                                | fission_pcode_ir::ir::PcodeOpcode::Return
+                                                | fission_pcode_ir::ir::PcodeOpcode::Call
+                                                | fission_pcode_ir::ir::PcodeOpcode::CallInd
+                                                | fission_pcode_ir::ir::PcodeOpcode::CallOther
+                                        ) || (!allow_bus_mem
+                                            && matches!(
+                                                op.opcode,
+                                                fission_pcode_ir::ir::PcodeOpcode::Load
+                                                    | fission_pcode_ir::ir::PcodeOpcode::Store
+                                            ))
+                                            || op.output.as_ref().is_some_and(|out| {
+                                                ctrl_reg_locs.contains(&(out.space_id, out.offset))
+                                            })
+                                    });
+                                    if unsafe_for_tb {
+                                        break;
+                                    }
+                                    let has_branch = ops.iter().any(|op| {
+                                        matches!(
+                                            op.opcode,
+                                            fission_pcode_ir::ir::PcodeOpcode::Branch
+                                                | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                        )
+                                    });
+                                    let branch_ok = ops.iter().all(|op| {
+                                        if matches!(
+                                            op.opcode,
+                                            fission_pcode_ir::ir::PcodeOpcode::Branch
+                                                | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                        ) {
+                                            op.inputs.first().is_some_and(|t| !t.is_constant)
+                                        } else {
+                                            true
+                                        }
+                                    });
+                                    if has_branch && !branch_ok {
+                                        break;
+                                    }
+                                    tb_ops.extend(ops);
+                                    cur_pc = cur_pc.wrapping_add(len);
+                                    insn_count += 1;
+                                    if has_branch {
+                                        break;
+                                    }
+                                }
+                                if insn_count > 0 {
+                                    let prev_fb = session.fallback_exits;
+                                    if allow_bus_mem && paging_on {
+                                        let mut m =
+                                            self.machine.lock().expect("PcMachine lock poisoned");
+                                        let m_ref = &mut *m;
+                                        let phys_range = {
+                                            let pa_start = m_ref
+                                                .mmu
+                                                .translate(
+                                                    &m_ref.cpu,
+                                                    &mut m_ref.bus,
+                                                    start_pc,
+                                                    crate::system::x86::AccessType::Execute,
+                                                    cur_rflags,
+                                                )
+                                                .ok()
+                                                .map(|tr| tr.phys_addr);
+                                            let pa_end = m_ref
+                                                .mmu
+                                                .translate(
+                                                    &m_ref.cpu,
+                                                    &mut m_ref.bus,
+                                                    cur_pc.saturating_sub(1),
+                                                    crate::system::x86::AccessType::Execute,
+                                                    cur_rflags,
+                                                )
+                                                .ok()
+                                                .map(|tr| tr.phys_addr.saturating_add(1));
+                                            match (pa_start, pa_end) {
+                                                (Some(s), Some(e)) => Some((s.min(e), s.max(e))),
+                                                (Some(s), None) => Some((
+                                                    s,
+                                                    s.saturating_add(
+                                                        cur_pc.saturating_sub(start_pc),
+                                                    ),
+                                                )),
+                                                _ => None,
+                                            }
+                                        };
+                                        match session.execute_block_paged_with_cost(
                                             &mut emu.state,
-                                            &mut m.bus,
+                                            &mut m_ref.cpu,
+                                            &mut m_ref.mmu,
+                                            &mut m_ref.bus,
+                                            cur_rflags,
                                             start_pc,
                                             &tb_ops,
                                             cur_pc,
+                                            phys_range,
                                             insn_count as i32,
                                             JIT_CYCLE_BUDGET,
-                                        )
-                                        .map(|(reason, next_pc, _op_idx, consumed)| {
-                                            (next_pc, consumed, reason)
-                                        })
-                                } else {
-                                    session.execute_block_hybrid_with_cost(
-                                        &mut emu.state,
-                                        start_pc,
-                                        &tb_ops,
-                                        cur_pc,
-                                        insn_count as i32,
-                                        JIT_CYCLE_BUDGET,
-                                    )
-                                };
-                                if let Ok((next_pc, insns_run, reason)) = run_res
-                                    && (reason != fission_jit::JitExitReason::Fallback
-                                        || !allow_bus_mem)
-                                {
-                                    if session.engine.has_block(start_pc)
-                                        && session.fallback_exits == prev_fb
-                                    {
-                                        session.record_tb_meta(start_pc, cur_pc, insn_count);
+                                        ) {
+                                            Ok(
+                                                crate::system::jit::PagedJitOutcome::Completed {
+                                                    next_pc,
+                                                    cycles,
+                                                },
+                                            ) => {
+                                                if session.engine.has_block(start_pc)
+                                                    && session.fallback_exits == prev_fb
+                                                {
+                                                    session.record_tb_meta(
+                                                        start_pc, cur_pc, insn_count,
+                                                    );
+                                                    if let Some((plo, phi)) = phys_range {
+                                                        session.record_phys_code_range(plo, phi);
+                                                    }
+                                                }
+                                                emu.pc = next_pc;
+                                                stats.instructions =
+                                                    stats.instructions.saturating_add(cycles);
+                                                stats.jit_blocks_run =
+                                                    stats.jit_blocks_run.saturating_add(1);
+                                                drop(m);
+                                                self.sync_control_regs(emu);
+                                                Some(cycles)
+                                            }
+                                            Ok(
+                                                crate::system::jit::PagedJitOutcome::PageFaultRollback {
+                                                    ..
+                                                },
+                                            ) => {
+                                                replay_interp_pc = Some(start_pc);
+                                                None
+                                            }
+                                            Ok(
+                                                crate::system::jit::PagedJitOutcome::PageFaultAfterMmio {
+                                                    fault,
+                                                },
+                                            ) => {
+                                                jit_pf_after_mmio = Some(fault);
+                                                None
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        let run_res = if allow_bus_mem {
+                                            let mut m = self
+                                                .machine
+                                                .lock()
+                                                .expect("PcMachine lock poisoned");
+                                            session
+                                                .execute_block_with_bus_and_cost(
+                                                    &mut emu.state,
+                                                    &mut m.bus,
+                                                    start_pc,
+                                                    &tb_ops,
+                                                    cur_pc,
+                                                    insn_count as i32,
+                                                    JIT_CYCLE_BUDGET,
+                                                )
+                                                .map(|(reason, next_pc, _op_idx, consumed)| {
+                                                    (next_pc, consumed, reason)
+                                                })
+                                        } else {
+                                            session.execute_block_hybrid_with_cost(
+                                                &mut emu.state,
+                                                start_pc,
+                                                &tb_ops,
+                                                cur_pc,
+                                                insn_count as i32,
+                                                JIT_CYCLE_BUDGET,
+                                            )
+                                        };
+                                        if let Ok((next_pc, insns_run, reason)) = run_res
+                                            && (reason != fission_jit::JitExitReason::Fallback
+                                                || !allow_bus_mem)
+                                        {
+                                            if session.engine.has_block(start_pc)
+                                                && session.fallback_exits == prev_fb
+                                            {
+                                                session
+                                                    .record_tb_meta(start_pc, cur_pc, insn_count);
+                                            }
+                                            emu.pc = next_pc;
+                                            stats.instructions =
+                                                stats.instructions.saturating_add(insns_run);
+                                            stats.jit_blocks_run =
+                                                stats.jit_blocks_run.saturating_add(1);
+                                            self.sync_control_regs(emu);
+                                            Some(insns_run)
+                                        } else {
+                                            None
+                                        }
                                     }
-                                    emu.pc = next_pc;
-                                    stats.instructions =
-                                        stats.instructions.saturating_add(insns_run);
-                                    stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
-                                    self.sync_control_regs(emu);
-                                    Some(insns_run)
                                 } else {
                                     None
                                 }
-                            } else {
-                                None
                             }
-                        } else {
-                            None
+                            CachedDispatch::Miss => None,
                         }
                     } else {
+                        replay_interp_pc = None;
                         None
                     };
                     #[cfg(not(feature = "jit"))]
                     let jit_stepped: Option<u64> = None;
 
                     let ticked_insns = jit_stepped.unwrap_or(1).max(1);
+                    #[cfg(feature = "jit")]
+                    if let Some(fault) = jit_pf_after_mmio {
+                        let fault_rip = emu.pc;
+                        let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                        let fault_rflags = pack_live_rflags(emu);
+                        let delivered = {
+                            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                            let regs = InterruptRegs {
+                                rip: fault_rip,
+                                rsp: fault_rsp,
+                                rflags: fault_rflags,
+                            };
+                            let m_ref = &mut *m;
+                            match deliver_interrupt(
+                                &mut m_ref.cpu,
+                                &mut m_ref.mmu,
+                                &mut m_ref.bus,
+                                regs,
+                                vector::PAGE_FAULT,
+                                Some(fault.error_code),
+                                true,
+                            ) {
+                                Ok(outcome) => Ok(outcome),
+                                Err(_) => {
+                                    stats.triple_faulted = m_ref.cpu.triple_faulted;
+                                    Err(())
+                                }
+                            }
+                        };
+                        match delivered {
+                            Ok(outcome) => {
+                                emu.pc = outcome.new_rip;
+                                let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                                unpack_live_rflags(emu, outcome.new_rflags);
+                                stats.interrupts_delivered =
+                                    stats.interrupts_delivered.saturating_add(1);
+                            }
+                            Err(()) => break,
+                        }
+                        self.machine
+                            .lock()
+                            .expect("PcMachine lock poisoned")
+                            .tick_and_route(self.cycles_per_instruction);
+                        continue;
+                    }
                     if jit_stepped.is_none() {
                         let fault_rip = emu.pc;
                         let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
@@ -1931,6 +2150,344 @@ mod tests {
         assert!(
             session.lock().unwrap().smc_flushes >= 1,
             "expected O(1) SMC guard to flush compiled TB"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_accelerates_paged_higher_half_memory_loop() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Higher-half 64-bit kernel loop running under 4-level PML4 paging (CR0.PG=1):
+        //   VA 0xFFFF_8000_0030_0000 -> PA 0x30_0000 (src)
+        //   VA 0xFFFF_8000_0032_0000 -> PA 0x32_0000 (dst)
+        // Copies 2,000 qwords and sums them directly through X86Mmu inside native chained TBs.
+        const HH_SRC: u64 = 0xFFFF_8000_0030_0000;
+        const HH_DST: u64 = 0xFFFF_8000_0032_0000;
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0x48, 0xBE, 0, 0, 0, 0, 0, 0, 0, 0, // mov rsi, HH_SRC
+            0x48, 0xBF, 0, 0, 0, 0, 0, 0, 0, 0, // mov rdi, HH_DST
+            0xB9, 0xD0, 0x07, 0x00, 0x00,       // mov ecx, 2000
+            0x45, 0x31, 0xD2,                   // xor r10d, r10d
+            // loop @ +28:
+            0x4C, 0x8B, 0x06,                   // mov r8, [rsi]
+            0x4D, 0x01, 0xC2,                   // add r10, r8
+            0x4C, 0x89, 0x07,                   // mov [rdi], r8
+            0x48, 0x83, 0xC6, 0x08,             // add rsi, 8
+            0x48, 0x83, 0xC7, 0x08,             // add rdi, 8
+            0x48, 0xFF, 0xC9,                   // dec rcx
+            0x75, 0xEA,                         // jnz -22
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        let mut code = code.to_vec();
+        code[2..10].copy_from_slice(&HH_SRC.to_le_bytes());
+        code[12..20].copy_from_slice(&HH_DST.to_le_bytes());
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        // 4-level PML4: identity 2 MiB pages at [0, 16 MiB) + higher-half alias at PML4[256] -> PDPT at 0x2000.
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pml4 + 256 * 8, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        for i in 0..8u64 {
+            machine
+                .bus
+                .write_phys_u64(pd + i * 8, (i * 0x20_0000) | 0x83);
+        }
+        machine.cpu.cr3 = pml4;
+        machine.cpu.cr0 |= cr0::PG | cr0::PE;
+        machine.cpu.msrs.efer |= crate::system::x86::efer::LME | crate::system::x86::efer::LMA;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+
+        let mut expected_sum = 0u64;
+        for i in 0..2000u64 {
+            let v = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ 0xA55A_1234;
+            machine.bus.write_phys_u64(0x30_0000 + i * 8, v);
+            expected_sum = expected_sum.wrapping_add(v);
+        }
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("pagedjit.bin".into(), DataBuffer::Heap(code.clone()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: code.len() as u64,
+                    file_offset: 0,
+                    file_size: code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 2).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        assert_eq!(emu.read_register_u64("R10").unwrap(), expected_sum);
+        assert!(
+            stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 20,
+            "expected paged higher-half loop in <=20 native JIT bursts (got {})",
+            stats.jit_blocks_run
+        );
+        let mut m = shared.lock().unwrap();
+        for i in [0u64, 1, 999, 1999] {
+            let want = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ 0xA55A_1234;
+            assert_eq!(m.bus.read_phys_u64(0x32_0000 + i * 8), want);
+        }
+        assert_eq!(session.lock().unwrap().smc_flushes, 0);
+        assert_eq!(session.lock().unwrap().paged_pf_rollbacks, 0);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_paged_demand_pf_rolls_back_and_delivers_exact_pf() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // TB (hot_threshold=1) increments a counter at mapped 0x30_0000 and then loads
+        // unmapped 0x30_1000 inside the SAME TB. On #PF, the JIT MUST roll back the
+        // increment so single-step replay executes it EXACTLY ONCE before delivering #PF.
+        // The #PF handler maps VA 0x30_1000 -> PA 0x31_0000 (holding 0xCAFE_BABE) and IRETQs.
+        const IDT_BASE: u64 = 0x5000;
+        const PF_HANDLER: u64 = 0x10_1000;
+        const MAPPED_VA: u64 = 0x30_0000;
+        const FAULT_VA: u64 = 0x30_1000;
+        const BACKING_PA: u64 = 0x31_0000;
+        const PT_BASE: u64 = 0x4000;
+
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x00, 0x00, 0x30, 0x00,       // mov eax, 0x300000
+            0xBB, 0x00, 0x10, 0x30, 0x00,       // mov ebx, 0x301000
+            0x48, 0xFF, 0x00,                   // inc qword [rax] (mapped)
+            0x4C, 0x8B, 0x03,                   // mov r8, [rbx]   (unmapped -> #PF!)
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        // Clean handler: save rcx in r11, discard error code, map PT[0x101] (VA 0x30_1000), iretq.
+        #[rustfmt::skip]
+        let handler_bytes: &[u8] = &[
+            0x49, 0x89, 0xCB,                               // mov r11, rcx
+            0x48, 0x83, 0xC4, 0x08,                         // add rsp, 8 (pop error code)
+            0xB9, 0x00, 0x40, 0x00, 0x00,                   // mov ecx, PT_BASE
+            0x48, 0xC7, 0x81, 0x08, 0x08, 0x00, 0x00, 0x03, 0x00, 0x31, 0x00, // [rcx+0x808]=0x310003
+            0x4C, 0x89, 0xD9,                               // mov rcx, r11
+            0x48, 0xCF,                                     // iretq
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        // Identity-map [0, 2 MiB) via 2 MiB page; map [2 MiB, 4 MiB) via 4 KiB PT at 0x4000.
+        machine.bus.write_phys_u64(pd, 0x83);
+        machine.bus.write_phys_u64(pd + 8, pd + 0x1000 | 0x03);
+        // PD[1] = 0x20_0000..0x40_0000; 0x30_0000 is PT index 0x100!
+        machine
+            .bus
+            .write_phys_u64(PT_BASE + 0x100 * 8, MAPPED_VA | 0x03);
+        // Leave PT[0x101] (0x30_1000) unmapped so first load triggers #PF!
+        // Install 64-bit IDT gate for vector 14 (#PF).
+        let idt_entry = IDT_BASE + (14 * 16);
+        let lo = (PF_HANDLER & 0xFFFF)
+            | (0x08 << 16)
+            | (0x8E00 << 32)
+            | (((PF_HANDLER >> 16) & 0xFFFF) << 48);
+        let hi = PF_HANDLER >> 32;
+        machine.bus.write_phys_u64(idt_entry, lo);
+        machine.bus.write_phys_u64(idt_entry + 8, hi);
+        machine.cpu.idtr.base = IDT_BASE;
+        machine.cpu.idtr.limit = 256 * 16 - 1;
+        machine.cpu.cr3 = pml4;
+        machine.cpu.cr0 |= cr0::PG | cr0::PE;
+        machine.cpu.msrs.efer |= crate::system::x86::efer::LME | crate::system::x86::efer::LMA;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        machine
+            .bus
+            .load_phys_bytes(PF_HANDLER, handler_bytes)
+            .unwrap();
+        machine.bus.write_phys_u64(MAPPED_VA, 10);
+        machine.bus.write_phys_u64(BACKING_PA, 0xCAFE_BABE);
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("pfjit.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        emu.write_register_u64("RSP", 0x1F_0000).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 1).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 200)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0xCAFE_BABE);
+        assert_eq!(shared.lock().unwrap().cpu.cr2, FAULT_VA);
+        // Critical rollback invariant: `inc qword [0x300000]` MUST have committed ONCE (10 -> 11),
+        // not twice (12)!
+        assert_eq!(shared.lock().unwrap().bus.read_phys_u64(MAPPED_VA), 11);
+        assert!(
+            session.lock().unwrap().paged_pf_rollbacks >= 1,
+            "expected JIT #PF rollback before single-step replay"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_paged_aliased_smc_flushes_and_reexecutes() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Write to `VA_ALIAS` (0xFFFF_8000_0010_0000 + 17) which aliases the same physical
+        // code page as `CODE_BASE + 17` (imm32 of `mov r8d, 0x11`) under 4-level PML4 paging!
+        let alias_patch_addr = 0xFFFF_8000_0000_0000u64 + CODE_BASE + 17;
+        let mut code = vec![
+            0x48, 0xBB, 0, 0, 0, 0, 0, 0, 0, 0, // mov rbx, alias_patch_addr
+            0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx, 2
+            // loop @ +15 (imm32 at +17):
+            0x41, 0xB8, 0x11, 0x00, 0x00, 0x00, // mov r8d, 0x11
+            0xC6, 0x03, 0x22, // mov byte [rbx], 0x22
+            0x48, 0xFF, 0xC9, // dec rcx
+            0x75, 0xF2, // jnz -14
+            0x66, 0xBA, 0x04, 0x06, // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20, // mov ax, 0x2000
+            0x66, 0xEF, // out dx, ax
+            0xF4, // hlt
+        ];
+        code[2..10].copy_from_slice(&alias_patch_addr.to_le_bytes());
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pml4 + 256 * 8, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        for i in 0..8u64 {
+            machine
+                .bus
+                .write_phys_u64(pd + i * 8, (i * 0x20_0000) | 0x83);
+        }
+        machine.cpu.cr3 = pml4;
+        machine.cpu.cr0 |= cr0::PG | cr0::PE;
+        machine.cpu.msrs.efer |= crate::system::x86::efer::LME | crate::system::x86::efer::LMA;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("aliassmc.bin".into(), DataBuffer::Heap(code.clone()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: code.len() as u64,
+                    file_offset: 0,
+                    file_size: code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 1).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 64)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x22);
+        assert!(
+            session.lock().unwrap().smc_flushes >= 1,
+            "expected physical SMC guard to flush TB on higher-half aliased write"
         );
     }
 }

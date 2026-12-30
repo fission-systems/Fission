@@ -15,13 +15,42 @@ use fission_pcode_ir::ir::{PcodeOp, Varnode};
 use crate::pcode::eval::Evaluator;
 use crate::pcode::state::MachineState;
 use crate::system::bus::SystemBus;
+use crate::system::x86::{AccessType, PageWalkFault, X86Mmu, X86SystemState};
+
+/// Outcome of running a paged (`CR0.PG=1`) JIT translation block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PagedJitOutcome {
+    /// Block(s) executed cleanly without `#PF`.
+    Completed { next_pc: u64, cycles: u64 },
+    /// A `#PF` occurred mid-TB and all RAM writes + registers were rolled back
+    /// so the caller can replay `start_pc` single-step on the reference interpreter
+    /// to deliver the exact architectural `#PF` (`RIP`/`CR2`/error code).
+    PageFaultRollback { fault: PageWalkFault },
+    /// A `#PF` occurred after an irreversible MMIO write in the same TB;
+    /// `cpu.cr2` is updated and the caller should deliver `fault` directly.
+    PageFaultAfterMmio { fault: PageWalkFault },
+    /// Block fell back or ran 0 cycles; caller should step via interpreter.
+    Fallback,
+}
+
+/// Optional paging context attached to [`SystemBusJitIo`] for `CR0.PG=1` guests.
+pub struct PagedJitState<'a> {
+    pub cpu: &'a mut X86SystemState,
+    pub mmu: &'a mut X86Mmu,
+    pub current_rflags: u64,
+    pub page_fault: Option<PageWalkFault>,
+    pub mmio_written: bool,
+    pub undo_log: &'a mut Vec<(u64, [u8; 8], u8)>,
+}
 
 /// Safe [`JitIoBus`] adapter routing out-of-RAM JIT MMIO accesses directly into
-/// [`SystemBus`] without ever caching them in `SoftTlb`.
+/// [`SystemBus`] (optionally translating linear addresses through [`X86Mmu`])
+/// without ever caching them in `SoftTlb`.
 pub struct SystemBusJitIo<'a> {
     pub bus: &'a mut SystemBus,
     code_bounds: Option<(u64, u64)>,
     pub smc_detected: bool,
+    pub paging: Option<PagedJitState<'a>>,
 }
 
 impl<'a> SystemBusJitIo<'a> {
@@ -30,6 +59,7 @@ impl<'a> SystemBusJitIo<'a> {
             bus,
             code_bounds: None,
             smc_detected: false,
+            paging: None,
         }
     }
 
@@ -38,34 +68,160 @@ impl<'a> SystemBusJitIo<'a> {
             bus,
             code_bounds,
             smc_detected: false,
+            paging: None,
+        }
+    }
+
+    pub fn with_paging(
+        bus: &'a mut SystemBus,
+        code_bounds: Option<(u64, u64)>,
+        paging: PagedJitState<'a>,
+    ) -> Self {
+        Self {
+            bus,
+            code_bounds,
+            smc_detected: false,
+            paging: Some(paging),
+        }
+    }
+
+    #[inline]
+    fn check_smc(&mut self, phys_addr: u64, size: u8) {
+        if let Some((lo, hi)) = self.code_bounds {
+            let end = phys_addr.saturating_add(u64::from(size));
+            if phys_addr < hi && end > lo {
+                self.smc_detected = true;
+            }
         }
     }
 }
 
 impl JitIoBus for SystemBusJitIo<'_> {
     fn mmio_read(&mut self, addr: u64, size: u8) -> u64 {
-        match size {
-            1 => u64::from(self.bus.read_phys_u8(addr)),
-            2 => u64::from(self.bus.read_phys_u16(addr)),
-            4 => u64::from(self.bus.read_phys_u32(addr)),
-            8 => self.bus.read_phys_u64(addr),
-            _ => 0,
+        let Some(ref mut paging) = self.paging else {
+            return match size {
+                1 => u64::from(self.bus.read_phys_u8(addr)),
+                2 => u64::from(self.bus.read_phys_u16(addr)),
+                4 => u64::from(self.bus.read_phys_u32(addr)),
+                8 => self.bus.read_phys_u64(addr),
+                _ => 0,
+            };
+        };
+        if paging.page_fault.is_some() {
+            return 0;
         }
+        let total = size.min(8) as usize;
+        let mut buf = [0u8; 8];
+        let mut off = 0usize;
+        while off < total {
+            let cur_va = addr.wrapping_add(off as u64);
+            let tr = match paging.mmu.translate(
+                paging.cpu,
+                self.bus,
+                cur_va,
+                AccessType::Read,
+                paging.current_rflags,
+            ) {
+                Ok(t) => t,
+                Err(fault) => {
+                    paging.cpu.cr2 = fault.linear_addr;
+                    paging.page_fault = Some(fault);
+                    return 0;
+                }
+            };
+            let rem_in_page = (4096 - (cur_va & 0x0FFF)) as usize;
+            let rem = (total - off).min(rem_in_page);
+            let chunk = match rem {
+                n if n >= 8 => 8,
+                n if n >= 4 => 4,
+                n if n >= 2 => 2,
+                _ => 1,
+            };
+            let val = self.bus.read_phys(tr.phys_addr, chunk as u8).to_le_bytes();
+            buf[off..off + chunk].copy_from_slice(&val[..chunk]);
+            off += chunk;
+        }
+        u64::from_le_bytes(buf)
     }
 
     fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
-        if let Some((lo, hi)) = self.code_bounds {
-            let end = addr.saturating_add(u64::from(size));
-            if addr < hi && end > lo {
-                self.smc_detected = true;
+        let Some(ref mut paging) = self.paging else {
+            self.check_smc(addr, size);
+            match size {
+                1 => self.bus.write_phys_u8(addr, value as u8),
+                2 => self.bus.write_phys_u16(addr, value as u16),
+                4 => self.bus.write_phys_u32(addr, value as u32),
+                8 => self.bus.write_phys_u64(addr, value),
+                _ => {}
             }
+            return;
+        };
+        if paging.page_fault.is_some() {
+            return;
         }
-        match size {
-            1 => self.bus.write_phys_u8(addr, value as u8),
-            2 => self.bus.write_phys_u16(addr, value as u16),
-            4 => self.bus.write_phys_u32(addr, value as u32),
-            8 => self.bus.write_phys_u64(addr, value),
-            _ => {}
+        let total = size.min(8) as usize;
+        // Pre-translate every chunk before mutating RAM/MMIO so a cross-page
+        // `#PF` on the second page never leaves the first page half-written.
+        let mut plan: [(u64, u8, usize); 8] = [(0, 0, 0); 8];
+        let mut plan_len = 0usize;
+        let mut off = 0usize;
+        while off < total {
+            let cur_va = addr.wrapping_add(off as u64);
+            let tr = match paging.mmu.translate(
+                paging.cpu,
+                self.bus,
+                cur_va,
+                AccessType::Write,
+                paging.current_rflags,
+            ) {
+                Ok(t) => t,
+                Err(fault) => {
+                    paging.cpu.cr2 = fault.linear_addr;
+                    paging.page_fault = Some(fault);
+                    return;
+                }
+            };
+            let rem_in_page = (4096 - (cur_va & 0x0FFF)) as usize;
+            let rem = (total - off).min(rem_in_page);
+            let chunk = match rem {
+                n if n >= 8 => 8,
+                n if n >= 4 => 4,
+                n if n >= 2 => 2,
+                _ => 1,
+            };
+            plan[plan_len] = (tr.phys_addr, chunk as u8, off);
+            plan_len += 1;
+            off += chunk;
+        }
+
+        let bytes = value.to_le_bytes();
+        let mut smc = false;
+        let bounds = self.code_bounds;
+        for &(pa, chunk, src_off) in &plan[..plan_len] {
+            if let Some((lo, hi)) = bounds {
+                let end = pa.saturating_add(u64::from(chunk));
+                if pa < hi && end > lo {
+                    smc = true;
+                }
+            }
+            if self.bus.is_ram_range(pa, u64::from(chunk)) {
+                let mut old = [0u8; 8];
+                if self
+                    .bus
+                    .read_phys_bytes(pa, &mut old[..chunk as usize])
+                    .is_ok()
+                {
+                    paging.undo_log.push((pa, old, chunk));
+                }
+            } else {
+                paging.mmio_written = true;
+            }
+            let mut raw = [0u8; 8];
+            raw[..chunk as usize].copy_from_slice(&bytes[src_off..src_off + chunk as usize]);
+            self.bus.write_phys(pa, chunk, u64::from_le_bytes(raw));
+        }
+        if smc {
+            self.smc_detected = true;
         }
     }
 }
@@ -128,6 +284,10 @@ pub struct JitSession {
     tb_meta: HashMap<u64, (u64, u64)>,
     /// Bounding guest physical/virtual range `[lo, hi)` of installed TBs for O(1) SMC checks.
     code_bounds: Option<(u64, u64)>,
+    /// Bounding guest physical range `[lo, hi)` of installed paged TBs (catches aliased SMC).
+    phys_code_bounds: Option<(u64, u64)>,
+    /// Reusable per-burst undo buffer for rolling back RAM writes on a mid-TB `#PF`.
+    undo_log: Vec<(u64, [u8; 8], u8)>,
     pub fallback_exits: u64,
     pub budget_exits: u64,
     pub branch_exits: u64,
@@ -135,6 +295,7 @@ pub struct JitSession {
     pub hybrid_ops_fallback: u64,
     pub relifts_skipped: u64,
     pub smc_flushes: u64,
+    pub paged_pf_rollbacks: u64,
 }
 
 impl JitSession {
@@ -156,6 +317,8 @@ impl JitSession {
             unique_maps: HashMap::new(),
             tb_meta: HashMap::new(),
             code_bounds: None,
+            phys_code_bounds: None,
+            undo_log: Vec::new(),
             fallback_exits: 0,
             budget_exits: 0,
             branch_exits: 0,
@@ -163,6 +326,7 @@ impl JitSession {
             hybrid_ops_fallback: 0,
             relifts_skipped: 0,
             smc_flushes: 0,
+            paged_pf_rollbacks: 0,
         })
     }
 
@@ -328,6 +492,212 @@ impl JitSession {
                 Some((lo, hi)) => (lo.min(entry_pc), hi.max(fallthrough_pc)),
                 None => (entry_pc, fallthrough_pc),
             });
+        }
+    }
+
+    /// Expand the physical SMC bounding range `[lo, hi)` for paged translation blocks.
+    pub fn record_phys_code_range(&mut self, phys_lo: u64, phys_hi: u64) {
+        if phys_hi > phys_lo {
+            self.phys_code_bounds = Some(match self.phys_code_bounds {
+                Some((lo, hi)) => (lo.min(phys_lo), hi.max(phys_hi)),
+                None => (phys_lo, phys_hi),
+            });
+        }
+    }
+
+    fn rollback_undo_log(bus: &mut SystemBus, undo_log: &mut Vec<(u64, [u8; 8], u8)>) {
+        for &(pa, old, size) in undo_log.iter().rev() {
+            let _ = bus.write_phys_bytes(pa, &old[..size as usize]);
+        }
+        undo_log.clear();
+    }
+
+    /// Execute an already-compiled TB against a **paged** (`CR0.PG=1`) guest
+    /// via `X86Mmu` -> `SystemBus` with physical SMC detection and exact `#PF`
+    /// RAM rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_run_cached_tb_paged(
+        &mut self,
+        state: &mut MachineState,
+        cpu: &mut X86SystemState,
+        mmu: &mut X86Mmu,
+        bus: &mut SystemBus,
+        current_rflags: u64,
+        entry_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<PagedJitOutcome, JitEngineError> {
+        if !self.tb_meta.contains_key(&entry_pc) {
+            return Ok(PagedJitOutcome::Fallback);
+        }
+        if !self.engine.has_block(entry_pc) {
+            self.tb_meta.remove(&entry_pc);
+            return Ok(PagedJitOutcome::Fallback);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        self.undo_log.clear();
+        let paging = PagedJitState {
+            cpu,
+            mmu,
+            current_rflags,
+            page_fault: None,
+            mmio_written: false,
+            undo_log: &mut self.undo_log,
+        };
+        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging);
+        let reason = self
+            .engine
+            .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
+        let smc = io.smc_detected;
+        let (pf, mmio_written) = match io.paging {
+            Some(p) => (p.page_fault, p.mmio_written),
+            None => (None, false),
+        };
+        if let Some(fault) = pf {
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+                self.paged_pf_rollbacks = self.paged_pf_rollbacks.saturating_add(1);
+                return Ok(PagedJitOutcome::PageFaultRollback { fault });
+            }
+            self.undo_log.clear();
+            self.sync_ctx_to_regs(&ctx, state);
+            if smc {
+                self.smc_flushes = self.smc_flushes.saturating_add(1);
+                self.flush_all()?;
+            }
+            return Ok(PagedJitOutcome::PageFaultAfterMmio { fault });
+        }
+        self.undo_log.clear();
+        self.sync_ctx_to_regs(&ctx, state);
+        if smc {
+            self.smc_flushes = self.smc_flushes.saturating_add(1);
+            self.flush_all()?;
+        }
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        if reason == JitExitReason::Fallback || consumed == 0 {
+            if reason == JitExitReason::Fallback {
+                self.fallback_exits += 1;
+            } else {
+                self.budget_exits += 1;
+            }
+            return Ok(PagedJitOutcome::Fallback);
+        }
+        if reason == JitExitReason::BudgetExhausted {
+            self.budget_exits += 1;
+        } else {
+            self.branch_exits += 1;
+        }
+        self.relifts_skipped = self.relifts_skipped.saturating_add(1);
+        Ok(PagedJitOutcome::Completed {
+            next_pc: ctx.exit_pc,
+            cycles: consumed,
+        })
+    }
+
+    /// Compile and execute one TB against a **paged** (`CR0.PG=1`) guest via
+    /// `X86Mmu` -> `SystemBus` with physical SMC detection and exact `#PF`
+    /// RAM rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_block_paged_with_cost(
+        &mut self,
+        state: &mut MachineState,
+        cpu: &mut X86SystemState,
+        mmu: &mut X86Mmu,
+        bus: &mut SystemBus,
+        current_rflags: u64,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        phys_range: Option<(u64, u64)>,
+        cycle_cost: i32,
+        cycle_budget: i64,
+    ) -> Result<PagedJitOutcome, JitEngineError> {
+        if !self.engine.has_block(entry_pc) {
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let cost = cycle_cost.max(1);
+            self.engine
+                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            self.unique_maps.insert(entry_pc, reverse);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        self.undo_log.clear();
+        let bounds = match (self.phys_code_bounds, phys_range) {
+            (Some((lo, hi)), Some((plo, phi))) if phi > plo => Some((lo.min(plo), hi.max(phi))),
+            (None, Some((plo, phi))) if phi > plo => Some((plo, phi)),
+            (existing, _) => existing,
+        };
+        let paging = PagedJitState {
+            cpu,
+            mmu,
+            current_rflags,
+            page_fault: None,
+            mmio_written: false,
+            undo_log: &mut self.undo_log,
+        };
+        let mut io = SystemBusJitIo::with_paging(bus, bounds, paging);
+        let reason = self
+            .engine
+            .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
+        let smc = io.smc_detected;
+        let (pf, mmio_written) = match io.paging {
+            Some(p) => (p.page_fault, p.mmio_written),
+            None => (None, false),
+        };
+        if let Some(fault) = pf {
+            if !mmio_written {
+                Self::rollback_undo_log(bus, &mut self.undo_log);
+                self.paged_pf_rollbacks = self.paged_pf_rollbacks.saturating_add(1);
+                return Ok(PagedJitOutcome::PageFaultRollback { fault });
+            }
+            self.undo_log.clear();
+            self.sync_ctx_to_regs(&ctx, state);
+            if smc {
+                self.smc_flushes = self.smc_flushes.saturating_add(1);
+                self.flush_all()?;
+            }
+            return Ok(PagedJitOutcome::PageFaultAfterMmio { fault });
+        }
+        self.undo_log.clear();
+        self.sync_ctx_to_regs(&ctx, state);
+        if reason == JitExitReason::Fallback
+            && let Some(reverse) = self.unique_maps.get(&entry_pc)
+        {
+            for (slot, &orig_off) in reverse.iter().enumerate() {
+                let _ = state.write_space(
+                    self.unique_space,
+                    orig_off,
+                    &ctx.uniques[slot].to_le_bytes(),
+                );
+            }
+        }
+        if smc {
+            self.smc_flushes = self.smc_flushes.saturating_add(1);
+            self.flush_all()?;
+        }
+        match reason {
+            JitExitReason::Fallback => {
+                self.fallback_exits += 1;
+                Ok(PagedJitOutcome::Fallback)
+            }
+            JitExitReason::BudgetExhausted => {
+                self.budget_exits += 1;
+                let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+                Ok(PagedJitOutcome::Completed {
+                    next_pc: ctx.exit_pc,
+                    cycles: consumed,
+                })
+            }
+            JitExitReason::Branch | JitExitReason::Indirect => {
+                self.branch_exits += 1;
+                let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+                Ok(PagedJitOutcome::Completed {
+                    next_pc: ctx.exit_pc,
+                    cycles: consumed,
+                })
+            }
         }
     }
 
@@ -530,6 +900,8 @@ impl JitSession {
         self.unique_maps.clear();
         self.tb_meta.clear();
         self.code_bounds = None;
+        self.phys_code_bounds = None;
+        self.undo_log.clear();
         self.engine.flush_all()?;
         Ok(())
     }
