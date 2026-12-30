@@ -29,6 +29,7 @@ impl ArchInfo {
                     ArchInfo::x86_32()
                 }
             }
+            s if s.contains("x86:LE:16") => ArchInfo::x86_16_real_mode(),
             s if s.contains("AARCH64:BE") || s.contains("AArch64:BE") => ArchInfo::aarch64_be(),
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),

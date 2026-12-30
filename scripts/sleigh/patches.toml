@@ -37,6 +37,10 @@ path = "crates/fission-sleigh/specs/languages"
 rev = "129b1025d251ca9c76b4b91e6ffd091e56765d42"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.Alpha]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -363,6 +367,11 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "alpha_store_conditional"
+form = "in-place"
+args = ["Alpha/alpha.sinc"]
 
 [[patch]]
 id = "z80_carry_daa_cpir"

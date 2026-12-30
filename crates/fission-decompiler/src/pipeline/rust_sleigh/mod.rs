@@ -8,6 +8,7 @@ mod evidence;
 mod incomplete;
 mod language_support;
 
+pub use arm_thumb_heuristic::forget_thumb_call_targets;
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
 pub use incomplete::{IncompleteLift, IncompleteLiftCause};
