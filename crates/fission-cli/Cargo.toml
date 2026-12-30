@@ -61,6 +61,8 @@ sentry = ["dep:sentry"]
 # default; a build without it still parses the subcommand and says it is not
 # compiled in.
 fuzz = ["dep:fission-fuzz"]
+# Opt-in native JIT engine inside `fission-emulator` (ADR 0044) for `fission_cli boot --jit`.
+jit = ["fission-emulator/jit"]
 
 [dependencies]
 unicode-width = "0.2"

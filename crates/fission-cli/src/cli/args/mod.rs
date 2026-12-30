@@ -1,5 +1,6 @@
 //! Common CLI argument parsing utilities
 
+mod boot;
 mod decomp;
 mod decomp_dir;
 mod fuzz;
@@ -9,6 +10,7 @@ mod load_flags;
 mod oneshot;
 mod work_limit;
 
+pub use boot::{BootArgs, BootFormatArg};
 pub use decomp::DecompArgs;
 pub use decomp_dir::DecompDirArgs;
 pub use fuzz::FuzzArgs;
@@ -118,6 +120,8 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Coverage-guided fuzzing in the emulator
     Fuzz(FuzzArgs),
+    /// Boot a full-system OS or firmware image (UEFI disk/PE32+, Linux bzImage, Multiboot1)
+    Boot(BootArgs),
     /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
     Compile(CompileArgs),
 }
@@ -738,6 +742,8 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Evidence(EvidenceArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
+    /// Boot a full-system OS or firmware image on the PC/q35 machine model
+    Boot(BootArgs),
     /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
     Compile(CompileArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
@@ -1959,6 +1965,7 @@ pub(crate) fn command_tree() -> clap::Command {
 
 pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "info",
+    "boot",
     "list",
     "disasm",
     "raw-pcode",
@@ -2171,6 +2178,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
+        ParsedInvocation::Boot(_) => ("boot", "boot"),
         ParsedInvocation::Compile(_) => ("compile", "compile"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
@@ -2576,6 +2584,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
+                CliCommand::Boot(boot) => return ParsedInvocation::Boot(boot),
                 CliCommand::Compile(compile) => return ParsedInvocation::Compile(compile),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
@@ -2643,6 +2652,7 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Boot(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Compile(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::DecompDir(_) => panic!("expected one-shot canonical parse"),
         }

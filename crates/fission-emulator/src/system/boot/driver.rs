@@ -249,6 +249,7 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
         SystemBootKind::Multiboot1 => {
             let plan = load_multiboot1(&mut machine.bus, image, &cfg.cmdline, ram_bytes)?;
             machine.cpu.cr0 = cr0::PE | cr0::ET;
+            machine.cpu.cr4 = 0;
             machine.cpu.msrs.efer = 0;
             machine.cpu.cs = crate::system::x86::SegmentCache {
                 selector: 0x08,
@@ -256,6 +257,17 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                 limit: 0xFFFF_FFFF,
                 access: 0xC09A,
             };
+            let data = crate::system::x86::SegmentCache {
+                selector: 0x10,
+                base: 0,
+                limit: 0xFFFF_FFFF,
+                access: 0xC092,
+            };
+            machine.cpu.ds = data;
+            machine.cpu.es = data;
+            machine.cpu.fs = data;
+            machine.cpu.gs = data;
+            machine.cpu.ss = data;
             (
                 u64::from(plan.entry_eip),
                 "x86:LE:32:default",
@@ -556,5 +568,170 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         assert_eq!(disk_report.console_output, "DRV EFI OK\n");
         assert_eq!(disk_report.stats.uefi_calls, 2);
         assert!(disk_report.boot_path.is_some());
+    }
+
+    #[test]
+    fn driver_clang_uefi_events_timers_and_nvram_if_available() {
+        use std::process::Command;
+        let has_clang = Command::new("clang")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let has_lld = Command::new("lld-link")
+            .arg("/version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_clang || !has_lld {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "fission_drv_uefi_ev_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c_path = dir.join("ev.c");
+        let obj_path = dir.join("ev.obj");
+        let efi_path = dir.join("ev.efi");
+        let src = r#"
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+typedef uint64_t EFI_STATUS;
+typedef void* EFI_HANDLE;
+typedef void* EFI_EVENT;
+typedef struct { uint64_t Sig; uint32_t Rev; uint32_t Size; uint32_t Crc; uint32_t Rsv; } EFI_TABLE_HEADER;
+typedef struct { uint8_t b[16]; } EFI_GUID;
+typedef struct STO { EFI_STATUS (*Reset)(struct STO*, uint8_t); EFI_STATUS (*OutputString)(struct STO*, uint16_t*); } STO;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint64_t _pad0[7];
+    EFI_STATUS (*CreateEvent)(uint32_t, uint64_t, void*, void*, EFI_EVENT*);
+    EFI_STATUS (*SetTimer)(EFI_EVENT, uint32_t, uint64_t);
+    EFI_STATUS (*WaitForEvent)(uint64_t, EFI_EVENT*, uint64_t*);
+    EFI_STATUS (*SignalEvent)(EFI_EVENT);
+    EFI_STATUS (*CloseEvent)(EFI_EVENT);
+    EFI_STATUS (*CheckEvent)(EFI_EVENT);
+} EFI_BOOT_SERVICES;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint64_t _pad0[6];
+    EFI_STATUS (*GetVariable)(uint16_t*, EFI_GUID*, uint32_t*, uint64_t*, void*);
+    EFI_STATUS (*GetNextVariableName)(uint64_t*, uint16_t*, EFI_GUID*);
+    EFI_STATUS (*SetVariable)(uint16_t*, EFI_GUID*, uint32_t, uint64_t, void*);
+    uint64_t _pad1[1];
+    void (*ResetSystem)(uint32_t, EFI_STATUS, uint64_t, void*);
+} EFI_RUNTIME_SERVICES;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint16_t *Vendor; uint32_t Rev;
+    EFI_HANDLE InH; void *ConIn;
+    EFI_HANDLE OutH; STO *ConOut;
+    EFI_HANDLE ErrH; STO *StdErr;
+    EFI_RUNTIME_SERVICES *RT;
+    EFI_BOOT_SERVICES *BS;
+} EFI_SYSTEM_TABLE;
+static const EFI_STATUS NOT_READY = 0x8000000000000006ULL;
+static const EFI_STATUS NOT_FOUND = 0x800000000000000EULL;
+static const uint32_t EVT_TIMER = 0x80000000U;
+static int eq_utf16(const uint16_t *a, const uint16_t *b) {
+    while (*a && *b) { if (*a != *b) return 0; a++; b++; }
+    return *a == *b;
+}
+static uint16_t g_ok[] = u"EV+NV OK\n";
+static uint16_t g_v1[] = u"Alpha";
+static uint16_t g_v2[] = u"Beta";
+EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
+    (void)img;
+    EFI_EVENT ev = 0, tev = 0;
+    uint64_t idx = 99;
+    // 1) CreateEvent -> CheckEvent(NOT_READY) -> SignalEvent -> WaitForEvent(0) -> CheckEvent(NOT_READY) -> CloseEvent.
+    if (st->BS->CreateEvent(0, 4, 0, 0, &ev) != 0) return 1;
+    if (st->BS->CheckEvent(ev) != NOT_READY) return 2;
+    if (st->BS->SignalEvent(ev) != 0) return 3;
+    if (st->BS->WaitForEvent(1, &ev, &idx) != 0 || idx != 0) return 4;
+    if (st->BS->CheckEvent(ev) != NOT_READY) return 5;
+    if (st->BS->CloseEvent(ev) != 0) return 6;
+    // 2) TimerRelative(0) fires once and disarms.
+    if (st->BS->CreateEvent(EVT_TIMER, 4, 0, 0, &tev) != 0) return 7;
+    if (st->BS->SetTimer(tev, 2, 0) != 0) return 8;
+    if (st->BS->CheckEvent(tev) != 0) return 9;
+    if (st->BS->CheckEvent(tev) != NOT_READY) return 10;
+    if (st->BS->CloseEvent(tev) != 0) return 11;
+    // 3) SetVariable + sorted GetNextVariableName enumeration.
+    EFI_GUID g = {{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}};
+    uint8_t d1 = 1, d2 = 2;
+    if (st->RT->SetVariable(g_v2, &g, 7, 1, &d2) != 0) return 12;
+    if (st->RT->SetVariable(g_v1, &g, 7, 1, &d1) != 0) return 13;
+    uint16_t name[32]; name[0] = 0;
+    uint64_t nsz = sizeof(name);
+    if (st->RT->GetNextVariableName(&nsz, name, &g) != 0 || !eq_utf16(name, g_v1)) return 14;
+    nsz = sizeof(name);
+    if (st->RT->GetNextVariableName(&nsz, name, &g) != 0 || !eq_utf16(name, g_v2)) return 15;
+    nsz = sizeof(name);
+    if (st->RT->GetNextVariableName(&nsz, name, &g) != NOT_FOUND) return 16;
+    st->ConOut->OutputString(st->ConOut, g_ok);
+    st->RT->ResetSystem(2, 0, 0, 0);
+    return 0;
+}
+"#;
+        std::fs::write(&c_path, src).unwrap();
+        let cc = Command::new("clang")
+            .args([
+                "-target",
+                "x86_64-unknown-windows",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-mno-red-zone",
+                "-O2",
+                "-c",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let ld = Command::new("lld-link")
+            .args([
+                "/subsystem:efi_application",
+                "/entry:efi_main",
+                "/nodefaultlib",
+            ])
+            .arg(format!("/out:{}", efi_path.display()))
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            ld.status.success(),
+            "lld-link failed: {}",
+            String::from_utf8_lossy(&ld.stderr)
+        );
+        let efi_bytes = std::fs::read(&efi_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for use_jit in [false, true] {
+            let cfg = SystemBootConfig {
+                ram_bytes: 16 * 1024 * 1024,
+                max_steps: 4000,
+                use_jit,
+                jit_hot_threshold: 2,
+                ..Default::default()
+            };
+            let report = boot_system_bytes(&efi_bytes, &cfg).unwrap();
+            assert!(
+                report.stats.powered_off,
+                "use_jit={use_jit} failed to power off: report={report:?}"
+            );
+            assert_eq!(report.console_output, "EV+NV OK\n", "use_jit={use_jit}");
+        }
     }
 }

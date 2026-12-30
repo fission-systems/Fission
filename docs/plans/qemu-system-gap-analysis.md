@@ -103,4 +103,43 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
+- **#3298–#3351 (all merged to `main`):**
+  - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
+  - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
+  - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
+  - **#3302:** `RuntimeServices::GetNextVariableName` (UEFI 2.70 §8.2) over sorted `BTreeMap` NVRAM store.
+  - **#3303:** Fixed `LGDT`/`LIDT` `SystemBusRamAdapter` self-deadlock, SLEIGH `m64` loaded-value vs pointer mismatch (`load_descriptor_table`), and `LTR` `checked_add`/paged read.
+  - **#3304:** Software interrupts (`INT1`/`INT3`/`INT imm8`) delivered through `deliver_interrupt` + missing x86 system userops (`invlpga`, `clflush`, `monitor*`, `mwait*`, `tpause`, `rdpmc`, `LocalDescriptorTableRegister`).
+  - **#3305 (`e61def008`):** Thin `fission_cli boot` subcommand + opt-in `jit` feature on `fission-cli` (default OFF).
+  - **#3307 (`e0feb8ffc`):** Fixed P0 JIT `Fallback` partial-state corruption via `undo_log` rollback and `fallback_pcs` skip-list; added ELF32 `PT_LOAD` loader + 3-way QEMU differential test (`clang` Multiboot1 ELF32 matches `qemu-system-x86_64 -machine q35`, interpreter, and opt-in JIT byte-for-byte: `"MB1=OK BSS=OK SUM=000003E8\n"`).
+  - **#3308 (`76c8a3933`) & #3309 (`9d0f05c22`):** 32/64-bit `IntCarry`/`IntSCarry`/`IntSBorrow` and 1/2/4/8-byte `IntSLess`/`IntSLessEqual` lowering across both `aarch64` and `x86_64` backends.
+  - **#3310 (`ee11dbe18`):** Real UEFI 2.70 §7.1 per-event state (`CreateEvent`, `SetTimer`, `SignalEvent`, `CloseEvent`, `CheckEvent`, `WaitForEvent`) replacing `BsEventNoop`.
+  - **#3312 (`14d237447`):** 1/2/4/8-byte `IntDiv`/`IntRem`/`IntSDiv`/`IntSRem` lowering on both `x86_64` and `aarch64` backends.
+  - **#3313 (`4c8778a20`):** Real `clang`+`lld-link` Win64 UEFI PE32+ integration test exercising events, timers, and sorted `GetNextVariableName` enumeration under both interpreter and opt-in JIT.
+  - **#3316 (`5f70d65c0`):** Fixed narrow `IntSRight` sign-extension, dirty narrow `IntRight` constant masking, and `>= 64` shift-count guards across both `fission-jit` backends.
+  - **#3317 (`7340e25fa`):** Wired `PcMachine::smp: SmpCluster` and `route_pending_ipis()` into `route_irqs()`/`tick_and_route()` so live guest `INIT`/`SIPI`/`Fixed` IPIs reach APs and BSP broadcasts.
+  - **#3318 (`246a1670f`):** Multiboot1 §3.2 flat 32-bit `DS`/`ES`/`FS`/`GS`/`SS` (`0x10`, `0xC092`) and `CR4 = 0`.
+  - **#3319 (`04c5c7757`):** Canonical narrow constant masking (`mask_const`), `SubPiece` `skip >= a.size` bounds guard, and `Piece` lowering (`<= 8 B`) on both `fission-jit` backends.
+  - **#3320 (`7ffa17ebd`):** `IA32_MCG_CAP` (`0x179`), `IA32_MCG_STATUS` (`0x17A`), and all 11 fixed-range MTRR MSRs (`0x250`, `0x258..=0x259`, `0x268..=0x26F`) matching advertised CPUID `MCE`/`MCA` and `MTRRCAP.FIX=1`.
+  - **#3321 (`30dcb056f`):** `IA32_XSS` (`0xDA0`), `CPUID.0DH:00H:ECX = 832` + `subleaf 2`, and `832`-byte `XSAVE` AVX area when `XCR0.AVX` is set.
+  - **#3323 (`e840848bc`):** ACPI `FADT[108] = 0x32` (`CENTURY`), `FADT[109..111] = 0x0002` (8042 PS/2), full-system `SYSENTER`/`SYSEXIT` routing fix (`interp.rs`) + handlers (`env.rs`).
+  - **#3324 (`e18045cc1`):** MMU TLB `dirty` bit tracking so write-after-read always sets `PTE.D` in memory.
+  - **#3325 (`af09680f5`):** Per-byte PCI BAR mask enforcement keeping unimplemented BARs hardwired `0` across 1/2/4-byte PIO/ECAM writes.
+  - **#3326 (`930d1a472`):** Linux `bzImage` initial page tables extended to full `0..4 GiB` identity map via three 1 GiB huge pages covering ECAM/GOP/IOAPIC/HPET/LAPIC.
+  - **#3328 (`b0b60d410`):** HPET `GEN_CONF.LEG_RT_CNF` (Timer 0→IRQ2, Timer 1→IRQ8) and `Tn_VAL_SET_CNF` auto-clear.
+  - **#3329 (`f9c6f2cfb`):** Bounded VirtIO-blk/VirtIO-net DMA descriptor allocations and ring index checks + pre-allocation AHCI sector-alignment guard.
+  - **#3330 (`e0e2108b7`):** NVMe `MDTS` (`128 KiB`) enforcement, `io_sq` `NSID == 1` validation, and `NVM_FLUSH` calling `disk.flush()`.
+  - **#3331 (`bbea00f4e`):** Flush `JitSession` whenever `ModeSwitcher::ensure_mode` transitions x86 decode width via `CS.L`/`CS.D` alone.
+  - **#3332 (`ababf5910`):** FAT32 `read_chain` `cluster < 2` underflow guard and directory-entry `cluster == 0` root alias.
+  - **#3333 (`9499a4707`):** UEFI `BlockIo::ReadBlocks` pre-allocation `16 MiB` and `[lba, lba + sectors)` bounds check.
+  - **#3335 (`6cb673274`):** Replaced bump-only UEFI `alloc_cursor` with first-fit `find_free_span` so `AnyPages` and `MaxAddress` reuse freed holes after `FreePages`/`FreePool`.
+  - **#3336 (`25be60ece`):** Canonicalized narrow constants via `mask_const` across x86-64 `fission-jit` `const op const` folding, `IntAnd` peephole elision, ALU `imm32`, and `cmp_imm32`.
+  - **#3337 (`8fc349075`):** Bounded GPT `entry_size <= 4096` and `checked_mul <= 4 MiB` before allocating the entry table buffer.
+  - **#3339 (`25c8bfdc5`):** Lowered 1-byte and 2-byte `IntCarry`/`IntSCarry`/`IntSBorrow` natively on both `x86_64` and `aarch64` `fission-jit` backends.
+  - **#3340 (`917dfb563`):** Wired `EFI_BOOT_SERVICES::CreateEventEx` (`+0x170`) and signaled `ExitBootServices`/`VirtualAddressChange` legacy and GUID event groups.
+  - **#3342 (`44c4b2721`):** Wired `EFI_RUNTIME_SERVICES::ConvertPointer` (`+0x40`) and parsed `EFI_MEMORY_DESCRIPTOR` arrays in `SetVirtualAddressMap`.
+  - **#3345 (`83f8ad454`):** Delivered asserted level-triggered I/O APIC GSIs when their redirection entry is unmasked.
+  - **#3346 (`0406ef430`):** Wired `BootServices::GetNextMonotonicCount` (`+0xE0`), `RuntimeServices::GetNextHighMonotonicCount` (`+0x60`), and non-null `EFI_UNSUPPORTED` stubs for `ConnectController`/`DisconnectController`/`SetTime`/`GetWakeupTime`/`SetWakeupTime`.
+  - **#3348 (`a8af9801a`):** Bounded PE32+ `BASERELOC` directory size (`<= 4 MiB`, within `size_of_image`) and `load_base.checked_add(reloc_rva)`.
+  - **#3351 (`c4d3f436d`):** Preserved full 32-bit x2APIC `MSR 0x830` (`ICR`) destination IDs instead of shifting `icr_hi >> 24` (`fission-jit` **26/26**, `fission-emulator --features jit --lib system::` **102/102**).
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).

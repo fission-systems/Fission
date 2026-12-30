@@ -188,12 +188,20 @@ impl A64Emitter {
         self.emit(0xAB00_0000 | (rm.enc() << 16) | (rn.enc() << 5) | rd.enc());
     }
 
+    pub fn adds_r32(&mut self, rd: A64Reg, rn: A64Reg, rm: A64Reg) {
+        self.emit(0x2B00_0000 | (rm.enc() << 16) | (rn.enc() << 5) | rd.enc());
+    }
+
     pub fn sub_r64(&mut self, rd: A64Reg, rn: A64Reg, rm: A64Reg) {
         self.emit(0xCB00_0000 | (rm.enc() << 16) | (rn.enc() << 5) | rd.enc());
     }
 
     pub fn subs_r64(&mut self, rd: A64Reg, rn: A64Reg, rm: A64Reg) {
         self.emit(0xEB00_0000 | (rm.enc() << 16) | (rn.enc() << 5) | rd.enc());
+    }
+
+    pub fn subs_r32(&mut self, rd: A64Reg, rn: A64Reg, rm: A64Reg) {
+        self.emit(0x6B00_0000 | (rm.enc() << 16) | (rn.enc() << 5) | rd.enc());
     }
 
     pub fn subs_imm12(&mut self, rd: A64Reg, rn: A64Reg, imm12: u32) {

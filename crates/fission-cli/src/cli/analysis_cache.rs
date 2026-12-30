@@ -31,7 +31,8 @@ fn analyses_a_program(invocation: &ParsedInvocation) -> bool {
         | ParsedInvocation::DecompDir(_)
         | ParsedInvocation::Call(_)
         | ParsedInvocation::Evidence(_)
-        | ParsedInvocation::Fuzz(_) => true,
+        | ParsedInvocation::Fuzz(_)
+        | ParsedInvocation::Boot(_) => true,
         ParsedInvocation::ResourcesStatus { .. }
         | ParsedInvocation::ResourcesNotices { .. }
         | ParsedInvocation::Schema(_)

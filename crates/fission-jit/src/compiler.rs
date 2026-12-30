@@ -411,9 +411,87 @@ impl BlockCompiler {
         Some(gpr)
     }
 
+    fn emit_shift(&mut self, op: &PcodeOp) -> bool {
+        let (Some(out), Some(a), Some(b)) =
+            (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+        else {
+            return false;
+        };
+        if !matches!(a.size, 1 | 2 | 4 | 8) || !matches!(b.size, 1 | 2 | 4 | 8) {
+            return false;
+        }
+        if !self.emit_load_vn(a, Gpr::Rax) {
+            return false;
+        }
+        self.extend_for_shift(op.opcode, a.size, Gpr::Rax);
+        if b.is_constant {
+            let raw_sh = b.constant_val as u64;
+            let sh = match b.size {
+                1 => raw_sh & 0xFF,
+                2 => raw_sh & 0xFFFF,
+                4 => raw_sh & 0xFFFF_FFFF,
+                _ => raw_sh,
+            };
+            if sh >= 64 {
+                if op.opcode == PcodeOpcode::IntSRight {
+                    self.emitter.sar_r64_imm8(Gpr::Rax, 63);
+                } else {
+                    self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                }
+            } else {
+                match op.opcode {
+                    PcodeOpcode::IntLeft => self.emitter.shl_r64_imm8(Gpr::Rax, sh as u8),
+                    PcodeOpcode::IntRight => self.emitter.shr_r64_imm8(Gpr::Rax, sh as u8),
+                    _ => self.emitter.sar_r64_imm8(Gpr::Rax, sh as u8),
+                }
+            }
+            return self.emit_store_vn(out, Gpr::Rax);
+        }
+        if !self.emit_load_vn(b, Gpr::Rcx) {
+            return false;
+        }
+        self.emitter.cmp_r64_imm32(Gpr::Rcx, 64);
+        let over_patch = self.emitter.jcc_rel32_patchable(Cond::Ae);
+        match op.opcode {
+            PcodeOpcode::IntLeft => self.emitter.shl_r64_cl(Gpr::Rax),
+            PcodeOpcode::IntRight => self.emitter.shr_r64_cl(Gpr::Rax),
+            _ => self.emitter.sar_r64_cl(Gpr::Rax),
+        }
+        let done_patch = self.emitter.jmp_rel32_patchable();
+        let over_pos = self.emitter.position();
+        self.emitter.patch_rel32(over_patch, over_pos);
+        if op.opcode == PcodeOpcode::IntSRight {
+            self.emitter.sar_r64_imm8(Gpr::Rax, 63);
+        } else {
+            self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+        }
+        let done_pos = self.emitter.position();
+        self.emitter.patch_rel32(done_patch, done_pos);
+        self.emit_store_vn(out, Gpr::Rax)
+    }
+
+    fn extend_for_shift(&mut self, opcode: PcodeOpcode, size: u32, reg: Gpr) {
+        if opcode == PcodeOpcode::IntSRight {
+            match size {
+                1 => self.emitter.movsx_r64_r8(reg, reg),
+                2 => self.emitter.movsx_r64_r16(reg, reg),
+                4 => self.emitter.movsxd_r64_r32(reg, reg),
+                _ => {}
+            }
+        } else if opcode == PcodeOpcode::IntRight {
+            match size {
+                1 => self.emitter.movzx_r64_r8(reg, reg),
+                2 => self.emitter.movzx_r64_r16(reg, reg),
+                4 => self.emitter.mov_r32_r32(reg, reg),
+                _ => {}
+            }
+        }
+    }
+
     fn emit_load_vn(&mut self, vn: &Varnode, dst: Gpr) -> bool {
         if vn.is_constant {
-            self.emitter.mov_r64_imm64(dst, vn.constant_val as u64);
+            self.emitter
+                .mov_r64_imm64(dst, mask_const(vn.constant_val, vn.size));
             return true;
         }
         let Some(off) = self.slot_offset(vn) else {
@@ -523,8 +601,8 @@ impl BlockCompiler {
                 };
                 // Compile-time constant folding for `const op const`.
                 if a.is_constant && b.is_constant {
-                    let av = a.constant_val as u64;
-                    let bv = b.constant_val as u64;
+                    let av = mask_const(a.constant_val, a.size);
+                    let bv = mask_const(b.constant_val, b.size);
                     let folded = match op.opcode {
                         PcodeOpcode::IntAdd => av.wrapping_add(bv),
                         PcodeOpcode::IntSub => av.wrapping_sub(bv),
@@ -538,27 +616,30 @@ impl BlockCompiler {
                     return self.emit_store_vn(out, Gpr::Rax);
                 }
                 // Peephole identity elimination when `out == a`.
-                if Self::same_slot(out, a) && b.is_constant && self.slot_offset(out).is_some() {
+                let b_masked = b.is_constant.then(|| mask_const(b.constant_val, b.size));
+                if Self::same_slot(out, a)
+                    && let Some(bv) = b_masked
+                    && self.slot_offset(out).is_some()
+                {
+                    let all_ones = mask_const(-1, out.size);
                     let is_noop = match op.opcode {
                         PcodeOpcode::IntAdd
                         | PcodeOpcode::IntSub
                         | PcodeOpcode::IntOr
                         | PcodeOpcode::IntXor
                         | PcodeOpcode::BoolOr
-                        | PcodeOpcode::BoolXor => b.constant_val == 0,
-                        PcodeOpcode::IntMult => b.constant_val == 1,
-                        PcodeOpcode::IntAnd => b.constant_val == -1,
+                        | PcodeOpcode::BoolXor => bv == 0,
+                        PcodeOpcode::IntMult => bv == 1,
+                        PcodeOpcode::IntAnd => (bv & all_ones) == all_ones,
                         _ => false,
                     };
                     if is_noop {
                         return true;
                     }
                 }
-                // Fast path: fold signed-32-bit immediate directly onto cached 64-bit register.
-                let imm32 = (b.is_constant
-                    && b.constant_val >= i64::from(i32::MIN)
-                    && b.constant_val <= i64::from(i32::MAX))
-                .then_some(b.constant_val as i32);
+                // Fast path: fold canonicalized signed-32-bit immediate directly onto
+                // cached 64-bit register (never sign-extend narrow unsigned constants).
+                let imm32 = b_masked.and_then(|bv| i32::try_from(bv as i64).ok());
                 if let Some(imm) = imm32
                     && !matches!(op.opcode, PcodeOpcode::IntMult)
                 {
@@ -633,23 +714,47 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != 8 || b.size != 8 {
+                if a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8) {
                     return false;
                 }
                 if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
+                if a.size < 4 && op.opcode == PcodeOpcode::IntCarry {
+                    self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                    self.emitter.shr_r64_imm8(Gpr::Rax, (a.size * 8) as u8);
+                    self.emitter.and_r64_imm32(Gpr::Rax, 1);
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
+                if a.size < 4 {
+                    let shift = ((4 - a.size) * 8) as u8;
+                    self.emitter.shl_r64_imm8(Gpr::Rax, shift);
+                    self.emitter.shl_r64_imm8(Gpr::Rcx, shift);
+                }
+                let is_32 = a.size <= 4;
                 let cond = match op.opcode {
                     PcodeOpcode::IntCarry => {
-                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::B // CF=1
                     }
                     PcodeOpcode::IntSCarry => {
-                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::O // OF=1
                     }
                     _ => {
-                        self.emitter.sub_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.sub_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.sub_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::O // OF=1
                     }
                 };
@@ -665,17 +770,54 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != 8 || b.size != 8 {
+                if a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8) {
                     return false;
                 }
                 if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
+                let is_signed = matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem);
+                let is_rem = matches!(op.opcode, PcodeOpcode::IntRem | PcodeOpcode::IntSRem);
+                // Widen narrow operands to 64 bits:
+                // - Unsigned zero-extension preserves exact quotient/remainder in low N bytes.
+                // - Signed sign-extension keeps `MIN_N / -1` non-trapping in 64-bit `idiv`
+                //   with low N bytes equal to `MIN_N` (and remainder `0`).
+                if is_signed {
+                    match a.size {
+                        1 => {
+                            self.emitter.movsx_r64_r8(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        2 => {
+                            self.emitter.movsx_r64_r16(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        4 => {
+                            self.emitter.movsxd_r64_r32(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsxd_r64_r32(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match a.size {
+                        1 => {
+                            self.emitter.movzx_r64_r8(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movzx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        2 => {
+                            self.emitter.movzx_r64_r16(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movzx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        4 => {
+                            self.emitter.mov_r32_r32(Gpr::Rax, Gpr::Rax);
+                            self.emitter.mov_r32_r32(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        _ => {}
+                    }
+                }
                 // Guard divide-by-zero cleanly (Fission policy returns 0).
                 self.emitter.test_r64_r64(Gpr::Rcx, Gpr::Rcx);
                 let zero_patch = self.emitter.jcc_rel32_patchable(Cond::E);
-                let is_signed = matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem);
-                let is_rem = matches!(op.opcode, PcodeOpcode::IntRem | PcodeOpcode::IntSRem);
                 let overflow_patch = if is_signed {
                     // Guard `i64::MIN / -1` so `idiv` never raises `#DE`; matches `wrapping_div`/`wrapping_rem`.
                     self.emitter.cmp_r64_imm32(Gpr::Rcx, -1);
@@ -776,32 +918,7 @@ impl BlockCompiler {
                 self.emit_store_vn(out, Gpr::Rax)
             }
             PcodeOpcode::IntLeft | PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
-                let (Some(out), Some(a), Some(b)) =
-                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
-                else {
-                    return false;
-                };
-                if !self.emit_load_vn(a, Gpr::Rax) {
-                    return false;
-                }
-                if b.is_constant {
-                    let sh = (b.constant_val & 0x3F) as u8;
-                    match op.opcode {
-                        PcodeOpcode::IntLeft => self.emitter.shl_r64_imm8(Gpr::Rax, sh),
-                        PcodeOpcode::IntRight => self.emitter.shr_r64_imm8(Gpr::Rax, sh),
-                        _ => self.emitter.sar_r64_imm8(Gpr::Rax, sh),
-                    }
-                } else {
-                    if !self.emit_load_vn(b, Gpr::Rcx) {
-                        return false;
-                    }
-                    match op.opcode {
-                        PcodeOpcode::IntLeft => self.emitter.shl_r64_cl(Gpr::Rax),
-                        PcodeOpcode::IntRight => self.emitter.shr_r64_cl(Gpr::Rax),
-                        _ => self.emitter.sar_r64_cl(Gpr::Rax),
-                    }
-                }
-                self.emit_store_vn(out, Gpr::Rax)
+                self.emit_shift(op)
             }
             PcodeOpcode::IntEqual
             | PcodeOpcode::IntNotEqual
@@ -814,11 +931,11 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if matches!(
+                let is_signed = matches!(
                     op.opcode,
                     PcodeOpcode::IntSLess | PcodeOpcode::IntSLessEqual
-                ) && (a.size != 8 || b.size != 8)
-                {
+                );
+                if is_signed && (a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8)) {
                     return false;
                 }
                 if a.is_constant && b.is_constant && a.size == 8 && b.size == 8 {
@@ -839,19 +956,36 @@ impl BlockCompiler {
                 if !self.emit_load_vn(a, Gpr::Rax) {
                     return false;
                 }
-                // Only fold negative sign-extended imm32 when both operands are 64-bit,
-                // because sub-64-bit values are zero-extended into RAX.
-                let can_fold_imm32 = b.is_constant
-                    && ((b.constant_val >= 0 && b.constant_val <= i64::from(i32::MAX))
-                        || (a.size == 8
-                            && b.size == 8
-                            && b.constant_val >= i64::from(i32::MIN)
-                            && b.constant_val <= i64::from(i32::MAX)));
-                if can_fold_imm32 {
-                    self.emitter.cmp_r64_imm32(Gpr::Rax, b.constant_val as i32);
+                let narrow_signed = is_signed && a.size < 8;
+                // Mask constants to their declared width before checking imm32 encodability
+                // so dirty high bits or negative sub-64-bit constants never leak into `cmp`.
+                let cmp_imm32 = if !narrow_signed && b.is_constant {
+                    i32::try_from(mask_const(b.constant_val, b.size) as i64).ok()
+                } else {
+                    None
+                };
+                if let Some(imm) = cmp_imm32 {
+                    self.emitter.cmp_r64_imm32(Gpr::Rax, imm);
                 } else {
                     if !self.emit_load_vn(b, Gpr::Rcx) {
                         return false;
+                    }
+                    if narrow_signed {
+                        match a.size {
+                            1 => {
+                                self.emitter.movsx_r64_r8(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            2 => {
+                                self.emitter.movsx_r64_r16(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            4 => {
+                                self.emitter.movsxd_r64_r32(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsxd_r64_r32(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            _ => {}
+                        }
                     }
                     self.emitter.cmp_r64_r64(Gpr::Rax, Gpr::Rcx);
                 }
@@ -905,13 +1039,44 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !skip.is_constant || !self.emit_load_vn(a, Gpr::Rax) {
+                if !skip.is_constant
+                    || !matches!(a.size, 1 | 2 | 4 | 8)
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
                     return false;
                 }
-                let shift = ((skip.constant_val as u64).saturating_mul(8) & 0x3F) as u8;
+                let skip_bytes = mask_const(skip.constant_val, skip.size);
+                if skip_bytes >= u64::from(a.size) {
+                    self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
+                if !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                let shift = (skip_bytes * 8) as u8;
                 if shift > 0 {
                     self.emitter.shr_r64_imm8(Gpr::Rax, shift);
                 }
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::Piece => {
+                let (Some(out), Some(hi), Some(lo)) =
+                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+                else {
+                    return false;
+                };
+                if !matches!(hi.size, 1 | 2 | 4)
+                    || !matches!(lo.size, 1 | 2 | 4)
+                    || hi.size + lo.size > 8
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
+                    return false;
+                }
+                if !self.emit_load_vn(hi, Gpr::Rax) || !self.emit_load_vn(lo, Gpr::Rcx) {
+                    return false;
+                }
+                self.emitter.shl_r64_imm8(Gpr::Rax, (lo.size * 8) as u8);
+                self.emitter.or_r64_r64(Gpr::Rax, Gpr::Rcx);
                 self.emit_store_vn(out, Gpr::Rax)
             }
             PcodeOpcode::Load => {
@@ -1167,6 +1332,18 @@ impl BlockCompiler {
     }
 }
 
+/// Zero-extend a p-code constant to its declared varnode byte width.
+#[inline]
+fn mask_const(val: i64, size: u32) -> u64 {
+    let raw = val as u64;
+    match size {
+        1 => raw & 0xFF,
+        2 => raw & 0xFFFF,
+        4 => raw & 0xFFFF_FFFF,
+        _ => raw,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,21 +1587,18 @@ mod tests {
     #[test]
     fn sub64_carry_div_and_signed_cmp_fall_back_safely() {
         let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
-        for opcode in [
-            PcodeOpcode::IntCarry,
-            PcodeOpcode::IntSCarry,
-            PcodeOpcode::IntSBorrow,
-            PcodeOpcode::IntDiv,
-            PcodeOpcode::IntRem,
-            PcodeOpcode::IntSDiv,
-            PcodeOpcode::IntSRem,
-            PcodeOpcode::IntSLess,
-            PcodeOpcode::IntSLessEqual,
+        // Odd-width carry/overflow/borrow and odd/mismatched div/rem fall back cleanly.
+        for (opcode, sz) in [
+            (PcodeOpcode::IntCarry, 3),
+            (PcodeOpcode::IntSCarry, 3),
+            (PcodeOpcode::IntSBorrow, 3),
+            (PcodeOpcode::IntDiv, 3),
+            (PcodeOpcode::IntSDiv, 16),
         ] {
             let ops = vec![op(
                 opcode,
-                vec![reg_vn(0, 4), reg_vn(8, 4)],
-                Some(reg_vn(16, 4)),
+                vec![reg_vn(0, sz), reg_vn(8, sz)],
+                Some(reg_vn(16, sz)),
             )];
             let compiled = compiler.compile(0x6000, &ops, 0x6004, 1).unwrap();
             assert_eq!(compiled.ops_compiled, 0, "expected fallback for {opcode:?}");
@@ -1433,6 +1607,143 @@ mod tests {
                 Some(0),
                 "expected fallback for {opcode:?}"
             );
+        }
+        // Mismatched operand widths for div/rem fall back safely.
+        let mismatch = vec![op(
+            PcodeOpcode::IntDiv,
+            vec![reg_vn(0, 4), reg_vn(8, 8)],
+            Some(reg_vn(16, 4)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6010, &mismatch, 0x6014, 1)
+                .unwrap()
+                .fell_back_at,
+            Some(0)
+        );
+        // Oversized shift operands (>8 bytes) fall back safely.
+        let wide_shift = vec![op(
+            PcodeOpcode::IntSRight,
+            vec![reg_vn(0, 16), const_vn(1, 1)],
+            Some(reg_vn(16, 16)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6020, &wide_shift, 0x6024, 1)
+                .unwrap()
+                .fell_back_at,
+            Some(0)
+        );
+        // Sub-64-bit arithmetic right shift must emit sign-extension (`movsxd`/`movsx`).
+        let sright32 = vec![op(
+            PcodeOpcode::IntSRight,
+            vec![reg_vn(0, 4), const_vn(1, 1)],
+            Some(reg_vn(8, 4)),
+        )];
+        let sr_compiled = compiler.compile(0x6030, &sright32, 0x6034, 1).unwrap();
+        assert_eq!(sr_compiled.fell_back_at, None);
+        assert!(
+            sr_compiled.code.windows(3).any(|w| w == [0x48, 0x63, 0xC0]),
+            "expected movsxd rax, eax before sar for 32-bit IntSRight"
+        );
+        // Constant overshift >= 64 must zero result (IntLeft/IntRight), not mask by 63.
+        let overshift = vec![op(
+            PcodeOpcode::IntLeft,
+            vec![reg_vn(0, 8), const_vn(64, 8)],
+            Some(reg_vn(8, 8)),
+        )];
+        let ov_compiled = compiler.compile(0x6040, &overshift, 0x6044, 1).unwrap();
+        assert_eq!(ov_compiled.fell_back_at, None);
+        assert!(
+            ov_compiled.code.windows(2).any(|w| w == [0x31, 0xC0]),
+            "expected xor eax, eax for constant IntLeft >= 64"
+        );
+        // SubPiece skip >= a.size must emit zero (no & 0x3F wraparound).
+        let sub_oob = vec![op(
+            PcodeOpcode::SubPiece,
+            vec![reg_vn(0, 8), const_vn(8, 4)],
+            Some(reg_vn(8, 8)),
+        )];
+        let sp_compiled = compiler.compile(0x6050, &sub_oob, 0x6054, 1).unwrap();
+        assert_eq!(sp_compiled.fell_back_at, None);
+        assert!(
+            sp_compiled.code.windows(2).any(|w| w == [0x31, 0xC0]),
+            "expected xor eax, eax for SubPiece skip >= a.size"
+        );
+        // Piece(hi:4, lo:4) -> 8 compiles natively; oversized Piece falls back.
+        let piece_ok = vec![op(
+            PcodeOpcode::Piece,
+            vec![reg_vn(0, 4), reg_vn(8, 4)],
+            Some(reg_vn(16, 8)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6060, &piece_ok, 0x6064, 1)
+                .unwrap()
+                .fell_back_at,
+            None
+        );
+        let piece_wide = vec![op(
+            PcodeOpcode::Piece,
+            vec![reg_vn(0, 8), reg_vn(8, 8)],
+            Some(reg_vn(16, 16)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6070, &piece_wide, 0x6074, 1)
+                .unwrap()
+                .fell_back_at,
+            Some(0)
+        );
+        // 1/2/4-byte carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
+        // (matching AArch64 backend parity).
+        for (opcode, sz) in [
+            (PcodeOpcode::IntCarry, 1),
+            (PcodeOpcode::IntCarry, 2),
+            (PcodeOpcode::IntCarry, 4),
+            (PcodeOpcode::IntSCarry, 1),
+            (PcodeOpcode::IntSCarry, 2),
+            (PcodeOpcode::IntSCarry, 4),
+            (PcodeOpcode::IntSBorrow, 1),
+            (PcodeOpcode::IntSBorrow, 2),
+            (PcodeOpcode::IntSBorrow, 4),
+            (PcodeOpcode::IntSLess, 1),
+            (PcodeOpcode::IntSLess, 2),
+            (PcodeOpcode::IntSLess, 4),
+            (PcodeOpcode::IntSLessEqual, 4),
+        ] {
+            let ops = vec![op(
+                opcode,
+                vec![reg_vn(0, sz), reg_vn(8, sz)],
+                Some(reg_vn(16, 1)),
+            )];
+            let compiled = compiler.compile(0x6100, &ops, 0x6104, 1).unwrap();
+            assert_eq!(
+                compiled.ops_compiled, 1,
+                "expected native lowering for {opcode:?} size={sz}"
+            );
+            assert_eq!(compiled.fell_back_at, None);
+        }
+        // 1/2/4/8-byte IntDiv/IntRem/IntSDiv/IntSRem now compile natively on both backends.
+        for opcode in [
+            PcodeOpcode::IntDiv,
+            PcodeOpcode::IntRem,
+            PcodeOpcode::IntSDiv,
+            PcodeOpcode::IntSRem,
+        ] {
+            for sz in [1, 2, 4, 8] {
+                let ops = vec![op(
+                    opcode,
+                    vec![reg_vn(0, sz), reg_vn(8, sz)],
+                    Some(reg_vn(16, sz)),
+                )];
+                let compiled = compiler.compile(0x6200, &ops, 0x6204, 1).unwrap();
+                assert_eq!(
+                    compiled.ops_compiled, 1,
+                    "expected native lowering for {opcode:?} size={sz}"
+                );
+                assert_eq!(compiled.fell_back_at, None);
+            }
         }
     }
 
@@ -1458,6 +1769,82 @@ mod tests {
                 .windows(4)
                 .any(|w| w == [0x48, 0x83, 0xF8, 0xFF]),
             "unexpected sign-extended cmp rax, -1 for sub-64 const"
+        );
+    }
+
+    #[test]
+    fn win64_alu_and_cmp_folds_mask_constants_to_declared_width() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let r0 = || reg_vn(0, 8);
+
+        // 1. const op const must mask 0x100 (1-byte) to 0, folding 0 + 1 == 1 (not 0x101).
+        let fold_ops = vec![op(
+            PcodeOpcode::IntAdd,
+            vec![const_vn(0x100, 1), const_vn(1, 8)],
+            Some(r0()),
+        )];
+        let folded = compiler.compile(0x7100, &fold_ops, 0x7104, 1).unwrap();
+        assert_eq!(folded.ops_compiled, 1);
+        assert!(
+            !folded
+                .code
+                .windows(5)
+                .any(|w| w == [0xB8, 0x01, 0x01, 0x00, 0x00]),
+            "const fold leaked high byte from 1-byte constant 0x100"
+        );
+        assert!(
+            folded
+                .code
+                .windows(5)
+                .any(|w| w == [0xB8, 0x01, 0x00, 0x00, 0x00]),
+            "expected masked const fold result `mov eax, 1`"
+        );
+
+        // 2. IntAnd(r0_64, const(-1, 4)) must NOT be elided as a noop (must zero upper 32 bits).
+        let and_ops = vec![op(
+            PcodeOpcode::IntAnd,
+            vec![r0(), const_vn((-1i64) as u64, 4)],
+            Some(r0()),
+        )];
+        let and_c = compiler.compile(0x7200, &and_ops, 0x7204, 1).unwrap();
+        assert_eq!(and_c.ops_compiled, 1);
+        assert!(
+            and_c.code.windows(3).any(|w| w == [0x48, 0x21, 0xC8]),
+            "expected `and rax, rcx` (upper-32 mask) instead of noop elision"
+        );
+
+        // 3. IntAdd(r0_64, const(-1, 4)) must NOT emit sign-extended `add reg, -1`.
+        let add_ops = vec![op(
+            PcodeOpcode::IntAdd,
+            vec![r0(), const_vn((-1i64) as u64, 4)],
+            Some(r0()),
+        )];
+        let add_c = compiler.compile(0x7300, &add_ops, 0x7304, 1).unwrap();
+        assert_eq!(add_c.ops_compiled, 1);
+        assert!(
+            add_c.code.windows(3).any(|w| w == [0x48, 0x01, 0xC8]),
+            "expected `add rax, rcx` with zero-extended 0xFFFF_FFFF"
+        );
+
+        // 4. IntEqual(r0_64, const(0x100, 1)) must compare against masked 0, not 0x100.
+        let cmp_ops = vec![op(
+            PcodeOpcode::IntEqual,
+            vec![r0(), const_vn(0x100, 1)],
+            Some(reg_vn(8, 1)),
+        )];
+        let cmp_c = compiler.compile(0x7400, &cmp_ops, 0x7404, 1).unwrap();
+        assert_eq!(cmp_c.ops_compiled, 1);
+        assert!(
+            cmp_c.code.windows(4).any(|w| w == [0x48, 0x83, 0xF8, 0x00]),
+            "expected `cmp rax, 0` for masked 1-byte constant 0x100"
+        );
+        assert!(
+            !cmp_c
+                .code
+                .windows(6)
+                .any(|w| w == [0x48, 0x81, 0xF8, 0x00, 0x01, 0x00]
+                    || w == [0x48, 0x3D, 0x00, 0x01, 0x00, 0x00]),
+            "unexpected unmasked cmp against 0x100"
         );
     }
 

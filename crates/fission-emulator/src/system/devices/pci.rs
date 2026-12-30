@@ -127,27 +127,28 @@ impl PciDeviceConfig {
     }
 
     pub fn write_bytes_ext(&mut self, offset: usize, size: u8, value: u32) {
-        if (0x10..0x28).contains(&offset) && size == 4 && offset.is_multiple_of(4) {
-            let idx = (offset - 0x10) / 4;
-            let mask = self.bar_masks[idx];
-            if mask != 0 {
-                let flags = self.read_bytes_ext(offset, 4) & !mask;
-                let updated = (value & mask) | flags;
-                self.space[offset..offset + 4].copy_from_slice(&updated.to_le_bytes());
-                return;
-            }
-        }
         for i in 0..usize::from(size) {
             let pos = offset + i;
-            // Vendor ID, device ID, class code, and header type are read-only.
-            if pos >= 0x04
-                && pos != 0x08
-                && !(0x09..=0x0B).contains(&pos)
-                && pos != 0x0E
-                && pos < 4096
-            {
-                self.space[pos] = ((value >> (i * 8)) & 0xFF) as u8;
+            if pos >= 4096 {
+                break;
             }
+            // Vendor ID, device ID, class code, and header type are read-only.
+            if pos < 0x04 || pos == 0x08 || (0x09..=0x0B).contains(&pos) || pos == 0x0E {
+                continue;
+            }
+            let byte = ((value >> (i * 8)) & 0xFF) as u8;
+            // BAR0..=BAR5: enforce per-byte writable mask so unimplemented BARs
+            // (`mask == 0`) remain hardwired to 0 and flag bits stay immutable.
+            if (0x10..0x28).contains(&pos) {
+                let idx = (pos - 0x10) / 4;
+                let byte_shift = ((pos - 0x10) % 4) * 8;
+                let bmask = ((self.bar_masks[idx] >> byte_shift) & 0xFF) as u8;
+                if bmask != 0 {
+                    self.space[pos] = (self.space[pos] & !bmask) | (byte & bmask);
+                }
+                continue;
+            }
+            self.space[pos] = byte;
         }
     }
 
@@ -296,6 +297,16 @@ mod tests {
         assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0xFFFF_FFC1);
         pci.pio_write(PCI_CONFIG_DATA, 4, 0xD000);
         assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0xD001);
+
+        // Unimplemented BAR1 must stay hardwired to 0 on write-all-1s probes
+        // (both legacy PIO and sub-dword writes), and BAR0 flags stay immutable.
+        pci.pio_write(PCI_CONFIG_ADDR, 4, 0x8000_1814);
+        pci.pio_write(PCI_CONFIG_DATA, 4, 0xFFFF_FFFF);
+        assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0);
+        pci.mmio_write((3u64 << 15) + 0x10, 1, 0x00);
+        assert_eq!(pci.mmio_read((3u64 << 15) + 0x10, 4), 0xD001);
+        pci.mmio_write((3u64 << 15) + 0x14, 2, 0xFFFF);
+        assert_eq!(pci.mmio_read((3u64 << 15) + 0x14, 4), 0);
     }
 
     #[test]

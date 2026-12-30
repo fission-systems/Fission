@@ -17,7 +17,7 @@ Run `fission_cli --help` for the installed command list and
 | Compile a strict C subset to P-code, LLVM IR, or a RV64I/AArch64 object | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
-| Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Run and verify behavior | `debug`, `sandbox`, `call`, `verify`, `boot` |
 | Record runtime evidence | `evidence` |
 | Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |

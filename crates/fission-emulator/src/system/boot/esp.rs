@@ -66,11 +66,15 @@ pub fn parse_gpt(disk: &dyn BlockBackend) -> Result<Vec<GptPartition>, EspError>
     let entry_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
     let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
     let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
-    if entry_size < 128 || num_entries > 4096 {
+    const MAX_GPT_TABLE_BYTES: usize = 4 * 1024 * 1024;
+    if entry_size < 128 || entry_size > 4096 || num_entries > 4096 {
         return Err(EspError::BadFat32("invalid GPT entry geometry"));
     }
 
-    let total_bytes = num_entries.saturating_mul(entry_size);
+    let total_bytes = num_entries
+        .checked_mul(entry_size)
+        .filter(|&n| n <= MAX_GPT_TABLE_BYTES)
+        .ok_or(EspError::BadFat32("invalid GPT entry geometry"))?;
     let sectors = total_bytes.div_ceil(SECTOR_SIZE);
     let mut table = vec![0u8; sectors * SECTOR_SIZE];
     disk.read_sectors(entry_lba, &mut table)
@@ -206,6 +210,9 @@ impl Fat32Volume {
         let mut cur = start_cluster;
         let mut tmp = vec![0u8; self.cluster_bytes()];
         for _ in 0..65_536 {
+            if cur < 2 {
+                return Err(EspError::BadClusterChain);
+            }
             disk.read_sectors(self.cluster_lba(cur), &mut tmp)
                 .map_err(EspError::Io)?;
             out.extend_from_slice(&tmp);
@@ -323,7 +330,12 @@ impl Fat32Volume {
             if !is_dir {
                 return Err(EspError::FileNotFound(path.to_string()));
             }
-            dir_cluster = cluster;
+            // Per FAT32 spec, cluster 0 in a directory entry aliases the root directory.
+            dir_cluster = if cluster == 0 {
+                self.root_cluster
+            } else {
+                cluster
+            };
         }
         Err(EspError::FileNotFound(path.to_string()))
     }
@@ -830,5 +842,27 @@ mod tests {
         let vol = Fat32Volume::mount(&mem, 0).unwrap();
         assert_eq!(vol.read_path(&mem, "bcd").unwrap(), b"HELLO");
         assert!(vol.read_path(&mem, "bcdX").is_err());
+
+        // Cluster 0/1 in read_chain must return BadClusterChain rather than underflowing `cluster - 2`.
+        assert!(matches!(
+            vol.read_chain(&mem, 0, Some(16)),
+            Err(EspError::BadClusterChain)
+        ));
+        assert!(matches!(
+            vol.read_chain(&mem, 1, Some(16)),
+            Err(EspError::BadClusterChain)
+        ));
+    }
+
+    #[test]
+    fn parse_gpt_rejects_oversized_entry_size_without_oom() {
+        let mut disk = vec![0u8; 4 * SECTOR_SIZE];
+        let hdr = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+        hdr[0..8].copy_from_slice(&GPT_SIGNATURE.to_le_bytes());
+        hdr[72..80].copy_from_slice(&2u64.to_le_bytes());
+        hdr[80..84].copy_from_slice(&128u32.to_le_bytes());
+        hdr[84..88].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mem = MemoryDisk::from_bytes(disk);
+        assert!(matches!(parse_gpt(&mem), Err(EspError::BadFat32(_))));
     }
 }

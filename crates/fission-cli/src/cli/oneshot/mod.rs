@@ -5,6 +5,7 @@
 mod analysis_db;
 mod assessment;
 mod binary_info;
+mod boot;
 mod call;
 mod callgraph;
 mod compile;
@@ -301,6 +302,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
+        ParsedInvocation::Boot(args) => boot::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::Compile(args) => compile::run(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),

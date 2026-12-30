@@ -70,6 +70,19 @@ impl Hpet {
         (self.gen_conf & 1) != 0
     }
 
+    fn effective_route(&self, idx: usize) -> u8 {
+        // Per IA-PC HPET Spec 1.0a §2.3.4, LEG_RT_CNF (bit 1 of GEN_CONF)
+        // overrides Timer 0 -> IRQ2 and Timer 1 -> IRQ8 regardless of Tn_INT_ROUTE_CNF.
+        if (self.gen_conf & 0x02) != 0 {
+            match idx {
+                0 => return 2,
+                1 => return 8,
+                _ => {}
+            }
+        }
+        ((self.timers[idx].config >> 9) & 0x1F) as u8
+    }
+
     fn read_qword(&self, offset: u64) -> u64 {
         match offset {
             // Rev=1, NUM_TIM_CAP=2 (3 timers), COUNT_SIZE_CAP=1 (64-bit), LEG_RT_CAP=1, vendor=0x8086.
@@ -107,7 +120,7 @@ impl Hpet {
                 self.int_status &= !value;
                 for idx in 0..3 {
                     if (cleared & (1 << idx)) != 0 {
-                        let route = ((self.timers[idx].config >> 9) & 0x1F) as u8;
+                        let route = self.effective_route(idx);
                         self.pending_irqs.push(IrqEvent {
                             line: route,
                             asserted: false,
@@ -126,10 +139,18 @@ impl Hpet {
                         self.timers[idx].config = ro_caps | (value & 0x0000_0000_0000_7E7E);
                     }
                     0x08 => {
-                        self.timers[idx].comparator = value;
-                        if (self.timers[idx].config & (1 << 3)) != 0 {
+                        let periodic = (self.timers[idx].config & (1 << 3)) != 0;
+                        let val_set = (self.timers[idx].config & (1 << 6)) != 0;
+                        if periodic && !val_set && self.timers[idx].period != 0 {
                             self.timers[idx].period = value;
+                        } else {
+                            self.timers[idx].comparator = value;
+                            if periodic {
+                                self.timers[idx].period = value;
+                            }
                         }
+                        // VAL_SET_CNF (bit 6) is auto-cleared on comparator write (HPET 1.0a §2.3.8).
+                        self.timers[idx].config &= !(1 << 6);
                     }
                     _ => {}
                 }
@@ -179,7 +200,7 @@ impl IoDevice for Hpet {
             if old < cmp && new >= cmp {
                 let irq_en = (self.timers[idx].config & (1 << 2)) != 0;
                 if irq_en {
-                    let route = ((self.timers[idx].config >> 9) & 0x1F) as u8;
+                    let route = self.effective_route(idx);
                     self.int_status |= 1 << idx;
                     self.pending_irqs.push(IrqEvent {
                         line: route,
@@ -249,6 +270,53 @@ mod tests {
             vec![IrqEvent {
                 line: 2,
                 asserted: false
+            }]
+        );
+    }
+
+    #[test]
+    fn hpet_legacy_replacement_routing_and_val_set_auto_clear() {
+        let mut hpet = Hpet::new();
+        hpet.set_cycles_per_tick(1);
+        // Enable GEN_CONF: ENABLE (bit 0) | LEG_RT_CNF (bit 1).
+        hpet.mmio_write(REG_GEN_CONF, 8, 0x03);
+
+        // Timer 0 periodic with route set to 5 (ignored under LEG_RT_CNF -> IRQ2) and VAL_SET_CNF (bit 6).
+        hpet.mmio_write(0x100, 8, (5 << 9) | (1 << 6) | (1 << 3) | (1 << 2));
+        hpet.mmio_write(0x108, 8, 20);
+        assert_eq!(
+            hpet.mmio_read(0x100, 8) & (1 << 6),
+            0,
+            "VAL_SET_CNF must auto-clear"
+        );
+
+        // Timer 1 one-shot with route 7 (overridden under LEG_RT_CNF -> IRQ8).
+        hpet.mmio_write(0x120, 8, (7 << 9) | (1 << 2));
+        hpet.mmio_write(0x128, 8, 30);
+
+        hpet.tick(25);
+        assert_eq!(
+            hpet.poll_irqs(),
+            vec![IrqEvent {
+                line: 2,
+                asserted: true
+            }]
+        );
+        // Periodic timer 0 reloaded to 40; timer 1 fires at 30 on IRQ8.
+        hpet.tick(10);
+        assert_eq!(
+            hpet.poll_irqs(),
+            vec![IrqEvent {
+                line: 8,
+                asserted: true
+            }]
+        );
+        hpet.tick(10);
+        assert_eq!(
+            hpet.poll_irqs(),
+            vec![IrqEvent {
+                line: 2,
+                asserted: true
             }]
         );
     }
