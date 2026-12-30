@@ -65,7 +65,13 @@ impl<'a> PreviewBuilder<'a> {
                         || steps.contains(&use_idx)
                         || self.op_only_computes_a_dead_value(block_idx, use_idx)
                 })
-            && !self.output_use_reaches_after_block_exit(block_idx, op_idx, output)
+            // A case body that starts by clearing the register (`xor eax, eax`)
+            // names it without needing what it holds.
+            && self
+                .first_reaching_output_use_that(block_idx, op_idx, output, |op| {
+                    !result_ignores_operands(op)
+                })
+                .is_none()
     }
 
     pub(in crate::midend::builder) fn output_is_stack_pointer_register(
@@ -180,6 +186,30 @@ impl<'a> PreviewBuilder<'a> {
                 )
             })?;
         }
+    }
+}
+
+/// Whether `op` gives the same result whatever its register operands hold:
+/// `x ^ x`, `x - x`, `x & 0`, or `x | -1`.
+fn result_ignores_operands(op: &PcodeOp) -> bool {
+    let [lhs, rhs] = op.inputs.as_slice() else {
+        return false;
+    };
+    let either_is = |value: u64| {
+        let mask = match lhs.size {
+            size @ 1..=7 => (1_u64 << (size * 8)) - 1,
+            8 => u64::MAX,
+            _ => return false,
+        };
+        [lhs, rhs]
+            .into_iter()
+            .any(|input| input.is_constant && input.constant_val as u64 & mask == value & mask)
+    };
+    match op.opcode {
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => lhs == rhs,
+        PcodeOpcode::IntAnd => either_is(0),
+        PcodeOpcode::IntOr => either_is(u64::MAX),
+        _ => false,
     }
 }
 

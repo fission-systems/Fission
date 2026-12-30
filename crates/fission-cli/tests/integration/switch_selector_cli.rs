@@ -292,3 +292,31 @@ fn a_target_computed_in_the_index_register_does_not_replace_the_index() {
     // Slot 5 ('f') is not a case of the source; it shares the `default:` arm.
     assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
 }
+
+/// A case body that starts by clearing the register the target was computed in
+/// (`xor eax, eax` before a variadic call) names that register without needing
+/// what it holds, so the target still has no reader but the jump. Taken for a
+/// reader, it left the target under the index's name where two values of the
+/// index meet, and the switch compared slot numbers with an address.
+#[test]
+fn a_case_that_clears_the_index_register_does_not_keep_the_target_in_it() {
+    // See `x64_gcc_dispatch_index.c`: `switch (c)` over 0..=6, with `c` one of
+    // two calls' results less 97 or 90.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x3cf");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    let index = selector.rsplit([' ', ')', '(']).next().unwrap_or_default();
+    let assigned: Vec<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&format!("{index} = ")))
+        .collect();
+    assert!(
+        !assigned.is_empty()
+            && assigned
+                .iter()
+                .all(|line| line.contains(" - 97") || line.contains(" - 90")),
+        "`{selector}` must be the index, not the loaded target; it is assigned {assigned:?}:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["1", "2", "3", "4", "5", "6"], "{code}");
+}
