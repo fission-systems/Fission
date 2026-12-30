@@ -678,17 +678,54 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != 8 || b.size != 8 {
+                if a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8) {
                     return false;
                 }
                 if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
+                let is_signed = matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem);
+                let is_rem = matches!(op.opcode, PcodeOpcode::IntRem | PcodeOpcode::IntSRem);
+                // Widen narrow operands to 64 bits:
+                // - Unsigned zero-extension preserves exact quotient/remainder in low N bytes.
+                // - Signed sign-extension keeps `MIN_N / -1` non-trapping in 64-bit `idiv`
+                //   with low N bytes equal to `MIN_N` (and remainder `0`).
+                if is_signed {
+                    match a.size {
+                        1 => {
+                            self.emitter.movsx_r64_r8(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        2 => {
+                            self.emitter.movsx_r64_r16(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        4 => {
+                            self.emitter.movsxd_r64_r32(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movsxd_r64_r32(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match a.size {
+                        1 => {
+                            self.emitter.movzx_r64_r8(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movzx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        2 => {
+                            self.emitter.movzx_r64_r16(Gpr::Rax, Gpr::Rax);
+                            self.emitter.movzx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        4 => {
+                            self.emitter.mov_r32_r32(Gpr::Rax, Gpr::Rax);
+                            self.emitter.mov_r32_r32(Gpr::Rcx, Gpr::Rcx);
+                        }
+                        _ => {}
+                    }
+                }
                 // Guard divide-by-zero cleanly (Fission policy returns 0).
                 self.emitter.test_r64_r64(Gpr::Rcx, Gpr::Rcx);
                 let zero_patch = self.emitter.jcc_rel32_patchable(Cond::E);
-                let is_signed = matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem);
-                let is_rem = matches!(op.opcode, PcodeOpcode::IntRem | PcodeOpcode::IntSRem);
                 let overflow_patch = if is_signed {
                     // Guard `i64::MIN / -1` so `idiv` never raises `#DE`; matches `wrapping_div`/`wrapping_rem`.
                     self.emitter.cmp_r64_imm32(Gpr::Rcx, -1);
@@ -1442,15 +1479,13 @@ mod tests {
     #[test]
     fn sub64_carry_div_and_signed_cmp_fall_back_safely() {
         let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
-        // Sub-32-bit carry/overflow/borrow and 32-bit div/rem still fall back cleanly.
+        // Sub-32-bit carry/overflow/borrow and odd/mismatched div/rem still fall back cleanly.
         for (opcode, sz) in [
             (PcodeOpcode::IntCarry, 2),
             (PcodeOpcode::IntSCarry, 2),
             (PcodeOpcode::IntSBorrow, 1),
-            (PcodeOpcode::IntDiv, 4),
-            (PcodeOpcode::IntRem, 4),
-            (PcodeOpcode::IntSDiv, 4),
-            (PcodeOpcode::IntSRem, 4),
+            (PcodeOpcode::IntDiv, 3),
+            (PcodeOpcode::IntSDiv, 16),
         ] {
             let ops = vec![op(
                 opcode,
@@ -1465,6 +1500,19 @@ mod tests {
                 "expected fallback for {opcode:?}"
             );
         }
+        // Mismatched operand widths for div/rem fall back safely.
+        let mismatch = vec![op(
+            PcodeOpcode::IntDiv,
+            vec![reg_vn(0, 4), reg_vn(8, 8)],
+            Some(reg_vn(16, 4)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6010, &mismatch, 0x6014, 1)
+                .unwrap()
+                .fell_back_at,
+            Some(0)
+        );
         // 32-bit carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
         // (matching AArch64 backend parity).
         for (opcode, sz) in [
@@ -1487,6 +1535,27 @@ mod tests {
                 "expected native lowering for {opcode:?} size={sz}"
             );
             assert_eq!(compiled.fell_back_at, None);
+        }
+        // 1/2/4/8-byte IntDiv/IntRem/IntSDiv/IntSRem now compile natively on both backends.
+        for opcode in [
+            PcodeOpcode::IntDiv,
+            PcodeOpcode::IntRem,
+            PcodeOpcode::IntSDiv,
+            PcodeOpcode::IntSRem,
+        ] {
+            for sz in [1, 2, 4, 8] {
+                let ops = vec![op(
+                    opcode,
+                    vec![reg_vn(0, sz), reg_vn(8, sz)],
+                    Some(reg_vn(16, sz)),
+                )];
+                let compiled = compiler.compile(0x6200, &ops, 0x6204, 1).unwrap();
+                assert_eq!(
+                    compiled.ops_compiled, 1,
+                    "expected native lowering for {opcode:?} size={sz}"
+                );
+                assert_eq!(compiled.fell_back_at, None);
+            }
         }
     }
 
