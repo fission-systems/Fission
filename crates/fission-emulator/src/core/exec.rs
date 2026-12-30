@@ -4,6 +4,7 @@ use super::types::{
     GuestFault, GuestTrap, IS_INTERRUPTED, MAX_TB_INSNS, RunOutcome, TtdSeekRefused,
 };
 use crate::os::env::HleResult;
+use crate::pcode::page_map::AccessKind;
 use crate::snapshot::EmulatorSnapshot;
 use crate::trace::TraceEntry;
 use anyhow::Result;
@@ -94,13 +95,27 @@ impl Emulator {
                 Err(first_error) => {
                     // A CROSSBUILD decode may read words earlier in the same
                     // instruction packet (Hexagon). Retry with a window that
-                    // includes the preceding bytes of the current page; if
-                    // that cannot help, keep the original decode error.
+                    // includes the preceding bytes; if that cannot help, keep
+                    // the original decode error. A packet may start on the
+                    // previous page, which the window enters only when that
+                    // page is executable too.
                     let page_base = cur & !0xFFF;
-                    if cur == page_base {
+                    let floor = match page_base.checked_sub(1) {
+                        Some(previous)
+                            if self
+                                .state
+                                .page_map
+                                .check_access(previous, AccessKind::Execute)
+                                .is_ok() =>
+                        {
+                            page_base - 0x1000
+                        }
+                        _ => page_base,
+                    };
+                    if cur == floor {
                         return Err(decode_error(first_error));
                     }
-                    let window_base = cur.saturating_sub(16).max(page_base);
+                    let window_base = cur.saturating_sub(16).max(floor);
                     let retry = (|| -> Result<_> {
                         let window_len = usize::try_from(cur - window_base + 16)
                             .map_err(|_| anyhow::anyhow!("decode window length overflow"))?;

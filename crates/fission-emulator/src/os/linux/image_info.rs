@@ -220,7 +220,7 @@ pub fn load_elf_image(
             state
                 .load_image_range(va, vsz, sec_data)
                 .with_context(|| format!("map section {} at 0x{:X}", sec.name, va))?;
-            state.page_map.map_region(va, vsz, page_prot, false);
+            state.page_map.map_region_union(va, vsz, page_prot);
         }
 
         if sec.is_executable {

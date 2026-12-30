@@ -973,6 +973,11 @@ fn call_frame_sp(sp: u64, ptr_size: u64, shadow_space: u64, stack_args: u64) -> 
     sp - arg_area - ptr_size - shadow_space
 }
 
+/// Whether an ELF image's `e_type` is `ET_REL`, in either byte order.
+fn is_relocatable_elf(image: &[u8]) -> bool {
+    matches!(image.get(16..18), Some([1, 0] | [0, 1]))
+}
+
 /// Stack pointer at the callee's entry for a link-register ABI (ARM/AArch64/
 /// MIPS/PowerPC) where no return address is pushed on the stack, reserving
 /// room below baseline `sp` for outgoing stack arguments (and any ABI base
@@ -1384,8 +1389,10 @@ impl EmulatorHarness {
     pub fn call(&mut self, address: u64, args: &[u64]) -> Result<CallOutcome> {
         self.emu.clear_all_breakpoints();
         self.prepare_call(address, args)?;
-        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
-        self.finish_outcome(outcome)
+        let before = unanswered_counts(&self.emu.metrics);
+        let outcome = self.emu.run_until_pc(SENTINEL_RET);
+        self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        self.finish_outcome(outcome?)
     }
 
     /// Execute a call with an independently known fixed prototype.
@@ -2010,7 +2017,7 @@ impl EmulatorHarness {
         })
     }
 
-    /// What the last [`Self::run_prepared`] ran past with a value nothing
+    /// What the last [`Self::call`] or [`Self::run_prepared`] ran past with a value nothing
     /// answered, whether or not the run finished.
     pub fn last_run_unanswered(&self) -> &BTreeMap<String, u64> {
         &self.last_unanswered
@@ -2596,6 +2603,9 @@ impl EmulatorHarness {
         let stack_args = (args.len().saturating_sub(arg_regs.len())) as u64;
 
         self.emu.pc = address;
+        for &(register, value) in self.emu.arch.cc.entry_registers().to_vec().iter() {
+            self.emu.write_register_u64(register, value)?;
+        }
         // ELFv2 PowerPC64 global entry points expect r12 to hold the entry
         // address so they can materialize the TOC pointer from it.
         if let Some(toc) = self.ppc64_toc {
@@ -2637,8 +2647,11 @@ impl EmulatorHarness {
             // An ELF process entry point is not called: the kernel enters it
             // with sp 16-byte aligned, and `_start` code relies on that. The
             // sentinel stays at `new_sp` so a returning run is still seen.
-            let is_process_entry =
-                self.emu.binary.format.starts_with("ELF") && address == self.emu.binary.entry_point;
+            // A relocatable object (`e_type` 1) has no entry point; the
+            // loader's is its first function.
+            let is_process_entry = self.emu.binary.format.starts_with("ELF")
+                && address == self.emu.binary.entry_point
+                && !is_relocatable_elf(self.emu.binary.data.as_slice());
             if is_process_entry {
                 new_sp &= !0xF;
             }

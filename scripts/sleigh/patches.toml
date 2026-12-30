@@ -29,6 +29,18 @@ path = "crates/fission-sleigh/specs/languages"
 rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.ARC]
+rev = "aa6b21fa4150c3e7beea750b64b34a1ac7e0514c"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.AMDGPU]
+rev = "aa6b21fa4150c3e7beea750b64b34a1ac7e0514c"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.sBPF]
+rev = "aa6b21fa4150c3e7beea750b64b34a1ac7e0514c"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -360,3 +372,13 @@ args = ["MIPS/mips64Instructions.sinc"]
 id = "alpha_store_conditional"
 form = "in-place"
 args = ["Alpha/alpha.sinc"]
+
+[[patch]]
+id = "arc_delayed_link_and_64bit"
+form = "in-place"
+args = ["ARC"]
+
+[[patch]]
+id = "byte_and_bit_userops"
+form = "in-place"
+args = ["AMDGPU", "sBPF", "Hexagon/hexagon.sinc"]

@@ -74,3 +74,47 @@ fn a_hexagon_packet_crossbuilds_earlier_words_while_decoding_a_block() {
     assert_eq!(shape.address, CODE);
     assert_eq!(shape.length, 4);
 }
+
+/// A packet may start on one page and end on the next. The words before the
+/// boundary are part of the decode window when that page is executable.
+#[test]
+fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
+    // The four-word packet starts two words before the boundary.
+    const START: u64 = 0x1ff8;
+    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(PACKET.to_vec()))
+        .format("raw")
+        .is_64bit(false)
+        .image_base(START)
+        .entry_point(START)
+        .arch_spec("Hexagon:LE:32:default")
+        .build()
+        .expect("build raw Hexagon binary");
+    let load_spec = binary.load_spec().expect("raw load_spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontends")
+        .into_iter()
+        .next()
+        .expect("a frontend");
+    let arch =
+        ArchInfo::from_language_id("Hexagon:LE:32:default", Some(&binary)).expect("ArchInfo");
+    let mut emu = Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(BareMetalEnv::new()),
+    )
+    .expect("emulator")
+    .with_max_inst(Some(8));
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(0x1000, 0x2000, prot::RWX, true);
+    emu.state.write_space(ram, START, PACKET).expect("code");
+    emu.pc = START;
+    let shape = emu
+        .instruction_at_pc()
+        .expect("a packet word decodes across the page boundary");
+    assert_eq!(shape.address, START);
+    assert_eq!(shape.length, 4);
+}

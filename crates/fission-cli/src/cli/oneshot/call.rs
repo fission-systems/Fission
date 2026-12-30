@@ -187,6 +187,12 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     if let (Value::Object(report), Value::Object(result)) = (&mut report, result) {
         report.extend(result);
     }
+    // Present only when the run went on past a value nothing defined (a userop
+    // or syscall nothing answers): its result is not the function's.
+    let unanswered = harness.last_run_unanswered();
+    if !unanswered.is_empty() {
+        report["unanswered"] = json!(unanswered);
+    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -207,6 +213,13 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
                 None => "?".into(),
             }
         );
+        if let Some(unanswered) = report["unanswered"].as_object() {
+            let names: Vec<&str> = unanswered.keys().map(String::as_str).collect();
+            println!(
+                "  warning: ran past unanswered {} with zero for a value",
+                names.join(", ")
+            );
+        }
         if let Some(calls) = report["calls"].as_array() {
             for call in calls {
                 println!("  call at {}: {}", call["site"], call["args"]);
