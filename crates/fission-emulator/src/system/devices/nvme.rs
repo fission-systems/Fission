@@ -219,6 +219,7 @@ impl NvmeController {
             let sqe = self.asq.base + u64::from(self.asq.head) * 64;
             let opcode = bus.read_phys_u8(sqe);
             let cid = bus.read_phys_u16(sqe + 2);
+            let nsid = bus.read_phys_u32(sqe + 4);
             let prp1 = bus.read_phys_u64(sqe + 24);
             let cdw10 = bus.read_phys_u32(sqe + 40);
             let cdw11 = bus.read_phys_u32(sqe + 44);
@@ -249,14 +250,27 @@ impl NvmeController {
                             }
                         }
                         0x00 => {
-                            // Identify Namespace 1 (512B sectors, LBAF 0)
-                            let sectors = self.disk.sector_count();
-                            buf[0..8].copy_from_slice(&sectors.to_le_bytes()); // NSZE
-                            buf[8..16].copy_from_slice(&sectors.to_le_bytes()); // NCAP
-                            buf[16..24].copy_from_slice(&sectors.to_le_bytes()); // NUSE
-                            buf[26] = 0; // FLBAS = LBAF 0
-                            // LBAF 0: LBADS = 9 (2^9 = 512B)
-                            buf[128 + 2] = 9;
+                            if nsid != 1 {
+                                (0, 0x000B) // Invalid Namespace or Format
+                            } else {
+                                // Identify Namespace 1 (512B sectors, LBAF 0)
+                                let sectors = self.disk.sector_count();
+                                buf[0..8].copy_from_slice(&sectors.to_le_bytes()); // NSZE
+                                buf[8..16].copy_from_slice(&sectors.to_le_bytes()); // NCAP
+                                buf[16..24].copy_from_slice(&sectors.to_le_bytes()); // NUSE
+                                buf[26] = 0; // FLBAS = LBAF 0
+                                // LBAF 0: LBADS = 9 (2^9 = 512B)
+                                buf[128 + 2] = 9;
+                                if bus.write_phys_bytes(prp1, &buf).is_ok() {
+                                    (0, 0)
+                                } else {
+                                    (0, 0x0004)
+                                }
+                            }
+                        }
+                        0x02 => {
+                            // Active Namespace ID List (NVMe 1.4 §5.15.2): [1, 0, ...]
+                            buf[0..4].copy_from_slice(&1u32.to_le_bytes());
                             if bus.write_phys_bytes(prp1, &buf).is_ok() {
                                 (0, 0)
                             } else {
@@ -537,9 +551,10 @@ mod tests {
         nvme.mmio_write(REG_CC, 4, 1);
         assert_eq!(nvme.mmio_read(REG_CSTS, 4) & 1, 1);
 
-        // Identify Ctrl, Identify NS1, Create IO CQ1, Create IO SQ1, Get Features(7).
+        // Identify Ctrl, Identify NS1 (nsid=1), Create IO CQ1, Create IO SQ1, Get Features(7).
         write_sqe(&mut bus, asq, 0, ADMIN_IDENTIFY, 1, id_ctrl, 0, 1, 0, 0);
         write_sqe(&mut bus, asq, 1, ADMIN_IDENTIFY, 2, id_ns, 0, 0, 0, 0);
+        bus.write_phys_u32(asq + 64 + 4, 1); // NSID = 1
         write_sqe(
             &mut bus,
             asq,
@@ -609,6 +624,18 @@ mod tests {
         assert_eq!(got2, p2);
         assert_eq!(bus.read_phys_u16(io_cq + 12), 10);
         assert_eq!(bus.read_phys_u16(io_cq + 14), 1); // status=0, phase=1
+
+        // Verify Identify Active Namespace ID List (CNS=0x02) and invalid NSID=2 rejection.
+        let ns_list = 0x10_D000u64;
+        write_sqe(&mut bus, asq, 5, ADMIN_IDENTIFY, 6, ns_list, 0, 2, 0, 0);
+        write_sqe(&mut bus, asq, 6, ADMIN_IDENTIFY, 7, id_ns, 0, 0, 0, 0);
+        bus.write_phys_u32(asq + 6 * 64 + 4, 2);
+        nvme.mmio_write(0x1000, 4, 7);
+        assert_eq!(nvme.process_queues(&mut bus), 2);
+        assert_eq!(bus.read_phys_u32(ns_list), 1);
+        assert_eq!(bus.read_phys_u32(ns_list + 4), 0);
+        assert_eq!(bus.read_phys_u16(acq + 5 * 16 + 14) >> 1, 0);
+        assert_eq!(bus.read_phys_u16(acq + 6 * 16 + 14) >> 1, 0x000B);
     }
 
     #[test]
