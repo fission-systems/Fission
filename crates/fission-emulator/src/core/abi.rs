@@ -325,7 +325,11 @@ impl Emulator {
     /// mock if there is one, the host's stdin if that was asked for, and
     /// end-of-file otherwise.
     pub fn guest_stdin(&mut self, limit: usize) -> Vec<u8> {
-        if let Some(buffer) = self.stdin_buffer.as_mut() {
+        // With the host's stdin behind it, the buffer holds only bytes put back
+        // by [`Self::unread_guest_stdin`]: once read, the host is next.
+        if let Some(buffer) = self.stdin_buffer.as_mut()
+            && !(buffer.is_empty() && self.host_stdin)
+        {
             let take = limit.min(buffer.len());
             return buffer.drain(..take).collect();
         }
@@ -346,8 +350,8 @@ impl Emulator {
         }
     }
 
-    /// Put unconsumed bytes back at the front of standard input so the next
-    /// reader (e.g. a subsequent `vfscanf` or `fgets`) sees them in order.
+    /// Put bytes that were read but not used back at the front of standard
+    /// input, for the next reader.
     pub fn unread_guest_stdin(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
