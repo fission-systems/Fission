@@ -110,22 +110,95 @@ impl<'a> PreviewBuilder<'a> {
         {
             return name.clone();
         }
-        let ty = type_from_size(join.whole.size, false);
-        let name = self.next_unused_temp_binding_name(&ty);
-        self.record_register_origin(&name, join.whole.offset, join.whole.size);
-        self.temps.insert(
-            name.clone(),
-            PreHirBinding {
-                name: name.clone(),
-                ty,
-                surface_type_name: None,
-                origin: Some(NirBindingOrigin::TempPreserved),
-                initializer: None,
-            },
-        );
+        let name = self.new_register_temp(&join.whole).name;
         self.halved_join_carriers.insert(key, name.clone());
-        self.invalidate_materialization_dependent_caches();
         name
+    }
+
+    /// A new local that holds the register bytes `vn`.
+    fn new_register_temp(&mut self, vn: &Varnode) -> PreHirBinding {
+        let ty = type_from_size(vn.size, false);
+        let name = self.next_unused_temp_binding_name(&ty);
+        self.record_register_origin(&name, vn.offset, vn.size);
+        let binding = PreHirBinding {
+            name: name.clone(),
+            ty,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        };
+        self.temps.insert(name, binding.clone());
+        self.invalidate_materialization_dependent_caches();
+        binding
+    }
+
+    /// Narrow `read` of `vn` where it names, by itself, a parameter that holds
+    /// a halved join: the variable has all eight bytes of the register, so what
+    /// is computed from the low ones has to take them first.
+    pub(in crate::midend::builder) fn narrow_param_held_read(
+        &self,
+        vn: &Varnode,
+        read: &mut PreHirExpr,
+    ) {
+        let PreHirExpr::Var(name) = read else {
+            return;
+        };
+        if vn.is_constant || vn.size >= 8 || !is_register_space_id(vn.space_id) {
+            return;
+        }
+        let Some(whole) = register_holding_low_bytes(vn, self.options.is_big_endian) else {
+            return;
+        };
+        if !self.is_param_in(name, &whole) {
+            return;
+        }
+        // Found from the phis, not from the joins lowered so far: a read can
+        // be lowered before the join it follows.
+        let joined = self.halved_join_registers.get_or_init(|| {
+            (self.scalar_ssa.phis.values())
+                .flat_map(|phis| self.halved_joins(phis))
+                .map(|join| VarnodeKey::from(&join.whole))
+                .collect()
+        });
+        if !joined.contains(&VarnodeKey::from(&whole)) {
+            return;
+        }
+        *read = PreHirExpr::Cast {
+            ty: type_from_size(vn.size, false),
+            expr: Box::new(PreHirExpr::Var(std::mem::take(name))),
+        };
+    }
+
+    /// The parameter the merge rules would name the half `vn` after at
+    /// `block_idx`.
+    ///
+    /// Later code reads the whole register from that variable, so it takes the
+    /// whole value, and the half gets a variable of its own.
+    pub(super) fn param_beside_half(&mut self, block_idx: usize, vn: &Varnode) -> Option<String> {
+        let separates_entry_value = self.merge_has_independent_incoming_definitions(block_idx, vn);
+        self.merge_binding_param_name(vn, separates_entry_value)
+            .filter(|name| self.params.values().any(|param| &param.name == name))
+    }
+
+    /// The four-byte variable of the half `vn` of a join whose whole value
+    /// `param` takes, the same one each time the block is lowered.
+    pub(super) fn half_binding_beside_param(
+        &mut self,
+        block_idx: usize,
+        vn: &Varnode,
+        param: &str,
+    ) -> PreHirBinding {
+        let key = (block_idx, VarnodeKey::from(vn));
+        if let Some(name) = self.explicit_merge_bindings.get(&key)
+            && name != param
+            && let Some(binding) = self.temps.get(name)
+        {
+            return binding.clone();
+        }
+        let binding = self.new_register_temp(vn);
+        self.explicit_merge_bindings
+            .insert(key, binding.name.clone());
+        binding
     }
 
     /// The half of the carrier `name` at `at` bytes into the register.
@@ -175,6 +248,21 @@ impl<'a> PreviewBuilder<'a> {
     }
 }
 
+/// The eight-byte register whose low bytes `vn` is.
+fn register_holding_low_bytes(vn: &Varnode, is_big_endian: bool) -> Option<Varnode> {
+    // The low bytes are at the upper offsets on a big-endian machine.
+    let offset = if is_big_endian {
+        (vn.offset + u64::from(vn.size)).checked_sub(8)?
+    } else {
+        vn.offset
+    };
+    Some(Varnode {
+        offset,
+        size: 8,
+        ..vn.clone()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +298,28 @@ mod tests {
                 [0, 4].map(|at| shift_of(&builder.half_of_carrier("v", at))),
                 shifts,
                 "big endian: {is_big_endian}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_low_bytes_of_a_register_are_at_its_upper_offsets_on_a_big_endian_machine() {
+        let at = |offset, size| Varnode {
+            space_id: 4,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for (vn, is_big_endian) in [
+            (at(0x30, 4), false),
+            (at(0x34, 4), true),
+            (at(0x37, 1), true),
+        ] {
+            assert_eq!(
+                register_holding_low_bytes(&vn, is_big_endian),
+                Some(at(0x30, 8)),
+                "{vn:?}, big endian: {is_big_endian}"
             );
         }
     }

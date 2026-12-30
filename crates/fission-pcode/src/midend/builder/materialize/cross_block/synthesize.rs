@@ -306,8 +306,9 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let mut stmts = Vec::new();
-        // What each half of a halved join is, taken from the whole value.
-        let mut halves: HashMap<VarnodeKey, PreHirExpr> = HashMap::default();
+        // The whole value of each half of a halved join, and the half's place
+        // in the register.
+        let mut halves: HashMap<VarnodeKey, (String, u64)> = HashMap::default();
         for join in self.halved_joins(&phis) {
             let keys = [&join.halves[0], &join.halves[1]].map(VarnodeKey::from);
             // A whole binding with a value for every predecessor already
@@ -334,7 +335,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             let name = self.halved_join_carrier(block_idx, &join);
             for (at, key) in [0, 4].into_iter().zip(keys) {
-                halves.insert(key, self.half_of_carrier(&name, at));
+                halves.insert(key, (name.clone(), at));
             }
             stmts.push(PreHirStmt::Assign {
                 origin: Default::default(),
@@ -363,18 +364,41 @@ impl<'a> PreviewBuilder<'a> {
             if args.len() != 2 {
                 continue;
             }
-            let select_rhs = halves.remove(&key).or_else(|| {
-                self.synthesize_explicit_merge_select(
+            let half = halves.remove(&key);
+            let select_rhs = match half {
+                Some(_) => None,
+                None => self.synthesize_explicit_merge_select(
                     block_idx,
                     &pending.predecessor_blocks,
                     &pending.incoming_by_pred,
                     &pending.output,
-                )
-            });
-            if select_rhs.is_none() && !allow_fallback_intrinsic {
+                ),
+            };
+            if half.is_none() && select_rhs.is_none() && !allow_fallback_intrinsic {
                 continue;
             }
-            let binding = self.ensure_explicit_merge_binding_for_block(block_idx, &pending.output);
+            let param = match half {
+                Some(_) => self.param_beside_half(block_idx, &pending.output),
+                None => None,
+            };
+            let binding = match &param {
+                Some(param) => self.half_binding_beside_param(block_idx, &pending.output, param),
+                None => self.ensure_explicit_merge_binding_for_block(block_idx, &pending.output),
+            };
+            let select_rhs = match half {
+                Some((carrier, at)) => {
+                    // The parameter stands for the whole register.
+                    if let Some(param) = param {
+                        stmts.push(PreHirStmt::Assign {
+                            origin: Default::default(),
+                            lhs: PreHirLValue::Var(param),
+                            rhs: PreHirExpr::Var(carrier.clone()),
+                        });
+                    }
+                    Some(self.half_of_carrier(&carrier, at))
+                }
+                None => select_rhs,
+            };
             self.trace_explicit_merge_binding_trial(
                 block.start_address,
                 &pending.output,

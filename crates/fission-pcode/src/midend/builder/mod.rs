@@ -24,6 +24,8 @@ mod expr;
 mod init;
 mod join_web;
 mod materialize;
+#[cfg(test)]
+pub(in crate::midend) use materialize::test_support::in_forced_fcs_run;
 mod memory;
 mod split_joins;
 mod ssa_checked;
@@ -1400,6 +1402,20 @@ impl<'a> PreviewBuilder<'a> {
             .map(|(_, name)| name.clone())
     }
 
+    /// The parameter a merge of `output` is named after: `output` is in an
+    /// argument register and a path may still carry the incoming value.
+    fn merge_binding_param_name(
+        &mut self,
+        output: &Varnode,
+        separates_entry_value: bool,
+    ) -> Option<String> {
+        self.abi_state()
+            .param_slot_for_varnode(output)
+            .filter(|&index| index < self.named_entry_param_arity())
+            .filter(|_| !separates_entry_value)
+            .and_then(|_| self.register_param_for_write(output))
+    }
+
     pub(super) fn ensure_explicit_merge_binding_for_block(
         &mut self,
         block_idx: usize,
@@ -1423,12 +1439,7 @@ impl<'a> PreviewBuilder<'a> {
         // in the loop body from being given an opaque temp name (e.g. xVar1) that
         // then propagates back into EAX bindings via loop_header_explicit_merge_binding_name.
         // We use SLA-first hardware naming for the narrow canonical name (EAX→"rax").
-        let param_name = self
-            .abi_state()
-            .param_slot_for_varnode(output)
-            .filter(|&index| index < self.named_entry_param_arity())
-            .filter(|_| !separates_entry_value)
-            .and_then(|_| self.register_param_for_write(output));
+        let param_name = self.merge_binding_param_name(output, separates_entry_value);
         let hw_name: Option<String> = if param_name.is_none()
             && !output.is_constant
             && is_register_space_id(output.space_id)

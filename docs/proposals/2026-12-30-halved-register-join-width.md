@@ -40,6 +40,14 @@ wide. Each half is taken from it, and a whole read in the join block reads it.
 ```
 
 ```text
+Each half keeps four bytes of its own. The parameter the merge rules would name
+the half after takes the whole value, and a later read of the low bytes of the
+register narrows the parameter before computing from it. In FCS the statement
+that gives the parameter that value counts as a write of it at the head of the
+block, so reads of its entry value are repaired.
+```
+
+```text
 A computed value is not joined this way. Its lowered expression can be narrower
 or signed while the halves hide it, and a signed 32-bit result would extend its
 sign over a register whose upper half the machine zeroed.
@@ -65,5 +73,7 @@ sign over a register whose upper half the machine zeroed.
   still joins as two halves; joins with more than two predecessors; a whole read
   in a block the join only dominates; a read after a call that may replace the
   register.
+- Known limit for a join in a parameter register: a parameter typed as 32 bits
+  is not widened by the value it takes, so it keeps the low half.
 - Longer term: a builder that names values, not storages, has no halves to
   rejoin. This repair is local to the current builder.

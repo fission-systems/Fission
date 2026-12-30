@@ -8,6 +8,7 @@
 
 use super::unrolled_remainder_loop::lift_x86_64;
 use super::*;
+use crate::midend::builder::in_forced_fcs_run;
 use fission_midend_core::ir::{HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp};
 use std::collections::{BTreeMap, HashMap};
 
@@ -976,5 +977,151 @@ fn a_guarded_update_reaches_the_whole_read_after_the_join() {
         &[&[DESTINATION, SOURCE, 1, 0]],
         12,
         |_, source| whole_then_low(qword(source, 0).wrapping_add(qword(source, 8))),
+    );
+}
+
+/// `mov r13, rdi; mov r14, rcx; mov r12, rsi; mov rsi, [r12]; test rdx, rdx;
+/// je 2f; mov r10, rdi; jmp 3f; 2: mov rsi, [r12+8]; call helper; 3:`, then
+/// whatever `join` does with `rsi`.
+///
+/// `rsi` is also the second parameter. The callee leaves it alone, as a local
+/// callee may under `-fipa-ra`. A call on one edge makes the merge rules name
+/// the lower half of the join after the parameter.
+fn two_loads_joined_in_a_parameter_register(join: &[u8]) -> Vec<u8> {
+    let mut code = vec![
+        0x49, 0x89, 0xfd, 0x49, 0x89, 0xce, 0x49, 0x89, 0xf4, 0x49, 0x8b, 0x34, 0x24, 0x48, 0x85,
+        0xd2, 0x74, 0x05, 0x49, 0x89, 0xfa, 0xeb, 0x0a, 0x49, 0x8b, 0x74, 0x24, 0x08, 0xe8, 0x00,
+        0x01, 0x00, 0x00,
+    ];
+    code.extend_from_slice(join);
+    code
+}
+
+/// `mov [r13+8], esi; mov [r13+16], rsi; test r14, r14; je 4f; mov [r13], rsi;
+/// 4: ret`: a block after the join reads the whole register.
+#[test]
+fn a_split_join_held_by_a_parameter_is_whole_after_the_join() {
+    check_x86_64(
+        &two_loads_joined_in_a_parameter_register(&[
+            0x41, 0x89, 0x75, 0x08, 0x49, 0x89, 0x75, 0x10, 0x4d, 0x85, 0xf6, 0x74, 0x04, 0x49,
+            0x89, 0x75, 0x00, 0xc3,
+        ]),
+        &[&[DESTINATION, SOURCE, 0, 1], &[DESTINATION, SOURCE, 1, 1]],
+        12,
+        |arguments, source| whole_then_low(qword(source, if arguments[2] != 0 { 0 } else { 8 })),
+    );
+}
+
+/// `mov [r13+8], rsi; mov r9d, esi; mov [r13], r9; test r14, r14; je 4f;
+/// mov [r13+16], rsi; 4: ret`: the join block reads the whole register and its
+/// zero-extended lower half, and a later block the whole register.
+///
+/// The parameter's variable is eight bytes wide, so it must not stand for the
+/// lower half.
+#[test]
+fn a_parameter_held_split_join_keeps_its_lower_half_apart() {
+    check_x86_64(
+        &two_loads_joined_in_a_parameter_register(&[
+            0x49, 0x89, 0x75, 0x08, 0x41, 0x89, 0xf1, 0x4d, 0x89, 0x4d, 0x00, 0x4d, 0x85, 0xf6,
+            0x74, 0x04, 0x49, 0x89, 0x75, 0x10, 0xc3,
+        ]),
+        &[&[DESTINATION, SOURCE, 0, 1], &[DESTINATION, SOURCE, 1, 1]],
+        24,
+        |arguments, source| {
+            let value = qword(source, if arguments[2] != 0 { 0 } else { 8 });
+            [u64::from(value as u32), value, value]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect()
+        },
+    );
+}
+
+/// `mov [rdi], rax; test rdx, rdx; je 4f; mov r9d, eax; mov [rdi], r9;
+/// 4: ret` after the join.
+///
+/// Control. The same read where the lower half has a four-byte variable of its
+/// own.
+#[test]
+fn the_lower_half_of_a_split_join_is_read_alone_after_the_join() {
+    check_x86_64(
+        &two_loads_joined_below_one_of_them(&[
+            0x48, 0x89, 0x07, 0x48, 0x85, 0xd2, 0x74, 0x06, 0x41, 0x89, 0xc1, 0x4c, 0x89, 0x0f,
+            0xc3,
+        ]),
+        &[&[DESTINATION, SOURCE, 0, 0], &[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |arguments, source| {
+            if arguments[2] != 0 {
+                let low = u64::from(qword(source, 0) as u32);
+                [&low.to_le_bytes()[..], &low.to_le_bytes()[..4]].concat()
+            } else {
+                whole_then_low(qword(source, 8))
+            }
+        },
+    );
+}
+
+/// `mov [r13+8], rsi; mov [r13], rsi; test r14, r14; je 4f; mov r9d, esi;
+/// shr r9d, 31; mov [r13], r9; 4: ret`: a block after the join reads the lower
+/// half of the register the parameter holds.
+///
+/// The parameter's variable holds all eight bytes, so the read has to narrow it
+/// before anything is computed from it.
+#[test]
+fn a_later_half_read_of_a_parameter_held_split_join_is_narrowed() {
+    check_x86_64(
+        &two_loads_joined_in_a_parameter_register(&[
+            0x49, 0x89, 0x75, 0x08, 0x49, 0x89, 0x75, 0x00, 0x4d, 0x85, 0xf6, 0x74, 0x0b, 0x41,
+            0x89, 0xf1, 0x41, 0xc1, 0xe9, 0x1f, 0x4d, 0x89, 0x4d, 0x00, 0xc3,
+        ]),
+        &[
+            &[DESTINATION, SOURCE, 0, 0],
+            &[DESTINATION, SOURCE, 1, 0],
+            &[DESTINATION, SOURCE, 0, 1],
+            &[DESTINATION, SOURCE, 1, 1],
+        ],
+        16,
+        |arguments, source| {
+            let value = qword(source, if arguments[2] != 0 { 0 } else { 8 });
+            let first = if arguments[3] != 0 {
+                u64::from(value as u32 >> 31)
+            } else {
+                value
+            };
+            [first.to_le_bytes(), value.to_le_bytes()].concat()
+        },
+    );
+}
+
+/// `mov r13, rdi; mov r14, rcx; mov r12, rsi; lea rbx, [rsi+8]; test rdx, rdx;
+/// mov rsi, [r12]; je 2f; jmp 3f; 2: mov rsi, [r12+8]; call helper;
+/// 3: mov [r13+8], esi; mov [r13], rsi; test r14, r14; je 4f; mov r9, [rbx];
+/// mov [r13+8], r9; 4: ret`.
+///
+/// `rbx` is derived from the entry value of the parameter, which the statement
+/// that gives it the joined value replaces. FCS repairs such a read only if it
+/// knows where the parameter is assigned.
+#[test]
+fn an_entry_derived_read_survives_a_parameter_held_split_join_in_fcs() {
+    if !in_forced_fcs_run(concat!(
+        module_path!(),
+        "::an_entry_derived_read_survives_a_parameter_held_split_join_in_fcs"
+    )) {
+        return;
+    }
+    check_x86_64(
+        &[
+            0x49, 0x89, 0xfd, 0x49, 0x89, 0xce, 0x49, 0x89, 0xf4, 0x48, 0x8d, 0x5e, 0x08, 0x48,
+            0x85, 0xd2, 0x49, 0x8b, 0x34, 0x24, 0x74, 0x02, 0xeb, 0x0a, 0x49, 0x8b, 0x74, 0x24,
+            0x08, 0xe8, 0x00, 0x01, 0x00, 0x00, 0x41, 0x89, 0x75, 0x08, 0x49, 0x89, 0x75, 0x00,
+            0x4d, 0x85, 0xf6, 0x74, 0x07, 0x4c, 0x8b, 0x0b, 0x4d, 0x89, 0x4d, 0x08, 0xc3,
+        ],
+        &[&[DESTINATION, SOURCE, 0, 1], &[DESTINATION, SOURCE, 1, 1]],
+        16,
+        |arguments, source| {
+            let value = qword(source, if arguments[2] != 0 { 0 } else { 8 });
+            [value.to_le_bytes(), qword(source, 8).to_le_bytes()].concat()
+        },
     );
 }

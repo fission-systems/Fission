@@ -253,7 +253,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether `name` is the parameter that comes in the register `storage`.
-    fn is_param_in(&self, name: &str, storage: &Varnode) -> bool {
+    pub(in crate::midend::builder) fn is_param_in(&self, name: &str, storage: &Varnode) -> bool {
         let mut named = self.params.iter().filter(|(_, param)| param.name == name);
         named.next().is_some_and(|(index, _)| {
             self.abi_state().param_slot_for_varnode(storage) == Some(*index)
@@ -328,6 +328,19 @@ impl<'a> PreviewBuilder<'a> {
         let is_named = |bound: Option<&String>| bound.is_some_and(|bound| bound == name);
         if is_named(self.explicit_merge_bindings.get(&key))
             || is_named(self.halved_join_carriers.get(&key))
+        {
+            return Some((HEAD, true));
+        }
+        // A parameter beside the halves of a join takes the whole value of
+        // the carrier there (`synthesize.rs`).
+        let whole = Varnode {
+            size: 8,
+            ..storage.clone()
+        };
+        if self
+            .halved_join_carriers
+            .contains_key(&(block, VarnodeKey::from(&whole)))
+            && self.is_param_in(name, &whole)
         {
             return Some((HEAD, true));
         }
