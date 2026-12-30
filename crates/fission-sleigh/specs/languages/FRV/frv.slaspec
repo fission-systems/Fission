@@ -493,9 +493,11 @@ o_GRi: "gr0" is f_grin=0 { export 0:4; }
 o_GRi: f_gri is f_gri { export f_gri; }
 o_GRj: "gr0" is f_grjn=0 { export 0:4; }
 o_GRj: f_grj is f_grj { export f_grj; }
+o_GRk: "gr0" is f_grk=0 { local zero:4 = 0; export zero; }
 o_GRk: f_grk is f_grk { export f_grk; }
 o_GRkS: "gr0" is f_grkn=0 { export 0:4; }
 o_GRkS: f_grk is f_grk { export f_grk; }
+o_GRdk: "gr0" is f_grk=0 { local zero:8 = 0; export zero; }
 o_GRdk: f_grk is f_grk & f_grkd { export f_grkd; }
 o_FRdi: f_fri is f_fri & f_frid { export f_frid; }
 o_FRdj: f_frj is f_frj & f_frjd { export f_frjd; }
@@ -948,15 +950,15 @@ o_spr: "spr"^num is f_sprh & f_sprl [ num = (f_sprh << 6) | f_sprl; ] { local a:
 :ftio^o_pack f_fcc2,o_GRi,f_s12 is m_18_24=0x1d & m_27_30=0xe & o_pack & f_fcc2 & o_GRi & f_s12 { local i2:4 = f_s12; frv_ftio(f_fcc2, o_GRi, i2); }
 :break^o_pack is m_0_30=0x1000c0 & o_pack { frv_break(); }
 :mtrap^o_pack is m_0_30=0x100080 & o_pack { frv_mtrap(); }
-:andcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x40 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_andcr(f_cri, f_crj, f_crk); }
-:orcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x48 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_orcr(f_cri, f_crj, f_crk); }
-:xorcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x50 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_xorcr(f_cri, f_crj, f_crk); }
-:nandcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x60 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_nandcr(f_cri, f_crj, f_crk); }
-:norcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x68 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_norcr(f_cri, f_crj, f_crk); }
-:andncr^o_pack f_cri,f_crj,f_crk is m_3_11=0x80 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_andncr(f_cri, f_crj, f_crk); }
-:orncr^o_pack f_cri,f_crj,f_crk is m_3_11=0x88 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_orncr(f_cri, f_crj, f_crk); }
-:nandncr^o_pack f_cri,f_crj,f_crk is m_3_11=0xa0 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_nandncr(f_cri, f_crj, f_crk); }
-:norncr^o_pack f_cri,f_crj,f_crk is m_3_11=0xa8 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { frv_norncr(f_cri, f_crj, f_crk); }
+:andcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x40 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = ti & dj; f_crk = (d << 1) | (d & (tj)); }
+:orcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x48 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = di | dj; f_crk = (d << 1) | (d & (ti | tj)); }
+:xorcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x50 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = di & (dj | ti); f_crk = (d << 1) | (d & (ti ^ tj)); }
+:nandcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x60 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = ti & dj; f_crk = (d << 1) | (d & (tj ^ 1)); }
+:norcr^o_pack f_cri,f_crj,f_crk is m_3_11=0x68 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = di | dj; f_crk = (d << 1) | (d & ((ti | tj) ^ 1)); }
+:andncr^o_pack f_cri,f_crj,f_crk is m_3_11=0x80 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = (di ^ ti) & dj; f_crk = (d << 1) | (d & (tj)); }
+:orncr^o_pack f_cri,f_crj,f_crk is m_3_11=0x88 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = di | dj; f_crk = (d << 1) | (d & ((di ^ ti) | tj)); }
+:nandncr^o_pack f_cri,f_crj,f_crk is m_3_11=0xa0 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = (di ^ ti) & dj; f_crk = (d << 1) | (d & (tj ^ 1)); }
+:norncr^o_pack f_cri,f_crj,f_crk is m_3_11=0xa8 & m_15_24=0x50 & m_28_30=0x0 & o_pack & f_cri & f_crj & f_crk { local di:1 = (f_cri >> 1) & 1; local ti:1 = di & f_cri; local dj:1 = (f_crj >> 1) & 1; local tj:1 = dj & f_crj; local d:1 = di | dj; f_crk = (d << 1) | (d & (((di ^ ti) | tj) ^ 1)); }
 :notcr^o_pack f_crj,f_crk is m_3_24=0x50058 & m_28_30=0x0 & o_pack & f_crj & f_crk { frv_notcr(f_crj, f_crk); }
 :ckra^o_pack f_crji is m_0_24=0x200000 & m_27_30=0x8 & o_pack & f_crji { local c:1 = 0; f_crji = 2 + (1); }
 :ckno^o_pack f_crji is m_0_24=0x200000 & m_27_30=0x0 & o_pack & f_crji { local c:1 = 0; f_crji = 2 + (0); }

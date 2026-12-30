@@ -28,6 +28,35 @@ pub fn default_stack_top(is_64bit: bool) -> u64 {
     }
 }
 
+/// Size of the stack a target with a narrow stack pointer gets.
+const NARROW_STACK_SIZE: u64 = 0x1000;
+
+/// A stack for a stack pointer of `sp_bytes` bytes that cannot hold the 32-bit default
+/// (CHIP-8, M740, M7700, the M6800 family): the highest free 4 KiB below the pointer's
+/// limit, clear of the image. Returns `(base, initial_sp)`; the initial value leaves
+/// headroom above it for a caller's frame. `None` for wider pointers, for a one-byte
+/// pointer (its page is fixed by the architecture) and for an image that fills the space.
+pub(crate) fn narrow_stack(sp_bytes: u32, binary: &LoadedBinary) -> Option<(u64, u64)> {
+    if !(2..4).contains(&sp_bytes) {
+        return None;
+    }
+    let limit = 1u64 << (8 * sp_bytes);
+    let free = |base: u64| {
+        binary.sections.iter().all(|section| {
+            let end = section.virtual_address.saturating_add(section.virtual_size);
+            section.virtual_size == 0
+                || end <= base
+                || section.virtual_address >= base + NARROW_STACK_SIZE
+        })
+    };
+    // Below the top page, where these targets keep vectors and device registers.
+    (1..limit / NARROW_STACK_SIZE - 1)
+        .rev()
+        .map(|page| page * NARROW_STACK_SIZE)
+        .find(|&base| free(base))
+        .map(|base| (base, base + NARROW_STACK_SIZE - 0x100))
+}
+
 pub fn map_binary_to_state(state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
     let mut max_end = 0u64;
 

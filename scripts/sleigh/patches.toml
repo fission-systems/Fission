@@ -41,6 +41,18 @@ path = "crates/fission-sleigh/specs/languages"
 rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.FRV]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.FT32]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.M6800]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -397,3 +409,23 @@ args = ["Z380/z380.slaspec"]
 id = "ez80_hl_half_carry_daa"
 form = "in-place"
 args = ["eZ80"]
+
+[[patch]]
+id = "m6800_family_flags_and_shifts"
+form = "in-place"
+args = ["M6800"]
+
+[[patch]]
+id = "frv_gr0"
+form = "in-place"
+args = ["FRV/frv.slaspec"]
+
+[[patch]]
+id = "frv_cr_logic"
+form = "in-place"
+args = ["FRV/frv.slaspec"]
+
+[[patch]]
+id = "ft32_bins_flip"
+form = "in-place"
+args = ["FT32/ft32.slaspec"]

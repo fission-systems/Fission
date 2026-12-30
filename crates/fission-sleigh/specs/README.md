@@ -181,6 +181,10 @@ and logged here.
 | 2026-12-30 | `Rabbit/rabbit{2000,3000,4000,6000}` | `PUSH AF` keeps the F bits no flag models; control: the unchanged source reproduced the pinned digests first | `apply_rabbit_f_register.py` |
 | 2026-12-30 | `Z380/z380` | `JR cc` no longer takes opcodes `20`-`3F`; the missing base IX/IY instructions; `ADC`/`SBC` carry, half-carry and overflow; `RLC` clears H; `PUSH AF` keeps F bits 3 and 5; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_z380_decode_flags.py` |
 | 2026-12-30 | `eZ80/ez80` | `ADC HL`/`SBC HL` take H from bit 11; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_ez80_hl_half_carry_daa.py` |
+| 2026-12-30 | `M6800/*` (4) | `LSRD` shifts right, `ROR` is a logical rotate, shifts and rotates set V, `TST` clears C, `DAA` keeps a carry, `ABA` sets H, `TAP`/`TPA` condition-code bits, `MUL` carry, 68HC11 `BRSET` and `BSET`/`BCLR` flags; control: the unchanged source reproduced the pinned digests of every edited entry, and no other digest moved | `apply_m6800_family_flags_and_shifts.py` |
+| 2026-12-30 | `FRV/frv` | A destination of `gr0` (and of its pair) is discarded; control as above | `apply_frv_gr0.py` |
+| 2026-12-30 | `FRV/frv` | The nine condition-register logic operations compute in p-code; control as above | `apply_frv_cr_logic.py` |
+| 2026-12-30 | `FT32/ft32` | `bins` and `flip` compute in p-code; control as above | `apply_ft32_bins_flip.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
