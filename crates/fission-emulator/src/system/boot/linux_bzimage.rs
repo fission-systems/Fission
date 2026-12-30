@@ -313,4 +313,201 @@ mod tests {
         assert_eq!(tr.phys_addr, plan.entry_rip);
         assert_eq!(tr.page_size, 2 * 1024 * 1024);
     }
+
+    #[test]
+    fn clang_64bit_kernel_boots_via_bzimage_loader_if_available() {
+        use std::process::Command;
+        use std::sync::{Arc, Mutex};
+
+        let tool_ok = |name: &str| {
+            Command::new(name)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !tool_ok("clang") || !tool_ok("ld.lld") || !tool_ok("llvm-objcopy") {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("fission_linux_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let c_path = dir.join("kernel.c");
+        let obj_path = dir.join("kernel.o");
+        let elf_path = dir.join("kernel.elf");
+        let bin_path = dir.join("kernel.bin");
+        let ld_path = dir.join("linker.ld");
+
+        // SysV x86-64 bare-metal kernel using Linux boot_params (RSI):
+        // checks type_of_loader, e820_entries, streams cmdline + initrd over COM1,
+        // and powers off via ACPI PM1a_CNT (port 0x604 <- 0x2000).
+        let src = r#"
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef unsigned long long u64;
+static inline void outb(u16 port, u8 val) {
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+static inline void outw(u16 port, u16 val) {
+    __asm__ volatile("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+static void puts_com1(const char *s) {
+    while (*s) outb(0x3F8, (u8)*s++);
+}
+__attribute__((naked, section(".text.entry")))
+void _start(void) {
+    __asm__ volatile("mov %rsi, %rdi; call kernel_main; cli; hlt");
+}
+void kernel_main(const u8 *bp) {
+    if (bp[0x210] != 0xFF || bp[0x1E8] != 3) {
+        puts_com1("BAD BP\n");
+        outw(0x604, 0x2000);
+        return;
+    }
+    const char *cmd = (const char *)(u64)(*(const u32 *)(bp + 0x228));
+    puts_com1(cmd);
+    u32 rd_addr = *(const u32 *)(bp + 0x218);
+    u32 rd_size = *(const u32 *)(bp + 0x21C);
+    const char *rd = (const char *)(u64)rd_addr;
+    for (u32 i = 0; i < rd_size; i++) outb(0x3F8, (u8)rd[i]);
+    outb(0x3F8, '\n');
+    outw(0x604, 0x2000);
+}
+"#;
+        let ld_script = r#"
+ENTRY(_start)
+SECTIONS {
+    . = 0x100200;
+    .text : { *(.text.entry) *(.text*) }
+    .rodata : { *(.rodata*) }
+    .data : { *(.data*) }
+    .bss : { *(.bss*) *(COMMON) }
+}
+"#;
+        std::fs::write(&c_path, src).unwrap();
+        std::fs::write(&ld_path, ld_script).unwrap();
+        let cc = Command::new("clang")
+            .args([
+                "-target",
+                "x86_64-unknown-none-elf",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-mno-red-zone",
+                "-O2",
+                "-c",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let ld = Command::new("ld.lld")
+            .arg("-T")
+            .arg(&ld_path)
+            .arg("-o")
+            .arg(&elf_path)
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            ld.status.success(),
+            "ld.lld failed: {}",
+            String::from_utf8_lossy(&ld.stderr)
+        );
+        let oc = Command::new("llvm-objcopy")
+            .args(["-O", "binary"])
+            .arg(&elf_path)
+            .arg(&bin_path)
+            .output()
+            .unwrap();
+        assert!(
+            oc.status.success(),
+            "llvm-objcopy failed: {}",
+            String::from_utf8_lossy(&oc.stderr)
+        );
+        let flat = std::fs::read(&bin_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Place compiled kernel at payload + 0x200 matching Linux startup_64 protocol.
+        let mut payload = vec![0x90u8; 0x200 + flat.len()];
+        payload[0x200..].copy_from_slice(&flat);
+        let mut img = make_synthetic_bzimage(&payload);
+        img[0x258..0x260].copy_from_slice(&KERNEL_LOAD_ADDR.to_le_bytes());
+
+        let ram = 16 * 1024 * 1024u64;
+        let (mut m, _ids, _env, _fw) =
+            crate::system::machine::PcMachine::standard_modern(ram, 2, 128).unwrap();
+        let plan = load_linux_bzimage(
+            &mut m.bus,
+            &img,
+            "console=ttyS0 root=/dev/vda1",
+            Some(b" [initrd OK]"),
+            ram,
+        )
+        .unwrap();
+        // Run with real 4-level PML4 2 MiB huge-page translation enabled (CR0.PG = 1).
+        m.cpu = X86SystemState::long_mode_flat(plan.cr3);
+
+        let shared = Arc::new(Mutex::new(m));
+        let env_hle = crate::system::env::SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "bzImage.bin".into(),
+            fission_loader::loader::DataBuffer::Heap(vec![0x90]),
+        )
+        .format("raw")
+        .is_64bit(true)
+        .image_base(plan.kernel_addr)
+        .entry_point(plan.entry_rip)
+        .add_section(fission_loader::loader::SectionInfo {
+            name: ".text".into(),
+            virtual_address: plan.kernel_addr,
+            virtual_size: payload.len() as u64,
+            file_offset: 0,
+            file_size: 1,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec("x86:LE:64:default")
+        .build()
+        .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch =
+            crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = crate::pcode::state::MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu =
+            crate::core::Emulator::new(state, binary, sleigh, arch, Box::new(env_hle)).unwrap();
+        emu.write_register_u64("RSP", plan.stack_top).unwrap();
+        emu.write_register_u64("RSI", plan.boot_params_rsi).unwrap();
+
+        let stats = crate::system::runner::SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        assert!(
+            stats.powered_off,
+            "clang bzImage kernel did not power off: stats={stats:?} pc=0x{:X}",
+            emu.pc
+        );
+        assert_eq!(
+            stats.serial_output,
+            b"console=ttyS0 root=/dev/vda1 [initrd OK]\n"
+        );
+    }
 }
