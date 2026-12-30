@@ -833,7 +833,7 @@ mod tests {
         //   mov r15, rdx                 ; save EFI_SYSTEM_TABLE
         //   sub rsp, 0x38                ; Win64 shadow space + 5th arg + 16B alignment
         //   ; 1) ConOut->OutputString(ConOut, L"EFI OK\n")
-        //   mov rcx, [r15 + 0x38]
+        //   mov rcx, [r15 + 0x40]
         //   mov rdx, 0x120000
         //   call [rcx + 0x08]
         //   ; 2) BootServices->LocateProtocol(&EFI_GOP_GUID, NULL, &gop_out)
@@ -869,7 +869,7 @@ mod tests {
         let code: &[u8] = &[
             0x49, 0x89, 0xD7,                                     // mov r15, rdx
             0x48, 0x83, 0xEC, 0x38,                               // sub rsp, 0x38
-            0x49, 0x8B, 0x4F, 0x38,                               // mov rcx, [r15+0x38]
+            0x49, 0x8B, 0x4F, 0x40,                               // mov rcx, [r15+0x40]
             0xBA, 0x00, 0x00, 0x12, 0x00,                         // mov edx, 0x120000
             0xFF, 0x51, 0x08,                                     // call [rcx+0x08]
             0x4D, 0x8B, 0x67, 0x60,                               // mov r12, [r15+0x60]

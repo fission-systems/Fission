@@ -585,7 +585,7 @@ mod tests {
         let mut code = Vec::new();
         code.extend_from_slice(&[0x48, 0x89, 0xD3]); // mov rbx, rdx (SystemTable)
         code.extend_from_slice(&[0x48, 0x89, 0xCF]); // mov rdi, rcx (ImageHandle)
-        code.extend_from_slice(&[0x48, 0x8B, 0x4B, 0x38]); // mov rcx, [rbx+0x38] (ConOut)
+        code.extend_from_slice(&[0x48, 0x8B, 0x4B, 0x40]); // mov rcx, [rbx+0x40] (ConOut)
         code.extend_from_slice(&[0x48, 0xBA]); // mov rdx, 0x13_0000
         code.extend_from_slice(&0x13_0000u64.to_le_bytes());
         code.extend_from_slice(&[0xFF, 0x51, 0x08]); // call [rcx+0x08] (OutputString)

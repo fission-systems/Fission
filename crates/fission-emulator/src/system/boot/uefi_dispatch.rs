@@ -182,11 +182,15 @@ pub fn load_pe32_plus_image(
     let hdr_len = size_of_headers.min(image.len());
     bus.load_phys_bytes(load_base, &image[..hdr_len])?;
 
-    // Copy each COFF section (40 bytes per header).
-    let sec_table = opt + opt_size;
+    // Copy each COFF section (40 bytes per header) and zero-fill `.bss` tails.
+    let sec_table = opt
+        .checked_add(opt_size)
+        .ok_or(UefiError::TooSmall(image.len()))?;
     for i in 0..num_sections {
-        let sh = sec_table + i * 40;
-        if sh + 40 > image.len() {
+        let sh = sec_table
+            .checked_add(i * 40)
+            .ok_or(UefiError::TooSmall(image.len()))?;
+        if sh.checked_add(40).is_none_or(|end| end > image.len()) {
             return Err(UefiError::TooSmall(image.len()));
         }
         let virt_size =
@@ -211,9 +215,117 @@ pub fn load_pe32_plus_image(
             image[sh + 23],
         ]) as usize;
 
-        if raw_size > 0 && raw_ptr + raw_size <= image.len() {
-            let copy_len = raw_size.min(virt_size.max(raw_size));
-            bus.load_phys_bytes(load_base + virt_addr, &image[raw_ptr..raw_ptr + copy_len])?;
+        let sec_base = load_base
+            .checked_add(virt_addr)
+            .ok_or(UefiError::TooSmall(image.len()))?;
+        let mut copied = 0usize;
+        if raw_size > 0
+            && let Some(raw_end) = raw_ptr.checked_add(raw_size)
+            && raw_end <= image.len()
+        {
+            let copy_len = if virt_size > 0 {
+                raw_size.min(virt_size)
+            } else {
+                raw_size
+            };
+            bus.load_phys_bytes(sec_base, &image[raw_ptr..raw_ptr + copy_len])?;
+            copied = copy_len;
+        }
+        if virt_size > copied {
+            let zero_len = virt_size - copied;
+            let zeros = vec![0u8; zero_len.min(4096)];
+            let mut off = 0usize;
+            while off < zero_len {
+                let chunk = (zero_len - off).min(zeros.len());
+                bus.load_phys_bytes(sec_base + (copied + off) as u64, &zeros[..chunk])?;
+                off += chunk;
+            }
+        }
+    }
+
+    // Apply PE32+ base relocations (IMAGE_DIRECTORY_ENTRY_BASERELOC, index 5)
+    // whenever the image is loaded away from its preferred ImageBase.
+    let delta = load_base.wrapping_sub(entry.image_base);
+    if delta != 0
+        && opt
+            .checked_add(112 + 6 * 8)
+            .is_some_and(|e| e <= image.len())
+    {
+        let num_dirs = u32::from_le_bytes([
+            image[opt + 108],
+            image[opt + 109],
+            image[opt + 110],
+            image[opt + 111],
+        ]) as usize;
+        if num_dirs > 5 {
+            let dir_off = opt + 112 + 5 * 8;
+            let reloc_rva = u32::from_le_bytes([
+                image[dir_off],
+                image[dir_off + 1],
+                image[dir_off + 2],
+                image[dir_off + 3],
+            ]) as u64;
+            let reloc_size = u32::from_le_bytes([
+                image[dir_off + 4],
+                image[dir_off + 5],
+                image[dir_off + 6],
+                image[dir_off + 7],
+            ]) as usize;
+            if reloc_rva != 0 && reloc_size >= 8 {
+                let mut reloc_buf = vec![0u8; reloc_size];
+                if bus
+                    .read_phys_bytes(load_base + reloc_rva, &mut reloc_buf)
+                    .is_ok()
+                {
+                    let mut pos = 0usize;
+                    while pos + 8 <= reloc_buf.len() {
+                        let page_rva = u32::from_le_bytes([
+                            reloc_buf[pos],
+                            reloc_buf[pos + 1],
+                            reloc_buf[pos + 2],
+                            reloc_buf[pos + 3],
+                        ]) as u64;
+                        let block_size = u32::from_le_bytes([
+                            reloc_buf[pos + 4],
+                            reloc_buf[pos + 5],
+                            reloc_buf[pos + 6],
+                            reloc_buf[pos + 7],
+                        ]) as usize;
+                        if block_size < 8 || pos + block_size > reloc_buf.len() {
+                            break;
+                        }
+                        let entries = (block_size - 8) / 2;
+                        for j in 0..entries {
+                            let e_off = pos + 8 + j * 2;
+                            let entry_val =
+                                u16::from_le_bytes([reloc_buf[e_off], reloc_buf[e_off + 1]]);
+                            let kind = entry_val >> 12;
+                            let offset = u64::from(entry_val & 0x0FFF);
+                            let Some(target) = load_base
+                                .checked_add(page_rva)
+                                .and_then(|p| p.checked_add(offset))
+                            else {
+                                continue;
+                            };
+                            match kind {
+                                0 => {} // IMAGE_REL_BASED_ABSOLUTE (padding)
+                                3 => {
+                                    // IMAGE_REL_BASED_HIGHLOW (32-bit)
+                                    let old = bus.read_phys_u32(target);
+                                    bus.write_phys_u32(target, old.wrapping_add(delta as u32));
+                                }
+                                10 => {
+                                    // IMAGE_REL_BASED_DIR64 (64-bit)
+                                    let old = bus.read_phys_u64(target);
+                                    bus.write_phys_u64(target, old.wrapping_add(delta));
+                                }
+                                _ => {}
+                            }
+                        }
+                        pos += block_size;
+                    }
+                }
+            }
         }
     }
 
@@ -299,8 +411,8 @@ pub fn install_uefi_dispatch_env(
     bs[16..20].copy_from_slice(&bs_crc.to_le_bytes());
     bus.load_phys_bytes(boot_services, &bs)?;
 
-    // EFI_RUNTIME_SERVICES (128 bytes covering SetVirtualAddressMap +0x38, Get/SetVariable +0x48/+0x58).
-    let mut rs = [0u8; 128];
+    // EFI_RUNTIME_SERVICES (144 bytes covering up to QueryVariableInfo at +0x80 per UEFI 2.70 §4.5).
+    let mut rs = [0u8; 144];
     let rs_len = rs.len() as u32;
     rs[0..8].copy_from_slice(&EFI_RUNTIME_SERVICES_SIG.to_le_bytes());
     rs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
@@ -319,7 +431,7 @@ pub fn install_uefi_dispatch_env(
     );
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
     rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
-    rs[0x70..0x78].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
+    rs[0x80..0x88].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
     rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
     bus.load_phys_bytes(runtime_services, &rs)?;
@@ -336,8 +448,10 @@ pub fn install_uefi_dispatch_env(
     st[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     st[12..16].copy_from_slice(&120u32.to_le_bytes());
     st[0x30..0x38].copy_from_slice(&con_in.to_le_bytes()); // ConIn
-    st[0x38..0x40].copy_from_slice(&con_out.to_le_bytes()); // ConOut
-    st[0x48..0x50].copy_from_slice(&con_out.to_le_bytes()); // StdErr -> ConOut
+    st[0x38..0x40].copy_from_slice(&2u64.to_le_bytes()); // ConsoleOutHandle
+    st[0x40..0x48].copy_from_slice(&con_out.to_le_bytes()); // ConOut
+    st[0x48..0x50].copy_from_slice(&2u64.to_le_bytes()); // StandardErrorHandle
+    st[0x50..0x58].copy_from_slice(&con_out.to_le_bytes()); // StdErr -> ConOut
     st[0x58..0x60].copy_from_slice(&runtime_services.to_le_bytes());
     st[0x60..0x68].copy_from_slice(&boot_services.to_le_bytes());
     st[0x68..0x70].copy_from_slice(&1u64.to_le_bytes());
@@ -889,7 +1003,7 @@ mod tests {
         assert_eq!(text, [0x48, 0x89, 0xCA, 0xC3]);
 
         // Walk EFI_SYSTEM_TABLE -> ConOut::OutputString trap address and invoke via Win64 ABI.
-        let con_out = bus.read_phys_u64(env.system_table + 0x38);
+        let con_out = bus.read_phys_u64(env.system_table + 0x40);
         let out_fn = bus.read_phys_u64(con_out + 0x08);
         let svc = UefiServiceId::from_trap_addr(out_fn).unwrap();
         assert_eq!(svc, UefiServiceId::ConOutOutputString);
@@ -1112,7 +1226,7 @@ mod tests {
             install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
                 .unwrap();
         let con_in = bus.read_phys_u64(env.system_table + 0x30);
-        let std_err = bus.read_phys_u64(env.system_table + 0x48);
+        let std_err = bus.read_phys_u64(env.system_table + 0x50);
         assert_ne!(con_in, 0);
         assert_eq!(std_err, env.con_out);
 
@@ -1180,7 +1294,7 @@ mod tests {
         for (base, len) in [
             (env.system_table, 120usize),
             (env.boot_services, 376),
-            (env.runtime_services, 128),
+            (env.runtime_services, 144),
         ] {
             let mut raw = vec![0u8; len];
             bus.read_phys_bytes(base, &mut raw).unwrap();
@@ -1664,7 +1778,7 @@ mod tests {
         let restore_tpl = bus.read_phys_u64(env.boot_services + 0x20);
         let set_watchdog = bus.read_phys_u64(env.boot_services + 0x100);
         let get_next_var = bus.read_phys_u64(env.runtime_services + 0x50);
-        let query_var_info = bus.read_phys_u64(env.runtime_services + 0x70);
+        let query_var_info = bus.read_phys_u64(env.runtime_services + 0x80);
 
         assert_eq!(
             dispatch_uefi_call(
@@ -1771,5 +1885,260 @@ mod tests {
             saw_rt_data,
             "GetMemoryMap must report RuntimeServicesData (6)"
         );
+    }
+
+    #[test]
+    fn pe32_plus_loader_applies_basereloc_and_zeros_bss() {
+        let mut img = vec![0u8; 0x600];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        let pe = 0x40usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        let coff = pe + 4;
+        img[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+        img[coff + 2..coff + 4].copy_from_slice(&2u16.to_le_bytes()); // .data, .reloc
+        img[coff + 16..coff + 18].copy_from_slice(&0xF0u16.to_le_bytes()); // opt_size
+        let opt = coff + 20;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        img[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // entry RVA
+        img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_4000_0000u64.to_le_bytes()); // ImageBase
+        img[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes()); // SizeOfImage
+        img[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+        img[opt + 68..opt + 70].copy_from_slice(&10u16.to_le_bytes()); // EFI application
+        img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+        // DataDirectory[5] = BASERELOC at RVA 0x2000, size 16.
+        let dd5 = opt + 112 + 5 * 8;
+        img[dd5..dd5 + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+        img[dd5 + 4..dd5 + 8].copy_from_slice(&16u32.to_le_bytes());
+
+        // Section 0: .data (RVA 0x1000, VirtSize 0x100, RawPtr 0x200, RawSize 0x10)
+        let s0 = opt + 0xF0;
+        img[s0..s0 + 5].copy_from_slice(b".data");
+        img[s0 + 8..s0 + 12].copy_from_slice(&0x100u32.to_le_bytes());
+        img[s0 + 12..s0 + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[s0 + 16..s0 + 20].copy_from_slice(&0x10u32.to_le_bytes());
+        img[s0 + 20..s0 + 24].copy_from_slice(&0x200u32.to_le_bytes());
+
+        // Section 1: .reloc (RVA 0x2000, VirtSize 16, RawPtr 0x400, RawSize 16)
+        let s1 = s0 + 40;
+        img[s1..s1 + 6].copy_from_slice(b".reloc");
+        img[s1 + 8..s1 + 12].copy_from_slice(&16u32.to_le_bytes());
+        img[s1 + 12..s1 + 16].copy_from_slice(&0x2000u32.to_le_bytes());
+        img[s1 + 16..s1 + 20].copy_from_slice(&16u32.to_le_bytes());
+        img[s1 + 20..s1 + 24].copy_from_slice(&0x400u32.to_le_bytes());
+
+        // .data contents: DIR64 slot @ +0x00, HIGHLOW slot @ +0x08.
+        img[0x200..0x208].copy_from_slice(&0x0000_0001_4000_1234u64.to_le_bytes());
+        img[0x208..0x20C].copy_from_slice(&0x4000_5678u32.to_le_bytes());
+
+        // .reloc block for page 0x1000: DIR64(+0x00), HIGHLOW(+0x08), ABSOLUTE(0), ABSOLUTE(0).
+        img[0x400..0x404].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[0x404..0x408].copy_from_slice(&16u32.to_le_bytes());
+        img[0x408..0x40A].copy_from_slice(&((10u16 << 12) | 0x000).to_le_bytes());
+        img[0x40A..0x40C].copy_from_slice(&((3u16 << 12) | 0x008).to_le_bytes());
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x20_0000).unwrap();
+        // Dirty RAM inside `.bss` tail to confirm loader zeroes it.
+        bus.write_phys_u64(0x10_1080, 0xDEAD_BEEF_CAFE_BABE);
+
+        let loaded = load_pe32_plus_image(&mut bus, &img, 0x10_0000).unwrap();
+        assert_eq!(loaded.entry_point, 0x10_1000);
+        assert_eq!(bus.read_phys_u64(0x10_1000), 0x10_1234);
+        assert_eq!(bus.read_phys_u32(0x10_1008), 0x0010_5678);
+        assert_eq!(bus.read_phys_u64(0x10_1080), 0);
+    }
+
+    #[test]
+    fn clang_compiled_uefi_pe32_plus_boots_end_to_end_if_available() {
+        use std::process::Command;
+        use std::sync::{Arc, Mutex};
+
+        let has_clang = Command::new("clang")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let has_lld = Command::new("lld-link")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_clang || !has_lld {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("fission_uefi_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let c_path = dir.join("app.c");
+        let obj_path = dir.join("app.obj");
+        let efi_path = dir.join("app.efi");
+        let src = r#"
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+typedef uint64_t EFI_STATUS;
+typedef void* EFI_HANDLE;
+typedef struct { uint64_t Sig; uint32_t Rev; uint32_t HdrSz; uint32_t Crc; uint32_t Res; } EFI_TABLE_HEADER;
+typedef struct STO { EFI_STATUS (*Reset)(struct STO*, uint8_t); EFI_STATUS (*OutputString)(struct STO*, uint16_t*); } STO;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint64_t (*RaiseTPL)(uint64_t);
+    void (*RestoreTPL)(uint64_t);
+    EFI_STATUS (*AllocatePages)(uint32_t, uint32_t, uint64_t, uint64_t*);
+    EFI_STATUS (*FreePages)(uint64_t, uint64_t);
+    EFI_STATUS (*GetMemoryMap)(uint64_t*, void*, uint64_t*, uint64_t*, uint32_t*);
+    EFI_STATUS (*AllocatePool)(uint32_t, uint64_t, void**);
+    EFI_STATUS (*FreePool)(void*);
+    uint64_t _pad1[19];
+    EFI_STATUS (*ExitBootServices)(EFI_HANDLE, uint64_t);
+    uint64_t _pad2;
+    EFI_STATUS (*Stall)(uint64_t);
+    EFI_STATUS (*SetWatchdogTimer)(uint64_t, uint64_t, uint64_t, uint16_t*);
+} EFI_BOOT_SERVICES;
+typedef struct { EFI_TABLE_HEADER Hdr; uint64_t _pad[10]; void (*ResetSystem)(uint32_t, EFI_STATUS, uint64_t, void*); } EFI_RUNTIME_SERVICES;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint16_t *Vendor; uint32_t Rev;
+    EFI_HANDLE InH; void *ConIn;
+    EFI_HANDLE OutH; STO *ConOut;
+    EFI_HANDLE ErrH; STO *StdErr;
+    EFI_RUNTIME_SERVICES *RT;
+    EFI_BOOT_SERVICES *BS;
+} EFI_SYSTEM_TABLE;
+static uint16_t g_msg[] = u"CLANG EFI OK\n";
+uint16_t *g_msg_ptr = g_msg;
+static uint8_t g_bss[64];
+EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
+    if (g_bss[0] != 0 || g_bss[63] != 0) return 1;
+    uint64_t tpl = st->BS->RaiseTPL(0x10);
+    st->BS->SetWatchdogTimer(0, 0, 0, 0);
+    st->ConOut->OutputString(st->ConOut, g_msg_ptr);
+    uint64_t page = 0;
+    if (st->BS->AllocatePages(0, 6, 2, &page) != 0) return 2;
+    uint8_t map[512];
+    uint64_t msz = sizeof(map), mkey = 0, dsz = 0; uint32_t dver = 0;
+    if (st->BS->GetMemoryMap(&msz, map, &mkey, &dsz, &dver) != 0) return 3;
+    int seen_rt = 0;
+    for (uint64_t o = 0; o + dsz <= msz; o += dsz) {
+        if (*(uint32_t*)(map + o) == 6) seen_rt = 1;
+    }
+    if (!seen_rt) return 4;
+    st->BS->RestoreTPL(tpl);
+    if (st->BS->ExitBootServices(img, mkey) != 0) return 5;
+    st->RT->ResetSystem(2, 0, 0, 0);
+    return 0;
+}
+"#;
+        std::fs::write(&c_path, src).unwrap();
+        let cc = Command::new("clang")
+            .args([
+                "-target",
+                "x86_64-unknown-windows",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-mno-red-zone",
+                "-O2",
+                "-c",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let ld = Command::new("lld-link")
+            .args([
+                "/subsystem:efi_application",
+                "/entry:efi_main",
+                "/nodefaultlib",
+            ])
+            .arg(format!("/out:{}", efi_path.display()))
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            ld.status.success(),
+            "lld-link failed: {}",
+            String::from_utf8_lossy(&ld.stderr)
+        );
+        let efi_bytes = std::fs::read(&efi_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (mut m, _ids, uefi_env, fw) =
+            crate::system::machine::PcMachine::standard_modern(16 * 1024 * 1024, 2, 128).unwrap();
+        m.cpu.cr0 &= !crate::system::x86::cr0::PG;
+        // Dirty `.bss` region before loading so reloc+zero-fill are genuinely tested.
+        m.bus.write_phys_u64(0x10_2040, 0xDEAD_BEEF_DEAD_BEEF);
+        let loaded = load_pe32_plus_image(&mut m.bus, &efi_bytes, 0x10_0000).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let fw_shared = Arc::new(Mutex::new(fw));
+        let env_hle = crate::system::env::SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "clang.efi".into(),
+            fission_loader::loader::DataBuffer::Heap(vec![0x90]),
+        )
+        .format("raw")
+        .is_64bit(true)
+        .image_base(loaded.image_base)
+        .entry_point(loaded.entry_point)
+        .add_section(fission_loader::loader::SectionInfo {
+            name: ".text".into(),
+            virtual_address: loaded.image_base,
+            virtual_size: u64::from(loaded.size_of_image),
+            file_offset: 0,
+            file_size: 1,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec("x86:LE:64:default")
+        .build()
+        .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch =
+            crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = crate::pcode::state::MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu =
+            crate::core::Emulator::new(state, binary, sleigh, arch, Box::new(env_hle)).unwrap();
+        shared
+            .lock()
+            .unwrap()
+            .bus
+            .write_phys_u64(0x60_3000, 0x000F_0000);
+        emu.write_register_u64("RSP", 0x60_3000).unwrap();
+        emu.write_register_u64("RCX", 1).unwrap();
+        emu.write_register_u64("RDX", uefi_env.system_table)
+            .unwrap();
+
+        let stats = crate::system::runner::SystemRunner::new(Arc::clone(&shared))
+            .with_uefi(Arc::clone(&fw_shared))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        let rax = emu.read_register_u64("RAX").unwrap_or(0);
+        assert!(
+            stats.powered_off,
+            "clang EFI did not shut down cleanly: stats={stats:?} pc=0x{:X} rax=0x{rax:X} console={:?}",
+            emu.pc,
+            fw_shared.lock().unwrap().console_output()
+        );
+        assert_eq!(fw_shared.lock().unwrap().console_output(), "CLANG EFI OK\n");
+        assert!(!fw_shared.lock().unwrap().boot_services_active);
     }
 }
