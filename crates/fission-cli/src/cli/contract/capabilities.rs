@@ -237,6 +237,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: Some("fuzz"),
     },
     CommandSemantics {
+        name: "boot",
+        category: "verification",
+        effects: &["read", "execute"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "evidence",
         category: "project",
         effects: &["read", "write"],
@@ -283,6 +289,7 @@ fn feature_enabled(name: &str) -> bool {
         "allocator-jemallocator" => cfg!(feature = "allocator-jemallocator"),
         "sentry" => cfg!(feature = "sentry"),
         "fuzz" => cfg!(feature = "fuzz"),
+        "jit" => cfg!(feature = "jit"),
         _ => false,
     }
 }
@@ -364,6 +371,7 @@ fn feature_gates_json() -> Value {
             "allocator_jemallocator": feature_enabled("allocator-jemallocator"),
             "sentry": feature_enabled("sentry"),
             "fuzz": feature_enabled("fuzz"),
+            "jit": feature_enabled("jit"),
         },
         "debugger_session_support": {
             "emulated": feature_enabled("debugger"),
