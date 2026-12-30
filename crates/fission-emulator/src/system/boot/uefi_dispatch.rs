@@ -72,6 +72,10 @@ pub enum UefiServiceId {
     BsCheckEvent = 46,
     BsCreateEventEx = 47,
     RsConvertPointer = 48,
+    BsGetNextMonotonicCount = 49,
+    BsUnsupported = 50,
+    RsUnsupported = 51,
+    RsGetNextHighMonotonicCount = 52,
 }
 
 impl UefiServiceId {
@@ -133,6 +137,10 @@ impl UefiServiceId {
             46 => Some(Self::BsCheckEvent),
             47 => Some(Self::BsCreateEventEx),
             48 => Some(Self::RsConvertPointer),
+            49 => Some(Self::BsGetNextMonotonicCount),
+            50 => Some(Self::BsUnsupported),
+            51 => Some(Self::RsUnsupported),
+            52 => Some(Self::RsGetNextHighMonotonicCount),
             _ => None,
         }
     }
@@ -405,9 +413,12 @@ pub fn install_uefi_dispatch_env(
         (0x78, UefiServiceId::BsCheckEvent),
         (0x98, UefiServiceId::BsHandleProtocol),
         (0xB0, UefiServiceId::BsLocateHandle),
+        (0xE0, UefiServiceId::BsGetNextMonotonicCount),
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF8, UefiServiceId::BsStall),
         (0x100, UefiServiceId::BsSetWatchdogTimer),
+        (0x108, UefiServiceId::BsUnsupported), // ConnectController
+        (0x110, UefiServiceId::BsUnsupported), // DisconnectController
         (0x118, UefiServiceId::BsOpenProtocol),
         (0x120, UefiServiceId::BsCloseProtocol),
         (0x138, UefiServiceId::BsLocateHandleBuffer),
@@ -431,6 +442,9 @@ pub fn install_uefi_dispatch_env(
     rs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     rs[12..16].copy_from_slice(&rs_len.to_le_bytes());
     rs[0x18..0x20].copy_from_slice(&UefiServiceId::RsGetTime.trap_addr().to_le_bytes());
+    rs[0x20..0x28].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // SetTime
+    rs[0x28..0x30].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // GetWakeupTime
+    rs[0x30..0x38].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // SetWakeupTime
     rs[0x38..0x40].copy_from_slice(
         &UefiServiceId::RsSetVirtualAddressMap
             .trap_addr()
@@ -444,6 +458,11 @@ pub fn install_uefi_dispatch_env(
             .to_le_bytes(),
     );
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
+    rs[0x60..0x68].copy_from_slice(
+        &UefiServiceId::RsGetNextHighMonotonicCount
+            .trap_addr()
+            .to_le_bytes(),
+    );
     rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
     rs[0x80..0x88].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
@@ -548,6 +567,24 @@ fn dispatch_convert_pointer(
         }
         Err(status) => status,
     }
+}
+
+fn dispatch_monotonic_count(fw: &mut UefiFirmware, bus: &mut SystemBus, out_ptr: u64) -> u64 {
+    if out_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let val = fw.get_next_monotonic_count();
+    let _ = bus.write_phys_bytes(out_ptr, &val.to_le_bytes());
+    EFI_SUCCESS
+}
+
+fn dispatch_high_monotonic_count(fw: &mut UefiFirmware, bus: &mut SystemBus, out_ptr: u64) -> u64 {
+    if out_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let hi = (fw.get_next_monotonic_count() >> 32) as u32;
+    let _ = bus.write_phys_bytes(out_ptr, &hi.to_le_bytes());
+    EFI_SUCCESS
 }
 
 fn dispatch_create_event_ex(fw: &mut UefiFirmware, bus: &mut SystemBus, rcx: u64, rsp: u64) -> u64 {
@@ -792,6 +829,11 @@ pub fn dispatch_uefi_call(
             dispatch_set_virtual_address_map(fw, bus, rcx, rdx, r8, r9)
         }
         UefiServiceId::RsConvertPointer => dispatch_convert_pointer(fw, bus, rcx, rdx),
+        UefiServiceId::BsGetNextMonotonicCount => dispatch_monotonic_count(fw, bus, rcx),
+        UefiServiceId::RsGetNextHighMonotonicCount => dispatch_high_monotonic_count(fw, bus, rcx),
+        UefiServiceId::BsUnsupported | UefiServiceId::RsUnsupported => {
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        }
         UefiServiceId::SfsOpenVolume => match fw.sfs_open_volume() {
             Ok(root_ptr) => {
                 let _ = bus.write_phys_bytes(rdx, &root_ptr.to_le_bytes());
@@ -3099,6 +3141,126 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
                 0x18_0000,
             ),
             EFI_SUCCESS
+        );
+    }
+
+    #[test]
+    fn uefi_monotonic_count_and_non_null_unsupported_table_slots() {
+        use crate::system::boot::uefi_services::EFI_UNSUPPORTED;
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        let mut bs = [0u8; 376];
+        bus.read_phys_bytes(env.boot_services, &mut bs).unwrap();
+        let bs_crc = u32::from_le_bytes(bs[16..20].try_into().unwrap());
+        bs[16..20].fill(0);
+        assert_eq!(efi_crc32(&bs), bs_crc);
+
+        let mut rs = [0u8; 144];
+        bus.read_phys_bytes(env.runtime_services, &mut rs).unwrap();
+        let rs_crc = u32::from_le_bytes(rs[16..20].try_into().unwrap());
+        rs[16..20].fill(0);
+        assert_eq!(efi_crc32(&rs), rs_crc);
+
+        for (off, expected) in [
+            (0xE0, UefiServiceId::BsGetNextMonotonicCount),
+            (0x108, UefiServiceId::BsUnsupported),
+            (0x110, UefiServiceId::BsUnsupported),
+        ] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(env.boot_services + off)),
+                Some(expected)
+            );
+        }
+        for (off, expected) in [
+            (0x20, UefiServiceId::RsUnsupported),
+            (0x28, UefiServiceId::RsUnsupported),
+            (0x30, UefiServiceId::RsUnsupported),
+            (0x60, UefiServiceId::RsGetNextHighMonotonicCount),
+        ] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(env.runtime_services + off)),
+                Some(expected)
+            );
+        }
+
+        let out = 0x19_0000u64;
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsGetNextMonotonicCount,
+                0,
+                0,
+                0,
+                0,
+                0x18_0000
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsGetNextMonotonicCount,
+                out,
+                0,
+                0,
+                0,
+                0x18_0000
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(out), 1);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextHighMonotonicCount,
+                out,
+                0,
+                0,
+                0,
+                0x18_0000
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u32(out), 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsUnsupported,
+                0,
+                0,
+                0,
+                0,
+                0x18_0000
+            ),
+            EFI_UNSUPPORTED
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsUnsupported,
+                0,
+                0,
+                0,
+                0,
+                0x18_0000
+            ),
+            EFI_UNSUPPORTED
         );
     }
 }
