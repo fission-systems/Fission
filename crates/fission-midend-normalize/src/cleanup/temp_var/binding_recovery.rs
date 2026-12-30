@@ -26,8 +26,8 @@ fn is_rescue_candidate_name(name: &str, names: &AbiRegisterNames) -> bool {
         // names in the body without a binding; keep declaration closure
         // aligned with the same stable hardware-name grammar.
         true
-    } else if matches!(name, "fs_offset" | "gs_offset") {
-        // The thread-pointer segment base, which the body reads as a plain
+    } else if names.is_thread_pointer(name) {
+        // The thread-pointer / segment base, which the body reads as a plain
         // variable (`*(fs_offset + 40)`, the stack canary). It is not a
         // register the `r`/`e` test below admits, so a body that reads it only
         // through a surfaced slot alias used a name nothing declared.
@@ -125,7 +125,7 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
             "cf" | "pf" | "af" | "zf" | "sf" | "of" | "df" | "if_"
         ) {
             NirType::Bool
-        } else if matches!(name.as_str(), "fs_offset" | "gs_offset") {
+        } else if func.abi_register_names.is_thread_pointer(&name) {
             // An address: as wide as a pointer, whatever the body does with it.
             NirType::Int {
                 bits: if func.is_64bit { 64 } else { 32 },

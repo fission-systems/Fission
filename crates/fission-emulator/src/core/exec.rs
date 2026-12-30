@@ -489,9 +489,15 @@ impl Emulator {
                 self.active_block_revision = Some(rev);
             }
         }
+        self.isa_mode_committed = false;
         let exit_result = self.interpret_prepared_block(block);
         if let Some(flowing) = block.flowing_after_pc(self.current_instruction_pc()) {
             self.flowing_context = flowing;
+            // `flowing_after` was recorded at decode time, before a mode the
+            // block committed while running.
+            if self.isa_mode_committed {
+                self.drop_flowing_isa_mode();
+            }
         }
         let exit = match exit_result {
             Ok(exit) => exit,

@@ -11,7 +11,7 @@ use fission_midend_structuring::fcs::chart::{self, Config, Outcome};
 use fission_midend_structuring::fcs::check::check;
 use fission_midend_structuring::fcs::emit::{Stmt, materialize};
 use fission_midend_structuring::fcs::oracle::oracle;
-use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan, plan_within};
+use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan, plan_entries, plan_within};
 use fission_midend_structuring::fcs::rules::Scope;
 
 use crate::fcs::{Rng, random_cfg_with};
@@ -1138,4 +1138,74 @@ fn loops_need_no_more_gotos_than_in_2842() {
             panic!("{name}: {planned} / {reference}\n{}", part.more.join("\n"));
         }
     }
+}
+
+// ---- several entries -------------------------------------------------------
+
+/// The plan of a graph with several entries, accepted by the checker and run
+/// `runs` times from each of them.
+fn planned_from_every_entry(cfg: &Cfg, runs: u64) -> Vec<St> {
+    let tables = tables_with_empty(cfg, &[]);
+    let nodes = Nodes {
+        named: cfg.n(),
+        empty: &tables.empty,
+    };
+    let regions = plan_entries(cfg, nodes);
+    assert_eq!(regions.len(), cfg.entries().len());
+    let stmts = materialize(cfg, &regions, &tables).expect("materialized");
+    let verdict = check(cfg, &tables, &regions, &stmts);
+    assert_eq!(verdict, Ok(()), "{} for {cfg:?}", shape(&stmts));
+    assert!(follows(cfg, &stmts, runs), "{} for {cfg:?}", shape(&stmts));
+    stmts
+}
+
+/// Block 4 is where the code from block 0 and from the landing pad at block 3
+/// meet: it stands behind block 0's text, not in either.
+#[test]
+fn what_two_entries_lead_to_stands_behind_the_first() {
+    let terms = vec![Cond(1, 2), Br(4), Ret, Br(4), Ret];
+    let cfg = Cfg::whole(terms, vec![0, 3]).expect("admitted");
+    let stmts = planned_from_every_entry(&cfg, 16);
+    assert_eq!(shape(&stmts), "0 if!(2 return) 1 L4: 4 return L3: 3 goto 4");
+}
+
+#[test]
+fn a_graph_with_several_entries_is_planned_and_is_the_graph() {
+    let mut rng = Rng(0x2b99_2ddf_a232_49d6);
+    let (mut graphs, mut met, mut cyclic) = (0, 0, 0);
+    while graphs < 3_000 {
+        let n = 3 + graphs % 9;
+        let target = |rng: &mut Rng, b: usize| match rng.below(3) {
+            0 => rng.below(n),
+            _ => (b + 1 + rng.below(3)).min(n - 1),
+        };
+        let terms = (0..n)
+            .map(|b| {
+                let (x, y) = (target(&mut rng, b), target(&mut rng, b));
+                match rng.below(10) {
+                    _ if b == n - 1 => Ret,
+                    0 | 1 => Ret,
+                    2..=4 => Br(x),
+                    5 => Term::switch([x, y, target(&mut rng, b)]),
+                    _ => Cond(x, y),
+                }
+            })
+            .collect();
+        let mut entries = vec![0];
+        entries.extend((1..n).filter(|_| rng.below(3) == 0));
+        let Ok(cfg) = Cfg::whole(terms, entries) else {
+            continue;
+        };
+        if cfg.entries().len() == 1 {
+            continue;
+        }
+        graphs += 1;
+        let order = cfg.rpo();
+        let rank = |b: usize| order.iter().position(|&x| x == b);
+        let goes_back = |b: usize| cfg.succ(b).iter().any(|&s| rank(s) <= rank(b));
+        cyclic += usize::from((0..cfg.n()).any(goes_back));
+        let stmts = planned_from_every_entry(&cfg, 16);
+        met += usize::from(shape(&stmts).contains("goto"));
+    }
+    assert!(met > 1_000 && cyclic > 1_000, "{met} {cyclic}");
 }

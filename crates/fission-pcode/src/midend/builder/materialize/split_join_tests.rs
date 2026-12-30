@@ -100,12 +100,12 @@ pub(super) fn function(blocks: Vec<Block>) -> PcodeFunction {
 // ---- the emitted body -----------------------------------------------------
 
 /// `eax = [rcx]; if (eax == 0) { eax = call(); if (eax != 0) return eax;
-/// eax = [rcx]; } return eax + 1`.
-#[test]
-fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
+/// eax = [rcx]; } return eax + 1`. The write in block 4 is lowered before the
+/// join has a name, so the function is rebuilt with a copy.
+pub(super) fn a_join_named_after_one_of_its_writes() -> PcodeFunction {
     let eax = || low_half(rax());
     let entry = vec![save_param(), load_eax(), goto_if_zero(eax(), 0x3000)];
-    let pcode = function(vec![
+    function(vec![
         (0x1000, vec![1, 2], entry),
         (0x2000, vec![3], vec![increment_eax(), goto(0x4000)]),
         (
@@ -115,7 +115,12 @@ fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
         ),
         (0x4000, vec![], vec![ret()]),
         (0x5000, vec![1], vec![load_eax(), goto(0x2000)]),
-    ]);
+    ])
+}
+
+#[test]
+fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
+    let pcode = a_join_named_after_one_of_its_writes();
     let options = test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     let hir = builder.build_hir("fixture", 0x1000).expect("lowers");

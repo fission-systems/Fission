@@ -122,18 +122,24 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     let bytes = binary
         .view_bytes(decode_addr, max_bytes)
         .with_context(|| format!("unable to read bytes at {decode_addr:#x}"))?;
-    let memory_context = fission_static::analysis::control_flow_facts::decode_memory_context_for(
-        binary,
-        decode_addr,
-        max_bytes,
-    );
-    let decoded = frontend.lift_raw_pcode_function_with_context_and_memory_context(
+    let mut memory_context =
+        fission_static::analysis::control_flow_facts::decode_memory_context_for(
+            binary,
+            decode_addr,
+            max_bytes,
+        );
+    // The decompiler follows a `switch`'s jump table, so this list has to as
+    // well: an arm it lacks is code the harness refuses to run.
+    let decoded = fission_decompiler::disasm::lift_reaching_dispatches(
+        &frontend,
         bytes,
         decode_addr,
         DecodeContract::decomp_function(INSTRUCTION_LIMIT),
-        &memory_context,
+        &mut memory_context,
         context_override,
-    )?;
+        binary.is_little_endian(),
+    )
+    .map_err(anyhow::Error::msg)?;
     if decoded.stop_reason == DecodeStopReason::InstructionLimit {
         bail!("decode stopped at the {INSTRUCTION_LIMIT}-instruction limit");
     }
@@ -752,5 +758,62 @@ mod call_continuation_tests {
         assert_eq!(call_continuation(0x20274, &instructions), Some(0x20274));
         let no_continuation: BTreeSet<u64> = [0x2026c].into_iter().collect();
         assert_eq!(call_continuation(0x20270, &no_continuation), None);
+    }
+}
+
+#[cfg(test)]
+mod jump_table_tests {
+    use super::*;
+    use fission_core::architecture::{
+        BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
+    };
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    /// `jmp qword ptr [rdi*8 + 0x2000]` over a table of the two `ret`s at
+    /// 0x1008 and 0x1009.
+    fn jump_table_binary() -> LoadedBinary {
+        let mut data = vec![0x90u8; 0x30];
+        data[..7].copy_from_slice(&[0xff, 0x24, 0xfd, 0x00, 0x20, 0x00, 0x00]);
+        data[8] = 0xc3;
+        data[9] = 0xc3;
+        data[0x20..0x28].copy_from_slice(&0x1008u64.to_le_bytes());
+        data[0x28..0x30].copy_from_slice(&0x1009u64.to_le_bytes());
+        let section = |name: &str, address, offset, executable| SectionInfo {
+            name: name.to_string(),
+            virtual_address: address,
+            virtual_size: 0x10,
+            file_offset: offset,
+            file_size: 0x10,
+            is_executable: executable,
+            is_readable: true,
+            is_writable: false,
+        };
+        LoadedBinaryBuilder::new("jump_table.elf".to_string(), DataBuffer::Heap(data))
+            .format("ELF")
+            .is_64bit(true)
+            .load_spec(BinaryLoadSpec {
+                format: "ELF".to_string(),
+                image_base: 0x1000,
+                pair: LanguageCompilerSpecPair {
+                    language_id: GhidraLanguageId("x86:LE:64:default".to_string()),
+                    compiler_spec_id: CompilerSpecId("gcc".to_string()),
+                },
+                preferred: true,
+                source: "test".to_string(),
+            })
+            .add_section(section(".text", 0x1000, 0, true))
+            .add_section(section(".rodata", 0x2000, 0x20, false))
+            .build()
+            .expect("build jump-table fixture")
+    }
+
+    #[test]
+    fn switch_arms_behind_a_jump_table_are_part_of_the_function() {
+        let flow = call_sites(&jump_table_binary(), 0x1000).expect("decode");
+        assert_eq!(
+            flow.instructions,
+            BTreeSet::from([0x1000, 0x1008, 0x1009]),
+            "the machine may run either arm"
+        );
     }
 }

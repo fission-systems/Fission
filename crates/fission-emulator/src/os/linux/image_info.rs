@@ -37,6 +37,9 @@ pub mod at {
 pub struct ImageInfo {
     pub load_addr: u64,
     pub entry: u64,
+    /// PowerPC64 ELFv1: the TOC pointer `r2` holds at `entry`.
+    #[serde(default)]
+    pub entry_toc: Option<u64>,
     pub start_code: u64,
     pub end_code: u64,
     pub start_data: u64,
@@ -307,6 +310,13 @@ pub fn load_elf_image(
     let mut info = ImageInfo {
         load_addr: image_base,
         entry,
+        // With an interpreter, `entry` is the interpreter's, not the image's.
+        entry_toc: match dynlink.mode {
+            DynlinkMode::Interpreter if dynlink.interp_entry != 0 => None,
+            _ => binary
+                .ppc64_entry_toc()
+                .map(|toc| toc.wrapping_add(load_bias)),
+        },
         start_code,
         end_code,
         start_data,
