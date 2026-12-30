@@ -166,9 +166,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Whether the SSA emission plan already has a name for what `vn` holds at
     /// `call`, which `defs` reach together.
     ///
-    /// Owning the register is not enough. A call reads its arguments without
-    /// a p-code operand, so a merge nothing else reads has no phi the plan
-    /// carries to the call, and each write keeps a name of its own there.
+    /// Owning the register is not enough. The plan may name it in pieces whose
+    /// values join different writes, so that no name covers the register, or
+    /// leave out the join, because a call reads its arguments without a p-code
+    /// operand. Each write is then emitted under a name of its own, and none of
+    /// them is what the call reads.
     fn ssa_plan_names_merged_argument(
         &mut self,
         vn: &Varnode,
