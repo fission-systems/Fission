@@ -14,7 +14,10 @@ pub mod uart16550;
 pub mod vga;
 pub mod virtio_blk;
 
-pub use acpi::{AcpiLayout, AcpiPmDevice, install_acpi_tables};
+pub use acpi::{
+    ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, AcpiLayout, AcpiPmDevice,
+    install_acpi_tables,
+};
 pub use ata::{
     ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL, ATA_PRIMARY_IRQ, AtaController, BlockBackend, MemoryDisk,
 };
