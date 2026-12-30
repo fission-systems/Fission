@@ -98,15 +98,22 @@ def bank_swap(text):
 
 
 def lds_fpscr(text):
+    declaration = "define pcodeop exchangeFPRbanks;\n"
+    comment = lines(
+        "# exchangeFPRbanks(changed): the exchange of swapFPRbanks when `changed` is not 0. LDS to",
+        "# FPSCR calls it, because the loaded value is only known when it runs. The .cspec files give",
+        "# it an empty <callotherfixup>: the ABI keeps FPSCR.FR 0, so compiled code never exchanges.",
+    )
+    anchor = "# FR Bit Inversion\n"
+    if declaration not in text:
+        text = swap(text, anchor, comment + declaration + "\n" + anchor)
     for source in ("N_0t_fpscr", "(*:4 ( N_0t_fpscr1 ))"):
         text = swap(
             text,
             lines("\tFPSCR = %s & 0x003FFFFF;" % source, "\tsplitFPSCRregister();"),
             lines(
                 "\tlocal loaded:4 = %s & 0x003FFFFF;" % source,
-                "\tif (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;",
-                "\tswapFPRbanks();",
-                "\t<sameBank>",
+                "\texchangeFPRbanks((FPSCR ^ loaded) & 0x00200000);",
                 "\tFPSCR = loaded;",
                 "\tsplitFPSCRregister();",
             ),
@@ -195,20 +202,34 @@ def mac(text):
 
 
 def moves(text):
+    """MOV.x @Rm+,Rn and MOV.x Rm,@-Rn with one register get their own constructors: the load
+    skips the increment, and the store writes the value from before the decrement."""
     for size, width, load in ((1, "b", "sext( *:1 ( M_0t_at ) )"), (2, "w", "sext( *:2 ( M_0t_at ) )"), (4, "l", "*:4 ( M_0t_at )")):
+        opcode = {1: "0x4", 2: "0x5", 4: "0x6"}[size]
+        head = ":mov.%s M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=%s" % (width, opcode)
+        body = lines("", "\tN_0t = %s;" % load, "\tM_0t_at = M_0t_at + %d;" % size, "}")
         text = swap(
             text,
-            lines("\tN_0t = %s;" % load, "\tM_0t_at = M_0t_at + %d;" % size),
-            lines("\tlocal loaded:4 = %s;" % load, "\tM_0t_at = M_0t_at + %d;" % size, "\tN_0t = loaded;"),
+            head + " {\n" + body,
+            head + " {\n" + body + "\n" + head + " & M_0=N_0 {\n" + lines("", "\tN_0t = %s;" % load, "}"),
         )
         source = "M_0t" if size == 4 else "M_0t:%d" % size
+        head = ":mov.%s M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=%s" % (width, opcode)
+        body = lines(
+            "",
+            "\tN_0t_at_neg = N_0t_at_neg - %d;" % size,
+            "\t*:%d ( N_0t_at_neg ) = %s;" % (size, source),
+            "}",
+        )
         text = swap(
             text,
-            lines("\tN_0t_at_neg = N_0t_at_neg - %d;" % size, "\t*:%d ( N_0t_at_neg ) = %s;" % (size, source)),
-            lines(
+            head + " {\n" + body,
+            head + " {\n" + body + "\n" + head + " & M_0=N_0 {\n" + lines(
+                "",
                 "\tlocal stored:%d = %s;" % (size, source),
                 "\tN_0t_at_neg = N_0t_at_neg - %d;" % size,
                 "\t*:%d ( N_0t_at_neg ) = stored;" % size,
+                "}",
             ),
         )
     return text

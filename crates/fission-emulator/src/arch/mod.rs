@@ -1,4 +1,5 @@
 pub mod aarch64;
+pub(crate) mod byte_moves;
 pub mod calling_convention;
 pub mod cortex_m;
 mod elf_targets;

@@ -2,8 +2,13 @@
 //! whether an expression may be moved, duplicated or dropped.
 
 use super::*;
+use fission_midend_core::ir::CallOrigin;
+use fission_midend_core::rounds_to_integral;
 
-pub(super) fn is_presentation_pure_intrinsic(target: &str) -> bool {
+/// Whether a call to `target` only computes a value: a flag or bit-count
+/// intrinsic, or a user operation that rounds a float. A program's function
+/// with the name of a user operation has an origin.
+pub(super) fn is_presentation_pure_call(target: &str, origin: Option<&CallOrigin>) -> bool {
     matches!(
         target,
         "__popcount"
@@ -13,7 +18,7 @@ pub(super) fn is_presentation_pure_intrinsic(target: &str) -> bool {
             | "__scarry"
             | "__sborrow"
             | "__parity"
-    )
+    ) || (origin.is_none() && rounds_to_integral(target))
 }
 
 pub(super) fn expr_is_presentation_pure(expr: &HirExpr) -> bool {
@@ -36,8 +41,13 @@ pub(super) fn expr_is_presentation_pure(expr: &HirExpr) -> bool {
                 && expr_is_presentation_pure(then_expr)
                 && expr_is_presentation_pure(else_expr)
         }
-        // Pure flag/parity intrinsics are safe to inline or drop when unused.
-        HirExpr::Call { target, args, .. } if is_presentation_pure_intrinsic(target) => {
+        // These are safe to inline or drop when unused.
+        HirExpr::Call {
+            origin,
+            target,
+            args,
+            ..
+        } if is_presentation_pure_call(target, origin.as_ref()) => {
             args.iter().all(expr_is_presentation_pure)
         }
         // Loads, real calls, aggregate copies, and field/index may alias memory.

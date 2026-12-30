@@ -33,6 +33,8 @@ use crate::softfloat::Format;
 
 /// The RISC-V spec's user operation for a truncation toward an unsigned integer.
 const FLOAT_TO_UNSIGNED: &str = "float_to_unsigned";
+/// What an m68k divide leaves in its destination: the old value on overflow.
+const DIVISION_RESULT: &str = "division_result";
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -1654,6 +1656,10 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
+                    if self.scalar_userop(userop_id, &flat[idx])? {
+                        idx += 1;
+                        continue;
+                    }
                     // `__m68k_fround` reads an 80-bit float, so it is wide
                     // without being a vector operation.
                     if self.userop_map.get(&userop_id).map(String::as_str) != Some("__m68k_fround")
@@ -1683,16 +1689,15 @@ impl Emulator {
                         let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
-                        if self
-                            .userop_map
-                            .get(&userop_id)
-                            .is_some_and(|name| name == FLOAT_TO_UNSIGNED)
-                        {
-                            self.shadow_float_to_unsigned(
-                                &flat[idx],
-                                taint_snapshot.as_ref(),
-                                symbolic_snapshot.as_ref(),
-                            );
+                        let name = self.userop_map.get(&userop_id).map(String::as_str);
+                        let converts = name == Some(FLOAT_TO_UNSIGNED);
+                        let divides = name == Some(DIVISION_RESULT);
+                        let (op, taint) = (&flat[idx], taint_snapshot.as_ref());
+                        let symbolic = symbolic_snapshot.as_ref();
+                        if converts {
+                            self.shadow_float_to_unsigned(op, taint, symbolic);
+                        } else if divides {
+                            self.shadow_division_result(op, taint, symbolic);
                         }
                     }
                     if self.halt_requested {
@@ -1741,9 +1746,33 @@ impl Emulator {
         Ok(InterpExit::FallThrough(fallthrough))
     }
 
+    /// Run a scalar userop on values wider than the 64 bits [`Self::call_other`]
+    /// carries: the rounding of an 80-bit float, or one that only moves bytes.
+    /// `false` when the userop is none of these.
+    fn scalar_userop(&mut self, userop_id: u32, op: &PcodeOp) -> anyhow::Result<bool> {
+        let Some(name) = self.userop_map.get(&userop_id) else {
+            return Ok(false);
+        };
+        let extended_float = op.output.as_ref().filter(|out| out.size == 10);
+        let rounded =
+            extended_float.filter(|_| matches!(&**name, "roundeven" | "round_to_integral"));
+        if rounded.is_none() && !crate::arch::byte_moves::handles(name) {
+            return Ok(false);
+        }
+        let name = name.clone();
+        if let Some(out) = rounded {
+            let bits = self.float_userop(&name, op)?;
+            Evaluator::concrete(&mut self.state, &mut self.solver).write_float_bits(out, bits)?;
+        } else {
+            crate::arch::byte_moves::run(self, &name, op)?;
+        }
+        self.metrics.note_userop(&name);
+        Ok(true)
+    }
+
     /// The fused multiply-add and round-to-integral userops. A fused operation
     /// of a RISC-V, PowerPC, SPARC or s390x guest is rounded in its direction.
-    fn float_userop(&mut self, name: &str, op: &PcodeOp) -> anyhow::Result<u64> {
+    fn float_userop(&mut self, name: &str, op: &PcodeOp) -> anyhow::Result<u128> {
         let fused = name.starts_with("fused");
         let arm32 = self.arch.name.starts_with("ARM:");
         // An AArch32 fused operation is rounded to nearest; under another
@@ -1771,7 +1800,7 @@ impl Emulator {
         } else {
             evaluator.round_to_integral(op)?
         };
-        Ok(result as u64)
+        Ok(result)
     }
 
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
@@ -1859,7 +1888,14 @@ impl Emulator {
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
-            self.callother_result = self.float_userop(&userop_name, op)?;
+            self.callother_result = self.float_userop(&userop_name, op)? as u64;
+            return Ok(());
+        }
+        if userop_name == DIVISION_RESULT {
+            let &[overflow, old, new] = input_vals else {
+                bail!("division_result takes the overflow, the old and the new value");
+            };
+            self.callother_result = if overflow != 0 { old } else { new };
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
@@ -2135,9 +2171,41 @@ impl Emulator {
         }
     }
 
+    /// The same for `division_result(overflow, old, new)`: `old` or `new`, by `overflow`.
+    fn shadow_division_result(
+        &mut self,
+        op: &PcodeOp,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+        symbolic: Option<&SymbolicOpSnapshot>,
+    ) {
+        use fission_solver::SymExpr;
+        self.apply_taint_to_op_with_snapshot(op, None, taint);
+        let (Some(snapshot), Some(out)) = (symbolic, op.output.as_ref()) else {
+            return;
+        };
+        if !self.snapshot_any_symbolic(snapshot, &[1, 2, 3]) {
+            return;
+        }
+        let operands = [1, 2, 3].map(|k| self.snapshot_operand_value(op, snapshot, k));
+        let [Some(overflow), Some(old), Some(new)] = operands else {
+            return;
+        };
+        let bits = u32::from(op.inputs[1].size) * 8;
+        let node = self.solver.register_node(SymExpr::Ite {
+            cond: Box::new(SymExpr::new_eq(overflow, SymExpr::new_const(0, bits))),
+            t: Box::new(new),
+            f: Box::new(old),
+        });
+        for i in 0..u64::from(out.size) {
+            self.state
+                .set_shadow_memory(out.space_id, out.offset + i, node);
+        }
+    }
+
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
-    /// (`float_to_unsigned` keeps its dependency: [`Self::shadow_float_to_unsigned`].)
+    /// (`float_to_unsigned` and `division_result` keep their dependency,
+    /// [`Self::shadow_float_to_unsigned`], and so does a change of format, [`crate::arch::byte_moves`].)
     ///
     /// Two sources are counted under separate keys. The operands the op names are counted under the
     /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
@@ -2159,7 +2227,9 @@ impl Emulator {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        if named_operands && name != FLOAT_TO_UNSIGNED {
+        let keeps_dependency = matches!(&*name, FLOAT_TO_UNSIGNED | DIVISION_RESULT)
+            || crate::arch::byte_moves::keeps_shadow(&name);
+        if named_operands && !keeps_dependency {
             self.metrics.note_shadow_dependency_dropped(&name);
         }
         if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {

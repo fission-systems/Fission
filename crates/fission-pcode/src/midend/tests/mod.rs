@@ -34,6 +34,7 @@ mod cross_pass_validation;
 mod cspec_stack_args;
 mod declared_width;
 mod entry_param_promotion;
+mod float_self_compare;
 mod guarded_call_values;
 mod guarded_loop_update;
 mod instruction_storage_loops;

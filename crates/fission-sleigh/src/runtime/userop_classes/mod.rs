@@ -6,6 +6,7 @@
 //! call, which is the conservative reading.
 
 mod aarch64;
+mod superh;
 mod x86;
 
 use fission_pcode_ir::{language_family, UseropClass};
@@ -16,6 +17,7 @@ fn family_lists(family: &str) -> Option<(&'static [&'static str], &'static [&'st
     match family {
         "x86" => Some((x86::VALUE, x86::ORDERED)),
         "AARCH64" => Some((aarch64::VALUE, aarch64::ORDERED)),
+        "SuperH4" => Some((&[], superh::ORDERED)),
         _ => None,
     }
 }

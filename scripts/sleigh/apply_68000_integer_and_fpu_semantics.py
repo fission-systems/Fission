@@ -42,7 +42,12 @@ def block(text, start, end, new):
     return text[:i] + new + text[j:]
 
 
-MACROS = r"""macro addxflags(op1, op2) {
+MACROS = r"""# The 96-bit memory format of an extended value: sign and exponent, a zero word, the
+# mantissa. C's `long double` is that format, so the decompiler reads both as a copy.
+define pcodeop m68k_memory_from_extended;
+define pcodeop m68k_extended_from_memory;
+
+macro addxflags(op1, op2) {
 	local opSum = op1 + op2;
 	CF = carry(op1, op2) || carry(opSum, zext(XF));
 	VF = scarry(op1, op2) ^^ scarry(opSum, zext(XF));
@@ -55,18 +60,12 @@ macro cmpflags(op1,op2) {
 }
 
 macro fstore_x(ea, v) {
-	# A truncation of the parameter itself would take the leading bytes of a
-	# register argument on this big-endian space, so go through a temporary.
-	local value:10 = v;
-	*:2 ea = value(8);
-	*:2 (ea + 2) = 0:2;
-	*:8 (ea + 4) = value:8;
+	*:12 ea = m68k_memory_from_extended(v);
 }
 
 macro fload_x(v, ea) {
-	local hi:2 = *:2 ea;
-	local lo:8 = *:8 (ea + 4);
-	v = (zext(hi) << 64) | zext(lo);
+	local image:12 = *:12 ea;
+	v = m68k_extended_from_memory(image);
 }
 
 """
@@ -115,7 +114,7 @@ macro logicalShiftRight(count, register, width) {
 
 macro rotateLeft(count, register, width) {
 	local modcount = count & 63;
-	local turn = modcount & (width - 1);
+	local turn = count & (width - 1);
 	register = (register << turn) | (register >> (width - turn));
 	resflags(register);
 	CF = (modcount != 0) && ((register & 1) != 0);
@@ -124,7 +123,7 @@ macro rotateLeft(count, register, width) {
 
 macro rotateRight(count, register, width) {
 	local modcount = count & 63;
-	local turn = modcount & (width - 1);
+	local turn = count & (width - 1);
 	register = (register << (width - turn)) | (register >> turn);
 	resflags(register);
 	CF = (modcount != 0) && (register s< 0);
@@ -148,6 +147,34 @@ bfea: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16;
 bfea: (extw)		is savmod2=7 & regsan=3; extw		[ pcmode=1; ] { build extw; export extw; }
 bfea: (d16)".w"		is savmod2=7 & regsan=0; d16		{ export *[const]:4 d16; }
 bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
+
+# A bit field instruction is decoded twice. The first pass leaves in bfkind whether the field
+# is immediate and inside one longword (1), as compilers emit it, or anything else (2): in a
+# register, wrapping around a data register, or running into a fifth byte of memory.
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & mode=0; flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + ((fldoffdat + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + (((fldoffdat $and 7) + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=0 | mode=2 | mode=5 | mode=6 | mode=7); (flddo=1 | flddw=1)) ... & instruction
+		[ bfkind = 2; ]	{}
+
+# A field of kind 1, in disassembly-time values. In its longword it starts at bit bfbit (0 is the
+# sign) and bfafter bits follow it; bfrest is 32 less its width, bfbits its bits in place and
+# bfones the same bits at the bottom.
+bfbyte: val	is fldoffdat			[ val = fldoffdat >> 3; ]			{ export *[const]:4 val; }
+bfbit: val	is savmod1=0 & fldoffdat	[ val = fldoffdat + 0; ]			{ export *[const]:4 val; }
+bfbit: val	is fldoffdat			[ val = fldoffdat $and 7; ]			{ export *[const]:4 val; }
+bfrest: val	is fldwddat			[ val = (32 - fldwddat) $and 31; ]		{ export *[const]:4 val; }
+bfafter: val	is savmod1=0 & fldoffdat & fldwddat	[ val = ((32 - fldwddat) $and 31) - fldoffdat; ]		{ export *[const]:4 val; }
+bfafter: val	is fldoffdat & fldwddat		[ val = ((32 - fldwddat) $and 31) - (fldoffdat $and 7); ]	{ export *[const]:4 val; }
+bfones: val	is fldwddat			[ val = 0xffffffff >> ((32 - fldwddat) $and 31); ]	{ export *[const]:4 val; }
+bfbits: val	is savmod1=0 & fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - fldoffdat); ]	{ export *[const]:4 val; }
+bfbits: val	is fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - (fldoffdat $and 7)); ]	{ export *[const]:4 val; }
+# The bit after a field that starts at the top of a longword, where a search for a one ends.
+bfstop: 0	is fldwddat=0			{ export 0:4; }
+bfstop: val	is fldwddat			[ val = 0x80000000 >> fldwddat; ]		{ export *[const]:4 val; }
 """
 
 BF_OPS = ("bfchg", 0xEA), ("bfclr", 0xEC), ("bfexts", 0xEB), ("bfextu", 0xE9), \
@@ -155,8 +182,62 @@ BF_OPS = ("bfchg", 0xEA), ("bfclr", 0xEC), ("bfexts", 0xEB), ("bfextu", 0xE9), \
 
 
 BF_TAKES_REG = ("bfexts", "bfextu", "bfffo", "bfins")
+BF_FLAGS = "NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;"
+BF_SOURCE = ["local source:4 = f_reg << %s;", "NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;"]
 
-# How the operand is read, and the width the field is extracted from.
+
+def bf_shown(name, operand):
+    if name == "bfins":
+        return "f_reg,%s^bfOffWd" % operand
+    return "%s^bfOffWd%s" % (operand, ",f_reg" if name in BF_TAKES_REG else "")
+
+
+def bf_constructor(name, opbig, memory, kind, operands, lines):
+    reg = " & f_reg" if name in BF_TAKES_REG else ""
+    operands = "".join(" & " + operand for operand in operands) + reg
+    if memory:
+        pattern = ("bfkind=%d & opbig=0x%x & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); "
+                   "bfOffWd%s; bfea\t[ savmod2=savmod1; regtsan=regtfan; ]") % (kind, opbig, operands)
+    else:
+        pattern = "bfkind=%d & opbig=0x%x & op67=3 & mode=0 & regdn; bfOffWd%s" % (kind, opbig, operands)
+    body = "".join(line + "\n" if line.startswith("<") else "\t" + line + "\n" for line in lines)
+    return ":%s %s\tis %s {\n%s}\n" % (name, bf_shown(name, "bfea" if memory else "regdn"), pattern, body)
+
+
+# The operations on a field of kind 1: the longword's update, and its operands.
+BF_UPDATES = {
+    "bfchg": ("%s ^ bfbits", ["bfbits"]),
+    "bfclr": ("%s & ~bfbits", ["bfbits"]),
+    "bfset": ("%s | bfbits", ["bfbits"]),
+    "bfins": ("(%s & ~bfbits) | ((f_reg & bfones) << bfafter)", ["bfbits", "bfones", "bfafter"]),
+}
+
+
+def bf_in_a_longword(name, opbig, memory):
+    data = "data" if memory else "regdn"
+    lines = ["local ea = bfea + bfbyte;", "local data:4 = *:4 ea;"] if memory else []
+    operands = ["bfbyte"] if memory else []
+    if name == "bfins":
+        lines += [BF_SOURCE[0] % "bfrest", BF_SOURCE[1]]
+        operands += ["bfrest"]
+    else:
+        lines += ["local top:4 = %s << bfbit;" % data, "local field = top >> bfrest;", BF_FLAGS]
+        operands += ["bfbit", "bfrest"]
+    if name in BF_UPDATES:
+        update, more = BF_UPDATES[name]
+        lines.append("%s = %s;" % ("*:4 ea" if memory else "regdn", update % data))
+        operands += more
+    elif name == "bfextu":
+        lines.append("f_reg = field;")
+    elif name == "bfexts":
+        lines.append("f_reg = top s>> bfrest;")
+    elif name == "bfffo":
+        lines.append("f_reg = f_off + lzcount(top | bfstop);")
+        operands += ["f_off", "bfstop"]
+    return bf_constructor(name, opbig, memory, 1, operands, lines)
+
+
+# A field of kind 2: how the operand is read, and the width the field is extracted from.
 BF_REGISTER_LOAD = [
     "local off = f_off & 31;",
     "local top:4 = (regdn << off) | (regdn >> (32 - off));",
@@ -184,7 +265,7 @@ BF_REGISTER_MASK = "local mask:4 = 0xffffffff:4 << (32 - wd);"
 BF_MEMORY_MASK = "local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;"
 
 # The operations that write the operand: the update of a register and of memory.
-BF_UPDATES = {
+BF_ROTATED_UPDATES = {
     "bfchg": ("top = top ^ mask;", "data = data ^ mask;"),
     "bfclr": ("top = top & ~mask;", "data = data & ~mask;"),
     "bfset": ("top = top | mask;", "data = data | mask;"),
@@ -193,87 +274,49 @@ BF_UPDATES = {
 }
 
 
-def bf_shown(name, operand):
-    if name == "bfins":
-        return "f_reg,%s^bfOffWd" % operand
-    return "%s^bfOffWd%s" % (operand, ",f_reg" if name in BF_TAKES_REG else "")
-
-
-def bf_pattern(name, opbig, memory):
-    reg = " & f_reg" if name in BF_TAKES_REG else ""
-    if memory:
-        return ("opbig=0x%x & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); "
-                "bfOffWd & f_off & f_wd%s; bfea\t[ savmod2=savmod1; regtsan=regtfan; ]") % (opbig, reg)
-    return "opbig=0x%x & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd%s" % (opbig, reg)
-
-
-def bf_flags(name):
-    if name == "bfins":
-        return ["local source:4 = f_reg << (32 - wd);",
-                "NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;"]
-    return ["NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;"]
-
-
-def bf_extract_unsigned(memory):
-    return ["f_reg = field:4;" if memory else "f_reg = field;"]
-
-
-def bf_extract_signed(memory):
-    if memory:
-        return ["local signed:8 = top s>> (64 - wd);", "f_reg = signed:4;"]
-    return ["local signed:4 = top s>> (32 - wd);", "f_reg = signed;"]
-
-
-def bf_find_first_one(memory):
-    # A data register counts the offset modulo 32, memory does not.
-    start = "f_off" if memory else "off"
-    return ["f_reg = %s + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;" % start]
-
-
-BF_EXTRACTS = {
-    "bfextu": bf_extract_unsigned,
-    "bfexts": bf_extract_signed,
-    "bfffo": bf_find_first_one,
-}
-
-
-def bf_update(name, memory):
-    mask = BF_MEMORY_MASK if memory else BF_REGISTER_MASK
-    store = BF_MEMORY_STORE if memory else BF_REGISTER_STORE
-    return [mask, BF_UPDATES[name][memory]] + store
-
-
 def bf_result(name, memory):
-    if name in BF_EXTRACTS:
-        return BF_EXTRACTS[name](memory)
-    if name in BF_UPDATES:
-        return bf_update(name, memory)
+    if name == "bfextu":
+        return ["f_reg = field:4;" if memory else "f_reg = field;"]
+    if name == "bfexts" and memory:
+        return ["local signed:8 = top s>> (64 - wd);", "f_reg = signed:4;"]
+    if name == "bfexts":
+        return ["f_reg = top s>> (32 - wd);"]
+    if name == "bfffo":
+        # A data register counts the offset modulo 32, memory does not.
+        return ["f_reg = %s + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;"
+                % ("f_off" if memory else "off")]
+    if name in BF_ROTATED_UPDATES:
+        return [BF_MEMORY_MASK if memory else BF_REGISTER_MASK, BF_ROTATED_UPDATES[name][memory]] \
+            + (BF_MEMORY_STORE if memory else BF_REGISTER_STORE)
     return []
 
 
-def bit_field(name, opbig, memory):
-    """One constructor. A data register wraps around; memory starts at the byte
-    holding the first bit and may run into a fifth one."""
-    load, width = (BF_MEMORY_LOAD, 64) if memory else (BF_REGISTER_LOAD, 32)
-    lines = ["local wd = ((f_wd - 1) & 31) + 1;"] + load
-    lines.append("local field = top >> (%d - wd);" % width)
-    lines += bf_flags(name) + bf_result(name, memory)
-    body = "".join(line + "\n" if line.startswith("<") else "\t" + line + "\n" for line in lines)
-    shown = bf_shown(name, "bfea" if memory else "regdn")
-    return ":%s %s\tis %s {\n%s}\n" % (name, shown, bf_pattern(name, opbig, memory), body)
+def bf_anywhere(name, opbig, memory):
+    lines = ["local wd = ((f_wd - 1) & 31) + 1;"] + (BF_MEMORY_LOAD if memory else BF_REGISTER_LOAD)
+    if name == "bfins":
+        lines += [BF_SOURCE[0] % "(32 - wd)", BF_SOURCE[1]]
+    else:
+        lines += ["local field = top >> (%d - wd);" % (64 if memory else 32), BF_FLAGS]
+    return bf_constructor(name, opbig, memory, 2, ["f_off", "f_wd"], lines + bf_result(name, memory))
 
 
 def bit_fields():
     parts = [BF_HEAD]
     for name, opbig in BF_OPS:
-        parts.append(bit_field(name, opbig, False))
-        parts.append(bit_field(name, opbig, True))
+        for memory in (False, True):
+            parts.append(bf_in_a_longword(name, opbig, memory))
+            parts.append(bf_anywhere(name, opbig, memory))
     return "\n".join(parts) + "@endif # CPU32 - no bitfield instructions\n"
 
 
 # ── Divide and multiply ─────────────────────────────────────────────────────
 
-DIVW = r""":divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
+DIVW = r"""# division_result(overflow, old, new): what a divide leaves in its destination, which
+# is `old` when the quotient does not fit. A compiler's division never relies on that (C leaves
+# it undefined), so the decompiler reads the operation as `new`.
+define pcodeop division_result;
+
+:divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
 	local denom = sext(eaw);
 	local divis = reg9dn;
 	local div = divis s/ denom;
@@ -282,8 +325,7 @@ DIVW = r""":divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
 	VF = div != sext(div:2);
 	local low:2 = div:2;
 	resflags(low);
-	local keep = 0 - zext(VF);
-	reg9dn = (divis & keep) | (((rem << 16) | (div & 0xffff)) & ~keep);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
 }
 
 :divu.w eaw,reg9dn		is (op=8 & reg9dn & op68=3)... & eaw
@@ -296,8 +338,7 @@ DIVW = r""":divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
 	VF = div > 0xffff;
 	local low:2 = div:2;
 	resflags(low);
-	local keep = 0 - zext(VF);
-	reg9dn = (divis & keep) | (((rem << 16) | (div & 0xffff)) & ~keep);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
 }
 
 """
@@ -319,9 +360,8 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=0 {
 	local quot = divi / denom;
 	local rem = divi % denom;
 	VF = quot > 0xffffffff;
-	local keep:4 = 0 - zext(VF);
-	regdr = (regdr & keep) | (rem:4 & ~keep);
-	regdq = (regdq & keep) | (quot:4 & ~keep);
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
 	export regdq;
 }
 
@@ -335,7 +375,7 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	local rem = divis s% denom;
 	local quot = divis s/ denom;
 	VF = (divis == 0x80000000) && (denom == 0xffffffff);
-	regdr = rem | (regdr & (0 - zext(VF)));
+	regdr = division_result(VF, regdr, rem);
 	regdq = quot;
 	export regdq;
 }
@@ -346,9 +386,8 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
 	local quot=divi s/ denom;
 	local rem=divi s% denom;
 	VF = quot != sext(quot:4);
-	local keep:4 = 0 - zext(VF);
-	regdr = (regdr & keep) | (rem:4 & ~keep);
-	regdq = (regdq & keep) | (quot:4 & ~keep);
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
 	export regdq;
 }
 
@@ -427,18 +466,19 @@ def subx(text):
 # ── FPU ─────────────────────────────────────────────────────────────────────
 
 PREDICATES = (
-    # code, name, expression (Z, N, A = NAN)
+    # code, name, expression (Z, N, A = NAN). The tables 3-23 to 3-25 test N with !Z and !NAN
+    # where that matters; N_FP is only set without them (see FP_FLAGS).
     (0x01, "eq", "Z"), (0x0e, "ne", "!Z"),
     (0x12, "gt", "!(A || Z || N)"), (0x1d, "ngt", "A || Z || N"),
-    (0x13, "ge", "Z || !(A || N)"), (0x1c, "nge", "A || (N && !Z)"),
-    (0x14, "lt", "N && !(A || Z)"), (0x1b, "nlt", "A || Z || !N"),
-    (0x15, "le", "Z || (N && !A)"), (0x1a, "nle", "A || !(N || Z)"),
+    (0x13, "ge", "Z || !(A || N)"), (0x1c, "nge", "A || N"),
+    (0x14, "lt", "N"), (0x1b, "nlt", "!N"),
+    (0x15, "le", "Z || N"), (0x1a, "nle", "A || !(N || Z)"),
     (0x16, "gl", "!(A || Z)"), (0x19, "ngl", "A || Z"),
     (0x17, "gle", "!A"), (0x18, "ngle", "A"),
     (0x02, "ogt", "!(A || Z || N)"), (0x0d, "ule", "A || Z || N"),
-    (0x03, "oge", "Z || !(A || N)"), (0x0c, "ult", "A || (N && !Z)"),
-    (0x04, "olt", "N && !(A || Z)"), (0x0b, "uge", "A || Z || !N"),
-    (0x05, "ole", "Z || (N && !A)"), (0x0a, "ugt", "A || !(N || Z)"),
+    (0x03, "oge", "Z || !(A || N)"), (0x0c, "ult", "A || N"),
+    (0x04, "olt", "N"), (0x0b, "uge", "!N"),
+    (0x05, "ole", "Z || N"), (0x0a, "ugt", "A || !(N || Z)"),
     (0x06, "ogl", "!(A || Z)"), (0x09, "ueq", "A || Z"),
     (0x07, "or", "!A"), (0x08, "un", "A"),
     (0x00, "f", None), (0x0f, "t", None), (0x10, "sf", None), (0x1f, "st", None),
@@ -459,13 +499,16 @@ def predicates():
     return "".join(out) + "\n"
 
 
-FP_FLAGS = r"""# N is the sign bit, Z either zero, NAN any NaN (Table 3-19).
+FP_FLAGS = r"""# N is the sign bit, Z either zero, NAN any NaN (Table 3-19). No conditional test reads N when
+# Z or NAN is set, so N_FP, which the tests read, is only set without them: it is a comparison
+# with zero. S_FP is the sign itself, which FPSR shows.
 macro resflags_fp(result) {
  $(I_FP) = 0;
  $(NAN_FP) = nan(result);
  local high:2 = result(8);
- $(N_FP) = high s< 0;
+ $(S_FP) = high s< 0;
  local zero:10 = int2float(0:4);
+ $(N_FP) = result f< zero;
  $(Z_FP) = result f== zero;
 }
 
@@ -474,41 +517,39 @@ macro cmpflags_fp(dest, source) {
  $(I_FP) = 0;
  $(NAN_FP) = nan(dest) || nan(source);
  $(N_FP) = dest f< source;
+ $(S_FP) = $(N_FP);
  $(Z_FP) = dest f== source;
+}
+
+# FPSR's condition code byte is kept in the flag registers.
+macro packFPSR() {
+ FPSR = (FPSR & 0xf0ffffff) | (zext($(S_FP)) << 27) | (zext($(Z_FP)) << 26)
+        | (zext($(I_FP)) << 25) | (zext($(NAN_FP)) << 24);
+}
+
+macro unpackFPSR() {
+ $(S_FP) = (FPSR & 0x08000000) != 0;
+ $(N_FP) = (FPSR & 0x0d000000) == 0x08000000;
+ $(Z_FP) = (FPSR & 0x04000000) != 0;
+ $(I_FP) = (FPSR & 0x02000000) != 0;
+ $(NAN_FP) = (FPSR & 0x01000000) != 0;
 }
 """
 
-FP_HELPERS = r"""# FINT rounds to an integral value by FPCR; FINTRZ always toward zero. A NaN, an
-# infinity and anything of magnitude 2^63 or more is already integral. The result
-# keeps the sign of the source, so a value that rounds to zero from below is -0.
+FP_HELPERS = r"""# round_to_integral(x, mode): x rounded to an integral value of its format; mode 0 is to
+# nearest, 1 toward zero, 2 up and 3 down.
+define pcodeop round_to_integral;
+# __m68k_fround(x, FPCR): x rounded by FPCR.RND to an integer, saturated at its size.
 define pcodeop __m68k_fround;
 
-macro fintrz(dest, source) {
-	local value:10 = source;
-	dest = value;
-	local two62:10 = int2float(0x4000000000000000:8);
-	local two:10 = int2float(2:4);
-	local limit:10 = two62 f* two;
-	if (nan(value) || (limit f<= abs(value))) goto <done>;
-	local whole:8 = trunc(value);
-	local high:2 = value(8);
-	local sign:10 = zext(high >> 15) << 79;
-	dest = int2float(whole) | sign;
-	<done>
+# FPCR.RND (bits 5-4) counts up and down the other way round.
+macro fint(dest, source) {
+	local rnd:4 = (FPCR >> 4) & 3;
+	dest = round_to_integral(source, rnd ^ (rnd >> 1));
 }
 
-macro fint(dest, source) {
-	local value:10 = source;
-	dest = value;
-	local two62:10 = int2float(0x4000000000000000:8);
-	local two:10 = int2float(2:4);
-	local limit:10 = two62 f* two;
-	if (nan(value) || (limit f<= abs(value))) goto <done>;
-	local whole:8 = __m68k_fround(value, FPCR);
-	local high:2 = value(8);
-	local sign:10 = zext(high >> 15) << 79;
-	dest = int2float(whole) | sign;
-	<done>
+macro fintrz(dest, source) {
+	dest = round_to_integral(source, 1:4);
 }
 
 """
@@ -618,8 +659,27 @@ def fpu_register_moves(text):
     return text
 
 
+def fpu_status(text):
+    # The condition codes in registers of their own, as the integer ones are.
+    text = sub(text, "define register offset=0xe0 size=8   [ CRP ];",
+               "define register offset=0xc0 size=1   [ FPCC_N FPCC_Z FPCC_I FPCC_NAN FPCC_S ];	# FPSR condition codes\n"
+               "define register offset=0xe0 size=8   [ CRP ];")
+    for name, bit in (("N", 27), ("Z", 26), ("I", 25), ("NAN", 24)):
+        text, found = re.subn(r'(@define %s_FP\t+)"FPSR\[%d,1\]"' % (name, bit), r'\1"FPCC_%s"' % name, text)
+        assert found == 1, name
+    text = sub(text, '"FPCC_NAN"\n', '"FPCC_NAN"\n@define S_FP				"FPCC_S"\n')
+    text = sub(text, "{ FPSR = e2l; }", "{ FPSR = e2l; unpackFPSR(); }")
+    text = sub(text, "{ e2l = FPSR; }", "{ packFPSR(); e2l = FPSR; }")
+    text = sub(text, "{ FPSR = *movemptr; movemptr = movemptr + 12; }",
+               "{ FPSR = *movemptr; unpackFPSR(); movemptr = movemptr + 12; }")
+    text = sub(text, "{ *movemptr = FPSR; movemptr = movemptr + 12; }",
+               "{ packFPSR(); *movemptr = FPSR; movemptr = movemptr + 12; }")
+
+    return text
+
+
 def fpu(text):
-    for step in (fpu_conditions, fpu_sources, fpu_rounding, fpu_stores, fpu_destinations,
+    for step in (fpu_status, fpu_conditions, fpu_sources, fpu_rounding, fpu_stores, fpu_destinations,
                  fpu_register_moves):
         text = step(text)
     return text
@@ -653,12 +713,15 @@ def rewrite(text):
         text = sub(text, "submul: regdq\t\t\tis regdq & divsgn=%d & divsz=0\t\t\t"
                          "{ regdq = glbdenom * regdq; resflags(regdq); CF=0; }" % sign,
                    "submul: regdq\t\t\tis regdq & divsgn=%d & divsz=0\t\t\t"
-                   "{ tmp1:8 = %s(glbdenom); tmp2:8 = %s(regdq); local res = tmp1 * tmp2; regdq = res:4; "
+                   "{ tmp1:8 = %s(glbdenom); tmp2:8 = %s(regdq); local res = tmp1 * tmp2; regdq = glbdenom * regdq; "
                    "resflags(regdq); VF = res != %s(regdq); CF=0; }" % (sign, extend, extend, extend))
     text = block(text, ":divs.w eaw,reg9dn", '#remyes: "s"', DIVW)
     text = block(text, "subdiv: regdr:regdq\t\tis regdq & regdr & divsz=0 & divsgn=0", "# when divsgn=0", SUBDIV)
 
     # Bit fields.
+    text = sub(text, "  extGUARD = (14,14)        # guard for saving off modes before starting instructions\n",
+               "  extGUARD = (14,14)        # guard for saving off modes before starting instructions\n"
+               "  bfkind = (15,16)          # the kind of a bit field, once it is known (see bfbit)\n")
     i = text.index("\n@ifndef CPU32\nbfOffWd:") + 1
     tail = "@endif # CPU32 - no bitfield instructions\n"
     j = text.index(tail, i) + len(tail)

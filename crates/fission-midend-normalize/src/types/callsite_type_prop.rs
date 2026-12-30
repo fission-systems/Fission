@@ -1895,16 +1895,27 @@ mod tests {
 
     #[test]
     fn a_prototype_of_another_float_width_does_not_retype_its_argument() {
-        for (bits, declared, expected) in [
-            (32, "double", None),
-            (64, "double", Some("double")),
-            (32, "float", Some("float")),
-            (64, "float", None),
+        let float = |bits| NirType::Float { bits };
+        // Only the width of the storage is known.
+        let word = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        for (ty, declared, expected) in [
+            (float(32), "double", None),
+            (float(64), "double", Some("double")),
+            (float(32), "float", Some("float")),
+            (float(64), "float", None),
+            (float(64), "long double", None),
+            (word(32), "double", None),
+            (word(64), "double", Some("double")),
+            (word(32), "float", Some("float")),
+            (word(32), "long double", None),
         ] {
             let mut func = PreHirFunction {
                 params: vec![PreHirBinding {
                     name: "x".to_string(),
-                    ty: NirType::Float { bits },
+                    ty: ty.clone(),
                     surface_type_name: None,
                     origin: Some(NirBindingOrigin::ParamIndex(0)),
                     initializer: None,
@@ -1919,7 +1930,7 @@ mod tests {
                 "x",
                 declared,
             );
-            assert_eq!(changed, expected.is_some(), "{bits}-bit into {declared}");
+            assert_eq!(changed, expected.is_some(), "{ty:?} into {declared}");
             assert_eq!(func.params[0].surface_type_name.as_deref(), expected);
         }
     }

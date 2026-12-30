@@ -889,7 +889,7 @@ impl<'a> Evaluator<'a> {
         Ok(u128::from_le_bytes(bytes))
     }
 
-    fn write_float_bits(&mut self, vn: &Varnode, bits: u128) -> Result<()> {
+    pub(crate) fn write_float_bits(&mut self, vn: &Varnode, bits: u128) -> Result<()> {
         let n = (vn.size as usize).min(16);
         let mut bytes = bits.to_le_bytes();
         if self.state.spaces_layout.big_endian {

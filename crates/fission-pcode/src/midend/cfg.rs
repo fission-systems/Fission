@@ -780,13 +780,15 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     // Where the taken edge of a qualifying relative branch lands: the target
     // op's location, plus the target instruction's address when the branch leaves its
     // own instruction (an end-of-instruction label is a jump to the next instruction).
+    // After an instruction in a delay slot comes the transfer the slot belongs to, whose
+    // own address names the ops it ran before the slot, so that branch stays relative.
     // `None` when no op carries the target seq, or the target is the middle of another
     // instruction, which no block edge can express.
     let exact_target = |op: &crate::pcode::PcodeOp| -> Option<((usize, usize), Option<u64>)> {
         let target_seq = instruction_local_branch_target_seq(op, op.inputs.first()?)?;
         let location = *seq_location.get(&target_seq)?;
         let target = op_at(location);
-        if target.address == op.address {
+        if target.address <= op.address {
             return Some((location, None));
         }
         let instruction_entry = target_seq

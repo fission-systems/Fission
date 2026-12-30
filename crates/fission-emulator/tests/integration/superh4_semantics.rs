@@ -4,8 +4,11 @@
 //!
 //! The programs are `sh4-linux-gnu-as --little` output, one halfword each.
 
+use fission_emulator::observe::ShadowMode;
 use fission_emulator::pcode::page_map::prot;
-use fission_emulator::{Emulator, LinuxEnv, MachineState, RunOutcome, UnansweredUseropPolicy};
+use fission_emulator::{
+    Emulator, LinuxEnv, MachineState, RunOutcome, TaintSource, UnansweredUseropPolicy,
+};
 
 const CODE: u64 = 0x0040_1000;
 const DATA: u64 = 0x0041_0000;
@@ -202,6 +205,46 @@ fn loading_fpscr_swaps_the_banks_when_fr_changes() {
     );
 }
 
+/// The bytes of the banks move with their taint, and only if FR changes.
+#[test]
+fn exchanging_the_banks_moves_the_taint() {
+    // lds r0,fpscr
+    for (loaded, moved) in [(0x0028_0000u64, true), (0x0008_0000, false)] {
+        let mut emu = machine(&[0x406a, 0x000b, 0x0009]);
+        emu.set_shadow_mode(ShadowMode::Taint);
+        set(&mut emu, &[("r0", loaded), ("fr3", 103), ("xf3", 203)]);
+        for name in ["fr3", "xf3"] {
+            let source = emu.taint.add_source(TaintSource {
+                label: name.into(),
+                pc: 0,
+                addr: 0,
+                len: 4,
+            });
+            let mut registers = emu.register_map.iter();
+            let found = registers.find(|(register, _)| register.eq_ignore_ascii_case(name));
+            let &(space, offset, _) = found.expect(name).1;
+            for at in 0..4 {
+                emu.state.set_shadow_memory(space, offset + at, source);
+            }
+        }
+        run(&mut emu);
+        let (front, back) = if moved {
+            ("xf3", "fr3")
+        } else {
+            ("fr3", "xf3")
+        };
+        for (register, from) in [("fr3", front), ("xf3", back)] {
+            let set = emu.register_taint(register).expect(register);
+            assert_eq!(
+                emu.taint.labels(set),
+                [from],
+                "{register} after {loaded:#x}"
+            );
+        }
+        assert_eq!(emu.register_taint("fr2"), None);
+    }
+}
+
 /// Little-endian element order of `fipr`, `ftrv` and the XD pairs.
 #[test]
 fn vector_and_extended_double_element_order() {
@@ -309,6 +352,39 @@ fn multiply_and_accumulate() {
     run(&mut emu);
     // S=1: MAC.L saturates at 48 bits.
     expect(&mut emu, &[("r8", 0xffff_ffff), ("r9", 0x7fff)]);
+}
+
+#[test]
+fn post_increment_and_pre_decrement_with_two_registers() {
+    let mut emu = machine(&[
+        0x6214, 0x6435, 0x6656, // mov.{b,w,l} @rM+,rN
+        0x2724, 0x2845, 0x2966, // mov.{b,w,l} rM,@-rN
+        0x000b, 0x0009,
+    ]);
+    store(&mut emu, DATA, &0x8765_4381u32.to_le_bytes());
+    for (load, save) in [("r1", "r7"), ("r3", "r8"), ("r5", "r9")] {
+        set(&mut emu, &[(load, DATA), (save, DATA + 0x20)]);
+    }
+    set(&mut emu, &[("r8", DATA + 0x30), ("r9", DATA + 0x40)]);
+    run(&mut emu);
+    expect(
+        &mut emu,
+        &[
+            ("r1", DATA + 1),
+            ("r2", 0xffff_ff81),
+            ("r3", DATA + 2),
+            ("r4", 0x4381),
+            ("r5", DATA + 4),
+            ("r6", 0x8765_4381),
+            ("r7", DATA + 0x1f),
+            ("r8", DATA + 0x2e),
+            ("r9", DATA + 0x3c),
+        ],
+    );
+    assert_eq!(load(&mut emu, DATA + 0x1f, 1), [0x81]);
+    assert_eq!(load(&mut emu, DATA + 0x2e, 2), [0x81, 0x43]);
+    let saved = load(&mut emu, DATA + 0x3c, 4);
+    assert_eq!(saved, 0x8765_4381u32.to_le_bytes());
 }
 
 #[test]

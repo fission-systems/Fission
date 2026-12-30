@@ -484,3 +484,8 @@ args = ["Atmel/avr8.sinc"]
 id = "mos6502_family"
 form = "in-place"
 args = ["6502", "65816", "HuC6280"]
+
+[[patch]]
+id = "superh4_fpr_bank_exchange_noop"
+form = "in-place"
+args = ["SuperH4"]

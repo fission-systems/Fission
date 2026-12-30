@@ -1185,6 +1185,55 @@ fn split_relative_branch_leaving_instruction_lands_on_next_instruction_in_same_b
     }
 }
 
+/// An instruction in a delay slot is lifted between the two halves of the transfer it
+/// follows (SuperH `rts` with `fneg fr0` in its slot: load the target, negate, return).
+/// Its end label is the second half, which has the transfer's address; that address also
+/// names the first half, where the branch would run the instruction again.
+#[test]
+fn split_relative_branch_in_a_delay_slot_lands_on_the_transfer() {
+    const RTS: u64 = 0x1002;
+    const SLOT: u64 = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                // An instruction before it with the same shape, so that a block starts at
+                // the first half of the transfer.
+                split_test_op(
+                    0,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    vec![cst(3, 4), reg(0x206, 1)],
+                ),
+                split_test_op(1, 0x1000, PcodeOpcode::Copy, vec![cst(1, 8)]),
+                split_test_op(2, 0x1000, PcodeOpcode::Branch, vec![cst(2, 4)]),
+                split_test_op(3, 0x1000, PcodeOpcode::Copy, vec![cst(2, 8)]),
+                split_test_op(4, RTS, PcodeOpcode::Copy, vec![reg(0x10, 8)]),
+                split_test_op(
+                    5,
+                    SLOT,
+                    PcodeOpcode::CBranch,
+                    vec![cst(3, 4), reg(0x206, 1)],
+                ),
+                split_test_op(6, SLOT, PcodeOpcode::Copy, vec![cst(1, 8)]),
+                split_test_op(7, SLOT, PcodeOpcode::Branch, vec![cst(2, 4)]),
+                split_test_op(8, SLOT, PcodeOpcode::Copy, vec![cst(2, 8)]),
+                split_test_op(9, RTS, PcodeOpcode::Return, vec![cst(0, 8)]),
+            ],
+        }],
+    };
+    let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+        .expect("two arms in one instruction must split");
+    assert_eq!(
+        split_branch_targets(&split),
+        vec![(0, Some(3)), (2, Some(4)), (5, Some(8)), (7, Some(9))],
+        "{:#?}",
+        split.blocks
+    );
+}
+
 /// When the label lies past the end of the block, the target is the op with that seq,
 /// wherever its block sits in the vector -- not the next block in vector order.
 #[test]

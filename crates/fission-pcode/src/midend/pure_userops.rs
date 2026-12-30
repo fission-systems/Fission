@@ -5,21 +5,35 @@
 use std::collections::HashMap;
 
 use super::*;
-use fission_pcode_ir::ExtendedOp;
+use fission_midend_core::rounds_to_integral;
 use fission_pcode_ir::block_cfg::instruction_local_branch_target_seq;
+use fission_pcode_ir::pcode::optimizer::passes::{ByteOrder, KnownBitsAnalysis, KnownBitsConfig};
 use fission_pcode_ir::space::{RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID, is_register_space_id};
+use fission_pcode_ir::{ExtendedOp, userop_index};
 
-/// Whether the user operation `name` rounds its operand to an integral value
-/// of the same float format.
-pub(super) fn rounds_to_integral(name: &str) -> bool {
-    matches!(name, "roundeven" | "round_to_integral")
-}
-
-/// PowerPC's single-precision load and store formats (`lfs`, `stfs`): a float
-/// conversion to C, which has no other spelling for them.
+/// PowerPC's single-precision load and store formats (`lfs`, `stfs`) and the
+/// m68k's memory format of an extended value: a float conversion to C, which
+/// has no other spelling for them.
 fn converts_format(name: &str) -> bool {
-    matches!(name, "ppc_double_from_single" | "ppc_single_from_double")
+    matches!(
+        name,
+        "ppc_double_from_single"
+            | "ppc_single_from_double"
+            | "m68k_memory_from_extended"
+            | "m68k_extended_from_memory"
+    )
 }
+
+/// The m68k's `FMOVE FPn,<integer>`, `__m68k_fround(x, FPCR)`: `x` rounded to
+/// an integer in the direction bits 5 and 4 of FPCR give, 1 toward zero.
+const M68K_ROUND_TO_INTEGER: &str = "__m68k_fround";
+const M68K_ROUNDING_MASK: u64 = 0x30;
+const M68K_ROUNDS_TOWARD_ZERO: u64 = 0x10;
+
+/// The m68k's `division_result(overflow, old, new)`: the destination of a
+/// divide, which keeps its old value when the quotient does not fit. C leaves
+/// that division undefined, so to C the value is `new`.
+const M68K_DIVISION_RESULT: &str = "division_result";
 
 /// Whether the user operation `name` only computes a value from its operands
 /// (and, for a vector configuration, from the hart's fixed vector length).
@@ -32,6 +46,7 @@ fn computes_only_a_value(name: &str) -> bool {
         || matches!(name, "vsetvl" | "vsetvl_vtype")
         || matches!(name, "fused_multiply_add" | "fused_multiply_sub")
         || converts_format(name)
+        || matches!(name, M68K_ROUND_TO_INTEGER | M68K_DIVISION_RESULT)
         || ExtendedOp::from_name(name).is_some()
 }
 
@@ -48,9 +63,15 @@ enum Rewrite {
     MultiplyAdd { combine: PcodeOpcode, narrows: bool },
     /// A [`PcodeOpcode::FloatFloat2Float`] of the operand.
     Convert,
+    /// A [`PcodeOpcode::Copy`] of the last operand.
+    LastOperand,
     /// The same operation as a [`PcodeOpcode::ValueUserOp`]; a register takes
-    /// its result from a temporary.
-    Value { through_temporary: bool },
+    /// its result from a temporary. The operand is copied first if `keeps`,
+    /// so that [`use_truncations`] can name it after its register changed.
+    Value {
+        through_temporary: bool,
+        keeps: bool,
+    },
 }
 
 impl Rewrite {
@@ -68,9 +89,12 @@ impl Rewrite {
             "fused_multiply_add" if op.inputs.len() == 4 => PcodeOpcode::FloatAdd,
             "fused_multiply_sub" if op.inputs.len() == 4 => PcodeOpcode::FloatSub,
             _ if converts_format(name) && op.inputs.len() == 2 => return Some(Self::Convert),
+            M68K_DIVISION_RESULT if op.inputs.len() == 4 => return Some(Self::LastOperand),
             _ => {
                 return Some(Self::Value {
                     through_temporary: is_register_space_id(out.space_id),
+                    keeps: rounds_to_integral(name)
+                        && userops.values().any(|name| name == M68K_ROUND_TO_INTEGER),
                 });
             }
         };
@@ -84,8 +108,11 @@ impl Rewrite {
         match self {
             Self::MultiplyAdd { narrows: true, .. } => 2,
             Self::MultiplyAdd { .. } => 1,
-            Self::Convert => 0,
-            Self::Value { through_temporary } => u32::from(through_temporary),
+            Self::Convert | Self::LastOperand => 0,
+            Self::Value {
+                through_temporary,
+                keeps,
+            } => u32::from(through_temporary) + u32::from(keeps),
         }
     }
 
@@ -102,16 +129,29 @@ impl Rewrite {
                 return vec![(PcodeOpcode::FloatFloat2Float, out.clone(), operand)];
             }
             Self::MultiplyAdd { combine, narrows } => (combine, narrows),
-            Self::Value { through_temporary } => {
-                let value = |output| (PcodeOpcode::ValueUserOp, output, op.inputs.clone());
+            Self::LastOperand => {
+                let operand = op.inputs.last().cloned().into_iter().collect();
+                return vec![(PcodeOpcode::Copy, out.clone(), operand)];
+            }
+            Self::Value {
+                through_temporary,
+                keeps,
+            } => {
+                let mut ops = Vec::new();
+                let mut inputs = op.inputs.clone();
+                if keeps {
+                    let operand = temporary(inputs[1].size);
+                    let register = std::mem::replace(&mut inputs[1], operand.clone());
+                    ops.push((PcodeOpcode::Copy, operand, vec![register]));
+                }
                 if !through_temporary {
-                    return vec![value(out.clone())];
+                    ops.push((PcodeOpcode::ValueUserOp, out.clone(), inputs));
+                    return ops;
                 }
                 let result = temporary(out.size);
-                return vec![
-                    value(result.clone()),
-                    (PcodeOpcode::Copy, out.clone(), vec![result]),
-                ];
+                ops.push((PcodeOpcode::ValueUserOp, result.clone(), inputs));
+                ops.push((PcodeOpcode::Copy, out.clone(), vec![result]));
+                return ops;
             }
         };
         let [a, b, c] = [1, 2, 3].map(|i| op.inputs[i].clone());
@@ -180,7 +220,8 @@ impl Renumbering {
 /// `fused_multiply_sub(a, b, c)` spelled `a * b + c` and `a * b - c`, and
 /// every other user operation that only computes a value as a
 /// [`PcodeOpcode::ValueUserOp`], whose result a register takes from a
-/// temporary; `None` when it has none.
+/// temporary, or in C's terms where it has some ([`Rewrite`]); `None` when it
+/// has none.
 ///
 /// Call recovery and the ABI analyses take a `CallOther` for a call: it
 /// clobbers the caller-saved registers, ends the argument scan and hides the
@@ -241,7 +282,96 @@ pub fn with_plain_pure_userops(
             }
         }
     }
+    use_truncations(&mut plain, userops);
     Some(plain)
+}
+
+/// Turn each `__m68k_fround(x, FPCR)` of `plain` into a truncation, which is
+/// C's cast, where it is one: `x` is already integral, or FPCR is proven to
+/// round toward zero. The m68k has no instruction for the cast. A compiler
+/// rounds with `FINTRZ` first, or changes FPCR around the move.
+fn use_truncations(plain: &mut PcodeFunction, userops: &HashMap<u32, String>) {
+    let name = |op: &PcodeOp| Some(userops.get(&userop_index(op)?)?.as_str());
+    let rounds = |op: &PcodeOp| name(op) == Some(M68K_ROUND_TO_INTEGER) && op.inputs.len() == 3;
+    let mut truncated: Vec<(usize, usize, Varnode)> = Vec::new();
+    let mut by_mode: Vec<(usize, usize)> = Vec::new();
+    for (at, block) in plain.blocks.iter().enumerate() {
+        for (index, op) in block.ops.iter().enumerate().filter(|(_, op)| rounds(op)) {
+            match integral_source(&block.ops[..index], &op.inputs[1], &name) {
+                Some(source) => truncated.push((at, index, source)),
+                None => by_mode.push((at, index)),
+            }
+        }
+    }
+    if !by_mode.is_empty() {
+        // The only processor with the operation is big-endian.
+        let facts = KnownBitsAnalysis::new(KnownBitsConfig {
+            byte_order: ByteOrder::Big,
+            ..KnownBitsConfig::default()
+        })
+        .analyze(plain);
+        for (at, index) in by_mode {
+            let (known, bits) = facts.last_operand_bits(at, index);
+            if known & M68K_ROUNDING_MASK == M68K_ROUNDING_MASK
+                && bits & M68K_ROUNDING_MASK == M68K_ROUNDS_TOWARD_ZERO
+            {
+                let source = plain.blocks[at].ops[index].inputs[1].clone();
+                truncated.push((at, index, source));
+            }
+        }
+    }
+    for (at, index, source) in truncated {
+        let op = &mut plain.blocks[at].ops[index];
+        op.opcode = PcodeOpcode::FloatTrunc;
+        op.inputs = vec![source];
+    }
+}
+
+/// When `x` after `before` holds a value rounded to an integral one, what to
+/// truncate for it: the value before that rounding if it was toward zero (the
+/// copy [`Rewrite::Value`] kept), else `x`.
+fn integral_source<'a>(
+    before: &[PcodeOp],
+    x: &Varnode,
+    name: &impl Fn(&PcodeOp) -> Option<&'a str>,
+) -> Option<Varnode> {
+    let mut value = x.clone();
+    for (at, op) in before.iter().enumerate().rev() {
+        if op.opcode.is_control_flow() {
+            return None;
+        }
+        let Some(out) = op.output.as_ref().filter(|out| overlap(out, &value)) else {
+            continue;
+        };
+        // Nothing in its instruction may branch around the definition.
+        let own = before[..at].iter().rev();
+        let mut own = own.take_while(|earlier| earlier.address == op.address);
+        if *out != value || own.any(|earlier| earlier.opcode.is_control_flow()) {
+            return None;
+        }
+        if op.opcode == PcodeOpcode::Copy {
+            value = op.inputs.first()?.clone();
+        } else if op.opcode == PcodeOpcode::ValueUserOp && rounds_to_integral(name(op)?) {
+            let mode = op.inputs.get(2).filter(|mode| mode.is_constant);
+            let toward_zero = mode.is_some_and(|mode| mode.constant_val == 1);
+            return Some(if toward_zero {
+                op.inputs[1].clone()
+            } else {
+                x.clone()
+            });
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn overlap(a: &Varnode, b: &Varnode) -> bool {
+    !a.is_constant
+        && !b.is_constant
+        && a.space_id == b.space_id
+        && a.offset < b.offset + u64::from(b.size)
+        && b.offset < a.offset + u64::from(a.size)
 }
 
 #[cfg(test)]
@@ -350,7 +480,12 @@ mod tests {
 
     #[test]
     fn a_single_format_load_or_store_is_a_conversion() {
-        for name in ["ppc_double_from_single", "ppc_single_from_double"] {
+        for name in [
+            "ppc_double_from_single",
+            "ppc_single_from_double",
+            "m68k_memory_from_extended",
+            "m68k_extended_from_memory",
+        ] {
             let (mut func, userops) = function(name, double(24));
             func.blocks[0].ops[1].inputs.truncate(2);
             let plain = with_plain_pure_userops(&func, &userops).expect("a conversion");
@@ -407,5 +542,172 @@ mod tests {
     fn other_user_operations_are_left_alone() {
         let (func, userops) = function("sqrt_estimate", double(24));
         assert!(with_plain_pure_userops(&func, &userops).is_none());
+    }
+
+    /// A divide whose quotient does not fit is undefined in C, so the value of
+    /// the destination is the quotient.
+    #[test]
+    fn a_division_result_is_the_quotient() {
+        let (func, userops) = function(M68K_DIVISION_RESULT, double(24));
+        let plain = with_plain_pure_userops(&func, &userops).expect("a pure operation");
+        let ops = &plain.blocks[0].ops;
+        assert_eq!(ops.len(), 4);
+        assert_eq!(ops[1].opcode, PcodeOpcode::Copy);
+        assert_eq!(ops[1].inputs, [double(16)]);
+        assert_eq!(ops[1].output, Some(double(24)));
+    }
+
+    const FP0: u64 = 0x180;
+    const FPCR: u64 = 0xb0;
+
+    fn register(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            size,
+            ..double(offset)
+        }
+    }
+
+    /// The last op of `plain` that has the output `D0`: the value of the cast.
+    fn cast(ops: Vec<PcodeOp>) -> PcodeOp {
+        let func = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let userops = HashMap::from([
+            (3, M68K_ROUND_TO_INTEGER.to_string()),
+            (4, "round_to_integral".to_string()),
+        ]);
+        let plain = with_plain_pure_userops(&func, &userops).expect("a rounding");
+        let ops = &plain.blocks[0].ops;
+        let mut found = ops
+            .iter()
+            .filter(|op| op.output.as_ref().is_some_and(|out| out.size == 4))
+            .filter(|op| op.output != Some(register(FPCR, 4)));
+        let mut value = found.next().expect("the cast").clone();
+        // Name the operand by the register the copy in front of it read.
+        for op in ops.iter().rev().filter(|op| op.opcode == PcodeOpcode::Copy) {
+            if op.output.as_ref() == value.inputs.first() {
+                value.inputs[0] = op.inputs[0].clone();
+            }
+        }
+        value
+    }
+
+    /// `FMOVE.L FP0,D0`.
+    fn to_integer(seq_num: u32) -> PcodeOp {
+        op(
+            seq_num,
+            PcodeOpcode::CallOther,
+            Some(Varnode {
+                space_id: UNIQUE_SPACE_ID,
+                ..register(0x900, 4)
+            }),
+            vec![
+                Varnode::constant(3, 4),
+                register(FP0, 10),
+                register(FPCR, 4),
+            ],
+        )
+    }
+
+    /// `round_to_integral(from, mode)` to FP0.
+    fn to_integral(seq_num: u32, from: Varnode, mode: i64) -> PcodeOp {
+        op(
+            seq_num,
+            PcodeOpcode::CallOther,
+            Some(register(FP0, 10)),
+            vec![Varnode::constant(4, 4), from, Varnode::constant(mode, 4)],
+        )
+    }
+
+    /// `FMOVE.L #value,FPCR`.
+    fn set_fpcr(seq_num: u32, value: i64) -> PcodeOp {
+        op(
+            seq_num,
+            PcodeOpcode::Copy,
+            Some(register(FPCR, 4)),
+            vec![Varnode::constant(value, 4)],
+        )
+    }
+
+    /// `FINTRZ` and `FMOVE.L` are C's cast of the value before `FINTRZ`, also
+    /// when `FINTRZ` replaced it.
+    #[test]
+    fn a_move_of_a_truncated_value_is_a_cast() {
+        for from in [register(FP0, 10), register(FP0 + 0x10, 10)] {
+            let value = cast(vec![to_integral(0, from.clone(), 1), to_integer(1)]);
+            assert_eq!(value.opcode, PcodeOpcode::FloatTrunc);
+            assert_eq!(value.inputs, [from]);
+        }
+    }
+
+    /// `FINT` to nearest is not part of a cast: the cast is of its result.
+    #[test]
+    fn a_move_of_a_rounded_value_keeps_the_rounding() {
+        let value = cast(vec![
+            to_integral(0, register(FP0 + 0x10, 10), 0),
+            to_integer(1),
+        ]);
+        assert_eq!(value.opcode, PcodeOpcode::FloatTrunc);
+        assert_ne!(value.inputs, [register(FP0 + 0x10, 10)]);
+    }
+
+    /// Without `FINTRZ` the direction is FPCR's, a cast only when it is proven
+    /// toward zero.
+    #[test]
+    fn a_move_is_a_cast_when_fpcr_rounds_toward_zero() {
+        let value = cast(vec![set_fpcr(0, 0x10), to_integer(1)]);
+        assert_eq!(value.opcode, PcodeOpcode::FloatTrunc);
+        assert_eq!(value.inputs, [register(FP0, 10)]);
+        for before in [vec![], vec![set_fpcr(0, 0)], vec![set_fpcr(0, 0x20)]] {
+            let mut ops = before.clone();
+            ops.push(to_integer(1));
+            assert_eq!(
+                cast(ops).opcode,
+                PcodeOpcode::ValueUserOp,
+                "after {before:?}"
+            );
+        }
+    }
+
+    /// FP0 is not the truncated value any more, or need not be.
+    #[test]
+    fn a_move_of_another_value_is_not_a_cast() {
+        let load = op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(register(FP0, 10)),
+            vec![register(FP0, 10), register(FP0, 10)],
+        );
+        let half = op(
+            1,
+            PcodeOpcode::Copy,
+            Some(register(FP0 + 2, 8)),
+            vec![double(0)],
+        );
+        let call = op(1, PcodeOpcode::Call, None, vec![Varnode::constant(0, 4)]);
+        // A branch of FINTRZ's own instruction that may skip it.
+        let mut skip = op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), double(0x80)],
+        );
+        let truncated = |seq_num| to_integral(seq_num, register(FP0, 10), 1);
+        let mut skipped = truncated(1);
+        skipped.address = 0x1000;
+        skip.address = 0x1000;
+        for (ops, why) in [
+            (vec![truncated(0), load, to_integer(2)], "another value"),
+            (vec![truncated(0), half, to_integer(2)], "half replaced"),
+            (vec![truncated(0), call, to_integer(2)], "after a call"),
+            (vec![skip, skipped, to_integer(2)], "a skipped rounding"),
+        ] {
+            assert_eq!(cast(ops).opcode, PcodeOpcode::ValueUserOp, "{why}");
+        }
     }
 }

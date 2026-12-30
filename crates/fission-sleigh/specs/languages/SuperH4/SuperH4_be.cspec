@@ -125,4 +125,12 @@
       </killedbycall>
     </prototype>
   </default_proto>
+  <!-- Fission: LDS to FPSCR exchanges the floating-point register banks when it changes
+       FPSCR.FR. The ABI keeps FR 0, so the decompiler models no effect for it. -->
+  <callotherfixup targetop="exchangeFPRbanks">
+    <pcode>
+      <body><![CDATA[
+      ]]></body>
+    </pcode>
+  </callotherfixup>
 </compiler_spec>

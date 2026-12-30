@@ -17,6 +17,7 @@ define register offset=0x40 size=1   [ TF SVF IPL XF NF ZF VF CF ];	    # Condit
 define register offset=0x50 size=4   PC;			    # Program counter register
 
 define register offset=0xb0 size=4   [ FPCR FPSR FPIAR ];
+define register offset=0xc0 size=1   [ FPCC_N FPCC_Z FPCC_I FPCC_NAN FPCC_S ];	# FPSR condition codes
 define register offset=0xe0 size=8   [ CRP ];
 define register offset=0x100 size=4  [ ISP MSP VBR CACR CAAR AC0 AC1 USP TT0 TT1 ];
 define register offset=0x140 size=4  [ SFC DFC TC ITT0 ITT1 DTT0 DTT1 MMUSR URP SRP PCR CAC ];
@@ -65,10 +66,11 @@ define register offset=0x746 size=10  [ FP7 ];
 @endif
 
 # Floating-point condition code bits within FPSR
-@define N_FP				"FPSR[27,1]"
-@define Z_FP				"FPSR[26,1]"
-@define I_FP				"FPSR[25,1]"
-@define NAN_FP				"FPSR[24,1]"
+@define N_FP				"FPCC_N"
+@define Z_FP				"FPCC_Z"
+@define I_FP				"FPCC_I"
+@define NAN_FP				"FPCC_NAN"
+@define S_FP				"FPCC_S"
 
 define token instr (16)
   mode   = (3,5)
@@ -330,6 +332,7 @@ define context contextreg
   regsanw = (11,13)
   regsanb = (11,13)
   extGUARD = (14,14)        # guard for saving off modes before starting instructions
+  bfkind = (15,16)          # the kind of a bit field, once it is known (see bfbit)
 ;
 
 @ifdef CPU32
@@ -702,6 +705,11 @@ macro addflags(op1,op2) {
  XF = CF;
 }
 
+# The 96-bit memory format of an extended value: sign and exponent, a zero word, the
+# mantissa. C's `long double` is that format, so the decompiler reads both as a copy.
+define pcodeop m68k_memory_from_extended;
+define pcodeop m68k_extended_from_memory;
+
 macro addxflags(op1, op2) {
 	local opSum = op1 + op2;
 	CF = carry(op1, op2) || carry(opSum, zext(XF));
@@ -715,18 +723,12 @@ macro cmpflags(op1,op2) {
 }
 
 macro fstore_x(ea, v) {
-	# A truncation of the parameter itself would take the leading bytes of a
-	# register argument on this big-endian space, so go through a temporary.
-	local value:10 = v;
-	*:2 ea = value(8);
-	*:2 (ea + 2) = 0:2;
-	*:8 (ea + 4) = value:8;
+	*:12 ea = m68k_memory_from_extended(v);
 }
 
 macro fload_x(v, ea) {
-	local hi:2 = *:2 ea;
-	local lo:8 = *:8 (ea + 4);
-	v = (zext(hi) << 64) | zext(lo);
+	local image:12 = *:12 ea;
+	v = m68k_extended_from_memory(image);
 }
 
 macro add(op1, op2res) {
@@ -788,13 +790,16 @@ macro negxsubflags(op1) {
  XF = CF;
 }
 
-# N is the sign bit, Z either zero, NAN any NaN (Table 3-19).
+# N is the sign bit, Z either zero, NAN any NaN (Table 3-19). No conditional test reads N when
+# Z or NAN is set, so N_FP, which the tests read, is only set without them: it is a comparison
+# with zero. S_FP is the sign itself, which FPSR shows.
 macro resflags_fp(result) {
  $(I_FP) = 0;
  $(NAN_FP) = nan(result);
  local high:2 = result(8);
- $(N_FP) = high s< 0;
+ $(S_FP) = high s< 0;
  local zero:10 = int2float(0:4);
+ $(N_FP) = result f< zero;
  $(Z_FP) = result f== zero;
 }
 
@@ -803,7 +808,22 @@ macro cmpflags_fp(dest, source) {
  $(I_FP) = 0;
  $(NAN_FP) = nan(dest) || nan(source);
  $(N_FP) = dest f< source;
+ $(S_FP) = $(N_FP);
  $(Z_FP) = dest f== source;
+}
+
+# FPSR's condition code byte is kept in the flag registers.
+macro packFPSR() {
+ FPSR = (FPSR & 0xf0ffffff) | (zext($(S_FP)) << 27) | (zext($(Z_FP)) << 26)
+        | (zext($(I_FP)) << 25) | (zext($(NAN_FP)) << 24);
+}
+
+macro unpackFPSR() {
+ $(S_FP) = (FPSR & 0x08000000) != 0;
+ $(N_FP) = (FPSR & 0x0d000000) == 0x08000000;
+ $(Z_FP) = (FPSR & 0x04000000) != 0;
+ $(I_FP) = (FPSR & 0x02000000) != 0;
+ $(NAN_FP) = (FPSR & 0x01000000) != 0;
 }
 
 macro bcdflags(result) {
@@ -897,7 +917,7 @@ macro logicalShiftRight(count, register, width) {
 
 macro rotateLeft(count, register, width) {
 	local modcount = count & 63;
-	local turn = modcount & (width - 1);
+	local turn = count & (width - 1);
 	register = (register << turn) | (register >> (width - turn));
 	resflags(register);
 	CF = (modcount != 0) && ((register & 1) != 0);
@@ -906,7 +926,7 @@ macro rotateLeft(count, register, width) {
 
 macro rotateRight(count, register, width) {
 	local modcount = count & 63;
-	local turn = modcount & (width - 1);
+	local turn = count & (width - 1);
 	register = (register << (width - turn)) | (register >> turn);
 	resflags(register);
 	CF = (modcount != 0) && (register s< 0);
@@ -1121,7 +1141,42 @@ bfea: (extw)		is savmod2=7 & regsan=3; extw		[ pcmode=1; ] { build extw; export 
 bfea: (d16)".w"		is savmod2=7 & regsan=0; d16		{ export *[const]:4 d16; }
 bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 
-:bfchg regdn^bfOffWd	is opbig=0xea & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+# A bit field instruction is decoded twice. The first pass leaves in bfkind whether the field
+# is immediate and inside one longword (1), as compilers emit it, or anything else (2): in a
+# register, wrapping around a data register, or running into a fifth byte of memory.
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & mode=0; flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + ((fldoffdat + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + (((fldoffdat $and 7) + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=0 | mode=2 | mode=5 | mode=6 | mode=7); (flddo=1 | flddw=1)) ... & instruction
+		[ bfkind = 2; ]	{}
+
+# A field of kind 1, in disassembly-time values. In its longword it starts at bit bfbit (0 is the
+# sign) and bfafter bits follow it; bfrest is 32 less its width, bfbits its bits in place and
+# bfones the same bits at the bottom.
+bfbyte: val	is fldoffdat			[ val = fldoffdat >> 3; ]			{ export *[const]:4 val; }
+bfbit: val	is savmod1=0 & fldoffdat	[ val = fldoffdat + 0; ]			{ export *[const]:4 val; }
+bfbit: val	is fldoffdat			[ val = fldoffdat $and 7; ]			{ export *[const]:4 val; }
+bfrest: val	is fldwddat			[ val = (32 - fldwddat) $and 31; ]		{ export *[const]:4 val; }
+bfafter: val	is savmod1=0 & fldoffdat & fldwddat	[ val = ((32 - fldwddat) $and 31) - fldoffdat; ]		{ export *[const]:4 val; }
+bfafter: val	is fldoffdat & fldwddat		[ val = ((32 - fldwddat) $and 31) - (fldoffdat $and 7); ]	{ export *[const]:4 val; }
+bfones: val	is fldwddat			[ val = 0xffffffff >> ((32 - fldwddat) $and 31); ]	{ export *[const]:4 val; }
+bfbits: val	is savmod1=0 & fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - fldoffdat); ]	{ export *[const]:4 val; }
+bfbits: val	is fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - (fldoffdat $and 7)); ]	{ export *[const]:4 val; }
+# The bit after a field that starts at the top of a longword, where a search for a one ends.
+bfstop: 0	is fldwddat=0			{ export 0:4; }
+bfstop: val	is fldwddat			[ val = 0x80000000 >> fldwddat; ]		{ export *[const]:4 val; }
+
+:bfchg regdn^bfOffWd	is bfkind=1 & opbig=0xea & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn ^ bfbits;
+}
+
+:bfchg regdn^bfOffWd	is bfkind=2 & opbig=0xea & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1132,7 +1187,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	regdn = (top >> off) | (top << (32 - off));
 }
 
-:bfchg bfea^bfOffWd	is opbig=0xea & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfchg bfea^bfOffWd	is bfkind=1 & opbig=0xea & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data ^ bfbits;
+}
+
+:bfchg bfea^bfOffWd	is bfkind=2 & opbig=0xea & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1152,7 +1216,14 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	*:1 (ea + 4) = tail:1;
 }
 
-:bfclr regdn^bfOffWd	is opbig=0xec & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+:bfclr regdn^bfOffWd	is bfkind=1 & opbig=0xec & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn & ~bfbits;
+}
+
+:bfclr regdn^bfOffWd	is bfkind=2 & opbig=0xec & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1163,7 +1234,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	regdn = (top >> off) | (top << (32 - off));
 }
 
-:bfclr bfea^bfOffWd	is opbig=0xec & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfclr bfea^bfOffWd	is bfkind=1 & opbig=0xec & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data & ~bfbits;
+}
+
+:bfclr bfea^bfOffWd	is bfkind=2 & opbig=0xec & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1183,17 +1263,32 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	*:1 (ea + 4) = tail:1;
 }
 
-:bfexts regdn^bfOffWd,f_reg	is opbig=0xeb & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+:bfexts regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xeb & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = top s>> bfrest;
+}
+
+:bfexts regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xeb & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
 	local field = top >> (32 - wd);
 	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
-	local signed:4 = top s>> (32 - wd);
-	f_reg = signed;
+	f_reg = top s>> (32 - wd);
 }
 
-:bfexts bfea^bfOffWd,f_reg	is opbig=0xeb & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfexts bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xeb & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = top s>> bfrest;
+}
+
+:bfexts bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xeb & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1209,7 +1304,14 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	f_reg = signed:4;
 }
 
-:bfextu regdn^bfOffWd,f_reg	is opbig=0xe9 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+:bfextu regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xe9 & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field;
+}
+
+:bfextu regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xe9 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1218,7 +1320,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	f_reg = field;
 }
 
-:bfextu bfea^bfOffWd,f_reg	is opbig=0xe9 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfextu bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xe9 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field;
+}
+
+:bfextu bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xe9 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1233,7 +1344,14 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	f_reg = field:4;
 }
 
-:bfffo regdn^bfOffWd,f_reg	is opbig=0xed & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+:bfffo regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xed & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_off & bfstop & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = f_off + lzcount(top | bfstop);
+}
+
+:bfffo regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xed & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1242,7 +1360,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	f_reg = off + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;
 }
 
-:bfffo bfea^bfOffWd,f_reg	is opbig=0xed & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfffo bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xed & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_off & bfstop & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = f_off + lzcount(top | bfstop);
+}
+
+:bfffo bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xed & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1257,11 +1384,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	f_reg = f_off + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;
 }
 
-:bfins f_reg,regdn^bfOffWd	is opbig=0xef & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+:bfins f_reg,regdn^bfOffWd	is bfkind=1 & opbig=0xef & op67=3 & mode=0 & regdn; bfOffWd & bfrest & bfbits & bfones & bfafter & f_reg {
+	local source:4 = f_reg << bfrest;
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	regdn = (regdn & ~bfbits) | ((f_reg & bfones) << bfafter);
+}
+
+:bfins f_reg,regdn^bfOffWd	is bfkind=2 & opbig=0xef & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
-	local field = top >> (32 - wd);
 	local source:4 = f_reg << (32 - wd);
 	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
 	local mask:4 = 0xffffffff:4 << (32 - wd);
@@ -1269,7 +1401,15 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	regdn = (top >> off) | (top << (32 - off));
 }
 
-:bfins f_reg,bfea^bfOffWd	is opbig=0xef & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfins f_reg,bfea^bfOffWd	is bfkind=1 & opbig=0xef & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfrest & bfbits & bfones & bfafter & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local source:4 = f_reg << bfrest;
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	*:4 ea = (data & ~bfbits) | ((f_reg & bfones) << bfafter);
+}
+
+:bfins f_reg,bfea^bfOffWd	is bfkind=2 & opbig=0xef & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1279,7 +1419,6 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	data = data | (zext(*:1 (ea + 4)) << 24);
 <have>
 	local top:8 = data << bit;
-	local field = top >> (64 - wd);
 	local source:4 = f_reg << (32 - wd);
 	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
 	local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;
@@ -1290,7 +1429,14 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	*:1 (ea + 4) = tail:1;
 }
 
-:bfset regdn^bfOffWd	is opbig=0xee & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+:bfset regdn^bfOffWd	is bfkind=1 & opbig=0xee & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn | bfbits;
+}
+
+:bfset regdn^bfOffWd	is bfkind=2 & opbig=0xee & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1301,7 +1447,16 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	regdn = (top >> off) | (top << (32 - off));
 }
 
-:bfset bfea^bfOffWd	is opbig=0xee & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bfset bfea^bfOffWd	is bfkind=1 & opbig=0xee & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data | bfbits;
+}
+
+:bfset bfea^bfOffWd	is bfkind=2 & opbig=0xee & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1321,7 +1476,13 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	*:1 (ea + 4) = tail:1;
 }
 
-:bftst regdn^bfOffWd	is opbig=0xe8 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+:bftst regdn^bfOffWd	is bfkind=1 & opbig=0xe8 & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+}
+
+:bftst regdn^bfOffWd	is bfkind=2 & opbig=0xe8 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local off = f_off & 31;
 	local top:4 = (regdn << off) | (regdn >> (32 - off));
@@ -1329,7 +1490,15 @@ bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
 	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
 }
 
-:bftst bfea^bfOffWd	is opbig=0xe8 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+:bftst bfea^bfOffWd	is bfkind=1 & opbig=0xe8 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+}
+
+:bftst bfea^bfOffWd	is bfkind=2 & opbig=0xe8 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
 	local wd = ((f_wd - 1) & 31) + 1;
 	local ea = bfea + (f_off s>> 3);
 	local bit = f_off & 7;
@@ -1649,6 +1818,11 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 	if (regdnw!=-1) goto addr16;
 }
 
+# division_result(overflow, old, new): what a divide leaves in its destination, which
+# is `old` when the quotient does not fit. A compiler's division never relies on that (C leaves
+# it undefined), so the decompiler reads the operation as `new`.
+define pcodeop division_result;
+
 :divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
 	local denom = sext(eaw);
 	local divis = reg9dn;
@@ -1658,8 +1832,7 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 	VF = div != sext(div:2);
 	local low:2 = div:2;
 	resflags(low);
-	local keep = 0 - zext(VF);
-	reg9dn = (divis & keep) | (((rem << 16) | (div & 0xffff)) & ~keep);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
 }
 
 :divu.w eaw,reg9dn		is (op=8 & reg9dn & op68=3)... & eaw
@@ -1672,8 +1845,7 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 	VF = div > 0xffff;
 	local low:2 = div:2;
 	resflags(low);
-	local keep = 0 - zext(VF);
-	reg9dn = (divis & keep) | (((rem << 16) | (div & 0xffff)) & ~keep);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
 }
 
 #remyes: "s"			is regdq & (regdr=regdq) & divsgn=1				{ }
@@ -1703,9 +1875,8 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=0 {
 	local quot = divi / denom;
 	local rem = divi % denom;
 	VF = quot > 0xffffffff;
-	local keep:4 = 0 - zext(VF);
-	regdr = (regdr & keep) | (rem:4 & ~keep);
-	regdq = (regdq & keep) | (quot:4 & ~keep);
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
 	export regdq;
 }
 
@@ -1719,7 +1890,7 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	local rem = divis s% denom;
 	local quot = divis s/ denom;
 	VF = (divis == 0x80000000) && (denom == 0xffffffff);
-	regdr = rem | (regdr & (0 - zext(VF)));
+	regdr = division_result(VF, regdr, rem);
 	regdq = quot;
 	export regdq;
 }
@@ -1730,9 +1901,8 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
 	local quot=divi s/ denom;
 	local rem=divi s% denom;
 	VF = quot != sext(quot:4);
-	local keep:4 = 0 - zext(VF);
-	regdr = (regdr & keep) | (rem:4 & ~keep);
-	regdq = (regdq & keep) | (quot:4 & ~keep);
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
 	export regdq;
 }
 
@@ -2183,7 +2353,7 @@ epw: (d16, regan) is regan; d16 { local tmp = regan + d16; export tmp; }
 mulsize: "s.l"			is divsgn=1						{ }
 mulsize: "u.l"			is divsgn=0						{ }
 
-submul: regdq			is regdq & divsgn=1 & divsz=0			{ tmp1:8 = sext(glbdenom); tmp2:8 = sext(regdq); local res = tmp1 * tmp2; regdq = res:4; resflags(regdq); VF = res != sext(regdq); CF=0; }
+submul: regdq			is regdq & divsgn=1 & divsz=0			{ tmp1:8 = sext(glbdenom); tmp2:8 = sext(regdq); local res = tmp1 * tmp2; regdq = glbdenom * regdq; resflags(regdq); VF = res != sext(regdq); CF=0; }
 submul: regdr-regdq		is regdq & divsgn=1 & divsz=1 & regdr	{
 	tmp1:8 = sext(glbdenom);
 	tmp2:8 = sext(regdq);
@@ -2194,7 +2364,7 @@ submul: regdr-regdq		is regdq & divsgn=1 & divsz=1 & regdr	{
 	CF=0;
 	VF=0;
 }
-submul: regdq			is regdq & divsgn=0 & divsz=0			{ tmp1:8 = zext(glbdenom); tmp2:8 = zext(regdq); local res = tmp1 * tmp2; regdq = res:4; resflags(regdq); VF = res != zext(regdq); CF=0; }
+submul: regdq			is regdq & divsgn=0 & divsz=0			{ tmp1:8 = zext(glbdenom); tmp2:8 = zext(regdq); local res = tmp1 * tmp2; regdq = glbdenom * regdq; resflags(regdq); VF = res != zext(regdq); CF=0; }
 submul: regdr-regdq		is regdq & divsgn=0 & divsz=1 & regdr	{
 	tmp1:8 = zext(glbdenom);
 	tmp2:8 = zext(regdq);
@@ -2574,10 +2744,10 @@ fcc: "ne"	is fcode=0x0e			{ tmp:1 = !$(Z_FP); export tmp; }
 fcc: "gt"	is fcode=0x12			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); export tmp; }
 fcc: "ngt"	is fcode=0x1d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); export tmp; }
 fcc: "ge"	is fcode=0x13			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); export tmp; }
-fcc: "nge"	is fcode=0x1c			{ tmp:1 = $(NAN_FP) || ($(N_FP) && !$(Z_FP)); export tmp; }
-fcc: "lt"	is fcode=0x14			{ tmp:1 = $(N_FP) && !($(NAN_FP) || $(Z_FP)); export tmp; }
-fcc: "nlt"	is fcode=0x1b			{ tmp:1 = $(NAN_FP) || $(Z_FP) || !$(N_FP); export tmp; }
-fcc: "le"	is fcode=0x15			{ tmp:1 = $(Z_FP) || ($(N_FP) && !$(NAN_FP)); export tmp; }
+fcc: "nge"	is fcode=0x1c			{ tmp:1 = $(NAN_FP) || $(N_FP); export tmp; }
+fcc: "lt"	is fcode=0x14			{ tmp:1 = $(N_FP); export tmp; }
+fcc: "nlt"	is fcode=0x1b			{ tmp:1 = !$(N_FP); export tmp; }
+fcc: "le"	is fcode=0x15			{ tmp:1 = $(Z_FP) || $(N_FP); export tmp; }
 fcc: "nle"	is fcode=0x1a			{ tmp:1 = $(NAN_FP) || !($(N_FP) || $(Z_FP)); export tmp; }
 fcc: "gl"	is fcode=0x16			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); export tmp; }
 fcc: "ngl"	is fcode=0x19			{ tmp:1 = $(NAN_FP) || $(Z_FP); export tmp; }
@@ -2586,10 +2756,10 @@ fcc: "ngle"	is fcode=0x18			{ tmp:1 = $(NAN_FP); export tmp; }
 fcc: "ogt"	is fcode=0x02			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); export tmp; }
 fcc: "ule"	is fcode=0x0d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); export tmp; }
 fcc: "oge"	is fcode=0x03			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); export tmp; }
-fcc: "ult"	is fcode=0x0c			{ tmp:1 = $(NAN_FP) || ($(N_FP) && !$(Z_FP)); export tmp; }
-fcc: "olt"	is fcode=0x04			{ tmp:1 = $(N_FP) && !($(NAN_FP) || $(Z_FP)); export tmp; }
-fcc: "uge"	is fcode=0x0b			{ tmp:1 = $(NAN_FP) || $(Z_FP) || !$(N_FP); export tmp; }
-fcc: "ole"	is fcode=0x05			{ tmp:1 = $(Z_FP) || ($(N_FP) && !$(NAN_FP)); export tmp; }
+fcc: "ult"	is fcode=0x0c			{ tmp:1 = $(NAN_FP) || $(N_FP); export tmp; }
+fcc: "olt"	is fcode=0x04			{ tmp:1 = $(N_FP); export tmp; }
+fcc: "uge"	is fcode=0x0b			{ tmp:1 = !$(N_FP); export tmp; }
+fcc: "ole"	is fcode=0x05			{ tmp:1 = $(Z_FP) || $(N_FP); export tmp; }
 fcc: "ugt"	is fcode=0x0a			{ tmp:1 = $(NAN_FP) || !($(N_FP) || $(Z_FP)); export tmp; }
 fcc: "ogl"	is fcode=0x06			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); export tmp; }
 fcc: "ueq"	is fcode=0x09			{ tmp:1 = $(NAN_FP) || $(Z_FP); export tmp; }
@@ -2633,37 +2803,20 @@ fprec: "p"                  is ffmt=7              {}
 # 2 = Extended-Precision real
 # 3 = Packed-decimal real
 # 5 = Double-Precision real
-# FINT rounds to an integral value by FPCR; FINTRZ always toward zero. A NaN, an
-# infinity and anything of magnitude 2^63 or more is already integral. The result
-# keeps the sign of the source, so a value that rounds to zero from below is -0.
+# round_to_integral(x, mode): x rounded to an integral value of its format; mode 0 is to
+# nearest, 1 toward zero, 2 up and 3 down.
+define pcodeop round_to_integral;
+# __m68k_fround(x, FPCR): x rounded by FPCR.RND to an integer, saturated at its size.
 define pcodeop __m68k_fround;
 
-macro fintrz(dest, source) {
-	local value:10 = source;
-	dest = value;
-	local two62:10 = int2float(0x4000000000000000:8);
-	local two:10 = int2float(2:4);
-	local limit:10 = two62 f* two;
-	if (nan(value) || (limit f<= abs(value))) goto <done>;
-	local whole:8 = trunc(value);
-	local high:2 = value(8);
-	local sign:10 = zext(high >> 15) << 79;
-	dest = int2float(whole) | sign;
-	<done>
+# FPCR.RND (bits 5-4) counts up and down the other way round.
+macro fint(dest, source) {
+	local rnd:4 = (FPCR >> 4) & 3;
+	dest = round_to_integral(source, rnd ^ (rnd >> 1));
 }
 
-macro fint(dest, source) {
-	local value:10 = source;
-	dest = value;
-	local two62:10 = int2float(0x4000000000000000:8);
-	local two:10 = int2float(2:4);
-	local limit:10 = two62 f* two;
-	if (nan(value) || (limit f<= abs(value))) goto <done>;
-	local whole:8 = __m68k_fround(value, FPCR);
-	local high:2 = value(8);
-	local sign:10 = zext(high >> 15) << 79;
-	dest = int2float(whole) | sign;
-	<done>
+macro fintrz(dest, source) {
+	dest = round_to_integral(source, 1:4);
 }
 
 # The 96-bit extended format: sign and exponent, a zero word, the mantissa.
@@ -2873,8 +3026,8 @@ kfact: {fkfacreg}	is fkfacreg & $(FPREC_Pd) { export fkfacreg; }
 #Special case for FMOVEM.L and must occur before it within this file
 :fmove.l	e2l, FPCR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPCR; f1415=2 & fdr=0 & f1012=4 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPCR = e2l; }
 :fmove.l	FPCR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPCR; f1415=2 & fdr=1 & f1012=4 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPCR; }
-:fmove.l	e2l, FPSR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=0 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPSR = e2l; }
-:fmove.l	FPSR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=1 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPSR; }
+:fmove.l	e2l, FPSR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=0 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPSR = e2l; unpackFPSR(); }
+:fmove.l	FPSR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=1 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { packFPSR(); e2l = FPSR; }
 :fmove.l	e2l, FPIAR	is op=15 & $(FP_COP) & op68=0 & FPIAR; f1415=2 & fdr=0 & f1012=1 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPIAR = e2l; }
 :fmove.l	FPIAR, e2l	is op=15 & $(FP_COP) & op68=0 & FPIAR; f1415=2 & fdr=1 & f1012=1 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPIAR; }
 
@@ -3013,7 +3166,7 @@ define pcodeop fmovem;
 # Memory to Floating point control register
 m2fpC2:   FPCR				is FPCR & f12=1				{ FPCR = *movemptr; movemptr = movemptr + 12; }
 m2fpC2:   					is f12=0					{ }
-m2fpC1:   m2fpC2" "FPSR		is FPSR & f11=1 & m2fpC2	{ FPSR = *movemptr; movemptr = movemptr + 12; }
+m2fpC1:   m2fpC2" "FPSR		is FPSR & f11=1 & m2fpC2	{ FPSR = *movemptr; unpackFPSR(); movemptr = movemptr + 12; }
 m2fpC1:   m2fpC2			is f11=0 & m2fpC2			{ }
 m2fpC0: { m2fpC1" "FPIAR }	is FPIAR & f10=1 & m2fpC1	{ FPIAR = *movemptr; movemptr = movemptr + 12; }
 m2fpC0: { m2fpC1 }			is f10=0 & m2fpC1			{ }
@@ -3021,7 +3174,7 @@ m2fpC0: { m2fpC1 }			is f10=0 & m2fpC1			{ }
 # Floating point control register to Memory
 fp2mC2:   FPCR				is FPCR & f12=1				{ *movemptr = FPCR; movemptr = movemptr + 12; }
 fp2mC2:   					is f12=0					{ }
-fp2mC1:   fp2mC2" "FPSR		is FPSR & f11=1 & fp2mC2	{ *movemptr = FPSR; movemptr = movemptr + 12; }
+fp2mC1:   fp2mC2" "FPSR		is FPSR & f11=1 & fp2mC2	{ packFPSR(); *movemptr = FPSR; movemptr = movemptr + 12; }
 fp2mC1:   fp2mC2			is f11=0 & fp2mC2			{ }
 fp2mC0: { fp2mC1" "FPIAR }	is FPIAR & f10=1 & fp2mC1	{ *movemptr = FPIAR; movemptr = movemptr + 12; }
 fp2mC0: { fp2mC1 }			is f10=0 & fp2mC1			{ }
