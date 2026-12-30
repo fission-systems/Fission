@@ -574,6 +574,48 @@ impl X64Emitter {
         self.modrm(3, 0, dst.low());
         self.movzx_r64_r8(dst, dst);
     }
+
+    pub fn cqo(&mut self) {
+        self.emit_u8(0x48);
+        self.emit_u8(0x99);
+    }
+
+    /// Unsigned 128/64 divide `RDX:RAX / src` → `RAX` (quot), `RDX` (rem).
+    pub fn div_r64(&mut self, src: Gpr) {
+        self.rex_force(true, 0, 0, src.hi());
+        self.emit_u8(0xF7);
+        self.modrm(3, 6, src.low());
+    }
+
+    /// Signed 128/64 divide `RDX:RAX / src` → `RAX` (quot), `RDX` (rem).
+    pub fn idiv_r64(&mut self, src: Gpr) {
+        self.rex_force(true, 0, 0, src.hi());
+        self.emit_u8(0xF7);
+        self.modrm(3, 7, src.low());
+    }
+
+    pub fn popcnt_r64_r64(&mut self, dst: Gpr, src: Gpr) {
+        self.emit_u8(0xF3);
+        self.rex_force(true, dst.hi(), 0, src.hi());
+        self.emit_u8(0x0F);
+        self.emit_u8(0xB8);
+        self.modrm(3, dst.low(), src.low());
+    }
+
+    pub fn lzcnt_r64_r64(&mut self, dst: Gpr, src: Gpr) {
+        self.emit_u8(0xF3);
+        self.rex_force(true, dst.hi(), 0, src.hi());
+        self.emit_u8(0x0F);
+        self.emit_u8(0xBD);
+        self.modrm(3, dst.low(), src.low());
+    }
+
+    pub fn cmovcc_r64_r64(&mut self, cond: Cond, dst: Gpr, src: Gpr) {
+        self.rex_force(true, dst.hi(), 0, src.hi());
+        self.emit_u8(0x0F);
+        self.emit_u8(0x40 + cond as u8);
+        self.modrm(3, dst.low(), src.low());
+    }
 }
 
 #[cfg(test)]

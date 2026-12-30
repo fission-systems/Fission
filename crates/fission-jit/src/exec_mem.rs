@@ -5,6 +5,8 @@
 //! `VirtualFree`/`FlushInstructionCache` on Windows; `mmap`/`mprotect`/`munmap`
 //! on Unix).
 
+use crate::context::JitContext;
+use crate::tlb::{SoftTlb, TlbEntry};
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -17,6 +19,10 @@ pub enum ExecMemError {
     OutOfSpace { requested: usize, remaining: usize },
     #[error("patch offset {offset} out of bounds for slab length {len}")]
     PatchOutOfBounds { offset: usize, len: usize },
+    #[error("code slab is not executable (call make_executable first)")]
+    NotExecutable,
+    #[error("direct JIT execution is not supported on this host architecture")]
+    UnsupportedHostArch,
 }
 
 /// W^X-enforced executable memory slab storing compiled native translation blocks.
@@ -141,6 +147,43 @@ impl CodeSlab {
         // SAFETY: `disp_offset < self.used <= self.capacity`, so the pointer stays in bounds.
         os::flush_icache(unsafe { self.ptr.add(disp_offset) }, 4);
         Ok(())
+    }
+
+    /// Invoke a compiled translation block at `slab_offset`.
+    ///
+    /// # Safety
+    /// - The code starting at `slab_offset` must be a valid translation block
+    ///   compiled for [`crate::compiler::HostAbi::host_default`].
+    /// - `ctx` and `tlb` must stay uniquely valid for the duration of the call.
+    pub unsafe fn call_block(
+        &self,
+        slab_offset: usize,
+        ctx: &mut JitContext,
+        tlb: &mut SoftTlb,
+    ) -> Result<(), ExecMemError> {
+        if !self.executable {
+            return Err(ExecMemError::NotExecutable);
+        }
+        let ptr = self
+            .ptr_at(slab_offset)
+            .ok_or(ExecMemError::PatchOutOfBounds {
+                offset: slab_offset,
+                len: self.used,
+            })?;
+        #[cfg(target_arch = "x86_64")]
+        {
+            type BlockFn = extern "C" fn(*mut JitContext, *mut TlbEntry);
+            // SAFETY: caller guarantees `ptr` points to a valid `HostAbi::host_default()`
+            // compiled block inside this RX slab, and `ctx`/`tlb` are valid unique pointers.
+            let func: BlockFn = unsafe { core::mem::transmute(ptr) };
+            func(ctx as *mut JitContext, tlb.as_mut_ptr());
+            Ok(())
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (ptr, ctx, tlb, core::mem::size_of::<TlbEntry>());
+            Err(ExecMemError::UnsupportedHostArch)
+        }
     }
 
     /// Reset the bump cursor (drops all compiled blocks in O(1)).
@@ -346,8 +389,19 @@ mod tests {
 
         slab.make_executable().unwrap();
         assert!(slab.is_executable());
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let mut ctx = JitContext::new();
+            let mut tlb = SoftTlb::new();
+            let err = unsafe { slab.call_block(off1, &mut ctx, &mut tlb) }.unwrap_err();
+            assert_eq!(err, ExecMemError::UnsupportedHostArch);
+        }
         slab.clear().unwrap();
         assert_eq!(slab.used(), 0);
         assert!(!slab.is_executable());
+        let mut ctx = JitContext::new();
+        let mut tlb = SoftTlb::new();
+        let err = unsafe { slab.call_block(0, &mut ctx, &mut tlb) }.unwrap_err();
+        assert_eq!(err, ExecMemError::NotExecutable);
     }
 }

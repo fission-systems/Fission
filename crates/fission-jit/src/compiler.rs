@@ -301,7 +301,34 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
+                if !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                // Fast path: fold signed-32-bit immediate directly into ALU instruction.
+                let imm32 = (b.is_constant
+                    && b.constant_val >= i64::from(i32::MIN)
+                    && b.constant_val <= i64::from(i32::MAX))
+                .then_some(b.constant_val as i32);
+                if let Some(imm) = imm32
+                    && !matches!(op.opcode, PcodeOpcode::IntMult)
+                {
+                    match op.opcode {
+                        PcodeOpcode::IntAdd => self.emitter.add_r64_imm32(Gpr::Rax, imm),
+                        PcodeOpcode::IntSub => self.emitter.sub_r64_imm32(Gpr::Rax, imm),
+                        PcodeOpcode::IntAnd | PcodeOpcode::BoolAnd => {
+                            self.emitter.and_r64_imm32(Gpr::Rax, imm)
+                        }
+                        PcodeOpcode::IntOr | PcodeOpcode::BoolOr => {
+                            self.emitter.or_r64_imm32(Gpr::Rax, imm)
+                        }
+                        PcodeOpcode::IntXor | PcodeOpcode::BoolXor => {
+                            self.emitter.xor_r64_imm32(Gpr::Rax, imm)
+                        }
+                        _ => return false,
+                    }
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
+                if !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
                 match op.opcode {
@@ -318,6 +345,123 @@ impl BlockCompiler {
                         self.emitter.xor_r64_r64(Gpr::Rax, Gpr::Rcx)
                     }
                     _ => return false,
+                }
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry | PcodeOpcode::IntSBorrow => {
+                let (Some(out), Some(a), Some(b)) =
+                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+                else {
+                    return false;
+                };
+                if a.size != 8 || b.size != 8 {
+                    return false;
+                }
+                if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
+                    return false;
+                }
+                let cond = match op.opcode {
+                    PcodeOpcode::IntCarry => {
+                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        Cond::B // CF=1
+                    }
+                    PcodeOpcode::IntSCarry => {
+                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        Cond::O // OF=1
+                    }
+                    _ => {
+                        self.emitter.sub_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        Cond::O // OF=1
+                    }
+                };
+                self.emitter.setcc_bool_r64(cond, Gpr::Rax);
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::IntDiv
+            | PcodeOpcode::IntRem
+            | PcodeOpcode::IntSDiv
+            | PcodeOpcode::IntSRem => {
+                let (Some(out), Some(a), Some(b)) =
+                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+                else {
+                    return false;
+                };
+                if a.size != 8 || b.size != 8 {
+                    return false;
+                }
+                if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
+                    return false;
+                }
+                // Guard divide-by-zero cleanly (Fission policy returns 0).
+                self.emitter.test_r64_r64(Gpr::Rcx, Gpr::Rcx);
+                let zero_patch = self.emitter.jcc_rel32_patchable(Cond::E);
+                let is_signed = matches!(op.opcode, PcodeOpcode::IntSDiv | PcodeOpcode::IntSRem);
+                let is_rem = matches!(op.opcode, PcodeOpcode::IntRem | PcodeOpcode::IntSRem);
+                let overflow_patch = if is_signed {
+                    // Guard `i64::MIN / -1` so `idiv` never raises `#DE`; matches `wrapping_div`/`wrapping_rem`.
+                    self.emitter.cmp_r64_imm32(Gpr::Rcx, -1);
+                    let not_neg1 = self.emitter.jcc_rel32_patchable(Cond::Ne);
+                    self.emitter.mov_r64_imm64(Gpr::Rdx, i64::MIN as u64);
+                    self.emitter.cmp_r64_r64(Gpr::Rax, Gpr::Rdx);
+                    let ovf = self.emitter.jcc_rel32_patchable(Cond::E);
+                    let do_div = self.emitter.position();
+                    self.emitter.patch_rel32(not_neg1, do_div);
+                    self.emitter.cqo();
+                    self.emitter.idiv_r64(Gpr::Rcx);
+                    Some(ovf)
+                } else {
+                    self.emitter.xor_r32_r32(Gpr::Rdx, Gpr::Rdx);
+                    self.emitter.div_r64(Gpr::Rcx);
+                    None
+                };
+                if is_rem {
+                    self.emitter.mov_r64_r64(Gpr::Rax, Gpr::Rdx);
+                }
+                let done_patch = self.emitter.jmp_rel32_patchable();
+                if let Some(ovf) = overflow_patch {
+                    let ovf_pos = self.emitter.position();
+                    self.emitter.patch_rel32(ovf, ovf_pos);
+                    if is_rem {
+                        self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                    }
+                    // For IntSDiv, RAX already holds i64::MIN.
+                    let ovf_done = self.emitter.jmp_rel32_patchable();
+                    let zero_pos = self.emitter.position();
+                    self.emitter.patch_rel32(zero_patch, zero_pos);
+                    self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                    let done_pos = self.emitter.position();
+                    self.emitter.patch_rel32(done_patch, done_pos);
+                    self.emitter.patch_rel32(ovf_done, done_pos);
+                } else {
+                    let zero_pos = self.emitter.position();
+                    self.emitter.patch_rel32(zero_patch, zero_pos);
+                    self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                    let done_pos = self.emitter.position();
+                    self.emitter.patch_rel32(done_patch, done_pos);
+                }
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::PopCount => {
+                let (Some(out), Some(a)) = (op.output.as_ref(), op.inputs.first()) else {
+                    return false;
+                };
+                if !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                self.emitter.popcnt_r64_r64(Gpr::Rax, Gpr::Rax);
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::LzCount => {
+                let (Some(out), Some(a)) = (op.output.as_ref(), op.inputs.first()) else {
+                    return false;
+                };
+                if !matches!(a.size, 1 | 2 | 4 | 8) || !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                self.emitter.lzcnt_r64_r64(Gpr::Rax, Gpr::Rax);
+                let pad_bits = ((8 - a.size) * 8) as i32;
+                if pad_bits > 0 {
+                    self.emitter.sub_r64_imm32(Gpr::Rax, pad_bits);
                 }
                 self.emit_store_vn(out, Gpr::Rax)
             }
@@ -391,10 +535,32 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
+                if matches!(
+                    op.opcode,
+                    PcodeOpcode::IntSLess | PcodeOpcode::IntSLessEqual
+                ) && (a.size != 8 || b.size != 8)
+                {
                     return false;
                 }
-                self.emitter.cmp_r64_r64(Gpr::Rax, Gpr::Rcx);
+                if !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                // Only fold negative sign-extended imm32 when both operands are 64-bit,
+                // because sub-64-bit values are zero-extended into RAX.
+                let can_fold_imm32 = b.is_constant
+                    && ((b.constant_val >= 0 && b.constant_val <= i64::from(i32::MAX))
+                        || (a.size == 8
+                            && b.size == 8
+                            && b.constant_val >= i64::from(i32::MIN)
+                            && b.constant_val <= i64::from(i32::MAX)));
+                if can_fold_imm32 {
+                    self.emitter.cmp_r64_imm32(Gpr::Rax, b.constant_val as i32);
+                } else {
+                    if !self.emit_load_vn(b, Gpr::Rcx) {
+                        return false;
+                    }
+                    self.emitter.cmp_r64_r64(Gpr::Rax, Gpr::Rcx);
+                }
                 let cond = match op.opcode {
                     PcodeOpcode::IntEqual => Cond::E,
                     PcodeOpcode::IntNotEqual => Cond::Ne,
@@ -765,5 +931,181 @@ mod tests {
         let compiled = compiler.compile(0x4000, &ops, 0x4008, 2).unwrap();
         assert_eq!(compiled.ops_compiled, 1);
         assert_eq!(compiled.fell_back_at, Some(1));
+    }
+
+    #[test]
+    fn win64_compiler_lowers_flags_div_bitops_and_imm32_folding() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let ops = vec![
+            op(
+                PcodeOpcode::IntAdd,
+                vec![reg_vn(0, 8), const_vn(123, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSub,
+                vec![reg_vn(0, 8), const_vn((-5i64) as u64, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntAnd,
+                vec![reg_vn(0, 8), const_vn(0xFF, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntOr,
+                vec![reg_vn(0, 8), const_vn(0x100, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntXor,
+                vec![reg_vn(0, 8), const_vn(0x55, 8)],
+                Some(reg_vn(0, 8)),
+            ),
+            op(
+                PcodeOpcode::IntCarry,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(16, 1)),
+            ),
+            op(
+                PcodeOpcode::IntSCarry,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(24, 1)),
+            ),
+            op(
+                PcodeOpcode::IntSBorrow,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(32, 1)),
+            ),
+            op(
+                PcodeOpcode::IntDiv,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(40, 8)),
+            ),
+            op(
+                PcodeOpcode::IntRem,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(48, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSDiv,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(56, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSRem,
+                vec![reg_vn(0, 8), reg_vn(8, 8)],
+                Some(reg_vn(64, 8)),
+            ),
+            op(
+                PcodeOpcode::PopCount,
+                vec![reg_vn(0, 8)],
+                Some(reg_vn(72, 8)),
+            ),
+            op(
+                PcodeOpcode::LzCount,
+                vec![reg_vn(0, 4)],
+                Some(reg_vn(80, 8)),
+            ),
+            op(
+                PcodeOpcode::IntLess,
+                vec![reg_vn(0, 8), const_vn(42, 8)],
+                Some(reg_vn(88, 1)),
+            ),
+        ];
+
+        let compiled = compiler.compile(0x5000, &ops, 0x5040, 15).unwrap();
+        assert_eq!(compiled.ops_compiled, ops.len());
+        assert_eq!(compiled.fell_back_at, None);
+
+        // Verify emitted Win64 sequence disassembles cleanly and contains expected instructions.
+        if let Ok(output) = std::process::Command::new("llvm-mc")
+            .args(["-disassemble", "-triple=x86_64-pc-windows-msvc"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                let hex: Vec<String> = compiled.code.iter().map(|x| format!("0x{x:02x}")).collect();
+                child
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(hex.join(" ").as_bytes())?;
+                child.wait_with_output()
+            })
+        {
+            assert!(
+                output.status.success(),
+                "llvm-mc rejected compiled flags/div/bitops block:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let asm = String::from_utf8_lossy(&output.stdout);
+            assert!(asm.contains("popcnt"), "{asm}");
+            assert!(asm.contains("lzcnt"), "{asm}");
+            assert!(asm.contains("idiv"), "{asm}");
+            assert!(asm.contains("divq") || asm.contains("div\t"), "{asm}");
+            assert!(asm.contains("cqto") || asm.contains("cqo"), "{asm}");
+            assert!(asm.contains("setb") && asm.contains("seto"), "{asm}");
+            assert!(
+                asm.contains("subq\t$32, %rax") || asm.contains("sub\trax, 32"),
+                "{asm}"
+            );
+        }
+    }
+
+    #[test]
+    fn sub64_carry_div_and_signed_cmp_fall_back_safely() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        for opcode in [
+            PcodeOpcode::IntCarry,
+            PcodeOpcode::IntSCarry,
+            PcodeOpcode::IntSBorrow,
+            PcodeOpcode::IntDiv,
+            PcodeOpcode::IntRem,
+            PcodeOpcode::IntSDiv,
+            PcodeOpcode::IntSRem,
+            PcodeOpcode::IntSLess,
+            PcodeOpcode::IntSLessEqual,
+        ] {
+            let ops = vec![op(
+                opcode,
+                vec![reg_vn(0, 4), reg_vn(8, 4)],
+                Some(reg_vn(16, 4)),
+            )];
+            let compiled = compiler.compile(0x6000, &ops, 0x6004, 1).unwrap();
+            assert_eq!(compiled.ops_compiled, 0, "expected fallback for {opcode:?}");
+            assert_eq!(
+                compiled.fell_back_at,
+                Some(0),
+                "expected fallback for {opcode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn win64_cmp_imm32_does_not_sign_extend_negative_sub64_const() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let ops = vec![op(
+            PcodeOpcode::IntEqual,
+            vec![reg_vn(0, 4), const_vn((-1i64) as u64, 4)],
+            Some(reg_vn(8, 1)),
+        )];
+        let compiled = compiler.compile(0x7000, &ops, 0x7004, 1).unwrap();
+        assert_eq!(compiled.ops_compiled, 1);
+        assert_eq!(compiled.fell_back_at, None);
+        // Must load constant into RCX and emit `cmp rax, rcx` (48 39 C8), NOT `cmp rax, -1` (48 83 F8 FF).
+        assert!(
+            compiled.code.windows(3).any(|w| w == [0x48, 0x39, 0xC8]),
+            "expected cmp rax, rcx for sub-64 negative const"
+        );
+        assert!(
+            !compiled
+                .code
+                .windows(4)
+                .any(|w| w == [0x48, 0x83, 0xF8, 0xFF]),
+            "unexpected sign-extended cmp rax, -1 for sub-64 const"
+        );
     }
 }
