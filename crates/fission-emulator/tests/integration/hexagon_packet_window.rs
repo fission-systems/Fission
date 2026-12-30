@@ -79,12 +79,16 @@ fn a_hexagon_packet_crossbuilds_earlier_words_while_decoding_a_block() {
 /// boundary are part of the decode window when that page is executable.
 #[test]
 fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
-    // The four-word packet starts two words before the boundary.
+    // `llvm-mc -triple=hexagon`: one four-word packet, two words on each page,
+    // { r3:2 = mpyu(r0,r1); r5:4 = lsr(r3:2,#1); r1 = add(r0,#-1);
+    //   p0 = cmp.gt(r0,#-1) }, then { r0 = r1; jumpr r31 }.
     const START: u64 = 0x1ff8;
     const DONE: u64 = 0x1000;
-    let mut code = PACKET[..16].to_vec();
-    code.extend([0x00, 0xc0, 0x9f, 0x52]); // { jumpr r31 }
-    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.clone()))
+    let code = [
+        0x02, 0x41, 0x40, 0xe5, 0x24, 0x41, 0x02, 0x80, 0xe1, 0x7f, 0xe0, 0xbf, 0xe0, 0xff, 0x60,
+        0x75, 0xc0, 0x3f, 0x10, 0x50,
+    ];
+    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.to_vec()))
         .format("raw")
         .is_64bit(false)
         .image_base(START)
@@ -123,8 +127,8 @@ fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
     emu.run_until_pc(DONE)
         .expect("a packet word decodes across the page boundary");
     assert_eq!(
-        emu.read_register_u64("R1").expect("R1"),
+        emu.read_register_u64("R0").expect("R0"),
         6,
-        "add R1, R0, #-1"
+        "r0 = r1 = 7 - 1"
     );
 }
