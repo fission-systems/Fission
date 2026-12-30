@@ -179,6 +179,31 @@ impl<'a> PreviewBuilder<'a> {
             .then(|| name.clone())
     }
 
+    /// Whether `name` is the variable a guarded call shares with the values
+    /// `output`'s register keeps when the call is skipped, for a write at the
+    /// site that replaces one of them. The cover reads the branches inside the
+    /// instructions as straight-line code and calls these values interfering,
+    /// but the register holds one of them at a time. Only another storage's
+    /// claim on the name can conflict with the write.
+    pub(super) fn is_variable_of_register_past_guarded_call(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        name: &str,
+    ) -> bool {
+        self.call_result_bindings.iter().any(|(site, bound)| {
+            bound == name
+                && self.call_result_carriers.get(site).is_some_and(|register| {
+                    register.offset == output.offset && register.size == output.size
+                })
+                && self.op_is_inside_same_block_forward_cmov_body(
+                    self.pcode_block(site.block_idx),
+                    site.op_idx,
+                )
+        }) && !self.cover_proves_other_storage_claim_interferes(block_idx, op_idx, output, name)
+    }
+
     /// Whether the path that skips the guarded call at `call_idx` keeps a value
     /// the function wrote to the primary return register. An argument that was
     /// already in the register, or an earlier call's result, does not show that
