@@ -691,7 +691,7 @@ impl ElfLoader {
                 .unwrap_or(0);
         }
         let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
-        let (architecture, load_spec) = Self::resolve_load_spec(
+        let (mut architecture, mut load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
@@ -700,6 +700,37 @@ impl ElfLoader {
             compiler_hint,
             language,
         )?;
+
+        // `.PPC.EMB.apuinfo` names the e500 units the object uses, which the
+        // ELF header does not: the default language decodes neither SPE nor
+        // `isel`.
+        if language.is_none() && header.machine == EM_PPC && endian == Endian::Big {
+            let variant = sections_info
+                .iter()
+                .find(|section| section.name == ".PPC.EMB.apuinfo")
+                .and_then(|section| {
+                    let start = usize::try_from(section.file_offset).ok()?;
+                    let end = start.checked_add(usize::try_from(section.file_size).ok()?)?;
+                    ppc_variant_from_apuinfo(data.as_slice().get(start..end)?)
+                });
+            if let Some(variant) = variant {
+                architecture = fission_core::architecture::ArchitectureDescriptor::new(
+                    "PowerPC",
+                    "big",
+                    32,
+                    variant,
+                    None,
+                    "ELF APUinfo note",
+                );
+                load_spec = fission_core::architecture::BinaryLoadSpec::new(
+                    "ELF",
+                    image_base,
+                    format!("PowerPC:BE:32:{variant}"),
+                    "default",
+                    "elf-apuinfo",
+                );
+            }
+        }
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {
@@ -765,5 +796,64 @@ impl ElfLoader {
             .low_bit_mode_starts(low_bit_mode_starts)
             .mapped_data_ranges(mapped_data_ranges(mapping_marks))
             .build()
+    }
+}
+
+/// The 32-bit PowerPC language variant a big-endian `.PPC.EMB.apuinfo` note
+/// calls for: `e500` for the SPE and embedded floating-point units, `e500mc`
+/// for `isel` alone (what `-mcpu=e500mc` records). Each word of the note's
+/// descriptor is `unit << 16 | revision` (PowerPC EABI).
+fn ppc_variant_from_apuinfo(note: &[u8]) -> Option<&'static str> {
+    const ISEL: u16 = 0x40;
+    const SPE_UNITS: std::ops::RangeInclusive<u16> = 0x100..=0x103;
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(note.get(at..at + 4)?.try_into().ok()?))
+    };
+    if word(0)? != 8 || word(8)? != 2 || note.get(12..20)? != b"APUinfo\0" {
+        return None;
+    }
+    let size = usize::try_from(word(4)?).ok()?;
+    let units: Vec<u16> = note
+        .get(20..20usize.checked_add(size)?)?
+        .chunks_exact(4)
+        .map(|unit| u16::from_be_bytes([unit[0], unit[1]]))
+        .collect();
+    if units.iter().any(|unit| SPE_UNITS.contains(unit)) {
+        Some("e500")
+    } else {
+        units.contains(&ISEL).then_some("e500mc")
+    }
+}
+
+#[cfg(test)]
+mod apuinfo_tests {
+    use super::ppc_variant_from_apuinfo;
+
+    fn note(units: &[u32]) -> Vec<u8> {
+        let mut note = Vec::new();
+        for word in [8, 4 * units.len() as u32, 2] {
+            note.extend_from_slice(&word.to_be_bytes());
+        }
+        note.extend_from_slice(b"APUinfo\0");
+        for unit in units {
+            note.extend_from_slice(&unit.to_be_bytes());
+        }
+        note
+    }
+
+    #[test]
+    fn apuinfo_units_choose_the_language_variant() {
+        // The bytes `powerpc-linux-gnu-gcc -mcpu=e500mc` writes.
+        assert_eq!(
+            ppc_variant_from_apuinfo(&note(&[0x0040_0001])),
+            Some("e500mc")
+        );
+        assert_eq!(
+            ppc_variant_from_apuinfo(&note(&[0x0040_0001, 0x0100_0001])),
+            Some("e500")
+        );
+        assert_eq!(ppc_variant_from_apuinfo(&note(&[0x0041_0001])), None);
+        assert_eq!(ppc_variant_from_apuinfo(&note(&[0x0040_0001])[..22]), None);
+        assert_eq!(ppc_variant_from_apuinfo(&[]), None);
     }
 }

@@ -1384,7 +1384,14 @@ impl EmulatorHarness {
     pub fn call(&mut self, address: u64, args: &[u64]) -> Result<CallOutcome> {
         self.emu.clear_all_breakpoints();
         self.prepare_call(address, args)?;
+        let before = unanswered_counts(&self.emu.metrics);
         let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
+        // The harness runs on past an operation nothing answers, with zero in
+        // its place: whatever the call then returns is not the guest's.
+        let unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        if !unanswered.is_empty() {
+            bail!("call reached unanswered guest operations: {unanswered:?}");
+        }
         self.finish_outcome(outcome)
     }
 

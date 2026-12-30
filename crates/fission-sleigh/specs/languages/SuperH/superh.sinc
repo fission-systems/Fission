@@ -1104,183 +1104,57 @@ MovMUReg2: MovMUReg2_15 is MovMUReg2_15 {
 @if (SH_VERSION == "2") || (SH_VERSION == "2A")
 :mac.l  @rm_04_07+,@rn_08_11+  is opcode_12_15=0b0000 & rn_08_11 & rm_04_07 & opcode_00_03=0b1111 
 {
-    # FIXME: review this instruction
-    
-    local RnL;
-    local RnH;
-    local RmL;
-    local RmH;
-    local Res0;
-    local Res1:4;
-    local Res2:4;
-    
-    local temp0;
-    local temp1:4;
-    local temp2:4;
-    local temp3;
-    
-    local tempm:4;
-    local tempn:4;
-    local fnLmL:4;
-    
-    tempn = *:4 rn_08_11;
-    rn_08_11 = rn_08_11 + 4;
-    tempm = *:4 rm_04_07;
-    rm_04_07 = rm_04_07 + 4;
-
-    fnLmL = -1 * zext((tempn ^ tempm) s<0);
-    
-    if( tempn s>= 0) goto <SKIP_TEMPN>;
-    tempn = 0 - tempn;
-    
-    <SKIP_TEMPN>
-    if( tempm s>= 0) goto <SKIP_TEMPM>;
-    tempm = 0 - tempm;
-    
-    <SKIP_TEMPM>
-    
-    temp1 = tempn;
-    temp2 = tempm;
-    
-    RnL = temp1 & 0x0000FFFF;
-    RnH = (temp1 >> 16) & 0x0000FFFF;
-    RmL = temp2 & 0x0000FFFF;
-    RmH = (temp2 >> 16) & 0x0000FFFF;
-    temp0 = RmL * RnL;
-    temp1 = RmH * RnL;
-    temp2 = RmL * RnH;
-    temp3 = RmH * RnH;
-
-    Res2 = 0;
-    Res1 = temp1 + temp2;
-    
-    if(Res2 >= temp1) goto <SKIP_RES2_ADD>;
-    Res2 = Res2 + 0x00010000;              
-    <SKIP_RES2_ADD>
-    
-    temp1 = (Res1 << 16) & 0xFFFF0000;
-
-    Res0 = temp0 + temp1;    
-    Res2 = Res2 + zext(Res0 < temp0);
-    
-    Res2 = Res2 + ((Res1 >> 16) & 0x0000FFFF) + temp3;
-
-    if(fnLmL s>= 0) goto <CHECK_S>;
-    Res2 = ~Res2;
-    
-    if(Res0 == 0) goto <RES0_0>;
-    Res0 = (~Res0) + 1;
-    goto <CHECK_S>;
-    
-    <RES0_0>
-    Res2 = Res2 + 1;
-    
-    <CHECK_S>
-    
-    if($(S_FLAG) != 1) goto <S_0>;
-    
-    Res0 = macl + Res0;
-    Res2 = Res2 + zext(macl > Res0);
-    
-    Res2 = Res2 + (mach & 0x0000FFFF);
-    
-    if((Res2 s>= 0) || Res2 >= 0xFFFF8000) goto <SKIP_1>;
-    Res2 = 0xFFFF8000;
-    Res0 = 0x00000000;
-    
-    <SKIP_1>    
-    if((Res2 s<= 0) || Res2 <= 0x00007FFF) goto <SKIP_2>;
-    Res2 = 0x00007FFF;
-    Res0 = 0xFFFFFFFF;
-    
-    <SKIP_2>
-    mach = (Res2 & 0x0000FFFF) | (mach & 0xFFFF0000);
-    macl = Res0;
-    
-    goto <END>;
-    
-    <S_0>
-    Res0 = macl + Res0;
-    Res2 = Res2 + zext(macl > Res0);
-    
-    Res2 = Res2 + mach;
-    mach = Res2;
-    macl = Res0;
-    
-    <END>
+	local tmpN:8 = sext(*:4 rn_08_11);
+	rn_08_11 = rn_08_11 + 4;
+	local tmpM:8 = sext(*:4 rm_04_07);
+	rm_04_07 = rm_04_07 + 4;
+	local mac:8 = zext(macl) + (zext(mach) << 32);
+	local product:8 = tmpM * tmpN;
+	if ($(S_FLAG) == 0) goto <unsaturated>;
+	# S=1: MACH[15:0]:MACL saturates at 48 bits; MACH[31:16] is kept.
+	mac = ((mac << 16) s>> 16) + product;
+	if (mac s>= 0xffff800000000000) goto <notBelow>;
+	mac = 0xffff800000000000;
+	<notBelow>
+	if (mac s<= 0x00007fffffffffff) goto <notAbove>;
+	mac = 0x00007fffffffffff;
+	<notAbove>
+	macl = mac[0,32];
+	mach = (mach & 0xffff0000) | (mac[32,32] & 0x0000ffff);
+	goto <end>;
+	<unsaturated>
+	mac = mac + product;
+	macl = mac[0,32];
+	mach = mac[32,32];
+	<end>
 }
 @endif
 
 :mac.w  @rm_04_07+,@rn_08_11+  is opcode_12_15=0b0100 & rn_08_11 & rm_04_07 & opcode_00_03=0b1111 
 {
-    # FIXME: review this instruction
-    
-    local tempm:4;
-    local tempn:4;
-    local dest;
-    local src:4; 
-    local ans;
-    local templ:4;
-    
-    tempn = *:2 rn_08_11;
-    rn_08_11 = rn_08_11 + 2;    
-    tempm = *:2 rm_04_07;
-    rm_04_07 = rm_04_07 + 2;
-    
-    templ = macl;
-    tempm = sext(tempn:2) * sext(tempm:2);
-    
-    dest = (macl s< 0);
-    
-    src = zext(1*(tempm s>= 0));
-    tempn = sext(-1*(tempm s>= 0));
-
-    src = src + zext(dest);
-    macl = macl + tempm;    
-    
-    ans = (macl s< 0);
-    
-    ans = ans + dest;    
-    
-    # if (S == 1)
-    if($(S_FLAG) != 1) goto <S_0>;
-    
-    if(ans != 1) goto <END>;
-    
+	local tmpN:4 = sext(*:2 rn_08_11);
+	rn_08_11 = rn_08_11 + 2;
+	local tmpM:4 = sext(*:2 rm_04_07);
+	rm_04_07 = rm_04_07 + 2;
+	local product:4 = tmpM * tmpN;
+	if ($(S_FLAG) == 0) goto <unsaturated>;
+	# S=1: MACL saturates at 32 bits.
+	local sum:8 = sext(macl) + sext(product);
+	macl = sum:4;
+	if (sum == sext(sum:4)) goto <end>;
 @if SH_VERSION == "1"
-    if(src != 0 && src != 2) goto <SKIP_BIT>;
-    mach = mach | 0x00000001;    
-    <SKIP_BIT>
+	mach = mach | 1;
 @endif
-
-    if(src == 0) goto <SRC_0>;
-    if(src == 2) goto <SRC_2>;
-    goto <END>;
-    
-    <SRC_0>
-    macl = 0x7FFFFFFF;
-    goto <END>;
-    
-    <SRC_2>
-    macl = 0x80000000;
-    goto <END>;
-    
-    # if (S != 1)
-    <S_0>
-    
-    mach = mach + tempn;
-
-    macl = macl + zext(1*(templ s> macl));
-    
-@if SH_VERSION == "1"
-    if((mach & 0x00000200) == 0) goto <ZERO_EXTEND>;
-    mach = mach | 0xFFFFFC00;
-    goto <END>;
-    <ZERO_EXTEND>
-    mach = mach & 0x000003FF;
-@endif
-
-    <END>    
+	macl = 0x80000000;
+	if (sum s< 0) goto <end>;
+	macl = 0x7fffffff;
+	goto <end>;
+	<unsaturated>
+	local mac:8 = zext(macl) + (zext(mach) << 32);
+	mac = mac + sext(product);
+	macl = mac[0,32];
+	mach = mac[32,32];
+	<end>
 }
 
 @if (SH_VERSION == "2") || (SH_VERSION == "2A")
@@ -1491,7 +1365,7 @@ MovMUReg2: MovMUReg2_15 is MovMUReg2_15 {
 @if SH_VERSION == "2A"
 :shad rm_04_07, rn_08_11   is opcode_12_15=0b0100 & rn_08_11 & rm_04_07 & opcode_00_03=0b1100
 {
-    if (rm_04_07 s> 0) goto <shift_left>;
+    if (rm_04_07 s>= 0) goto <shift_left>;
     if ((rm_04_07 & 0x1f) == 0) goto <shift_right_32>;
     # shift right
     rn_08_11 = rn_08_11 s>> ( ( ~rm_04_07 & 0x1f ) + 1 );
@@ -1523,8 +1397,8 @@ MovMUReg2: MovMUReg2_15 is MovMUReg2_15 {
 @if SH_VERSION == "2A"
 :shld  rm_04_07, rn_08_11   is opcode_12_15=0b0100 & rn_08_11 & rm_04_07 & opcode_00_03=0b1101
 {
-    if (rm_04_07 s> 0) goto <shift_left>;
-    if (rm_04_07 s<= -32) goto <shift_right_32>;
+    if (rm_04_07 s>= 0) goto <shift_left>;
+    if ((rm_04_07 & 0x1f) == 0) goto <shift_right_32>;
     # shift right
     rn_08_11 = rn_08_11 >> ( ( ~rm_04_07 & 0x1f ) + 1 );
     goto <end>;

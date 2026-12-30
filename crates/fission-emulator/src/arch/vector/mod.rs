@@ -63,9 +63,6 @@ pub(crate) fn answer_vector_userop_checked(
     emu: &mut Emulator,
     op: &PcodeOp,
 ) -> anyhow::Result<bool> {
-    if emu.arch.endian != crate::arch::Endianness::Little {
-        return Ok(false);
-    }
     let Some(id) = op.inputs.first().map(|vn| vn.constant_val as u32) else {
         return Ok(false);
     };
@@ -75,6 +72,13 @@ pub(crate) fn answer_vector_userop_checked(
     let Some(out) = op.output.clone() else {
         return Ok(false);
     };
+    // The handlers number lanes from the least significant byte. Big-endian
+    // AArch64 registers are reversed into that order on the way in
+    // (`read_bytes`) and back on the way out (`apply_vector_write`); no other
+    // big-endian userop is answered here.
+    if emu.arch.endian != crate::arch::Endianness::Little && !name.starts_with("NEON_") {
+        return Ok(false);
+    }
 
     if let Some(result) = x86::answer_packed_fp(emu, &name, op, &out) {
         return result.map(|()| true);
@@ -103,8 +107,13 @@ pub(super) fn read_bytes(
         }
         return Ok(out);
     }
-    emu.state
-        .read_space(vn.space_id, vn.offset, vn.size as usize)
+    let mut value = emu
+        .state
+        .read_space(vn.space_id, vn.offset, vn.size as usize)?;
+    if emu.arch.endian == crate::arch::Endianness::Big {
+        value.reverse();
+    }
+    Ok(value)
 }
 
 pub(super) fn read_input_bytes(

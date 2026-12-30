@@ -847,3 +847,7 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
 
 Regenerate `ghidra_language_manifest.json` with
 `cargo run --release -p fission-sleigh --example generate_sleigh_frontends`.
+| 2026-12-30 | `tricore/tricore` | 64-bit products (`mul`, `madd`, `msub` and their `.u`, `.q`, `.h` forms), `or.{ge,lt,lt.u,ne}` RR compared D[a] with itself, `shuffle`; control: unchanged source reproduced the pinned digest first | `apply_tricore_wide_products_and_or_compare.py` |
+| 2026-12-30 | `68000/*` (5; semantics change in `68000/coldfire` only) | ColdFire `rems.l`/`remu.l` leave Dx, `mvs`/`mvz`/`mov3q` set N and Z, `sats` picks by sign; control: unchanged source reproduced all five digests first | `apply_coldfire_rem_flags_sats.py` |
+| 2026-12-30 | `SuperH/sh-{1,2,2a}` | `shad`/`shld` by zero, `shld` by -33 and below, `mac.w`/`mac.l` accumulate; control: unchanged source reproduced all three digests first | `apply_sh2_shift_and_mac.py` |
+| 2026-12-30 | `PowerPC/ppc_*` (18 of 21; the three `isa_altivec` entries do not move) | SPE word lanes, `evcmp*`, `evmwsmi*`, `efscfui`/`evfscfui`, `brinc` on e500; 4xx 16x16 multiply and MAC semantics; control: unchanged source reproduced all 21 digests first | `apply_ppc_spe_lanes_and_compares.py`, `apply_ppc_halfword_multiply.py` |

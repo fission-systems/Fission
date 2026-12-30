@@ -604,3 +604,41 @@ fn zero_init_ranges_tracks_bytes_past_seeding_cap_as_unseeded() {
         vec![bss_start + MAX_SEEDED_ZERO_INIT_BYTES..bss_start + bss_size]
     );
 }
+
+/// The harness runs on past a userop nothing answers, so what the call leaves
+/// in the return register is made up and `call` must not report it.
+#[test]
+fn a_call_that_reached_an_unanswered_userop_does_not_return() {
+    // in al, dx; ret -- there is no port I/O environment.
+    let code = vec![0xec, 0xc3];
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "port.bin".into(),
+        fission_loader::loader::DataBuffer::Heap(code),
+    )
+    .format("ELF64")
+    .is_64bit(true)
+    .image_base(0x1000)
+    .entry_point(0x1000)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: 0x1000,
+        virtual_size: 2,
+        file_offset: 0,
+        file_size: 2,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+        "ELF64",
+        0x1000,
+        "x86:LE:64:default",
+        "gcc",
+        "test",
+    ))
+    .build()
+    .expect("build x86-64 binary");
+    let mut harness = EmulatorHarness::from_binary(binary, Some(256)).expect("harness");
+    let error = harness.call(0x1000, &[]).expect_err("call");
+    assert!(error.to_string().contains("unanswered"), "{error:#}");
+}

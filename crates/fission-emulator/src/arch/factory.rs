@@ -42,10 +42,10 @@ impl ArchInfo {
                     ..Self::from_language_id(&base.join(":"), binary)?
                 }
             }
-            s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
-            s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
-            s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),
-            s if s.contains("MIPS:LE:64") => ArchInfo::mips64le(),
+            s if s.starts_with("MIPS:BE:32") => ArchInfo::mips32be(),
+            s if s.starts_with("MIPS:LE:32") => ArchInfo::mips32le(),
+            s if s.starts_with("MIPS:BE:64") => ArchInfo::mips64be(),
+            s if s.starts_with("MIPS:LE:64") => ArchInfo::mips64le(),
             s if s.starts_with("Loongarch:LE:64") || s.starts_with("LoongArch:LE:64") => {
                 ArchInfo::loongarch64()
             }
@@ -229,6 +229,9 @@ impl ArchInfo {
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
+            // SH-2 and SH-2A share the register names and calling convention.
+            s if s.starts_with("SuperH:BE:32:SH-2A") => ArchInfo::superh32("SuperH:BE:32:SH-2A"),
+            s if s.starts_with("SuperH:BE:32:SH-2") => ArchInfo::superh32("SuperH:BE:32:SH-2"),
             s if s.starts_with("sh3:BE:32") => ArchInfo::superh32("sh3:BE:32:default"),
             s if s.starts_with("sh3:LE:32") => ArchInfo::superh32("sh3:LE:32:default"),
             s if s.starts_with("sh3e:BE:32") => ArchInfo::superh32("sh3e:BE:32:default"),
