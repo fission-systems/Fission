@@ -361,3 +361,117 @@ fn a_guarded_write_of_a_lane_reaches_the_variable_of_the_whole_register() {
         .collect();
     assert_eq!(guarded, [returned; 4], "{code}");
 }
+
+/// `s = b; do { if (c & 1) s = a; else s += b + 3; } while (++i < n); return
+/// s + a;` as `gcc -O1` (ARM) emits it. `movne ip, r0` copies `a` into the loop
+/// variable on some passes only, so the `a` added after the loop is not `s`.
+#[test]
+fn a_parameter_a_guarded_copy_reads_is_not_the_copy_after_the_loop() {
+    let code = render_arm(&[
+        0xe52d_e004, // push  {lr}
+        0xe201_e003, // and   lr, r1, #3
+        0xe28e_e001, // add   lr, lr, #1
+        0xe1a0_c001, // mov   ip, r1
+        0xe3a0_3000, // mov   r3, #0
+        0xe202_2001, // and   r2, r2, #1
+        0xe281_1003, // add   r1, r1, #3
+        0xe352_0000, // head: cmp r2, #0
+        0x008c_c001, // addeq ip, ip, r1
+        0x11a0_c000, // movne ip, r0
+        0xe283_3001, // add   r3, r3, #1
+        0xe153_000e, // cmp   r3, lr
+        0xbaff_fff9, // blt   head
+        0xe08c_0000, // add   r0, ip, r0
+        0xe49d_f004, // pop   {pc}
+    ]);
+    let (_, body) = before_and_in_loop(&code);
+    let (copied, _) = body
+        .split_once(" = param_1;")
+        .unwrap_or_else(|| panic!("the guarded copy is gone:\n{code}"));
+    let variable = last_variable(copied);
+    assert!(
+        code.contains(&format!("return {variable} + param_1;")),
+        "the sum is not of `{variable}` and the parameter:\n{code}"
+    );
+}
+
+/// `s = a + b; for (i = a & 7; i; i--) { if ((i | 0x1234) >= a) s |= b;
+/// s = (s & i) - 1; }`. The guarded write and the last write of a pass are one
+/// loop variable: the next pass reads what the last one left.
+#[test]
+fn the_last_write_of_a_pass_is_to_the_variable_a_guarded_write_updates() {
+    let code = render_arm(&[
+        0xe210_2007, // ands  r2, r0, #7
+        0xe080_3001, // add   r3, r0, r1
+        0x0a00_000b, // beq   1f
+        0xe52d_e004, // push  {lr}
+        0xe301_e234, // movw  lr, #0x1234
+        0xe182_c00e, // head: orr ip, r2, lr
+        0xe15c_0000, // cmp   ip, r0
+        0xa183_3001, // orrge r3, r3, r1
+        0xe003_3002, // and   r3, r3, r2
+        0xe252_2001, // subs  r2, r2, #1
+        0xe243_3001, // sub   r3, r3, #1
+        0x1aff_fff8, // bne   head
+        0xe283_0003, // add   r0, r3, #3
+        0xe080_0100, // add   r0, r0, r0, lsl #2
+        0xe49d_f004, // pop   {pc}
+        0xe283_0003, // 1: add r0, r3, #3
+        0xe080_0100, // add   r0, r0, r0, lsl #2
+        0xe12f_ff1e, // bx    lr
+    ]);
+    let (_, body) = before_and_in_loop(&code);
+    let updated = body
+        .lines()
+        .map(str::trim)
+        .find(|line| line.ends_with("| param_2;") || line.ends_with("|= param_2;"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the guarded update is gone:\n{code}"));
+    let last_write = body.lines().map(str::trim).any(|line| {
+        line == format!("{updated} -= 1;")
+            || (line.starts_with(&format!("{updated} = ")) && line.ends_with(" - 1;"))
+    });
+    assert!(
+        last_write,
+        "the next pass does not read `{updated}`:\n{code}"
+    );
+}
+
+/// `if (d < 64) a = 255 - a; do { if (c < d) a &= 255; a |= t; } while (--i);`
+/// with `a` in the register it arrives in. The first write is skipped when
+/// `d >= 64`, so the loop starts from the parameter; a guarded write in the
+/// loop must not read another variable, which holds nothing on the first pass.
+#[test]
+fn a_loop_that_a_skipped_write_enters_with_the_parameter_reads_the_parameter() {
+    let code = render_arm(&[
+        0xe92d_41f0, // push  {r4, r5, r6, r7, r8, lr}
+        0xe1a0_4002, // mov   r4, r2
+        0xe1a0_5003, // mov   r5, r3
+        0xe1a0_6000, // mov   r6, r0
+        0xe353_0040, // cmp   r3, #64
+        0xb260_00ff, // rsblt r0, r0, #255
+        0xe3a0_7003, // mov   r7, #3
+        0xe6ff_2072, // head: uxth r2, r2
+        0xe154_0003, // cmp   r4, r3
+        0xb200_00ff, // andlt r0, r0, #255
+        0xe180_0006, // orr   r0, r0, r6
+        0xe257_7001, // subs  r7, r7, #1
+        0x1aff_fff9, // bne   head
+        0xe153_0004, // cmp   r3, r4
+        0xda00_0004, // ble   1f
+        0xe244_40ff, // sub   r4, r4, #255
+        0xe184_4000, // orr   r4, r4, r0
+        0xe151_0000, // cmp   r1, r0
+        0x03a0_1001, // moveq r1, #1
+        0xea00_0000, // b     2f
+        0xe1a0_0006, // 1: mov r0, r6
+        0xe060_0003, // 2: rsb r0, r0, r3
+        0xe020_0005, // eor   r0, r0, r5
+        0xe8bd_81f0, // pop   {r4, r5, r6, r7, r8, pc}
+    ]);
+    let (_, body) = before_and_in_loop(&code);
+    let (masked, _) = body
+        .split_once(" % 256")
+        .unwrap_or_else(|| panic!("the masked value is gone:\n{code}"));
+    assert_eq!(last_variable(masked), "param_1", "{code}");
+}

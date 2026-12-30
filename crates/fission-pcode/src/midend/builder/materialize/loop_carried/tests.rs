@@ -3228,6 +3228,40 @@ fn a_guarded_write_takes_the_name_the_loop_variable_was_read_under() {
     );
 }
 
+/// A block after the loop can be lowered first and name a write of the loop
+/// variable. The name the loop reads its variable under then holds only some
+/// of the writes, and giving it to one more splits the variable further.
+#[test]
+fn the_name_a_loop_variable_was_read_under_is_not_given_once_a_write_has_another() {
+    let pcode = loop_variable_with_two_guarded_writes();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let r2 = reg(0x28, 4);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    });
+    builder.note_merged_register_read(&r2, &PreHirExpr::Var("r2".to_string()));
+    assert_eq!(
+        builder.merged_register_read_name(1, &r2).as_deref(),
+        Some("r2")
+    );
+    let last_write = pcode.blocks[1]
+        .ops
+        .iter()
+        .rfind(|op| op.output.as_ref() == Some(&r2))
+        .expect("the loop writes its variable");
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&r2, last_write),
+        "other".to_string(),
+    );
+    assert_eq!(
+        builder.merged_register_read_name(1, &r2),
+        None,
+        "the last write of a pass is in `other`"
+    );
+}
+
 /// Once the values of a register are kept in one variable, a merge of them and
 /// a read of the merge use that variable too, not a name of their own.
 #[test]

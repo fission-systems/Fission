@@ -30,6 +30,15 @@ pub(in crate::midend::builder) struct RegisterWebs {
     entered: HashSet<u32>,
 }
 
+/// What a register holds just before an operation.
+enum ReplacedValue {
+    /// A value scalar SSA has a definition of, a phi included.
+    Written(SsaValueId),
+    OnEntry,
+    /// Scalar SSA has no value for what a call leaves in a register.
+    CallResult,
+}
+
 impl RegisterWebs {
     fn new(values: usize) -> Self {
         Self {
@@ -84,6 +93,7 @@ impl<'a> PreviewBuilder<'a> {
         let ssa = &self.scalar_ssa;
         let mut webs = RegisterWebs::new(ssa.values.len());
         let mut replaced_values = Vec::new();
+        let mut entered = Vec::new();
         for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
             let skipped = self.same_block_forward_cmov_spans(block);
             for (op_idx, op) in block.ops.iter().enumerate() {
@@ -102,12 +112,18 @@ impl<'a> PreviewBuilder<'a> {
                             webs.join(value, kept);
                         }
                     }
-                    if guarded
-                        && let Some(replaced) =
-                            self.register_value_before(block_idx, op_idx, output, storage)
-                    {
-                        webs.join(value, replaced);
-                        replaced_values.push(replaced);
+                    if !guarded {
+                        continue;
+                    }
+                    match self.register_value_before(block_idx, op_idx, output, storage) {
+                        ReplacedValue::Written(replaced) => {
+                            webs.join(value, replaced);
+                            replaced_values.push(replaced);
+                        }
+                        // The path that skips the write keeps the value on
+                        // entry, as a phi of the two would.
+                        ReplacedValue::OnEntry => entered.push(value),
+                        ReplacedValue::CallResult => {}
                     }
                 }
             }
@@ -116,7 +132,6 @@ impl<'a> PreviewBuilder<'a> {
         // reads, directly or through others, merges values of one variable. The
         // path that skips a guarded write reads the value the write replaces.
         let read = Self::values_read_through_phis(ssa, replaced_values);
-        let mut entered = Vec::new();
         for phi in ssa.phis.values().flatten() {
             if !is_register_space_id(phi.storage.space_id) || !read.contains(&phi.output) {
                 continue;
@@ -265,8 +280,12 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// A loop can be lowered before the block ahead of it. The reads of the
     /// loop variable then have a name while no write of it does, and a write
-    /// under any other name never reaches them. `None` where the value on
-    /// entry reaches the block too: no write brings that one into the name.
+    /// under any other name never reaches them.
+    ///
+    /// `None` where the name would hold only some of the values the reads
+    /// take: the value on entry reaches the block too and the name is not the
+    /// parameter it is in, or a write of the web already has another variable
+    /// (a block after the loop read it first).
     pub(in crate::midend::builder) fn merged_register_read_name(
         &self,
         block_idx: usize,
@@ -274,14 +293,14 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<String> {
         let key = VarnodeKey::from(register);
         let value = value_at_block_entry(&self.scalar_ssa, block_idx as u32, &key)?;
-        let webs = self.register_webs();
-        if webs.entered.contains(&webs.of(value)?) {
+        let web = self.register_webs().of(value)?;
+        let [name] = self.merged_register_reads.get(&value)?.as_slice() else {
             return None;
-        }
-        match self.merged_register_reads.get(&value)?.as_slice() {
-            [name] => Some(name.clone()),
-            _ => None,
-        }
+        };
+        let holds_value_on_entry = !self.register_webs().entered.contains(&web)
+            || self.parameter_of_register(register).as_ref() == Some(name);
+        (holds_value_on_entry && !self.register_web_is_named_apart_from(web, register, name))
+            .then(|| name.clone())
     }
 
     /// The merged value a read of `register` at the current site takes, for a
@@ -307,7 +326,11 @@ impl<'a> PreviewBuilder<'a> {
                 offset: register.offset,
                 size: register.size,
             };
-            self.register_value_before(block_idx, site.op_idx, register, storage)?
+            let before = self.register_value_before(block_idx, site.op_idx, register, storage);
+            let ReplacedValue::Written(value) = before else {
+                return None;
+            };
+            value
         } else {
             return None;
         };
@@ -446,27 +469,30 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The value of `storage`, a part of `register`, just before an operation.
-    /// `None` when it is the value on entry or a call's result.
     fn register_value_before(
         &self,
         block_idx: usize,
         op_idx: usize,
         register: &Varnode,
         storage: SsaStorageKey,
-    ) -> Option<SsaValueId> {
+    ) -> ReplacedValue {
         let (mut block_idx, mut end) = (block_idx, op_idx);
         loop {
-            let block = self.pcode.blocks.get(block_idx)?;
-            for (idx, op) in block.ops.iter().enumerate().take(end).rev() {
+            let ops = self
+                .pcode
+                .blocks
+                .get(block_idx)
+                .map_or(&[][..], |block| &block.ops);
+            for (idx, op) in ops.iter().enumerate().take(end).rev() {
                 // Scalar SSA gives a call no output.
                 if op.output.is_none() && self.call_clobbers_register_varnode(register, op) {
-                    return None;
+                    return ReplacedValue::CallResult;
                 }
                 if let Some((_, value)) = self
                     .values_written_at(block_idx, idx)
                     .find(|(written, _)| *written == storage)
                 {
-                    return Some(value);
+                    return ReplacedValue::Written(value);
                 }
             }
             if let Some(phi) = self
@@ -477,9 +503,12 @@ impl<'a> PreviewBuilder<'a> {
                 .flatten()
                 .find(|phi| phi.storage == storage)
             {
-                return Some(phi.output);
+                return ReplacedValue::Written(phi.output);
             }
-            block_idx = self.heritage_idom.get(block_idx).copied().flatten()?;
+            let Some(dominator) = self.heritage_idom.get(block_idx).copied().flatten() else {
+                return ReplacedValue::OnEntry;
+            };
+            block_idx = dominator;
             end = usize::MAX;
         }
     }

@@ -110,6 +110,10 @@ impl<'a> PreviewBuilder<'a> {
                     // parameter it carried on entry is still declared: without
                     // it the ones after it would move down one register.
                     self.register_param_for_write(output);
+                    // The writes lowered after this one feed the same reads.
+                    if self.register_web_can_be_kept_in(block_idx, op_idx, output, &name) {
+                        self.keep_register_web_in(block_idx, op_idx, output, &name);
+                    }
                     Some(name)
                 }),
             ReachingRegisterCarrier::DominatingWrite => {
