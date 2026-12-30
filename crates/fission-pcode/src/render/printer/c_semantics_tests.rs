@@ -110,6 +110,35 @@ fn printed_function(
         .to_string()
 }
 
+/// C has no `integer - pointer`, whichever scope declares the pointer.
+#[test]
+fn a_file_scope_pointer_subtracted_from_an_integer_becomes_one() {
+    let word = int(64, false);
+    let pointer = NirType::Ptr(Box::new(int(8, true)));
+    let difference = || bin(HirBinaryOp::Sub, var("w"), var("g"), word.clone());
+    let print = |locals: &[(&str, NirType)]| {
+        printed_with(
+            CTarget::default(),
+            &[("g", pointer.clone())],
+            locals,
+            assign("v", difference()),
+        )
+    };
+    assert_eq!(
+        print(&[("v", word.clone()), ("w", word.clone())]),
+        "v = w - (unsigned long long)g;"
+    );
+    // The function's own `g` is the one the expression reads.
+    assert_eq!(
+        print(&[
+            ("v", word.clone()),
+            ("w", word.clone()),
+            ("g", word.clone())
+        ]),
+        "v = w - g;"
+    );
+}
+
 #[test]
 fn a_logical_shift_of_a_signed_variable_does_not_become_arithmetic() {
     let shift = bin(
