@@ -69,4 +69,15 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 
 ### Remaining External Items
 1. Unmodified real Windows (`bootmgfw.efi`/`winload.efi`/`ntoskrnl.exe`) and Linux (`bzImage` + initrd) guest images are not present in this repo and have not been booted end-to-end yet.
-2. Sequential merge of stacked PRs #3215–#3250 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
+2. Sequential merge of stacked PRs #3215–#3259 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
+
+### Additional Hardening (PR #3251 – #3259)
+- **#3251:** Gap matrix refresh + `fission-workspace-hack` integration (`Tests (Linux)` core 1–3/3 green on `x86_64`).
+- **#3252:** xHCI HID keyboard transfer ring (`TRB_NORMAL` + `TRB_TRANSFER_EVENT`).
+- **#3253:** `PcMachine::standard_modern` QEMU-`q35`-equivalent preset wiring `fw_cfg`, `AHCI`, `NVMe 1.4`, `VirtIO-blk`/`net`, `xHCI 1.1`, PCIe ECAM + 64-bit MSI, ACPI v2 `HPET`/`DSDT _S5_`, UEFI 2.70.
+- **#3254:** Exact cycle accounting across chained TBs (`x86_64` + `aarch64`), safe `try_run_cached_tb`, `CR3`/`CR0.{PG,PE}`/`CR4.PGE` JIT flush, and native self-chaining `Branch`/`CBranch` loop TBs (400,006 real x86-64 guest insns verified).
+- **#3255:** Cross-page/end-of-RAM alignment fast-path guards + `JitEngine::run_block_with_ram` (`64 KiB / 8,192 u64 loads` in `0.109 ms = 576 MiB/s`, `misses=16` / `99.80%` hit rate on Apple Silicon).
+- **#3256:** `CPUID.0DH` XSAVE, dynamic `OSXSAVE` mirroring `CR4.OSXSAVE`, `logical_cpus`, and `IA32_FEATURE_CONTROL` (lock `#GP`) / `IA32_PLATFORM_ID` / `IA32_DEBUGCTL`.
+- **#3257:** UEFI 2.70 `EFI_LOADED_IMAGE_PROTOCOL`, `HandleProtocol`, `Stall`, `CopyMem`, `SetMem`, and `SetVirtualAddressMap`.
+- **#3258:** `JitIoBus` disjoint MMIO callback routing bypassing `SoftTlb`.
+- **#3259:** Safe `SystemBusJitIo` bridge wiring `fission-jit` directly to `PcMachine::standard_modern` RAM + live MMIO (`AHCI`/`NVMe`/`xHCI`/`ECAM`/`LAPIC`) under `#![forbid(unsafe_code)]`.

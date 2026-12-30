@@ -9,11 +9,38 @@
 use std::collections::HashMap;
 
 use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
-use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason};
+use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason, JitIoBus};
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
 use crate::pcode::eval::Evaluator;
 use crate::pcode::state::MachineState;
+use crate::system::bus::SystemBus;
+
+/// Safe [`JitIoBus`] adapter routing out-of-RAM JIT MMIO accesses directly into
+/// [`SystemBus`] without ever caching them in `SoftTlb`.
+pub struct SystemBusJitIo<'a>(pub &'a mut SystemBus);
+
+impl JitIoBus for SystemBusJitIo<'_> {
+    fn mmio_read(&mut self, addr: u64, size: u8) -> u64 {
+        match size {
+            1 => u64::from(self.0.read_phys_u8(addr)),
+            2 => u64::from(self.0.read_phys_u16(addr)),
+            4 => u64::from(self.0.read_phys_u32(addr)),
+            8 => self.0.read_phys_u64(addr),
+            _ => 0,
+        }
+    }
+
+    fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
+        match size {
+            1 => self.0.write_phys_u8(addr, value as u8),
+            2 => self.0.write_phys_u16(addr, value as u16),
+            4 => self.0.write_phys_u32(addr, value as u32),
+            8 => self.0.write_phys_u64(addr, value),
+            _ => {}
+        }
+    }
+}
 
 /// Compact sparse SLEIGH `unique` offsets (e.g. `0x10800`) into `0, 8, 16, ...`
 /// so real lifted blocks fit inside `JitContext::uniques[0..MAX_JIT_UNIQUES]`.
@@ -304,6 +331,54 @@ impl JitSession {
         Ok(Some((ctx.exit_pc, consumed)))
     }
 
+    /// Compile and run one translation block against a scoped flat RAM window
+    /// **and** a live [`SystemBus`] for out-of-RAM MMIO (`AHCI`/`NVMe`/`xHCI`/`LAPIC`/`ECAM`).
+    /// Preserves `#![forbid(unsafe_code)]` across `fission-emulator`.
+    pub fn execute_block_with_ram_and_bus(
+        &mut self,
+        state: &mut MachineState,
+        ram: &mut [u8],
+        bus: &mut SystemBus,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
+        if !self.engine.has_block(entry_pc) {
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let cost = remapped.len().max(1) as i32;
+            self.engine
+                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            self.unique_maps.insert(entry_pc, reverse);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        let mut io = SystemBusJitIo(bus);
+        let reason = self
+            .engine
+            .run_block_with_ram_and_io(entry_pc, &mut ctx, ram, &mut io)?;
+        self.sync_ctx_to_regs(&ctx, state);
+        if reason == JitExitReason::Fallback
+            && let Some(reverse) = self.unique_maps.get(&entry_pc)
+        {
+            for (slot, &orig_off) in reverse.iter().enumerate() {
+                let _ = state.write_space(
+                    self.unique_space,
+                    orig_off,
+                    &ctx.uniques[slot].to_le_bytes(),
+                );
+            }
+        }
+        match reason {
+            JitExitReason::Fallback => self.fallback_exits += 1,
+            JitExitReason::BudgetExhausted => self.budget_exits += 1,
+            JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
+        }
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        Ok((reason, ctx.exit_pc, ctx.exit_op_index, consumed))
+    }
+
     /// Flush all compiled blocks, IBTC pointers, SoftTLB entries, and hit counts
     /// (e.g., on `CR3` switch or self-modifying code invalidation).
     pub fn flush_all(&mut self) -> Result<(), JitEngineError> {
@@ -538,5 +613,120 @@ mod tests {
             session.hybrid_ops_jit,
             session.hybrid_ops_fallback
         );
+    }
+
+    #[test]
+    fn jit_reads_live_modern_pc_mmio_and_ram_without_unsafe() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        use crate::system::devices::{
+            AHCI_DEFAULT_BASE, LAPIC_DEFAULT_BASE, NVME_DEFAULT_BASE, PCIE_ECAM_BASE,
+            XHCI_DEFAULT_BASE,
+        };
+        use crate::system::machine::PcMachine;
+
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let ram_sp = state.ram_space();
+        let r = |idx: u64| Varnode {
+            space_id: reg_sp,
+            offset: idx * 8,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let r4 = |idx: u64| Varnode {
+            space_id: reg_sp,
+            offset: idx * 8,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ram_const = Varnode::constant(ram_sp as i64, 8);
+        let mk = |opcode, inputs, output| make_op(opcode, inputs, output);
+
+        // Probe 32-bit MMIO regs: AHCI VS, NVMe VS, xHCI CAPLENGTH/HCIVERSION, PCIe ECAM 00:03.0,
+        // enable Local APIC SVR, deliver MSI 0x45, and echo NVMe VS into flat RAM[0x100].
+        let ops = vec![
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_const.clone(), r(0)],
+                Some(r4(1)),
+            ), // AHCI VS
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_const.clone(), r(2)],
+                Some(r4(3)),
+            ), // NVMe VS
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_const.clone(), r(4)],
+                Some(r4(5)),
+            ), // xHCI CAP
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_const.clone(), r(6)],
+                Some(r4(7)),
+            ), // ECAM 00:03.0
+            mk(
+                PcodeOpcode::Store,
+                vec![ram_const.clone(), r(8), Varnode::constant(0x1FF, 4)],
+                None,
+            ), // LAPIC SVR = enable
+            mk(
+                PcodeOpcode::Store,
+                vec![ram_const.clone(), Varnode::constant(0x100, 8), r4(3)],
+                None,
+            ), // RAM[0x100] = NVMe VS
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_const, Varnode::constant(0x100, 8)],
+                Some(r4(9)),
+            ), // read back from SoftTLB-cached RAM
+        ];
+
+        let seeds = [
+            (0, AHCI_DEFAULT_BASE + 0x10),
+            (2, NVME_DEFAULT_BASE + 0x08),
+            (4, XHCI_DEFAULT_BASE),
+            (6, PCIE_ECAM_BASE + (3 << 15)),
+            (8, LAPIC_DEFAULT_BASE + 0x0F0),
+        ];
+        for (idx, val) in seeds {
+            state
+                .write_space(reg_sp, idx * 8, &val.to_le_bytes())
+                .unwrap();
+        }
+
+        let mut flat_ram = vec![0u8; 4096];
+        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
+        let (reason, next_pc, _, _) = session
+            .execute_block_with_ram_and_bus(
+                &mut state,
+                &mut flat_ram,
+                &mut m.bus,
+                0x4000,
+                &ops,
+                0x4020,
+                64,
+            )
+            .unwrap();
+
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(next_pc, 0x4020);
+        assert_eq!(state.read_space_u64(reg_sp, 1 * 8, 8).unwrap(), 0x0001_0301); // AHCI 1.3.1
+        assert_eq!(state.read_space_u64(reg_sp, 3 * 8, 8).unwrap(), 0x0001_0400); // NVMe 1.4.0
+        assert_eq!(state.read_space_u64(reg_sp, 5 * 8, 8).unwrap(), 0x0110_0020); // xHCI 1.1
+        assert_eq!(state.read_space_u64(reg_sp, 7 * 8, 8).unwrap(), 0x0010_1B36); // NVMe ECAM ID
+        assert_eq!(state.read_space_u64(reg_sp, 9 * 8, 8).unwrap(), 0x0001_0400); // SoftTLB RAM echo
+        // Confirm LAPIC SVR write took effect on the real device via MSI routing.
+        assert!(m.deliver_msi(0xFEE0_0000, 0x45));
+        let lapic = m
+            .bus
+            .device_mut::<crate::system::devices::LocalApic>(m.lapic)
+            .unwrap();
+        assert_eq!(lapic.highest_pending_vector(), Some(0x45));
     }
 }
