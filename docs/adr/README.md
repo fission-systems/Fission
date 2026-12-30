@@ -47,6 +47,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0041](0041-native-debugger-provider.md) | The Linux, macOS and Windows live debuggers and rr leave `fission-dynamic` for `fission-debug-native` and run as a `debug/1` provider, started from the same `fission_cli` executable; the `debug` contract is unchanged; supersedes ADR 0025 section 5 for those backends (Accepted, 2026-12-25) |
 | [0042](0042-workspace-hack-for-feature-unification.md) | `fission-workspace-hack` names the third-party features that differ between `-p` and `--workspace`, so each dependency is built once; CI checks it (Accepted, 2026-12-25) |
 | [0043](0043-full-system-emulation-architecture.md) | Cleanroom, pure-Rust full-system x86 emulation inside `crates/fission-emulator/src/system/` over the single p-code interpreter engine, delivered in split PRs (Proposed, 2026-12-30) |
-| [0044](0044-opt-in-pcode-jit-engine.md) | Opt-in, zero-dependency custom lightweight p-code → host JIT crate (`fission-jit`) reusing `fission-sleigh` as the frontend, Windows x86-64 first, hard-gated to `shadow_mode == Off && observers.is_empty()` (Accepted, 2026-12-30; amends #1607) |
+| [0044](0044-opt-in-pcode-jit-engine.md) | Opt-in p-code JIT in its own crate (`fission-jit`) for register-only code of flat-memory full-system guests; a block is compiled whole or interpreted, and the result is exactly the interpreter's (Accepted, 2026-12-30; amends #1607) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

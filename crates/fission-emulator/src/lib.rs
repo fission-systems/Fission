@@ -1,6 +1,6 @@
-// Guest bytes are untrusted, and the emulator handles them in safe Rust only:
-// since the JIT was removed there is no compiled code, no executable memory
-// and no raw-pointer callback left to need `unsafe`.
+// Guest bytes are untrusted, and the emulator handles them in safe Rust only.
+// With the `jit` feature it also runs compiled code; the executable memory
+// and the `unsafe` that needs are in `fission-jit`, behind a safe interface.
 #![cfg_attr(not(test), forbid(unsafe_code))]
 
 pub mod arch;

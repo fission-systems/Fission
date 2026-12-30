@@ -23,6 +23,8 @@ pub struct SystemRunStats {
     pub instructions: u64,
     pub interrupts_delivered: u64,
     pub uefi_calls: u64,
+    /// How often compiled code was entered. It runs any number of blocks
+    /// linked to each other; their instructions are in `instructions`.
     pub jit_blocks_run: u64,
     pub triple_faulted: bool,
     pub powered_off: bool,
@@ -126,19 +128,47 @@ impl SystemRunner {
         }
         #[cfg(feature = "jit")]
         if flush_jit && let Some(jit_arc) = &self.jit {
-            let _ = jit_arc
-                .lock()
-                .expect("JitSession lock poisoned")
-                .flush_all();
+            jit_arc.lock().expect("JitSession lock poisoned").flush();
         }
         #[cfg(not(feature = "jit"))]
         let _ = flush_jit;
     }
 
+    /// Run up to `limit` instructions from the PC as compiled code, device
+    /// time included. Returns how many: 0 without a JIT, or if the interpreter
+    /// is to run the next one.
+    fn run_compiled(&self, emu: &mut Emulator, limit: u64) -> Result<u64> {
+        // Firmware services are called by jumping to their addresses, which
+        // compiled code would run through.
+        #[cfg(feature = "jit")]
+        if let (Some(jit), None) = (&self.jit, &self.uefi) {
+            return jit.lock().expect("JitSession lock poisoned").run_burst(
+                emu,
+                &self.machine,
+                self.cycles_per_instruction,
+                limit,
+            );
+        }
+        #[cfg(not(feature = "jit"))]
+        let _ = (emu, limit);
+        Ok(0)
+    }
+
+    /// Run at most `max_steps` steps: an instruction, compiled or not, a
+    /// firmware call, or one instruction's time spent halted.
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
 
-        for _ in 0..max_steps {
+        let mut steps_left = max_steps;
+        // Whether the step before ended in `sync_control_regs`: the decoder is
+        // then the one for the CPU's mode, and stays it as long as no control
+        // register changes, which compiled code cannot do.
+        let mut control_regs_synced = false;
+
+        while steps_left > 0 {
+            steps_left -= 1;
+            let mut may_compile = std::mem::take(&mut control_regs_synced);
+
             // 1. Check poweroff / reset / triple-fault flags before stepping.
             let (powered_off, reset_req, triple_fault) = {
                 let m = self.machine.lock().expect("PcMachine lock poisoned");
@@ -200,6 +230,7 @@ impl SystemRunner {
                     }
                 };
                 if let Some(outcome) = delivered {
+                    may_compile = false;
                     emu.pc = outcome.new_rip;
                     let _ = emu.write_register_u64("RSP", outcome.new_rsp);
                     unpack_live_rflags(emu, outcome.new_rflags);
@@ -325,140 +356,18 @@ impl SystemRunner {
                         .tick_and_route(self.cycles_per_instruction);
                     continue;
                 } else {
-                    #[cfg(feature = "jit")]
-                    let jit_stepped: Option<u64> = if !is_sti
-                        && let Some(jit_arc) = &self.jit
-                        && JitSession::can_accelerate(
-                            emu.shadow_mode == crate::observe::ShadowMode::Off,
-                            emu.observers.is_empty(),
-                        )
-                        && emu.state.system_ram.is_none()
-                    {
-                        const JIT_CYCLE_BUDGET: i64 = 4096;
-                        let mut session = jit_arc.lock().expect("JitSession lock poisoned");
-                        let start_pc = emu.pc;
-                        // Fast path: execute already-compiled TB (including direct self-loops
-                        // and chained successor TBs) with zero SLEIGH re-lifting.
-                        if let Ok(Some((next_pc, insns_run))) =
-                            session.try_run_cached_tb(&mut emu.state, start_pc, JIT_CYCLE_BUDGET)
-                        {
-                            emu.pc = next_pc;
-                            stats.instructions = stats.instructions.saturating_add(insns_run);
-                            stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
-                            self.sync_control_regs(emu);
-                            Some(insns_run)
-                        } else if session.record_hit(start_pc) {
-                            // Lift a multi-instruction basic block (up to 32 insns),
-                            // allowing a trailing direct Branch/CBranch so hot loops
-                            // self-chain natively inside the executable slab.
-                            const MAX_TB_INSNS: u64 = 32;
-                            let mut tb_ops = Vec::new();
-                            let mut cur_pc = start_pc;
-                            let mut insn_count = 0u64;
-                            while insn_count < MAX_TB_INSNS {
-                                let Ok(bytes) = emu.state.read_space_readonly(ram, cur_pc, 15)
-                                else {
-                                    break;
-                                };
-                                if matches!(bytes.first(), Some(0xF4 | 0xFA | 0xFB | 0xCF))
-                                    || (bytes.len() >= 2
-                                        && (bytes[0] & 0xF8) == 0x48
-                                        && bytes[1] == 0xCF)
-                                {
-                                    break;
-                                }
-                                let Ok((ops, len, _)) = emu
-                                    .sleigh
-                                    .decode_and_lift_with_context_override(&bytes, cur_pc, None)
-                                else {
-                                    break;
-                                };
-                                if len == 0 {
-                                    break;
-                                }
-                                let unsafe_for_tb = ops.iter().any(|op| {
-                                    matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::BranchInd
-                                            | fission_pcode_ir::ir::PcodeOpcode::Return
-                                            | fission_pcode_ir::ir::PcodeOpcode::Call
-                                            | fission_pcode_ir::ir::PcodeOpcode::CallInd
-                                            | fission_pcode_ir::ir::PcodeOpcode::CallOther
-                                            | fission_pcode_ir::ir::PcodeOpcode::Load
-                                            | fission_pcode_ir::ir::PcodeOpcode::Store
-                                    )
-                                });
-                                if unsafe_for_tb {
-                                    break;
-                                }
-                                let has_branch = ops.iter().any(|op| {
-                                    matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::Branch
-                                            | fission_pcode_ir::ir::PcodeOpcode::CBranch
-                                    )
-                                });
-                                let branch_ok = ops.iter().all(|op| {
-                                    if matches!(
-                                        op.opcode,
-                                        fission_pcode_ir::ir::PcodeOpcode::Branch
-                                            | fission_pcode_ir::ir::PcodeOpcode::CBranch
-                                    ) {
-                                        op.inputs.first().is_some_and(|t| !t.is_constant)
-                                    } else {
-                                        true
-                                    }
-                                });
-                                if has_branch && !branch_ok {
-                                    break;
-                                }
-                                tb_ops.extend(ops);
-                                cur_pc = cur_pc.wrapping_add(len);
-                                insn_count += 1;
-                                if has_branch {
-                                    break;
-                                }
-                            }
-                            if insn_count > 0 {
-                                let prev_fb = session.fallback_exits;
-                                if let Ok((next_pc, insns_run, _reason)) = session
-                                    .execute_block_hybrid_with_cost(
-                                        &mut emu.state,
-                                        start_pc,
-                                        &tb_ops,
-                                        cur_pc,
-                                        insn_count as i32,
-                                        JIT_CYCLE_BUDGET,
-                                    )
-                                {
-                                    if session.engine.has_block(start_pc)
-                                        && session.fallback_exits == prev_fb
-                                    {
-                                        session.record_tb_meta(start_pc, cur_pc, insn_count);
-                                    }
-                                    emu.pc = next_pc;
-                                    stats.instructions =
-                                        stats.instructions.saturating_add(insns_run);
-                                    stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
-                                    self.sync_control_regs(emu);
-                                    Some(insns_run)
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+                    let compiled = if may_compile {
+                        self.run_compiled(emu, steps_left + 1)?
                     } else {
-                        None
+                        0
                     };
-                    #[cfg(not(feature = "jit"))]
-                    let jit_stepped: Option<u64> = None;
-
-                    let ticked_insns = jit_stepped.unwrap_or(1).max(1);
-                    if jit_stepped.is_none() {
+                    if compiled > 0 {
+                        steps_left -= compiled - 1;
+                        stats.instructions = stats.instructions.saturating_add(compiled);
+                        stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
+                        control_regs_synced = true;
+                        continue;
+                    } else {
                         let fault_rip = emu.pc;
                         let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
                         let fault_rflags = pack_live_rflags(emu);
@@ -478,6 +387,7 @@ impl SystemRunner {
                                         .interrupt_shadow = true;
                                 }
                                 self.sync_control_regs(emu);
+                                control_regs_synced = true;
                                 if !keep_going {
                                     break;
                                 }
@@ -526,11 +436,10 @@ impl SystemRunner {
                             }
                         }
                     }
-                    // Advance platform timers proportionally to the executed burst.
                     self.machine
                         .lock()
                         .expect("PcMachine lock poisoned")
-                        .tick_and_route(self.cycles_per_instruction.saturating_mul(ticked_insns));
+                        .tick_and_route(self.cycles_per_instruction);
                     continue;
                 }
             }
@@ -1045,92 +954,8 @@ mod tests {
 
     #[test]
     #[cfg(feature = "jit")]
-    fn system_runner_with_jit_matches_interpreter_on_x64_loop() {
-        if !fission_jit::JitEngine::is_supported_host() {
-            return;
-        }
-        // Real x86-64 loop computing sum of arithmetic updates then ACPI S5 poweroff:
-        //   mov eax, 10
-        //   mov ebx, 7
-        //   mov ecx, 5
-        // loop:
-        //   add rax, rbx
-        //   xor rax, 3
-        //   dec rcx
-        //   jnz loop
-        //   mov dx, 0x604; mov ax, 0x2000; out dx, ax; hlt
-        #[rustfmt::skip]
-        let code: &[u8] = &[
-            0xB8, 0x0A, 0x00, 0x00, 0x00, // mov eax, 10
-            0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
-            0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
-            // loop @ +15:
-            0x48, 0x01, 0xD8,             // add rax, rbx
-            0x48, 0x83, 0xF0, 0x03,       // xor rax, 3
-            0x48, 0xFF, 0xC9,             // dec rcx
-            0x75, 0xF4,                   // jnz -12 (back to +15)
-            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
-            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
-            0x66, 0xEF,                   // out dx, ax
-            0xF4,                         // hlt
-        ];
-
-        // 1) Pure interpreter baseline.
-        let (mut emu_interp, sh_interp) = make_emu(code);
-        let stats_interp = SystemRunner::new(Arc::clone(&sh_interp))
-            .run(&mut emu_interp, 128)
-            .unwrap();
-        assert!(stats_interp.powered_off);
-        assert_eq!(stats_interp.jit_blocks_run, 0);
-
-        // 2) JIT-accelerated run (hot_threshold = 2 promotes loop body on iteration 2).
-        let (mut emu_jit, sh_jit) = make_emu(code);
-        let session = Arc::new(Mutex::new(
-            JitSession::from_machine_state(&emu_jit.state, 128 * 1024, 2).unwrap(),
-        ));
-        let stats_jit = SystemRunner::new(Arc::clone(&sh_jit))
-            .with_jit(Arc::clone(&session))
-            .run(&mut emu_jit, 128)
-            .unwrap();
-        assert!(stats_jit.powered_off);
-        assert!(
-            stats_jit.jit_blocks_run > 0,
-            "expected SystemRunner to execute hot x86-64 instructions via JIT"
-        );
-        assert_eq!(
-            emu_jit.read_register_u64("RAX").unwrap(),
-            emu_interp.read_register_u64("RAX").unwrap()
-        );
-        assert_eq!(
-            emu_jit.read_register_u64("RCX").unwrap(),
-            emu_interp.read_register_u64("RCX").unwrap()
-        );
-        // Multi-instruction TB fuses `add rax, rbx; xor rax, 3; dec rcx; jnz loop`
-        // and self-chains the back-edge natively in executable memory so all
-        // remaining iterations finish in a SINGLE native JIT call!
-        assert_eq!(stats_jit.instructions, stats_interp.instructions);
-        assert_eq!(
-            stats_jit.jit_blocks_run, 1,
-            "expected self-chained loop TB to finish in 1 native call (got {} calls)",
-            stats_jit.jit_blocks_run
-        );
-        let s = session.lock().unwrap();
-        assert_eq!(
-            s.fallback_exits, 0,
-            "expected 100% native JIT coverage on x64 arithmetic loop"
-        );
-        assert_eq!(s.hybrid_ops_fallback, 0);
-        assert!(
-            s.engine.links_patched() >= 1,
-            "expected self-chained native back-edge link (got {})",
-            s.engine.links_patched()
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "jit")]
-    fn system_runner_jit_self_chained_100k_loop_and_cr3_flush() {
-        if !fission_jit::JitEngine::is_supported_host() {
+    fn compiled_loop_of_100k_iterations_matches_an_independent_count() {
+        if !JitSession::is_supported_host() {
             return;
         }
         // Real x86-64 100,000-iteration arithmetic loop followed by ACPI S5 poweroff.
@@ -1150,44 +975,29 @@ mod tests {
             0xF4,                                     // hlt
         ];
 
-        let (mut emu_jit, sh_jit) = make_emu(code);
-        let session = Arc::new(Mutex::new(
-            JitSession::from_machine_state(&emu_jit.state, 128 * 1024, 2).unwrap(),
-        ));
-        let runner = SystemRunner::new(Arc::clone(&sh_jit)).with_jit(Arc::clone(&session));
-        let stats = runner.run(&mut emu_jit, 2000).unwrap();
+        let (mut emu, shared) = make_emu(code);
+        let session = Arc::new(Mutex::new(JitSession::new(128 * 1024, 2).unwrap()));
+        let runner = SystemRunner::new(shared).with_jit(Arc::clone(&session));
+        let stats = runner.run(&mut emu, 500_000).unwrap();
         assert!(stats.powered_off);
 
-        // Independent pure-Rust oracle for the 100,000-iteration loop.
         let mut expected_rax = 1u64;
         for _ in 0..100_000 {
             expected_rax = expected_rax.wrapping_add(7) ^ 3;
         }
-        assert_eq!(emu_jit.read_register_u64("RCX").unwrap(), 0);
-        // RAX was overwritten by `mov ax, 0x2000` for ACPI S5; verify exact count and low/high bytes.
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        // `mov ax, 0x2000` replaced the low half.
         assert_eq!(
-            emu_jit.read_register_u64("RAX").unwrap(),
+            emu.read_register_u64("RAX").unwrap(),
             (expected_rax & !0xFFFF) | 0x2000
         );
-        // 3 setup + 100_000 * 4 loop + 3 poweroff = 400_006 guest instructions!
+        // 3 to set up, 100_000 * 4 in the loop, 3 to power off.
         assert_eq!(stats.instructions, 400_006);
-        assert!(
-            session.lock().unwrap().engine.links_patched() >= 1,
-            "expected self-chained loop back-edge"
-        );
-        assert!(
-            stats.jit_blocks_run <= 120,
-            "expected ~98 budget-preempted native bursts for 400k insns (got {})",
-            stats.jit_blocks_run
-        );
-        assert!(session.lock().unwrap().budget_exits > 0);
-        assert!(session.lock().unwrap().relifts_skipped > 0);
-
-        // Negative/invariant control: CR3 switch MUST flush compiled blocks and SoftTLB.
-        assert!(session.lock().unwrap().engine.block_count() > 0);
-        emu_jit.write_register_u64("CR3", 0x20_0000).unwrap();
-        runner.sync_control_regs(&mut emu_jit);
-        assert_eq!(session.lock().unwrap().engine.block_count(), 0);
+        assert_eq!(emu.inst_count, 400_006);
+        // All but the first iterations ran compiled, linked to themselves.
+        let compiled = session.lock().unwrap().stats();
+        assert!(compiled.instructions > 399_000, "{compiled:?}");
+        assert!(stats.jit_blocks_run <= 120, "{stats:?}");
     }
 
     #[test]

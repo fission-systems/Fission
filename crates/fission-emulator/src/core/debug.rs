@@ -39,6 +39,24 @@ impl Emulator {
         keep_going
     }
 
+    /// Whether something other than the interpreter may run instructions in
+    /// its place: nothing stops at, counts, watches or shadows them, and
+    /// decoding does not depend on the ones before.
+    #[cfg(feature = "jit")]
+    pub(crate) fn runs_unobserved(&self) -> bool {
+        !self.halt_requested
+            && self.max_inst.is_none()
+            && self.pc_override.is_none()
+            && self.observers.is_empty()
+            && self.snapshot_triggers.is_empty()
+            && self.unpack_tracker.is_none()
+            && matches!(self.shadow_mode, crate::observe::ShadowMode::Off)
+            && !self.state.register_shadowed
+            && !self.state.unique_shadowed
+            && self.context_commit_overrides.is_empty()
+            && self.flowing_context.is_none()
+    }
+
     /// The instruction at the program counter: how long it is, and whether it
     /// is a call.
     ///

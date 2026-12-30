@@ -59,6 +59,8 @@ mod interp_block_cache;
 mod interpreter_golden;
 mod interpreter_shadow;
 mod intra_instruction_branch;
+#[cfg(feature = "jit")]
+mod jit_differential;
 mod jvm_dalvik_machine;
 mod linux_32bit_user_mode;
 mod linux_guest_tasks;

@@ -245,7 +245,7 @@ impl Emulator {
     /// mapped, or not executable. Only for a guest whose OS delivers fault
     /// signals, with page faults enforced; elsewhere a fetch from an unmapped
     /// address stays the decode error it was.
-    pub(super) fn fetch_fault(&self) -> Option<GuestFault> {
+    pub(crate) fn fetch_fault(&self) -> Option<GuestFault> {
         use crate::pcode::page_map::{AccessKind, PageFault};
         if !self.state.enforce_page_faults || !self.os.delivers_fault_signals() {
             return None;
