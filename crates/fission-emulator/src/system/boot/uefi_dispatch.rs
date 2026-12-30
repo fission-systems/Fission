@@ -48,6 +48,9 @@ pub enum UefiServiceId {
     BlockIoReadBlocks = 22,
     BlockIoWriteBlocks = 23,
     BlockIoFlushBlocks = 24,
+    ConInReset = 25,
+    ConInReadKeyStroke = 26,
+    ConOutNoopSuccess = 27,
 }
 
 impl UefiServiceId {
@@ -85,6 +88,9 @@ impl UefiServiceId {
             22 => Some(Self::BlockIoReadBlocks),
             23 => Some(Self::BlockIoWriteBlocks),
             24 => Some(Self::BlockIoFlushBlocks),
+            25 => Some(Self::ConInReset),
+            26 => Some(Self::ConInReadKeyStroke),
+            27 => Some(Self::ConOutNoopSuccess),
             _ => None,
         }
     }
@@ -190,13 +196,24 @@ pub fn install_uefi_dispatch_env(
     let runtime_services = table_base + 0x0400;
     let config_table = table_base + 0x0500;
     let gop_base = table_base + 0x0600;
+    let con_in = table_base + 0x0180;
 
     let gop_protocol = gop.install(bus, gop_base)?;
 
-    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (OutputString at +0x08).
+    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (Reset +0x00, OutputString +0x08, TestString +0x10, ClearScreen +0x30).
     let mut co = [0u8; 80];
+    let noop = UefiServiceId::ConOutNoopSuccess.trap_addr().to_le_bytes();
+    co[0x00..0x08].copy_from_slice(&noop);
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
+    co[0x10..0x18].copy_from_slice(&noop);
+    co[0x30..0x38].copy_from_slice(&noop);
     bus.load_phys_bytes(con_out, &co)?;
+
+    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08).
+    let mut ci = [0u8; 32];
+    ci[0x00..0x08].copy_from_slice(&UefiServiceId::ConInReset.trap_addr().to_le_bytes());
+    ci[0x08..0x10].copy_from_slice(&UefiServiceId::ConInReadKeyStroke.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(con_in, &ci)?;
 
     // EFI_BOOT_SERVICES (376 bytes covering up to SetMem at +0x168).
     let mut bs = [0u8; 376];
@@ -248,7 +265,9 @@ pub fn install_uefi_dispatch_env(
     st[0..8].copy_from_slice(&EFI_SYSTEM_TABLE_SIG.to_le_bytes());
     st[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     st[12..16].copy_from_slice(&120u32.to_le_bytes());
+    st[0x30..0x38].copy_from_slice(&con_in.to_le_bytes()); // ConIn
     st[0x38..0x40].copy_from_slice(&con_out.to_le_bytes()); // ConOut
+    st[0x48..0x50].copy_from_slice(&con_out.to_le_bytes()); // StdErr -> ConOut
     st[0x58..0x60].copy_from_slice(&runtime_services.to_le_bytes());
     st[0x60..0x68].copy_from_slice(&boot_services.to_le_bytes());
     st[0x68..0x70].copy_from_slice(&1u64.to_le_bytes());
@@ -512,6 +531,16 @@ pub fn dispatch_uefi_call(
             fw.block_write(rdx as u32, r8, &data)
         }
         UefiServiceId::BlockIoFlushBlocks => fw.block_flush(),
+        UefiServiceId::ConInReset => fw.reset_input(),
+        UefiServiceId::ConInReadKeyStroke => match fw.read_key_stroke() {
+            Ok((scan, ch)) => {
+                let _ = bus.write_phys_u16(rdx, scan);
+                let _ = bus.write_phys_u16(rdx + 2, ch);
+                EFI_SUCCESS
+            }
+            Err(status) => status,
+        },
+        UefiServiceId::ConOutNoopSuccess => EFI_SUCCESS,
     }
 }
 
@@ -859,6 +888,79 @@ mod tests {
             EFI_SUCCESS
         );
         assert!(fw.virtual_address_map_set);
+    }
+
+    #[test]
+    fn con_in_keystroke_queue_and_stderr_wired() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+        let con_in = bus.read_phys_u64(env.system_table + 0x30);
+        let std_err = bus.read_phys_u64(env.system_table + 0x48);
+        assert_ne!(con_in, 0);
+        assert_eq!(std_err, env.con_out);
+
+        let read_key_fn = bus.read_phys_u64(con_in + 0x08);
+        let reset_fn = bus.read_phys_u64(con_in);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_key_fn).unwrap(),
+                con_in,
+                0x13_0000,
+                0,
+                0,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_READY
+        );
+        fw.push_key(0, u16::from(b'\r'));
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_key_fn).unwrap(),
+                con_in,
+                0x13_0000,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u16(0x13_0000), 0);
+        assert_eq!(bus.read_phys_u16(0x13_0002), u16::from(b'\r'));
+        fw.push_key(0x17, 0); // Escape
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(reset_fn).unwrap(),
+                con_in,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_key_fn).unwrap(),
+                con_in,
+                0x13_0000,
+                0,
+                0,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_READY
+        );
     }
 
     #[test]

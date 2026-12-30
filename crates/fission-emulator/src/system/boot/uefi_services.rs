@@ -26,6 +26,8 @@ pub const EFI_UNSUPPORTED: u64 = 0x8000_0000_0000_0003;
 pub const EFI_BUFFER_TOO_SMALL: u64 = 0x8000_0000_0000_0005;
 /// `EFI_OUT_OF_RESOURCES` (`EFIERR(9)`)
 pub const EFI_OUT_OF_RESOURCES: u64 = 0x8000_0000_0000_0009;
+/// `EFI_NOT_READY` (`EFIERR(6)`)
+pub const EFI_NOT_READY: u64 = 0x8000_0000_0000_0006;
 /// `EFI_NOT_FOUND` (`EFIERR(14)`)
 pub const EFI_NOT_FOUND: u64 = 0x8000_0000_0000_000E;
 
@@ -186,6 +188,7 @@ pub struct UefiFirmware {
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
     esp: Option<MountedEsp>,
+    key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
     console: String,
 }
@@ -215,9 +218,26 @@ impl UefiFirmware {
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
             esp: None,
+            key_queue: std::collections::VecDeque::new(),
             nvram: BTreeMap::new(),
             console: String::new(),
         }
+    }
+
+    /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
+    pub fn push_key(&mut self, scan_code: u16, unicode_char: u16) {
+        self.key_queue.push_back((scan_code, unicode_char));
+    }
+
+    /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::ReadKeyStroke`.
+    pub fn read_key_stroke(&mut self) -> Result<(u16, u16), u64> {
+        self.key_queue.pop_front().ok_or(EFI_NOT_READY)
+    }
+
+    /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::Reset`.
+    pub fn reset_input(&mut self) -> u64 {
+        self.key_queue.clear();
+        EFI_SUCCESS
     }
 
     /// Mount a GPT/FAT32 EFI System Partition behind `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
