@@ -361,6 +361,64 @@ pub fn load_efi_boot_image(
     ))
 }
 
+/// Complete disk-boot plan returned by [`prepare_uefi_disk_boot`].
+pub struct EfiDiskBootPlan {
+    pub boot_path: String,
+    pub image: LoadedPeImage,
+    pub uefi_env: crate::system::boot::UefiInstalledEnv,
+    pub firmware: crate::system::boot::UefiFirmware,
+}
+
+/// One-shot UEFI disk boot helper: discovers the GPT ESP, loads
+/// `BOOTMGFW.EFI`/`BOOTX64.EFI` into `bus` at `load_base`, and installs
+/// `LoadedImage`, `SimpleFileSystem`, and `BlockIo` protocols directly over
+/// `disk` so `SystemRunner::with_uefi` can execute the loader unmodified.
+pub fn prepare_uefi_disk_boot(
+    disk: Box<dyn BlockBackend>,
+    bus: &mut SystemBus,
+    uefi_env: crate::system::boot::UefiInstalledEnv,
+    mut firmware: crate::system::boot::UefiFirmware,
+    load_base: u64,
+    proto_base: u64,
+) -> Result<EfiDiskBootPlan, EspError> {
+    let esp = find_esp(disk.as_ref())?;
+    let vol = Fat32Volume::mount(disk.as_ref(), esp.first_lba)?;
+    let (boot_path, image) = load_efi_boot_image(disk.as_ref(), bus, load_base)?;
+
+    crate::system::boot::install_loaded_image_protocol(
+        &mut firmware,
+        bus,
+        proto_base,
+        uefi_env.system_table,
+        image.image_base,
+        u64::from(image.size_of_image),
+    )
+    .map_err(|_| EspError::Io("failed to install LoadedImage"))?;
+    crate::system::boot::install_simple_fs_protocol(
+        &mut firmware,
+        bus,
+        proto_base + 0x100,
+        proto_base + 0x140,
+        disk,
+        vol,
+    )
+    .map_err(|_| EspError::Io("failed to install SimpleFileSystem"))?;
+    crate::system::boot::install_block_io_protocol(
+        &mut firmware,
+        bus,
+        proto_base + 0x200,
+        proto_base + 0x240,
+    )
+    .map_err(|_| EspError::Io("failed to install BlockIo"))?;
+
+    Ok(EfiDiskBootPlan {
+        boot_path,
+        image,
+        uefi_env,
+        firmware,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,5 +558,166 @@ mod tests {
         let mut entry_code = [0u8; 6];
         bus.read_phys_bytes(0x10_1000, &mut entry_code).unwrap();
         assert_eq!(entry_code, [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]);
+    }
+
+    #[test]
+    fn full_gpt_esp_disk_boots_real_x64_pe32_on_standard_modern() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::arch::ArchInfo;
+        use crate::core::Emulator;
+        use crate::pcode::state::MachineState;
+        use crate::system::boot::EFI_SIMPLE_FILE_SYSTEM_GUID;
+        use crate::system::env::SystemEnv;
+        use crate::system::machine::PcMachine;
+        use crate::system::runner::SystemRunner;
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+        // Real x86-64 EFI application stub:
+        //   ConOut->OutputString(L"DISK OK\n")
+        //   BS->HandleProtocol(ImageHandle, &EFI_SIMPLE_FILE_SYSTEM_GUID, &sfs)
+        //   sfs->OpenVolume(&root)
+        //   out dx=0x604, ax=0x2000; hlt
+        let mut code = Vec::new();
+        code.extend_from_slice(&[0x48, 0x89, 0xD3]); // mov rbx, rdx (SystemTable)
+        code.extend_from_slice(&[0x48, 0x89, 0xCF]); // mov rdi, rcx (ImageHandle)
+        code.extend_from_slice(&[0x48, 0x8B, 0x4B, 0x38]); // mov rcx, [rbx+0x38] (ConOut)
+        code.extend_from_slice(&[0x48, 0xBA]); // mov rdx, 0x13_0000
+        code.extend_from_slice(&0x13_0000u64.to_le_bytes());
+        code.extend_from_slice(&[0xFF, 0x51, 0x08]); // call [rcx+0x08] (OutputString)
+        code.extend_from_slice(&[0x48, 0x8B, 0x43, 0x60]); // mov rax, [rbx+0x60] (BootServices)
+        code.extend_from_slice(&[0x48, 0x89, 0xF9]); // mov rcx, rdi (ImageHandle)
+        code.extend_from_slice(&[0x48, 0xBA]); // mov rdx, 0x13_0100 (SFS GUID)
+        code.extend_from_slice(&0x13_0100u64.to_le_bytes());
+        code.extend_from_slice(&[0x48, 0xBE]); // mov rsi, 0x13_0200 (&sfs_out)
+        code.extend_from_slice(&0x13_0200u64.to_le_bytes());
+        code.extend_from_slice(&[0x49, 0x89, 0xF0]); // mov r8, rsi
+        code.extend_from_slice(&[0xFF, 0x90, 0x98, 0x00, 0x00, 0x00]); // call [rax+0x98] (HandleProtocol)
+        code.extend_from_slice(&[0x48, 0x8B, 0x0E]); // mov rcx, [rsi] (sfs)
+        code.extend_from_slice(&[0x48, 0xBA]); // mov rdx, 0x13_0208 (&root_out)
+        code.extend_from_slice(&0x13_0208u64.to_le_bytes());
+        code.extend_from_slice(&[0xFF, 0x51, 0x08]); // call [rcx+0x08] (OpenVolume)
+        code.extend_from_slice(&[0x66, 0xBA, 0x04, 0x06]); // mov dx, 0x604
+        code.extend_from_slice(&[0x66, 0xB8, 0x00, 0x20]); // mov ax, 0x2000
+        code.extend_from_slice(&[0x66, 0xEF]); // out dx, ax
+        code.push(0xF4); // hlt
+
+        // Construct GPT + FAT32 disk with \EFI\BOOT\BOOTX64.EFI.
+        let mut disk = vec![0u8; 32 * SECTOR_SIZE];
+        let esp_lba = 8usize;
+        disk[SECTOR_SIZE..SECTOR_SIZE + 8].copy_from_slice(&GPT_SIGNATURE.to_le_bytes());
+        disk[SECTOR_SIZE + 72..SECTOR_SIZE + 80].copy_from_slice(&2u64.to_le_bytes());
+        disk[SECTOR_SIZE + 80..SECTOR_SIZE + 84].copy_from_slice(&4u32.to_le_bytes());
+        disk[SECTOR_SIZE + 84..SECTOR_SIZE + 88].copy_from_slice(&128u32.to_le_bytes());
+        disk[2 * SECTOR_SIZE..2 * SECTOR_SIZE + 16].copy_from_slice(&EFI_SYSTEM_PARTITION_GUID);
+        disk[2 * SECTOR_SIZE + 32..2 * SECTOR_SIZE + 40]
+            .copy_from_slice(&(esp_lba as u64).to_le_bytes());
+        disk[2 * SECTOR_SIZE + 40..2 * SECTOR_SIZE + 48].copy_from_slice(&31u64.to_le_bytes());
+        let bpb = &mut disk[esp_lba * SECTOR_SIZE..(esp_lba + 1) * SECTOR_SIZE];
+        bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+        bpb[13] = 1;
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes());
+        bpb[16] = 1;
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes());
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+        let fat = &mut disk[(esp_lba + 1) * SECTOR_SIZE..(esp_lba + 2) * SECTOR_SIZE];
+        for (c, n) in [
+            (2usize, 0x0FFF_FFFFu32),
+            (3, 0x0FFF_FFFF),
+            (4, 0x0FFF_FFFF),
+            (5, 6),
+            (6, 0x0FFF_FFFF),
+        ] {
+            fat[c * 4..c * 4 + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        let sec = |c: usize| (esp_lba + 2 + (c - 2)) * SECTOR_SIZE;
+        write_dir_entry(&mut disk[sec(2)..sec(2) + 32], b"EFI        ", 0x10, 3, 0);
+        write_dir_entry(&mut disk[sec(3)..sec(3) + 32], b"BOOT       ", 0x10, 4, 0);
+        let pe = build_minimal_pe32_plus(0x1000, &code);
+        write_dir_entry(
+            &mut disk[sec(4)..sec(4) + 32],
+            b"BOOTX64 EFI",
+            0x20,
+            5,
+            pe.len() as u32,
+        );
+        disk[sec(5)..sec(5) + pe.len()].copy_from_slice(&pe);
+
+        // Wire PcMachine::standard_modern + prepare_uefi_disk_boot (identity physical addressing).
+        let (mut machine, _ids, uefi_env, uefi_fw) =
+            PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        machine.cpu.cr0 &= !crate::system::x86::cr0::PG;
+        let plan = prepare_uefi_disk_boot(
+            Box::new(MemoryDisk::from_bytes(disk)),
+            &mut machine.bus,
+            uefi_env,
+            uefi_fw,
+            0x10_0000,
+            0xE2000,
+        )
+        .unwrap();
+        assert_eq!(plan.boot_path, r"\EFI\BOOT\BOOTX64.EFI");
+
+        // Seed UTF-16 string and GUID buffer in guest RAM.
+        for (i, u) in "DISK OK\n\0".encode_utf16().enumerate() {
+            machine.bus.write_phys_u16(0x13_0000 + (i as u64) * 2, u);
+        }
+        machine
+            .bus
+            .write_phys_bytes(0x13_0100, &EFI_SIMPLE_FILE_SYSTEM_GUID)
+            .unwrap();
+
+        let shared = Arc::new(Mutex::new(machine));
+        let fw_shared = Arc::new(Mutex::new(plan.firmware));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("bootx64.efi".into(), DataBuffer::Heap(code.clone()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(plan.image.entry_point)
+            .entry_point(plan.image.entry_point)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: plan.image.entry_point,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        emu.write_register_u64("RSP", 0x18_0000).unwrap();
+        emu.write_register_u64("RCX", 1).unwrap();
+        emu.write_register_u64("RDX", plan.uefi_env.system_table)
+            .unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_uefi(Arc::clone(&fw_shared))
+            .run(&mut emu, 128)
+            .unwrap();
+
+        assert!(stats.powered_off);
+        assert_eq!(stats.uefi_calls, 3);
+        assert_eq!(fw_shared.lock().unwrap().console_output(), "DISK OK\n");
+        let mut m = shared.lock().unwrap();
+        assert_eq!(m.bus.read_phys_u64(0x13_0200), 0xE2100); // SFS ptr
+        assert_eq!(m.bus.read_phys_u64(0x13_0208), 0xE2140); // root file ptr
     }
 }

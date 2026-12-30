@@ -8,8 +8,8 @@ pub mod uefi_services;
 pub mod uefi_stub;
 
 pub use esp::{
-    EFI_SYSTEM_PARTITION_GUID, EspError, Fat32Volume, GPT_SIGNATURE, GptPartition, find_esp,
-    load_efi_boot_image, parse_gpt,
+    EFI_SYSTEM_PARTITION_GUID, EfiDiskBootPlan, EspError, Fat32Volume, GPT_SIGNATURE, GptPartition,
+    find_esp, load_efi_boot_image, parse_gpt, prepare_uefi_disk_boot,
 };
 
 pub use linux_bzimage::{
