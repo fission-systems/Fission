@@ -300,3 +300,33 @@ fn a_logical_broadcast_of_the_ioapic_reaches_a_cluster() {
     assert_eq!(arrives(0x21, 0x22), None);
     assert_eq!(arrives(0x21, 0xFF), Some(0x51));
 }
+
+/// A message is for the Local APIC that its destination names, or for all of
+/// them, and this machine has only the one with ID 0.
+#[test]
+fn a_message_for_another_processor_does_not_arrive_here() {
+    let mut m = machine();
+    enable_lapic(&mut m);
+    for (destination, arrives) in [(0, true), (1, false), (0xFF, true)] {
+        route_gsi(&mut m, 2, 0x42);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE, 0x15);
+        m.bus
+            .write_phys_u32(IOAPIC_DEFAULT_BASE + 0x10, destination << 24);
+        m.bus.set_irq_line(0, true);
+        m.bus.set_irq_line(0, false);
+        m.tick_and_route(1);
+        let from_ioapic = m.poll_next_interrupt();
+        assert_eq!(from_ioapic, arrives.then_some(0x42), "to {destination:#x}");
+        if arrives {
+            lapic_eoi(&mut m);
+        }
+
+        let address = 0xFEE0_0000 | u64::from(destination) << 12;
+        assert_eq!(m.deliver_msi(address, 0x56), arrives, "to {destination:#x}");
+        let from_msi = m.poll_next_interrupt();
+        assert_eq!(from_msi, arrives.then_some(0x56), "to {destination:#x}");
+        if arrives {
+            lapic_eoi(&mut m);
+        }
+    }
+}
