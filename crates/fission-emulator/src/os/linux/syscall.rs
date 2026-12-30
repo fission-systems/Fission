@@ -1023,7 +1023,13 @@ impl SimProcedure for SysUname {
             b
         };
         let mut blob = Vec::with_capacity(65 * 6);
-        for s in ["Linux", "fission", "6.0.0-fission", "Fission", "x86_64", ""] {
+        // Only Alpha's name is checked; every other guest is still told x86-64.
+        let machine = if emu.arch.name.starts_with("21264:") {
+            "alpha"
+        } else {
+            "x86_64"
+        };
+        for s in ["Linux", "fission", "6.0.0-fission", "Fission", machine, ""] {
             blob.extend_from_slice(&field(s));
         }
         ram_write(emu, buf, &blob)?;
@@ -1437,7 +1443,9 @@ pub struct SysIoctl;
 impl SimProcedure for SysIoctl {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let fd = emu.syscall_arg(0) as i32;
-        let cmd = emu.syscall_arg(1);
+        let request = emu.syscall_arg(1);
+        let cmd = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&emu.arch)
+            .map_or(request, |abi| abi.ioctl_to_generic(request));
         tracing::debug!("sys_ioctl(fd={}, cmd=0x{:X})", fd, cmd);
         // TCGETS (0x5401) and TIOCGWINSZ (0x5413) query terminal properties.
         // Returning -ENOTTY (-25) ensures isatty() reports false for simulated pipes/files
@@ -1532,6 +1540,8 @@ impl SimProcedure for SysPrlimit64 {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let pid = emu.syscall_arg(0) as i32;
         let resource = emu.syscall_arg(1) as u32;
+        let resource = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&emu.arch)
+            .map_or(resource, |abi| abi.rlimit_to_generic(resource));
         let _new_limit = emu.syscall_arg(2);
         let old_limit = emu.syscall_arg(3);
 

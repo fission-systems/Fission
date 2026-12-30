@@ -2,6 +2,7 @@
 
 mod debug_bundle;
 mod fallback;
+pub(crate) mod hooks;
 mod output;
 mod record;
 mod row_cache;
@@ -12,12 +13,14 @@ mod unit;
 mod workers;
 
 pub(crate) use selection::collect_target_functions;
+pub(super) use workers::{resolve_decomp_stack_size_bytes, resolve_resource_limits};
 
 use crate::cli::args::OneShotArgs;
 use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutableAddress};
 use debug_bundle::debug_bundle_for_record;
 use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
+use hooks::{FunctionCounts, Hooks, Phase, say};
 use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
 use serialize::{PrettyRowsWriter, StreamingRecordJson, record_plain_output_in, record_to_json};
@@ -772,10 +775,10 @@ fn functions_to_render(
 /// under `--contract v1`, an entry in the envelope's `warnings`. The output
 /// itself is unchanged; `--no-warnings` governs the printer's diagnostics in
 /// the code, not this.
-fn report_non_executable_addresses(non_executable: &[NonExecutableAddress]) {
+fn report_non_executable_addresses(non_executable: &[NonExecutableAddress], hooks: &Hooks) {
     for entry in non_executable {
         let message = entry.message();
-        eprintln!("warning: {message}");
+        say(hooks, &format!("warning: {message}"));
         crate::cli::contract::emit_child_warning(NonExecutableAddress::CODE, &message);
     }
 }
@@ -783,16 +786,19 @@ fn report_non_executable_addresses(non_executable: &[NonExecutableAddress]) {
 /// Say on stderr that a row's code leaves part of the function out. The row
 /// itself carries `incomplete_lift`, from which `--contract v1` derives the
 /// envelope's warning; `--no-warnings` only strips the comment in the code.
-fn report_incomplete_lift(record: &CliRustDecompileRecord) {
+fn report_incomplete_lift(record: &CliRustDecompileRecord, hooks: &Hooks) {
     if let CliRustOutcome::Success {
         incomplete_lift: Some(incomplete),
         ..
     } = &record.outcome
     {
-        eprintln!(
-            "warning: 0x{:x}: incomplete function: {}",
-            record.response_address(),
-            incomplete.message
+        say(
+            hooks,
+            &format!(
+                "warning: 0x{:x}: incomplete function: {}",
+                record.response_address(),
+                incomplete.message
+            ),
         );
     }
 }
@@ -831,24 +837,38 @@ pub(crate) fn run_decompilation_rust_sleigh(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
     _binary_data: &[u8],
+    hooks: Hooks,
 ) -> io::Result<()> {
     if cli.verbose {
-        eprintln!("[*] Using Rust-Sleigh pipeline");
+        say(&hooks, "[*] Using Rust-Sleigh pipeline");
     }
 
     let init_start = std::time::Instant::now();
     let program = binary;
     let (binary, functions, requested_addresses, selection_accounting, non_executable) =
         functions_to_render(cli, program)?;
-    report_non_executable_addresses(&non_executable);
+    report_non_executable_addresses(&non_executable, &hooks);
+    // Counted before a host leaves any out: what the shared facts cover, and
+    // so every other function's output, must not depend on what was left out.
+    let asked = functions.len();
+    let (functions, requested_addresses): (Vec<_>, Vec<_>) = match &hooks {
+        Some(hooks) => functions
+            .into_iter()
+            .zip(requested_addresses)
+            .filter(|(func, _)| hooks.includes(func.address))
+            .unzip(),
+        None => (functions, requested_addresses),
+    };
     run_with_functions(
         cli,
         program,
         &binary,
         &functions,
         &requested_addresses,
+        asked,
         selection_accounting,
         init_start,
+        hooks,
     )
 }
 
@@ -859,15 +879,19 @@ enum Row {
 }
 
 /// Render `functions` and print them. `program` is the binary `decomp` was
-/// given and `binary` the view of it the functions are rendered from.
+/// given and `binary` the view of it the functions are rendered from. `asked`
+/// is how many functions the request selected, before `hooks` left any out.
+#[allow(clippy::too_many_arguments)]
 fn run_with_functions(
     cli: &OneShotArgs,
     program: &LoadedBinary,
     binary: &LoadedBinary,
     functions: &[FunctionInfo],
     requested_addresses: &[Option<u64>],
+    asked: usize,
     selection_accounting: BatchSelectionAccounting,
     init_start: std::time::Instant,
+    hooks: Hooks,
 ) -> io::Result<()> {
     let cpu_start = capture_process_cpu_snapshot();
     let effective_no_header = cli.no_header || cli.ghidra_compat;
@@ -908,13 +932,17 @@ fn run_with_functions(
     // existing whole-program analysis is intentionally limited to project
     // assembly; ordinary one-function and batch renders keep their current
     // cost profile.
-    let scan_signature_matches = cli.decomp_all || functions.len() > 1;
-    let seed_project_call_arities = cli.project && functions.len() > 1;
+    let scan_signature_matches = cli.decomp_all || asked > 1;
+    let seed_project_call_arities = cli.project && asked > 1;
 
     // Rows an earlier run of the same request rendered are printed from the
     // text it kept; only the rest are rendered (`docs/ANALYSIS_CACHE.md`).
+    let cache = match &hooks {
+        Some(hooks) if !hooks.keeps_rows() => None,
+        _ => fission_core::analysis_cache::active(),
+    };
     let mut kept_rows = row_cache::RowCache::open(
-        fission_core::analysis_cache::active(),
+        cache,
         &row_cache::RowRequest {
             program,
             scan_signature_matches,
@@ -940,10 +968,13 @@ fn run_with_functions(
         .filter(|&idx| stored[idx].is_none())
         .collect();
     if cli.verbose && kept_rows.is_some() {
-        eprintln!(
-            "[*] Rows kept from an earlier run: {} of {}",
-            functions.len() - pending.len(),
-            functions.len()
+        say(
+            &hooks,
+            &format!(
+                "[*] Rows kept from an earlier run: {} of {}",
+                functions.len() - pending.len(),
+                functions.len()
+            ),
         );
     }
 
@@ -965,11 +996,14 @@ fn run_with_functions(
         // the binary, so rebuilding it per function (as `decompile_with_rust_
         // sleigh`'s convenience wrapper does) turned a `--all` batch of N
         // functions into N redundant whole-binary analyses.
-        let facts = Arc::new(shared_fact_store(
-            binary,
-            scan_signature_matches,
-            seed_project_call_arities,
-        ));
+        let facts = {
+            let _building = hooks.as_ref().map(|hooks| hooks.phase(Phase::Facts));
+            Arc::new(shared_fact_store(
+                binary,
+                scan_signature_matches,
+                seed_project_call_arities,
+            ))
+        };
         if kept_rows
             .as_ref()
             .is_some_and(|rows| !rows.is_keyed_for(&facts))
@@ -991,11 +1025,14 @@ fn run_with_functions(
         };
         if use_worker_fanout {
             if cli.verbose {
-                eprintln!(
-                    "[*] Rust-only decomp-all worker fan-out/fan-in: workers={}, functions={}, stack_mb={}",
-                    worker_count,
-                    to_render.len(),
-                    stack_size_bytes / (1024 * 1024)
+                say(
+                    &hooks,
+                    &format!(
+                        "[*] Rust-only decomp-all worker fan-out/fan-in: workers={}, functions={}, stack_mb={}",
+                        worker_count,
+                        to_render.len(),
+                        stack_size_bytes / (1024 * 1024)
+                    ),
                 );
             }
             workers::run_worker_fanout_fanin(
@@ -1006,6 +1043,7 @@ fn run_with_functions(
                 worker_count,
                 stack_size_bytes,
                 keep,
+                hooks.clone(),
             )
         } else {
             workers::run_sequential_batch(
@@ -1015,6 +1053,7 @@ fn run_with_functions(
                 config,
                 stack_size_bytes,
                 keep,
+                hooks.clone(),
             )
         }
     };
@@ -1047,9 +1086,12 @@ fn run_with_functions(
     }
     let batch_accounting = batch_report.accounting;
     if cli.decomp_all && !effective_json && batch_accounting.timed_out > 0 {
-        eprintln!(
-            "[*] decomp --all completed with {} of {} functions timed out",
-            batch_accounting.timed_out, batch_accounting.accepted
+        say(
+            &hooks,
+            &format!(
+                "[*] decomp --all completed with {} of {} functions timed out",
+                batch_accounting.timed_out, batch_accounting.accepted
+            ),
         );
     }
     let mut results = batch_report.results;
@@ -1112,20 +1154,31 @@ fn run_with_functions(
 
     // A partial function is never cached, so every one is a fresh row.
     for entry in rendered_rows() {
-        report_incomplete_lift(&entry.record);
+        report_incomplete_lift(&entry.record, &hooks);
     }
 
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.
     // Benchmark mode retains its diagnostic envelope even on failed batches.
-    let all_failed = !rows.is_empty()
-        && rows.iter().all(|row| match row {
-            Row::Fresh(entry) => matches!(
-                &entry.record.outcome,
-                CliRustOutcome::HardError { .. } | CliRustOutcome::WorkerInternalError { .. }
-            ),
-            Row::Stored(row) => row.failed(),
+    let failed = |row: &Row| match row {
+        Row::Fresh(entry) => matches!(
+            &entry.record.outcome,
+            CliRustOutcome::HardError { .. } | CliRustOutcome::WorkerInternalError { .. }
+        ),
+        Row::Stored(row) => row.failed(),
+    };
+    let all_failed = !rows.is_empty() && rows.iter().all(failed);
+    if let Some(hooks) = &hooks {
+        // A timeout is also a failed row; report it once.
+        let failing = rows.iter().filter(|row| failed(row)).count() as u64;
+        let timed_out = batch_accounting.timed_out as u64;
+        hooks.counts(FunctionCounts {
+            total: rows.len() as u64,
+            failed: failing.saturating_sub(timed_out),
+            timed_out,
         });
+    }
+    let _assembling = hooks.as_ref().map(|hooks| hooks.phase(Phase::Assemble));
 
     let mut all_output = String::new();
     let mut debug_bundle_rows = cli.debug_decomp_bundle.as_ref().map(|_| Vec::new());
@@ -1195,7 +1248,10 @@ fn run_with_functions(
             let mut writer = BufWriter::new(File::create(output_path)?);
             write_json(&mut writer)?;
             if cli.verbose {
-                eprintln!("[✓] Output written to: {}", output_path.display());
+                say(
+                    &hooks,
+                    &format!("[✓] Output written to: {}", output_path.display()),
+                );
             }
         } else {
             let stdout = io::stdout();
@@ -1266,7 +1322,13 @@ fn run_with_functions(
         // not optional printer warnings. Keep them available even with
         // `--no-warnings`, and use one JSON object per line so agents can consume
         // them without mixing metadata into the emitted C translation unit.
-        if !project_diagnostics.is_empty() {
+        if let Some(hooks) = &hooks {
+            for diagnostic in &project_diagnostics {
+                hooks.diagnostic_object(serde_json::to_value(diagnostic).map_err(|error| {
+                    io::Error::other(format!("serialize project diagnostic: {error}"))
+                })?);
+            }
+        } else if !project_diagnostics.is_empty() {
             let stderr = io::stderr();
             let mut stderr = stderr.lock();
             for diagnostic in &project_diagnostics {
@@ -1280,7 +1342,10 @@ fn run_with_functions(
         if let Some(ref output_path) = cli.output {
             fs::write(output_path, all_output.as_bytes())?;
             if cli.verbose {
-                eprintln!("[✓] Output written to: {}", output_path.display());
+                say(
+                    &hooks,
+                    &format!("[✓] Output written to: {}", output_path.display()),
+                );
             }
         } else {
             let mut stdout = io::stdout().lock();

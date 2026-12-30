@@ -262,6 +262,12 @@ pub struct MemoryAccess {
 /// the guest made up is refused as an error instead of being allocated.
 pub const MAX_GUEST_BUFFER: usize = 1 << 30;
 
+/// Optional full-system memory backend intercepting guest RAM accesses.
+pub trait SystemRamAccess: Send + Sync {
+    fn read_ram(&self, addr: u64, buf: &mut [u8]) -> Result<()>;
+    fn write_ram(&self, addr: u64, data: &[u8]) -> Result<()>;
+}
+
 pub type MemoryAccessHook = std::sync::Arc<dyn Fn(&MemoryAccess) + Send + Sync>;
 
 /// The contents of RAM nobody mapped, byte by byte.
@@ -574,6 +580,11 @@ pub struct MachineState {
     #[serde(skip)]
     pub hooks: Vec<MemoryAccessHook>,
 
+    /// Optional full-system RAM/MMU/MMIO backend (`ADR 0043`). `None` for all
+    /// user-mode HLE runs so existing memory behavior and speed stay intact.
+    #[serde(skip)]
+    pub system_ram: Option<std::sync::Arc<dyn SystemRamAccess>>,
+
     /// What unmapped RAM holds. `None` (the default) leaves an access to an
     /// unmapped page a fault. See [`LazyMemory`].
     #[serde(skip)]
@@ -731,6 +742,7 @@ impl MachineState {
             spaces_layout: layout,
             enforce_page_faults: false,
             hooks: Vec::new(),
+            system_ram: None,
             lazy_memory: None,
             pie_placement: PiePlacement::default(),
             tracing_memory: false,
@@ -768,6 +780,7 @@ impl MachineState {
             spaces_layout,
             enforce_page_faults,
             hooks: _,
+            system_ram: _,
             lazy_memory,
             pie_placement,
             tracing_memory,
@@ -892,6 +905,11 @@ impl MachineState {
             self.unique_file.read(addr, buf);
             return Ok(());
         }
+        if space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            return sys.read_ram(addr, buf);
+        }
         self.check_ram_access(
             space_id,
             addr,
@@ -913,6 +931,21 @@ impl MachineState {
             self.trace_mem_reads.push((addr, buf.to_vec()));
         }
         Ok(())
+    }
+
+    /// Read a guest-endian scalar of at most eight bytes without allocating a return buffer.
+    pub fn read_space_u64(&mut self, space_id: u64, addr: u64, size: usize) -> Result<u64> {
+        if size > 8 {
+            bail!("guest scalar read of {size} bytes does not fit in u64");
+        }
+        let big_endian = self.spaces_layout.big_endian;
+        let mut bytes = [0u8; 8];
+        if big_endian {
+            self.read_into(space_id, addr, &mut bytes[8 - size..])?;
+        } else {
+            self.read_into(space_id, addr, &mut bytes[..size])?;
+        }
+        Ok(decode_u64(&bytes, big_endian))
     }
 
     /// Map every unmapped page `[addr, addr + size)` touches, filled from
@@ -1167,6 +1200,13 @@ impl MachineState {
             self.unique_file.read(addr, &mut out);
             return Ok(out);
         }
+        if space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            let mut out = vec![0; size];
+            sys.read_ram(addr, &mut out)?;
+            return Ok(out);
+        }
         if let Some(space) = self.spaces.get(&space_id) {
             space.read(addr, size)
         } else {
@@ -1209,6 +1249,13 @@ impl MachineState {
     ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
+        }
+
+        if guest_write
+            && space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            return sys.write_ram(addr, data);
         }
 
         self.check_ram_access(
@@ -1353,6 +1400,36 @@ mod tests {
             .spaces
             .get(&state.ram_space())
             .map_or(0, |space| space.pages.len())
+    }
+
+    #[test]
+    fn read_space_u64_matches_guest_endian_reads_without_widening_bytes() {
+        for big_endian in [false, true] {
+            for size in 0..=8 {
+                let mut state = MachineState::new();
+                state.spaces_layout.big_endian = big_endian;
+                let space = state.register_space();
+                let bytes = encode_u64(0x1234_5678_9abc_def0, size, big_endian);
+                state
+                    .write_space(space, 0x20, &bytes[..size])
+                    .expect("write test register");
+
+                let expected = decode_u64(&bytes[..size], big_endian);
+                assert_eq!(
+                    state
+                        .read_space_u64(space, 0x20, size)
+                        .expect("read scalar"),
+                    expected,
+                    "big_endian={big_endian}, size={size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_space_u64_rejects_values_wider_than_eight_bytes() {
+        let mut state = MachineState::new();
+        assert!(state.read_space_u64(state.register_space(), 0, 9).is_err());
     }
 
     /// The RAM TLB against no TLB at all: the same random run -- maps,
