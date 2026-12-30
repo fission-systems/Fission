@@ -625,7 +625,11 @@ impl Emulator {
     /// Write `value` to the return-value register according to `arch.cc`.
     pub fn write_return_val(&mut self, value: u64) -> Result<()> {
         let reg = self.arch.cc.return_reg();
-        self.write_register_u64(reg, value)
+        self.write_register_u64(reg, value)?;
+        for &mirror in self.arch.cc.return_reg_mirrors() {
+            self.write_register_u64(mirror, value)?;
+        }
+        Ok(())
     }
 
     /// Write the return register and attach a symbolic expression to all of

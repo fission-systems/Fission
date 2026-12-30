@@ -402,3 +402,8 @@ args = ["RISCV"]
 id = "superh4_fp_and_mac_semantics"
 form = "in-place"
 args = ["SuperH4/SuperH4.sinc"]
+
+[[patch]]
+id = "68000_integer_and_fpu_semantics"
+form = "in-place"
+args = ["68000/68000.sinc"]

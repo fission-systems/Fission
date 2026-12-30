@@ -1876,6 +1876,32 @@ fn m68000_lifts_nop_from_spec_template() {
 }
 
 #[test]
+fn m68000_absolute_long_addresses_stay_inside_the_32_bit_space() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("68000:BE:32:default").expect("68000 runtime");
+    // jsr 0x800013bc.l; move.l (0x80001000).l,%d0; move.l %d0,(0x80002000).l
+    for (bytes, address) in [
+        (&[0x4e, 0xb9, 0x80, 0x00, 0x13, 0xbc][..], 0x8000_13bc_u64),
+        (&[0x20, 0x39, 0x80, 0x00, 0x10, 0x00][..], 0x8000_1000),
+        (&[0x23, 0xc0, 0x80, 0x00, 0x20, 0x00][..], 0x8000_2000),
+    ] {
+        let (ops, _) = frontend
+            .decode_and_lift_with_len(bytes, 0x8000_0000)
+            .expect("lift");
+        let varnodes: Vec<_> = ops
+            .iter()
+            .flat_map(|op| op.output.iter().chain(&op.inputs))
+            .filter(|v| !v.is_constant && v.offset & 0xffff_ffff == address)
+            .collect();
+        assert!(!varnodes.is_empty(), "{address:#x}: {ops:?}");
+        assert!(
+            varnodes.iter().all(|v| v.offset == address),
+            "{address:#x}: {varnodes:?}"
+        );
+    }
+}
+
+#[test]
 fn riscv_32_le_lifts_addi_from_spec_template() {
     // Note: RISCV:LE:32 uses riscv.ilp32d.slaspec entry
     let frontend =
