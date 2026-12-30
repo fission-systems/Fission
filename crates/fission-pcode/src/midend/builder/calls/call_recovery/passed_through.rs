@@ -11,7 +11,9 @@ impl<'a> PreviewBuilder<'a> {
     /// first two need no instruction. Stopping at the first slot nothing
     /// wrote printed `f()`. Only for a callee whose signature says nothing,
     /// and only under conventions that number integer slots apart from
-    /// floating-point ones.
+    /// floating-point ones and skip no register to align an argument: a
+    /// 32-bit convention leaves a register unused before a 64-bit argument,
+    /// and PowerPC64 and MIPS leave one unused for a floating-point one.
     pub(super) fn fill_passed_through_slots(
         &mut self,
         (block, call_idx): (&crate::pcode::PcodeBasicBlock, usize),
@@ -20,7 +22,10 @@ impl<'a> PreviewBuilder<'a> {
     ) {
         if !matches!(
             self.options.calling_convention,
-            CallingConvention::SystemVAmd64 | CallingConvention::AArch64
+            CallingConvention::SystemVAmd64
+                | CallingConvention::AArch64
+                | CallingConvention::LoongArch64
+                | CallingConvention::RiscV64
         ) {
             return;
         }
@@ -162,6 +167,13 @@ mod tests {
 
     /// `writes`, then a call of an address nothing describes, then `ret`.
     fn render_call(writes: Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>) -> String {
+        render_call_under(CallingConvention::SystemVAmd64, writes)
+    }
+
+    fn render_call_under(
+        calling_convention: CallingConvention,
+        writes: Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>,
+    ) -> String {
         let mut ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)> = writes
             .into_iter()
             .map(|(opcode, output, inputs)| (opcode, Some(output), inputs))
@@ -191,7 +203,7 @@ mod tests {
             is_64bit: true,
             pointer_size: 8,
             format: "ELF64".to_string(),
-            calling_convention: CallingConvention::SystemVAmd64,
+            calling_convention,
             sections: vec![(0x1000, 0x2000)],
             ..Default::default()
         };
@@ -221,6 +233,13 @@ mod tests {
         let code = render_call(vec![load(RCX, 9), load(RDX, 7), load(0x38, 3)]);
         assert!(code.contains("(3, param_2, 7, 9)"), "{code}");
         assert!(code.contains("param_1,"), "{code}");
+    }
+
+    #[test]
+    fn riscv64_passes_an_untouched_first_register_on() {
+        // `li a1, 7; call f` with `a0` as it arrived.
+        let code = render_call_under(CallingConvention::RiscV64, vec![load(0x2058, 7)]);
+        assert!(code.contains("(param_1, 7)"), "{code}");
     }
 
     #[test]
