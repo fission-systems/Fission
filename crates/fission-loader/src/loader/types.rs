@@ -669,6 +669,10 @@ pub struct LoadedBinary {
     /// Named DWARF pointer typedefs, keyed by source alias. Not serialized:
     /// rebuilt from debug sections on each load and consumed by type recovery.
     pub dwarf_pointer_types: Arc<std::collections::HashMap<String, DwarfPointerTypeInfo>>,
+    /// Named DWARF non-pointer, non-function typedef aliases (`name -> target`).
+    /// Not serialized: rebuilt from debug sections on each load so rendered C
+    /// preserves each typedef's declared underlying type.
+    pub dwarf_typedef_aliases: Arc<std::collections::HashMap<String, String>>,
     /// Focused PDB function-level facts (name, return type, params/locals).
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from the PDB sidecar when
@@ -723,6 +727,7 @@ impl LoadedBinary {
             dwarf_functions: Arc::new(std::collections::HashMap::new()),
             dwarf_function_types: Arc::new(std::collections::HashMap::new()),
             dwarf_pointer_types: Arc::new(std::collections::HashMap::new()),
+            dwarf_typedef_aliases: Arc::new(std::collections::HashMap::new()),
             pdb_functions: Arc::new(std::collections::HashMap::new()),
             identity_report: None,
             packing: None,
@@ -754,6 +759,32 @@ impl LoadedBinary {
         // code built without line info, and anything past the last sequence
         // have no line.
         (row.line != 0).then_some(row)
+    }
+
+    /// The TOC pointer a linked PowerPC64 ELFv1 image starts with: the second
+    /// doubleword of the `.opd` descriptor `e_entry` names, before any load
+    /// bias. `entry_point` already holds the descriptor's code address, and the
+    /// kernel puts this one in `r2`.
+    pub fn ppc64_entry_toc(&self) -> Option<u64> {
+        const EM_PPC64: u16 = 21;
+        let header = self.data.as_slice().get(..32)?;
+        // ELFCLASS64, ELFDATA2MSB, ET_EXEC or ET_DYN.
+        if !header.starts_with(b"\x7fELF\x02\x02")
+            || !matches!(u16::from_be_bytes([header[16], header[17]]), 2 | 3)
+            || u16::from_be_bytes([header[18], header[19]]) != EM_PPC64
+        {
+            return None;
+        }
+        let descriptor = u64::from_be_bytes(header[24..32].try_into().ok()?);
+        let opd = self.sections.iter().find(|section| {
+            section.name == ".opd"
+                && descriptor
+                    .checked_sub(section.virtual_address)
+                    .is_some_and(|offset| offset.saturating_add(16) <= section.file_size)
+        })?;
+        let at = usize::try_from(opd.file_offset + (descriptor - opd.virtual_address) + 8).ok()?;
+        let word = self.data.as_slice().get(at..at.checked_add(8)?)?;
+        Some(u64::from_be_bytes(word.try_into().ok()?))
     }
 
     /// Get immutable reference to inner data

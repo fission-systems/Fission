@@ -78,6 +78,7 @@ fission-analysis-db = { path = "../fission-analysis-db" }
 fission-analysis-kernel = { path = "../fission-analysis-kernel", features = ["emulator"] }
 fission-evidence = { path = "../fission-evidence" }
 fission-static = { path = "../fission-static" }
+fission-compiler = { path = "../fission-compiler" }
 fission-signatures = { path = "../fission-signatures" }
 fission-decompiler = { path = "../fission-decompiler" }
 fission-sleigh = { path = "../fission-sleigh" }

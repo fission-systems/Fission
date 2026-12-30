@@ -13,7 +13,8 @@ use fission_midend_core::ir::{
 use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
-use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
+use fission_midend_structuring::block_label;
+use fission_midend_structuring::fcs::cfg::{Cfg, Term};
 use fission_midend_structuring::fcs::check::Clause;
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
@@ -22,6 +23,7 @@ use fission_midend_structuring::fcs::host::{
     HostConfig, HostDecline, HostOutcome, structure_by_fcs_detailed,
 };
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, View, rewrite};
+use fission_midend_structuring::host::StructuringHost;
 use fission_midend_structuring::linear_types::LoweredTerminator;
 
 use super::virtual_goto_soundness::{MockVirtualGotoHost, assign_const};
@@ -531,10 +533,10 @@ fn an_arm_with_a_return_of_its_own_returns_its_value() {
         host.return_values.insert((pred, 3), var(value));
     }
     let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
-    let HostOutcome::Emitted { body, plan } = outcome else {
+    let HostOutcome::Emitted { body, .. } = outcome else {
         panic!("{outcome:?}");
     };
-    assert_eq!(plan.cost.g, 0);
+    assert!(!format!("{body:?}").contains("Goto("), "{body:#?}");
     let PreHirStmt::Switch { cases, default, .. } = &body[0] else {
         panic!("{body:#?}");
     };
@@ -779,17 +781,13 @@ fn the_checker_rejects_a_view_whose_switch_sends_a_value_elsewhere() {
     });
 }
 
-/// Few enough blocks for the host, but more edges than it accepts. The size
-/// check that comes next would let it pass: most blocks are shared `return`s.
+/// 174 edges between 61 blocks, most of them into shared `return`s.
 #[test]
-fn a_function_with_more_edges_than_the_host_limit_is_declined() {
+fn a_function_with_many_edges_is_planned() {
     let table = |from: usize| B::Table(0, (from..60).collect(), Some(60));
     let mut blocks = vec![table(1), table(2), table(3)];
     blocks.resize(61, B::Ret);
-    match structure_by_fcs_detailed(&mut host_of(&blocks), &HostConfig::default()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(Decline::TooManyBlocks)) => {}
-        other => panic!("expected a size decline, got {other:?}"),
-    }
+    assert!(!switches(&structured(&blocks)).is_empty());
 }
 
 /// A `while` leaves out the body of its test's block if the table calls it
@@ -1012,8 +1010,9 @@ fn a_cycle_of_missing_blocks_is_rejected() {
     assert_eq!(e.clause, Clause::Case, "{e:?}");
 }
 
+/// A view is entered where the function is: no further block, and every one.
 #[test]
-fn a_view_with_a_second_entry_is_rejected() {
+fn a_view_with_other_entries_than_the_function_is_rejected() {
     let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(3), Term::Ret];
     let two_ways_in = Cfg::whole(terms.clone(), vec![0, 1]).unwrap();
     let mut fixture = numbered(terms);
@@ -1026,10 +1025,9 @@ fn a_view_with_a_second_entry_is_rejected() {
     assert_eq!(e.clause, Clause::Edge, "{e:?}");
 
     fixture.cfg = two_ways_in;
-    for view in [&good, &view] {
-        let e = check_view(fixture.original(), view).expect_err("the function");
-        assert_eq!(e.clause, Clause::Edge, "{e:?}");
-    }
+    let e = check_view(fixture.original(), &good).expect_err("the function");
+    assert_eq!(e.clause, Clause::Edge, "{e:?}");
+    assert_eq!(check_view(fixture.original(), &view), Ok(()));
 }
 
 // ---- loops -----------------------------------------------------------------
@@ -1551,4 +1549,85 @@ fn a_table_by_itself_needs_no_width() {
         let e = check_view(fixture.original(), &view).expect_err("another table");
         assert_eq!(e.clause, Clause::Case, "{e:?}");
     }
+}
+
+/// A landing pad is entered from calls, which no edge says: nothing is folded
+/// into a `switch`, so what a comparison computed is still there for the pad.
+#[test]
+fn with_a_landing_pad_no_comparison_is_folded() {
+    let blocks = [
+        B::Named(Op::Eq, 0, 1, 3, 1),
+        B::Named(Op::Eq, 0, 2, 4, 2),
+        B::Named(Op::Eq, 0, 3, 5, 6),
+        B::Ret,
+        B::Ret,
+        B::Ret,
+        B::Ret,
+        // The pad, which reads the copy that block 1 made.
+        B::Ret,
+    ];
+    let pad_reads = assign("seen", var("c1"));
+    let emitted = |with_pad: bool| {
+        let mut host = host_of(&blocks[..if with_pad { 8 } else { 7 }]);
+        if with_pad {
+            host.stmts[7] = vec![pad_reads.clone()];
+            host.successors_mut()[4].push(7);
+            host.landing_pads.insert(block_label(addr(7)));
+        }
+        let outcome = structure_by_fcs_detailed(&mut host, &HostConfig::default()).unwrap();
+        let HostOutcome::Emitted { body, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        format!("{body:?}")
+    };
+    let (without, with) = (emitted(false), emitted(true));
+    assert!(without.contains("Switch {"), "{without}");
+    assert!(!with.contains("Switch {"), "{with}");
+    let written = format!("{:?}", PreHirLValue::Var("c1".into()));
+    assert!(with.contains(&written), "{with}");
+    assert!(!without.contains(&written), "{without}");
+}
+
+/// The view's `switch` for a table the host does not have whole states every
+/// case under its address, and the host's jump as `default`.
+#[test]
+fn a_view_that_misstates_an_open_table_is_rejected() {
+    let cfg = Cfg::whole(vec![Term::switch([1, 2]), Term::Ret, Term::Ret], vec![0]).unwrap();
+    let end = |value: Option<PreHirExpr>| Box::new(PreHirStmt::Return(value, StmtOrigin::NONE));
+    let open = HostTerm::Open {
+        target: var("x"),
+        origin: StmtOrigin::NONE,
+        cases: vec![(0x1010, 1), (0x1020, 2)],
+        otherwise: end(None),
+    };
+    let ret = HostTerm::Ret(None, StmtOrigin::NONE);
+    let tables: HostTables = Tables {
+        bodies: vec![vec![]; 3],
+        terms: vec![Some(open), Some(ret.clone()), Some(ret)],
+        cases: vec![None; 3],
+        empty: vec![true; 3],
+    };
+    let (own, widths) = (EdgeReturns::new(), Widths::default());
+    let from = Original {
+        cfg: &cfg,
+        tables: &tables,
+        own: &own,
+        computes_only: &[false; 3],
+        widths: &widths,
+    };
+    let good = rewrite(from).unwrap();
+    assert_eq!(check_view(from, &good), Ok(()));
+    let table = good.tables.cases[0].clone().unwrap();
+    let default = table.default.unwrap();
+
+    let mut swapped = good.clone();
+    let crossed = vec![(0x1010, 2), (0x1020, 1)];
+    swapped.tables.cases[0] = Some(CaseTable::new(crossed, Some(default)));
+    let e = check_view(from, &swapped).expect_err("swapped cases");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
+
+    let mut other = good.clone();
+    other.tables.terms[default] = Some(HostTerm::Leave(*end(Some(var("x")))));
+    let e = check_view(from, &other).expect_err("another default");
+    assert_eq!(e.clause, Clause::Case, "{e:?}");
 }

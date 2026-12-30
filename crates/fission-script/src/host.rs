@@ -5,46 +5,75 @@ use crate::error::ScriptError;
 use crate::limits::ScriptLimits;
 use crate::result::{ScriptFinding, ScriptMeta};
 use fission_loader::loader::LoadedBinary;
-use rhai::{Dynamic, Engine, Map};
+use fission_static::analysis::{CallGraph, CallSiteRef, XrefIndex, build_xref_index};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, Map};
 use std::sync::{Arc, Mutex};
 
+struct StaticRelations {
+    xrefs: XrefIndex,
+    calls: CallGraph,
+}
+
 #[derive(Clone)]
-pub struct BinaryHost(pub Arc<LoadedBinary>);
+pub struct BinaryHost {
+    binary: Arc<LoadedBinary>,
+    relations: Option<Arc<StaticRelations>>,
+}
 
 impl BinaryHost {
+    pub fn new(binary: Arc<LoadedBinary>, build_relations: bool) -> Self {
+        let relations = build_relations.then(|| {
+            let xrefs = build_xref_index(&binary, true);
+            let calls = CallGraph::build_from_binary_index(&binary, &xrefs, 0x40);
+            Arc::new(StaticRelations { xrefs, calls })
+        });
+        Self { binary, relations }
+    }
+
+    fn static_relations(&self) -> Result<&StaticRelations, Box<EvalAltResult>> {
+        self.relations.as_deref().ok_or_else(|| {
+            Box::new(EvalAltResult::ErrorRuntime(
+                Dynamic::from(
+                    "static relation queries are disabled; enable ScriptOptions::static_relations or pass --relations",
+                ),
+                rhai::Position::NONE,
+            ))
+        })
+    }
+
     pub fn path(&mut self) -> String {
-        self.0.path.clone()
+        self.binary.path.clone()
     }
 
     pub fn format(&mut self) -> String {
-        self.0.format.clone()
+        self.binary.format.clone()
     }
 
     pub fn image_base(&mut self) -> String {
-        format!("0x{:x}", self.0.image_base)
+        format!("0x{:x}", self.binary.image_base)
     }
 
     pub fn entry_point(&mut self) -> String {
-        format!("0x{:x}", self.0.entry_point)
+        format!("0x{:x}", self.binary.entry_point)
     }
 
     pub fn read_bytes(&mut self, addr: i64, size: i64) -> rhai::Array {
         let size = (size.clamp(0, 64 * 1024)) as usize;
         let addr = addr as u64;
         let bytes: &[u8] = self
-            .0
+            .binary
             .view_bytes(addr, size)
             .or_else(|| {
-                self.0
+                self.binary
                     .section_containing_for_execution(addr)
-                    .and_then(|sec| self.0.view_section_bytes(sec, addr, size))
+                    .and_then(|sec| self.binary.view_section_bytes(sec, addr, size))
             })
             .or_else(|| {
-                if !self.0.sections.is_empty() {
+                if !self.binary.sections.is_empty() {
                     return None;
                 }
                 let offset = usize::try_from(addr).ok()?;
-                let data = self.0.data.as_slice();
+                let data = self.binary.data.as_slice();
                 if offset < data.len() {
                     let take = size.min(data.len() - offset);
                     Some(&data[offset..offset + take])
@@ -57,32 +86,161 @@ impl BinaryHost {
     }
 
     pub fn is_64bit(&mut self) -> bool {
-        self.0.is_64bit
+        self.binary.is_64bit
     }
 
     pub fn functions(&mut self) -> rhai::Array {
-        binary::functions_array(&self.0)
+        binary::functions_array(&self.binary)
     }
 
     pub fn imports(&mut self) -> rhai::Array {
-        binary::imports_array(&self.0)
+        binary::imports_array(&self.binary)
     }
 
     pub fn exports(&mut self) -> rhai::Array {
-        binary::exports_array(&self.0)
+        binary::exports_array(&self.binary)
     }
 
     pub fn sections(&mut self) -> rhai::Array {
-        binary::sections_array(&self.0)
+        binary::sections_array(&self.binary)
     }
 
     pub fn strings_with_min_len(&mut self, min_len: i64) -> rhai::Array {
         let n = min_len.max(1) as usize;
-        binary::strings_array(&self.0, n)
+        binary::strings_array(&self.binary, n)
     }
 
     pub fn strings_default(&mut self) -> rhai::Array {
-        binary::strings_array(&self.0, 4)
+        binary::strings_array(&self.binary, 4)
+    }
+
+    pub fn callers(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        Ok(call_edges_array(
+            &self.binary,
+            relations.calls.callers_of(address as u64),
+        ))
+    }
+
+    pub fn callees(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        Ok(call_edges_array(
+            &self.binary,
+            relations.calls.callees_of(address as u64),
+        ))
+    }
+
+    pub fn tail_callers(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        Ok(call_edges_array(
+            &self.binary,
+            relations.calls.tail_callers_of(address as u64),
+        ))
+    }
+
+    pub fn tail_callees(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        Ok(call_edges_array(
+            &self.binary,
+            relations.calls.tail_callees_of(address as u64),
+        ))
+    }
+
+    pub fn call_sites_to(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        Ok(call_sites_array(
+            relations.calls.call_sites_to(address as u64),
+        ))
+    }
+
+    pub fn xrefs_to(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        xrefs_array(relations.xrefs.refs_to_address(address as u64))
+    }
+
+    pub fn xrefs_from(&mut self, address: i64) -> Result<Array, Box<EvalAltResult>> {
+        let relations = self.static_relations()?;
+        xrefs_array(relations.xrefs.refs_from_address(address as u64))
+    }
+}
+
+fn call_edges_array(binary: &LoadedBinary, edges: &[fission_static::analysis::CallEdge]) -> Array {
+    edges
+        .iter()
+        .map(|edge| {
+            let mut row = Map::new();
+            row.insert(
+                "address".into(),
+                Dynamic::from(format!("0x{:x}", edge.addr)),
+            );
+            let name = binary
+                .function_at_exact(edge.addr)
+                .map(|function| function.display_name().into_owned())
+                .unwrap_or_else(|| "-".to_string());
+            row.insert("name".into(), Dynamic::from(name));
+            row.insert(
+                "count".into(),
+                Dynamic::from(i64::try_from(edge.count).unwrap_or(i64::MAX)),
+            );
+            Dynamic::from_map(row)
+        })
+        .collect()
+}
+
+fn call_sites_array(sites: &[CallSiteRef]) -> Array {
+    sites
+        .iter()
+        .map(|site| {
+            let mut row = Map::new();
+            row.insert("site".into(), Dynamic::from(format!("0x{:x}", site.site)));
+            row.insert(
+                "caller".into(),
+                Dynamic::from(format!("0x{:x}", site.caller)),
+            );
+            Dynamic::from_map(row)
+        })
+        .collect()
+}
+
+fn xrefs_array(
+    records: Vec<&fission_static::analysis::XrefRecord>,
+) -> Result<Array, Box<EvalAltResult>> {
+    records
+        .into_iter()
+        .map(|record| {
+            serde_json::to_value(record)
+                .map(json_value_to_dynamic)
+                .map_err(|error| {
+                    Box::new(EvalAltResult::ErrorRuntime(
+                        Dynamic::from(format!("could not convert xref record: {error}")),
+                        rhai::Position::NONE,
+                    ))
+                })
+        })
+        .collect()
+}
+
+fn json_value_to_dynamic(value: serde_json::Value) -> Dynamic {
+    match value {
+        serde_json::Value::Null => Dynamic::UNIT,
+        serde_json::Value::Bool(value) => Dynamic::from(value),
+        serde_json::Value::Number(value) => value
+            .as_i64()
+            .map(Dynamic::from)
+            .or_else(|| value.as_u64().map(Dynamic::from))
+            .or_else(|| value.as_f64().map(Dynamic::from))
+            .unwrap_or(Dynamic::UNIT),
+        serde_json::Value::String(value) => Dynamic::from(value),
+        serde_json::Value::Array(values) => {
+            Dynamic::from_array(values.into_iter().map(json_value_to_dynamic).collect())
+        }
+        serde_json::Value::Object(values) => {
+            let mut map = Map::new();
+            for (key, value) in values {
+                map.insert(key.into(), json_value_to_dynamic(value));
+            }
+            Dynamic::from_map(map)
+        }
     }
 }
 
@@ -132,7 +290,14 @@ pub fn register_binary(engine: &mut Engine) -> Result<(), ScriptError> {
         .register_fn("exports", BinaryHost::exports)
         .register_fn("sections", BinaryHost::sections)
         .register_fn("strings", BinaryHost::strings_default)
-        .register_fn("strings", BinaryHost::strings_with_min_len);
+        .register_fn("strings", BinaryHost::strings_with_min_len)
+        .register_fn("callers", BinaryHost::callers)
+        .register_fn("callees", BinaryHost::callees)
+        .register_fn("tail_callers", BinaryHost::tail_callers)
+        .register_fn("tail_callees", BinaryHost::tail_callees)
+        .register_fn("call_sites_to", BinaryHost::call_sites_to)
+        .register_fn("xrefs_to", BinaryHost::xrefs_to)
+        .register_fn("xrefs_from", BinaryHost::xrefs_from);
 
     Ok(())
 }
