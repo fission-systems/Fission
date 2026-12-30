@@ -1240,6 +1240,21 @@ fn loop_phi_entry_widening_reuses_narrow_seed_binding() {
         Some(&name),
         "the widening entry definition must share the narrow seed binding"
     );
+
+    // The name is the seed's, not the register's throughout the seed's block:
+    // before the seed the register still holds what it held on entry.
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let before_seed = builder
+        .lower_varnode(&r8d, &mut HashSet::default())
+        .expect("the entry value lowers");
+    assert_ne!(
+        before_seed,
+        PreHirExpr::Var(name),
+        "a read before the seed is not the seed"
+    );
 }
 
 #[test]
