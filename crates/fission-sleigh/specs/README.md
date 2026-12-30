@@ -849,6 +849,10 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
   `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
   `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
+- `PowerPC/ppc_64_le.cspec`: the ELFv2 stack arguments start at `r1+96` (32-byte linkage area
+  plus the 64-byte parameter save area), not at the ELFv1 `r1+112`, so the ninth and later
+  arguments are recovered. Checked against GCC 13 `powerpc64le` output run under QEMU. Re-apply
+  with `scripts/sleigh/apply_ppc64le_elfv2_stack_args.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

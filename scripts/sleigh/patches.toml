@@ -422,3 +422,8 @@ args = ["PowerPC"]
 id = "sparc_muldiv32_and_fsr"
 form = "in-place"
 args = ["Sparc/SparcV9.sinc"]
+
+[[patch]]
+id = "ppc64le_elfv2_stack_args"
+form = "in-place"
+args = ["PowerPC/ppc_64_le.cspec"]
