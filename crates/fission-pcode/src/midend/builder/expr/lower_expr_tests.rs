@@ -9672,8 +9672,11 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
     );
 }
 
+/// `eax = a; if (c) eax = 0; else eax = -3; return eax;`: both arms overwrite
+/// the write that dominates the return, so the return reads the variable the
+/// arms are emitted under, whether or not they have been lowered yet.
 #[test]
-fn merged_read_rejects_dominating_def_killed_on_all_paths() {
+fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
     let rax = register(0x00, 8);
     let rbx = register(0x18, 8);
     let cnd = varnode(0x100);
@@ -9703,7 +9706,7 @@ fn merged_read_rejects_dominating_def_killed_on_all_paths() {
                 ],
                 successors: vec![0x1010, 0x1020],
             },
-            // block 1: rax = 0 -> block 3
+            // block 1: rax = 7 -> block 3
             crate::pcode::PcodeBasicBlock {
                 index: 1,
                 start_address: 0x1010,
@@ -9714,7 +9717,7 @@ fn merged_read_rejects_dominating_def_killed_on_all_paths() {
                         opcode: PcodeOpcode::Copy,
                         address: 0x1010,
                         output: Some(rax.clone()),
-                        inputs: vec![constant(0)],
+                        inputs: vec![constant(7)],
                     },
                     PcodeOp {
                         asm_mnemonic: None,
@@ -9771,52 +9774,59 @@ fn merged_read_rejects_dominating_def_killed_on_all_paths() {
     options.is_64bit = true;
     options.pointer_size = 8;
     options.calling_convention = CallingConvention::SystemVAmd64;
-    let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    let killed_site = LoweringSite {
-        block_idx: 0,
-        op_idx: 0,
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let key = |block: usize| MaterializedVarnodeKey::new(&rax, &pcode.blocks[block].ops[0]);
+    let read_with = |arms: [Option<&str>; 2], lowered: bool| {
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.materialized_vns.insert(key(0), "first".to_string());
+        for (block, name) in [1, 2].into_iter().zip(arms) {
+            if let Some(name) = name {
+                builder
+                    .materialized_vns
+                    .insert(key(block), name.to_string());
+            }
+            if lowered {
+                builder
+                    .lowered_block_stmts_cache
+                    .insert(block, Default::default());
+            }
+        }
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 3,
+            op_idx: 0,
+        });
+        let read = builder
+            .lower_varnode(&rax, &mut HashSet::default())
+            .expect("the read lowers");
+        let claims = [1, 2].map(|block| builder.merged_read_name_claims.get(&key(block)).cloned());
+        (read, claims)
     };
-    let arm1_site = LoweringSite {
-        block_idx: 1,
-        op_idx: 0,
-    };
-    let arm2_site = LoweringSite {
-        block_idx: 2,
-        op_idx: 0,
-    };
-    builder.materialized_vns.insert(
-        MaterializedVarnodeKey::new(&rax, &pcode.blocks[0].ops[0]),
-        "rax_1".to_string(),
+    let var = |name: &str| PreHirExpr::Var(name.to_string());
+    let claim = |name: &str| Some(name.to_string());
+
+    assert_eq!(
+        read_with([Some("rax"), Some("rax")], true),
+        (var("rax"), [None, None])
     );
-    builder.materialized_vns.insert(
-        MaterializedVarnodeKey::new(&rax, &pcode.blocks[1].ops[0]),
-        "rax".to_string(),
+    // The arm lowered later is told the name the read has printed.
+    assert_eq!(
+        read_with([Some("result"), None], false),
+        (var("result"), [None, claim("result")])
     );
-    builder.materialized_vns.insert(
-        MaterializedVarnodeKey::new(&rax, &pcode.blocks[2].ops[0]),
-        "rax".to_string(),
+    assert_eq!(
+        read_with([None, None], false),
+        (var("rax"), [claim("rax"), claim("rax")])
     );
-    builder.current_lowering_site = Some(LoweringSite {
-        block_idx: 3,
-        op_idx: 0,
-    });
-    assert!(
-        !builder.merged_read_may_use_dominating_def_name(
-            &rax,
-            killed_site,
-            &PreHirExpr::Var("rax_1".to_string()),
-        ),
-        "killed dominating def rax_1 must not be returned when all paths overwrite rax"
+    // No one name holds the value on every path: the read keeps the answer it
+    // had, and claims nothing.
+    assert_eq!(
+        read_with([Some("rax"), Some("other")], true),
+        (var("first"), [None, None])
     );
-    assert!(
-        builder.merged_read_may_use_dominating_def_name(
-            &rax,
-            arm1_site,
-            &PreHirExpr::Var("rax".to_string()),
-        ),
-        "reaching def whose emitted name matches all other reaching defs is allowed"
+    assert_eq!(
+        read_with([Some("rax"), None], true),
+        (var("first"), [None, None])
     );
-    let _ = arm2_site;
 }
 
 /// `u.w = 0x44332211; return u.b[1];` reads a byte of the stored dword, not a
