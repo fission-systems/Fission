@@ -60,7 +60,8 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         }
         // A case body may name the register and not need what it holds: it
-        // clears it (`xor eax, eax`), or is padded (`nop [rax + rax]`).
+        // clears it (`xor eax, eax`), takes it from itself and sets flags
+        // nothing reads (`sbb eax, eax`), or is padded (`nop [rax + rax]`).
         self.first_reaching_output_use_that(
             self.lowering_block_index(block),
             op_idx,
@@ -189,8 +190,7 @@ impl<'a> PreviewBuilder<'a> {
 }
 
 /// Whether `op` gives the same result whatever its register operands hold:
-/// `x ^ x`, `x - x` and the comparisons of `x` with itself (`xor eax, eax`,
-/// `sbb eax, eax`), `x & 0`, or `x | -1`.
+/// `x ^ x`, `x - x`, `x & 0`, or `x | -1`.
 fn result_ignores_operands(op: &PcodeOp) -> bool {
     let [lhs, rhs] = op.inputs.as_slice() else {
         return false;
@@ -206,15 +206,7 @@ fn result_ignores_operands(op: &PcodeOp) -> bool {
             .any(|input| input.is_constant && input.constant_val as u64 & mask == value & mask)
     };
     match op.opcode {
-        PcodeOpcode::IntXor
-        | PcodeOpcode::IntSub
-        | PcodeOpcode::IntEqual
-        | PcodeOpcode::IntNotEqual
-        | PcodeOpcode::IntLess
-        | PcodeOpcode::IntLessEqual
-        | PcodeOpcode::IntSLess
-        | PcodeOpcode::IntSLessEqual
-        | PcodeOpcode::IntSBorrow => lhs == rhs,
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => lhs == rhs,
         PcodeOpcode::IntAnd => either_is(0),
         PcodeOpcode::IntOr => either_is(u64::MAX),
         _ => false,
