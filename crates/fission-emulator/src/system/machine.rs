@@ -12,6 +12,7 @@ use crate::system::devices::{
     VgaDevice, VirtioBlk, VirtioNet, XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, XhciController,
     install_acpi_tables,
 };
+use crate::system::smp::SmpCluster;
 use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
 
 /// Assembled PC machine with standard x86 memory map, devices, and privileged CPU state.
@@ -20,6 +21,8 @@ pub struct PcMachine {
     pub cpu: X86SystemState,
     pub mmu: X86Mmu,
     pub cpuid: CpuidProfile,
+    /// Multi-vCPU SMP cluster receiving `INIT`/`SIPI`/`Fixed` IPIs drained from `lapic`.
+    pub smp: SmpCluster,
     /// Last `#PF` captured by `read_virt_bytes` / `write_virt_bytes` so
     /// `SystemRunner` can deliver vector 14 to the guest IDT.
     pub last_page_fault: Option<crate::system::x86::PageWalkFault>,
@@ -120,6 +123,7 @@ impl PcMachine {
             cpu: X86SystemState::long_mode_flat(0),
             mmu: X86Mmu::new(),
             cpuid: CpuidProfile::default(),
+            smp: SmpCluster::new(1),
             last_page_fault: None,
             current_rflags: crate::system::x86::rflags::RESERVED1,
             acpi_layout,
@@ -247,13 +251,11 @@ impl PcMachine {
         disk_sectors: u64,
     ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
         let mut m = Self::new(ram_bytes)?;
+        let smp_cpus = cpu_count.clamp(1, 16) as u8;
         m.cpuid.logical_cpus = cpu_count.clamp(1, 255) as u8;
+        m.smp = SmpCluster::new(smp_cpus);
         if ram_bytes >= 0xE1000 {
-            m.acpi_layout = Some(install_acpi_tables(
-                &mut m.bus,
-                0xE0000,
-                cpu_count.clamp(1, 16) as u8,
-            )?);
+            m.acpi_layout = Some(install_acpi_tables(&mut m.bus, 0xE0000, smp_cpus)?);
         }
         let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, cpu_count))?;
         let ahci = m.attach_ahci(Box::new(MemoryDisk::new(disk_sectors)), 10)?;
@@ -398,6 +400,50 @@ mod tests {
         assert_eq!(st, crate::system::boot::EFI_SUCCESS);
         assert!(req >= 2 * crate::system::boot::EFI_MEMORY_DESCRIPTOR_SIZE);
     }
+
+    #[test]
+    fn standard_modern_routes_lapic_init_sipi_and_all_ipi_to_smp_cluster() {
+        use crate::system::bus::IoDevice;
+        use crate::system::smp::VcpuActivity;
+
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 4, 128).unwrap();
+        assert_eq!(m.smp.cpu_count(), 4);
+        assert_eq!(m.smp.vcpus[0].activity, VcpuActivity::Active);
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::WaitForSipi);
+
+        // Enable BSP LAPIC SVR so broadcast Fixed IPIs latch on BSP too.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+
+        // INIT AP1 (dest=1, delivery_mode=5).
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x310, 1 << 24);
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, 5 << 8);
+        assert_eq!(m.route_pending_ipis(), 1);
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::WaitForSipi);
+
+        // SIPI AP1 to vector 0x08 (Real Mode CS=0x0800, IP=0, physical 0x8000).
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x310, 1 << 24);
+        m.bus
+            .write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, (6 << 8) | 0x08);
+        m.route_irqs();
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::Active);
+        assert_eq!(m.smp.vcpus[1].cpu.cs.selector, 0x0800);
+        assert_eq!(m.smp.vcpus[1].cpu.cs.base, 0x8000);
+        assert_eq!(m.smp.vcpus[1].rip, 0);
+
+        // Enable AP1 LAPIC SVR and broadcast Fixed IPI (shorthand=2, vector=0xFE).
+        m.smp.vcpus[1].lapic.mmio_write(0x0F0, 4, 0x1FF);
+        m.bus
+            .write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, (2 << 18) | 0xFE);
+        m.route_irqs();
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .highest_pending_vector(),
+            Some(0xFE)
+        );
+        assert_eq!(m.smp.vcpus[1].lapic.highest_pending_vector(), Some(0xFE));
+    }
 }
 
 /// Adapter implementing [`crate::pcode::state::SystemRamAccess`] over a shared
@@ -456,6 +502,31 @@ impl PcMachine {
                 lapic.raise_vector(d.vector);
             }
         }
+        let _ = self.route_pending_ipis();
+    }
+
+    /// Drain pending IPI commands queued via BSP Local APIC ICR writes and
+    /// dispatch them into [`Self::smp`]. Mirrors all-including-self `Fixed`
+    /// broadcasts back onto the live BSP Local APIC.
+    pub fn route_pending_ipis(&mut self) -> usize {
+        let ipis = self
+            .bus
+            .device_mut::<LocalApic>(self.lapic)
+            .map_or_else(Vec::new, LocalApic::drain_ipis);
+        if ipis.is_empty() {
+            return 0;
+        }
+        let count = ipis.len();
+        for cmd in ipis {
+            self.smp.deliver_ipi(0, cmd);
+            if cmd.delivery_mode == 0
+                && cmd.shorthand == 2
+                && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)
+            {
+                lapic.raise_vector(cmd.vector);
+            }
+        }
+        count
     }
 
     /// Advance all attached devices by `cycles` and route resulting IRQs.
