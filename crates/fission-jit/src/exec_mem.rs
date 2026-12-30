@@ -149,11 +149,37 @@ impl CodeSlab {
         Ok(())
     }
 
+    /// Patch an AArch64 unconditional branch (`b imm26`) at `insn_offset`
+    /// to target `target_offset` inside this slab (direct TB chaining).
+    pub fn patch_b26(
+        &mut self,
+        insn_offset: usize,
+        target_offset: usize,
+    ) -> Result<(), ExecMemError> {
+        if insn_offset + 4 > self.used || target_offset > self.used {
+            return Err(ExecMemError::PatchOutOfBounds {
+                offset: insn_offset,
+                len: self.used,
+            });
+        }
+        self.make_writable()?;
+        let diff = (target_offset as i64 - insn_offset as i64) >> 2;
+        let word = 0x1400_0000u32 | ((diff as u32) & 0x03FF_FFFF);
+        let bytes = word.to_le_bytes();
+        // Safety: `insn_offset + 4 <= self.used <= self.capacity` and slab is RW.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(insn_offset), 4);
+        }
+        // SAFETY: `insn_offset < self.used <= self.capacity`.
+        os::flush_icache(unsafe { self.ptr.add(insn_offset) }, 4);
+        Ok(())
+    }
+
     /// Invoke a compiled translation block at `slab_offset`.
     ///
     /// # Safety
     /// - The code starting at `slab_offset` must be a valid translation block
-    ///   compiled for [`crate::compiler::HostAbi::host_default`].
+    ///   compiled for the current host architecture and ABI.
     /// - `ctx` and `tlb` must stay uniquely valid for the duration of the call.
     pub unsafe fn call_block(
         &self,
@@ -170,16 +196,16 @@ impl CodeSlab {
                 offset: slab_offset,
                 len: self.used,
             })?;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             type BlockFn = extern "C" fn(*mut JitContext, *mut TlbEntry);
-            // SAFETY: caller guarantees `ptr` points to a valid `HostAbi::host_default()`
-            // compiled block inside this RX slab, and `ctx`/`tlb` are valid unique pointers.
+            // SAFETY: caller guarantees `ptr` points to a valid host-ABI compiled block
+            // inside this RX slab, and `ctx`/`tlb` are valid unique pointers.
             let func: BlockFn = unsafe { core::mem::transmute(ptr) };
             func(ctx as *mut JitContext, tlb.as_mut_ptr());
             Ok(())
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = (ptr, ctx, tlb, core::mem::size_of::<TlbEntry>());
             Err(ExecMemError::UnsupportedHostArch)
@@ -298,6 +324,8 @@ mod os {
     const MAP_PRIVATE: i32 = 0x02;
     #[cfg(target_os = "macos")]
     const MAP_ANON: i32 = 0x1000;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    const MAP_JIT: i32 = 0x0800;
     #[cfg(not(target_os = "macos"))]
     const MAP_ANON: i32 = 0x20;
     const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
@@ -311,52 +339,123 @@ mod os {
             fd: i32,
             offset: i64,
         ) -> *mut c_void;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
         fn munmap(addr: *mut c_void, len: usize) -> i32;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        fn pthread_jit_write_protect_np(enabled: i32);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        fn sys_icache_invalidate(start: *mut c_void, len: usize);
+        #[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+        fn __clear_cache(start: *mut c_void, end: *mut c_void);
     }
 
     pub fn alloc_rw(size: usize) -> Result<*mut u8, ExecMemError> {
-        // SAFETY: anonymous private `mmap` allocates `size` page-aligned RW bytes.
-        let p = unsafe {
-            mmap(
-                core::ptr::null_mut(),
-                size,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        if p == MAP_FAILED || p.is_null() {
-            Err(ExecMemError::AllocFailed(size))
-        } else {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            // SAFETY: Apple Silicon requires `MAP_JIT` with RWX + per-thread W^X toggle.
+            let p = unsafe {
+                mmap(
+                    core::ptr::null_mut(),
+                    size,
+                    PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANON | MAP_JIT,
+                    -1,
+                    0,
+                )
+            };
+            if p == MAP_FAILED || p.is_null() {
+                return Err(ExecMemError::AllocFailed(size));
+            }
+            // SAFETY: switch current thread into writable mode for this MAP_JIT slab.
+            unsafe {
+                pthread_jit_write_protect_np(0);
+            }
             Ok(p.cast::<u8>())
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            // SAFETY: anonymous private `mmap` allocates `size` page-aligned RW bytes.
+            let p = unsafe {
+                mmap(
+                    core::ptr::null_mut(),
+                    size,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if p == MAP_FAILED || p.is_null() {
+                Err(ExecMemError::AllocFailed(size))
+            } else {
+                Ok(p.cast::<u8>())
+            }
         }
     }
 
     pub fn protect_rw(ptr: *mut u8, size: usize) -> Result<(), ExecMemError> {
-        // SAFETY: `ptr` was allocated by `mmap` with length `size`.
-        let rc = unsafe { mprotect(ptr.cast::<c_void>(), size, PROT_READ | PROT_WRITE) };
-        if rc == 0 {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let _ = (ptr, size);
+            // SAFETY: disables execute / enables write for MAP_JIT on the current thread.
+            unsafe {
+                pthread_jit_write_protect_np(0);
+            }
             Ok(())
-        } else {
-            Err(ExecMemError::ProtectFailed)
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            // SAFETY: `ptr` was allocated by `mmap` with length `size`.
+            let rc = unsafe { mprotect(ptr.cast::<c_void>(), size, PROT_READ | PROT_WRITE) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(ExecMemError::ProtectFailed)
+            }
         }
     }
 
     pub fn protect_rx(ptr: *mut u8, size: usize) -> Result<(), ExecMemError> {
-        // SAFETY: `ptr` was allocated by `mmap` with length `size`.
-        let rc = unsafe { mprotect(ptr.cast::<c_void>(), size, PROT_READ | PROT_EXEC) };
-        if rc == 0 {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let _ = (ptr, size);
+            // SAFETY: disables write / enables execute for MAP_JIT on the current thread.
+            unsafe {
+                pthread_jit_write_protect_np(1);
+            }
             Ok(())
-        } else {
-            Err(ExecMemError::ProtectFailed)
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            // SAFETY: `ptr` was allocated by `mmap` with length `size`.
+            let rc = unsafe { mprotect(ptr.cast::<c_void>(), size, PROT_READ | PROT_EXEC) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(ExecMemError::ProtectFailed)
+            }
         }
     }
 
-    pub fn flush_icache(_ptr: *const u8, _size: usize) {
-        #[cfg(target_arch = "x86_64")]
-        let _ = (_ptr, _size);
+    pub fn flush_icache(ptr: *const u8, size: usize) {
+        if size == 0 {
+            return;
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        // SAFETY: `[ptr, ptr + size)` lies inside the live MAP_JIT slab.
+        unsafe {
+            sys_icache_invalidate(ptr.cast_mut().cast::<c_void>(), size);
+        }
+        #[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+        // SAFETY: `[ptr, ptr + size)` lies inside the live executable slab.
+        unsafe {
+            let start = ptr.cast_mut().cast::<c_void>();
+            let end = ptr.add(size).cast_mut().cast::<c_void>();
+            __clear_cache(start, end);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = (ptr, size);
     }
 
     pub fn free(ptr: *mut u8, size: usize) {
@@ -389,7 +488,7 @@ mod tests {
 
         slab.make_executable().unwrap();
         assert!(slab.is_executable());
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let mut ctx = JitContext::new();
             let mut tlb = SoftTlb::new();

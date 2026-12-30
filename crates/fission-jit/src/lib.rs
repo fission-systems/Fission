@@ -3,6 +3,7 @@
 //! Consumes `fission-pcode-ir` blocks lifted by `fission-sleigh`. All W^X
 //! executable-memory management is isolated in [`exec_mem`].
 
+pub mod aarch64;
 pub mod chain;
 pub mod compiler;
 pub mod context;
@@ -10,6 +11,8 @@ pub mod exec_mem;
 pub mod ibtc;
 pub mod tlb;
 pub mod x86_64;
+
+pub use aarch64::A64BlockCompiler;
 
 pub use chain::{BlockRegistry, ChainSlot};
 pub use compiler::{BlockCompiler, CompileError, CompiledBlock, HostAbi};
