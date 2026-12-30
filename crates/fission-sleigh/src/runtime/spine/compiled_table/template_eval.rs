@@ -319,11 +319,12 @@ pub(super) fn template_emit_error(
     }
 }
 
-/// Sentinel used to tag branch targets that reference pcode-internal relative labels.
-/// Convention follows Ghidra: `-(label_num + 1)` as i64, stored as u64.
-/// Any branch target constant with value > RELATIVE_LABEL_SENTINEL_THRESHOLD is a sentinel.
-const RELATIVE_LABEL_SENTINEL_THRESHOLD: u64 = u64::MAX - 0x10000;
-
+/// The value a branch destination holds until `finish` knows how far away the
+/// p-code-internal label is. Convention follows Ghidra: `-(label_num + 1)`.
+///
+/// It is a placeholder, not a mark: a direct branch may go to the same number
+/// as an address, so a label is told by its template
+/// ([`relative_label_target`]) and never by value.
 fn encode_relative_sentinel(label_num: u64) -> Result<u64> {
     let label_num = i64::try_from(label_num)
         .map_err(|_| anyhow!("relative label id {label_num} exceeds i64"))?;
@@ -334,16 +335,6 @@ fn encode_relative_sentinel(label_num: u64) -> Result<u64> {
     Ok(i64_to_u64_bits(sentinel))
 }
 
-fn decode_relative_sentinel(sentinel: u64) -> Option<u64> {
-    if sentinel > RELATIVE_LABEL_SENTINEL_THRESHOLD {
-        let sentinel = u64_to_i64_bits(sentinel);
-        let label_num = sentinel.checked_neg()?.checked_sub(1)?;
-        Some(nonnegative_i64_to_u64(label_num)?)
-    } else {
-        None
-    }
-}
-
 /// Ghidra masks a patched branch destination to the destination varnode's own
 /// width; a wider value would not survive a round trip through it.
 fn mask_to_varnode_width(value: u64, size: u32) -> u64 {
@@ -351,14 +342,6 @@ fn mask_to_varnode_width(value: u64, size: u32) -> u64 {
         0 => 0,
         s if s >= 8 => value,
         s => value & ((1u64 << (s * 8)) - 1),
-    }
-}
-
-fn nonnegative_i64_to_u64(value: i64) -> Option<u64> {
-    if value < 0 {
-        None
-    } else {
-        Some(value.unsigned_abs())
     }
 }
 
@@ -608,12 +591,12 @@ impl<'c> CompiledTableEmitter<'c> {
     /// exception and stays in the constant space (`space_id = 0, is_constant = true`),
     /// even if the template named `CurSpace`/`ram`. `finish` later patches it to
     /// a signed op delta, and "constant space" is how every consumer tells that
-    /// delta from a machine address. Recognising it by value is not enough:
-    /// the sentinel is masked to the destination's width (4 bytes), so
-    /// `decode_relative_sentinel` no longer sees it, and the label would be
-    /// rewritten into a code-space address.
+    /// delta from a machine address. The value cannot say which it is: a 4-byte
+    /// destination cuts the placeholder, and the top of a 64-bit address space
+    /// has the same numbers, so a jump there would be read as a jump to the
+    /// branch itself.
     fn normalize_direct_control_target(&self, target: Varnode, is_label: bool) -> Result<Varnode> {
-        if is_label || decode_relative_sentinel(target.offset).is_some() {
+        if is_label {
             return Ok(Varnode {
                 space_id: 0,
                 offset: target.offset,
@@ -1938,10 +1921,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 Ok(val)
             }
             CompiledConstTpl::Relative { value: label_num } => {
-                // Emit a sentinel value; resolveRelatives() in finish() will replace it
+                // A placeholder; resolveRelatives() in finish() will replace it
                 // with the actual relative op offset after all ops are emitted.
-                // Uses Ghidra's convention: -(label_num + 1) so the value is in the
-                // RELATIVE_LABEL_SENTINEL_THRESHOLD range (large unsigned values).
                 let scoped = self.scoped_label(*label_num)?;
                 encode_relative_sentinel(scoped)
             }
@@ -2370,17 +2351,6 @@ mod tests {
         assert!(err
             .to_string()
             .contains("BUILD template missing operand input"));
-    }
-
-    #[test]
-    fn relative_label_sentinel_decode_names_signed_conversion() {
-        let label = 7;
-        let sentinel = encode_relative_sentinel(label).expect("encode label sentinel");
-
-        assert_eq!(decode_relative_sentinel(sentinel), Some(label));
-        assert_eq!(nonnegative_i64_to_u64(0), Some(0));
-        assert_eq!(nonnegative_i64_to_u64(i64::MAX), Some(i64::MAX as u64));
-        assert_eq!(nonnegative_i64_to_u64(-1), None);
     }
 
     #[test]

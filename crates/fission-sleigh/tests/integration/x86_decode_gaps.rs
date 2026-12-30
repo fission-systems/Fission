@@ -571,3 +571,64 @@ fn tbm_and_bextr_immediate_semantics_have_the_expected_shape() {
     let ops = lift(&[0x8f, 0xea, 0x30, 0x12, 0x0a, 0x01, 0x00, 0x00, 0x00]);
     assert_eq!(count(&ops, PcodeOpcode::CallOther), 1);
 }
+
+/// The destination of the only branch in `bytes`, lifted at `address`.
+fn branch_destination(bytes: &[u8], address: u64) -> fission_pcode_ir::Varnode {
+    let (ops, _) = frontend()
+        .decode_and_lift_with_len(bytes, address)
+        .unwrap_or_else(|err| panic!("lift {bytes:02x?}: {err:#}"));
+    let mut branches = ops.iter().filter(|op| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+        )
+    });
+    let destination = branches.next().expect("a branch").inputs[0].clone();
+    assert!(branches.next().is_none(), "one branch in {ops:?}");
+    destination
+}
+
+/// SDM, JMP/Jcc/CALL: the target is `RIP + SignExtend(rel)`, modulo 2^64. The last 64 KiB of
+/// the address space used to be read as p-code labels: `jmp -12` at 2 became a branch over zero
+/// p-code operations, to itself.
+#[test]
+fn a_direct_branch_into_the_last_64_kib_goes_to_an_address() {
+    for (bytes, address, target) in [
+        (&[0xEB, 0xF4][..], 2, 0xFFFF_FFFF_FFFF_FFF8), // jmp -12
+        (&[0x7F, 0xF4][..], 2, 0xFFFF_FFFF_FFFF_FFF8), // jg -12
+        (&[0xEB, 0xFD][..], 0, 0xFFFF_FFFF_FFFF_FFFF), // jmp -3
+        (
+            &[0xE9, 0xFB, 0xFF, 0xFE, 0xFF][..],
+            0,
+            0xFFFF_FFFF_FFFF_0000,
+        ), // jmp -0x10005
+        (
+            &[0xE9, 0xFC, 0xFF, 0xFE, 0xFF][..],
+            0,
+            0xFFFF_FFFF_FFFF_0001,
+        ), // jmp -0x10004
+        (
+            &[0xE8, 0xF3, 0xFF, 0xFF, 0xFF][..],
+            0,
+            0xFFFF_FFFF_FFFF_FFF8,
+        ), // call -13
+    ] {
+        let destination = branch_destination(bytes, address);
+        assert_eq!(destination.offset, target, "{bytes:02x?} at {address}");
+        assert!(!destination.is_constant, "{bytes:02x?}: {destination:?}");
+        let low = branch_destination(&[0xEB, 0x10], 0x1000);
+        assert_eq!(destination.space_id, low.space_id, "{bytes:02x?}");
+    }
+
+    // A label inside an instruction is still a distance in the constant space.
+    let ops = lift(&[0x0F, 0xBC, 0xC1]); // bsf eax, ecx
+    let labels = ops
+        .iter()
+        .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
+    assert!(labels.clone().count() > 1);
+    for branch in labels {
+        let destination = &branch.inputs[0];
+        assert!(destination.is_constant && destination.constant_val != 0);
+        assert_eq!(destination.space_id, 0);
+    }
+}
