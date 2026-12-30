@@ -249,9 +249,6 @@ pub struct ResolvedPrototype {
     pub float_param_regs: Vec<Vec<fission_midend_core::FloatParamReg>>,
     /// Integer return register offset in REGISTER space (primary slot).
     pub return_offset: Option<u64>,
-    /// The second integer `<output>` register, which holds the other half of
-    /// a result twice the register width (`v0:v1`, `r3:r4`).
-    pub return_second_offset: Option<u64>,
     /// Float/double return register offset in REGISTER space (e.g. x86's
     /// `ST0`), from the `<output>` prototype's `metatype="float"` pentry.
     /// Distinct from `return_offset` -- a function can return through either
@@ -501,24 +498,6 @@ fn resolve_prototype(
         }
     });
 
-    let return_second_offset = proto
-        .output
-        .iter()
-        .filter_map(|pentry| match pentry {
-            CspecPentry::Register {
-                name,
-                metatype,
-                storage,
-                ..
-            } if metatype.as_deref() != Some("float")
-                && !matches!(storage.as_deref(), Some("float" | "hiddenret")) =>
-            {
-                resolve_reg_offset(name, reg_map)
-            }
-            _ => None,
-        })
-        .nth(1);
-
     let float_return_offset = proto.output.iter().find_map(|pentry| {
         if let CspecPentry::Register {
             name,
@@ -579,7 +558,6 @@ fn resolve_prototype(
         float_shares_int_slots,
         float_param_regs,
         return_offset,
-        return_second_offset,
         float_return_offset,
         return_live_outs,
         stack_pointer_offset: sp_offset,

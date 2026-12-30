@@ -629,21 +629,18 @@ fn a_value_user_operation_does_not_end_the_argument_scan() {
     assert_ne!(passed_arguments(&code), ["5", "7"], "{code}");
 }
 
-/// The return registers of the pair tests: `v0:v1` or `r3:r4`.
-const PAIR_FIRST: u64 = 0x8;
-const PAIR_SECOND: u64 = 0xc;
+/// One instruction of a single-block function.
+type Instruction = Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>;
 
-/// One block on a 32-bit two-return-register ABI: each inner list is one
-/// instruction, and a `ret` follows the last.
-fn render_pair_block(
+/// One block on a 32-bit ABI with two integer return registers, followed by a
+/// `ret`.
+fn render_return_block(
     abi: CallingConvention,
     big_endian: bool,
-    instructions: Vec<Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>>,
+    instructions: Vec<Instruction>,
 ) -> String {
     let mut options = preview_options_for(abi);
     options.is_big_endian = big_endian;
-    options.cspec_return_offset = Some(PAIR_FIRST);
-    options.cspec_return_second_offset = Some(PAIR_SECOND);
     let mut ops = Vec::new();
     for (index, instruction) in instructions.into_iter().enumerate() {
         for (opcode, output, inputs) in instruction {
@@ -670,157 +667,162 @@ fn render_pair_block(
     crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
 }
 
-fn returns_wide(code: &str) -> bool {
-    code.contains("unsigned long long f(")
+fn assert_one_register_result(shape: &str, code: &str) {
+    assert!(
+        !code.contains("unsigned long long") && !code.contains("<< 32"),
+        "{shape}: a dead value in the second return register is not a high or low word:\n{code}"
+    );
 }
 
-/// The registers holding the low and high word: the first one is the high
-/// word on a big-endian target.
-fn word_registers(big_endian: bool) -> (Varnode, Varnode) {
-    let (first, second) = (reg(PAIR_FIRST, 4), reg(PAIR_SECOND, 4));
-    if big_endian {
-        (second, first)
-    } else {
-        (first, second)
-    }
-}
-
-const PAIR_ABIS: [(CallingConvention, bool); 3] = [
-    (CallingConvention::Mips32, true),
-    (CallingConvention::Mips32, false),
-    (CallingConvention::PowerPc32, true),
-];
-
-/// o32 and PPC32 hand a 64-bit result back in two registers, the high word in
-/// the first one on a big-endian target.
+/// PPC32 `subfc` writes a difference only for its carry. The `r4` it leaves
+/// behind is never read, like the low word of a wide result.
 #[test]
-fn a_32_bit_abi_composes_the_result_of_two_return_registers() {
-    for (abi, big_endian) in PAIR_ABIS {
-        let params = int_params_for(abi);
-        let (low, high) = word_registers(big_endian);
-        let code = render_pair_block(
-            abi,
-            big_endian,
+fn a_dead_ppc32_difference_is_not_half_of_the_result() {
+    let abi = CallingConvention::PowerPc32;
+    let [r3, r4, r5, r9] = [0xc, 0x10, 0x14, 0x24].map(|offset| reg(offset, 4));
+    let carry = uniq(0x100, 1);
+    let bit = uniq(0x108, 4);
+    let subfc = |minuend: &Varnode| {
+        vec![
+            (
+                PcodeOpcode::IntLessEqual,
+                carry.clone(),
+                vec![r4.clone(), minuend.clone()],
+            ),
+            (
+                PcodeOpcode::IntSub,
+                r4.clone(),
+                vec![minuend.clone(), r4.clone()],
+            ),
+        ]
+    };
+    let carry_bit = || (PcodeOpcode::IntZExt, bit.clone(), vec![carry.clone()]);
+    let shapes: [(&str, Vec<Instruction>); 4] = [
+        (
+            "a < b",
             vec![
-                vec![(PcodeOpcode::Copy, low, vec![reg(params[0], 4)])],
-                vec![(PcodeOpcode::Copy, high, vec![reg(params[1], 4)])],
-            ],
-        );
-        assert!(returns_wide(&code), "{abi:?} {big_endian}:\n{code}");
-        let shifted = code.split("<< 32").next().unwrap_or_default();
-        let name = shifted.trim_end().rsplit(')').next().unwrap_or_default();
-        // The high word is printed directly or through a temporary.
-        let copied = code
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(&format!("{name} = ")));
-        assert_eq!(
-            copied.map_or(name, |value| value.trim_end_matches(';')),
-            "param_2",
-            "{abi:?} {big_endian}:\n{code}"
-        );
-    }
-}
-
-/// Without carry flags, the low half is read once more to make the carry the
-/// high half adds.
-#[test]
-fn the_carry_of_the_low_word_does_not_consume_it() {
-    for big_endian in [true, false] {
-        let abi = CallingConvention::Mips32;
-        let params = int_params_for(abi);
-        let param = |n: usize| reg(params[n], 4);
-        let (low, high) = word_registers(big_endian);
-        for (opcode, compared) in [
-            (PcodeOpcode::IntAdd, [low.clone(), param(1)]),
-            (PcodeOpcode::IntSub, [param(0), low.clone()]),
-        ] {
-            let code = render_pair_block(
-                abi,
-                big_endian,
+                subfc(&r3),
                 vec![
-                    vec![(opcode, low.clone(), vec![param(0), param(1)])],
-                    vec![
-                        (PcodeOpcode::IntLess, uniq(0x100, 1), compared.to_vec()),
-                        (PcodeOpcode::IntZExt, reg(0x10, 4), vec![uniq(0x100, 1)]),
-                    ],
-                    vec![(opcode, high.clone(), vec![param(2), reg(0x10, 4)])],
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntAdd,
+                        r3.clone(),
+                        vec![r5.clone(), bit.clone()],
+                    ),
                 ],
-            );
-            assert!(returns_wide(&code), "{opcode:?} {big_endian}:\n{code}");
-        }
+            ],
+        ),
+        (
+            "c - (a < b)",
+            vec![
+                subfc(&r3),
+                vec![
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntSub,
+                        r3.clone(),
+                        vec![bit.clone(), cst(1, 4)],
+                    ),
+                ],
+                vec![(
+                    PcodeOpcode::IntAdd,
+                    r3.clone(),
+                    vec![r5.clone(), r3.clone()],
+                )],
+            ],
+        ),
+        (
+            "s = a + b; (s < b) + c",
+            vec![
+                vec![(
+                    PcodeOpcode::IntAdd,
+                    r9.clone(),
+                    vec![r3.clone(), r4.clone()],
+                )],
+                subfc(&r9),
+                vec![
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntSub,
+                        r3.clone(),
+                        vec![r5.clone(), bit.clone()],
+                    ),
+                ],
+            ],
+        ),
+        (
+            "gtty",
+            vec![
+                subfc(&cst(0, 4)),
+                vec![(
+                    PcodeOpcode::Copy,
+                    r3.clone(),
+                    vec![cst(i64::from(u32::MAX), 4)],
+                )],
+                vec![carry_bit()],
+            ],
+        ),
+    ];
+    for (shape, instructions) in shapes {
+        assert_one_register_result(shape, &render_return_block(abi, true, instructions));
     }
 }
 
-/// A register read by an ordinary compare, or by a compare whose result is
-/// the return value itself, was scratch.
+/// `u32 r = p[0]; (void)p[1]; return r;` with a volatile `p`: the second load
+/// is for its effect, and nothing reads `v1`.
 #[test]
-fn a_compare_consumes_the_return_register_it_reads() {
-    for (abi, big_endian) in PAIR_ABIS {
-        let params = int_params_for(abi);
-        let param = |n: usize| reg(params[n], 4);
-        let first = reg(PAIR_FIRST, 4);
-        let second = reg(PAIR_SECOND, 4);
-        let compare = |lhs: Varnode, rhs: Varnode| {
-            vec![
-                (PcodeOpcode::IntLess, uniq(0x100, 1), vec![lhs, rhs]),
-                (PcodeOpcode::IntZExt, first.clone(), vec![uniq(0x100, 1)]),
-            ]
-        };
-        // `return *p < *q;`
-        let loaded = render_pair_block(
+fn a_dead_mips32_load_is_not_half_of_the_result() {
+    let abi = CallingConvention::Mips32;
+    let [v0, v1] = [0x8, 0xc].map(|offset| reg(offset, 4));
+    let a0 = reg(int_params_for(abi)[0], 4);
+    let next = uniq(0x100, 4);
+    for big_endian in [true, false] {
+        let code = render_return_block(
             abi,
             big_endian,
             vec![
-                vec![(PcodeOpcode::Load, second.clone(), vec![cst(0, 4), param(0)])],
-                vec![(PcodeOpcode::Load, first.clone(), vec![cst(0, 4), param(1)])],
-                compare(second.clone(), first.clone()),
+                vec![(PcodeOpcode::Load, v0.clone(), vec![cst(0, 4), a0.clone()])],
+                vec![
+                    (
+                        PcodeOpcode::IntAdd,
+                        next.clone(),
+                        vec![a0.clone(), cst(4, 4)],
+                    ),
+                    (PcodeOpcode::Load, v1.clone(), vec![cst(0, 4), next.clone()]),
+                ],
             ],
         );
-        assert!(!returns_wide(&loaded), "{abi:?} {big_endian}:\n{loaded}");
-        // `return a + b < a;`
-        let overflow = render_pair_block(
+        assert_one_register_result("volatile load", &code);
+    }
+}
+
+/// `-O0` `((u64)a * b) >> 32`: `multu` leaves the low product in `v1`, and
+/// only the high word is moved on to `v0`.
+#[test]
+fn a_dead_mips32_low_product_is_not_half_of_the_result() {
+    let abi = CallingConvention::Mips32;
+    let [v0, v1, t1] = [0x8, 0xc, 0x24].map(|offset| reg(offset, 4));
+    let params = int_params_for(abi);
+    let [a0, a1] = [reg(params[0], 4), reg(params[1], 4)];
+    for big_endian in [true, false] {
+        let code = render_return_block(
             abi,
             big_endian,
             vec![
                 vec![(
-                    PcodeOpcode::IntAdd,
-                    second.clone(),
-                    vec![param(0), param(1)],
+                    PcodeOpcode::IntMult,
+                    v1.clone(),
+                    vec![a0.clone(), a1.clone()],
                 )],
-                compare(second.clone(), param(0)),
+                vec![(
+                    PcodeOpcode::IntXor,
+                    v0.clone(),
+                    vec![a0.clone(), a1.clone()],
+                )],
+                vec![(PcodeOpcode::Copy, t1.clone(), vec![v0.clone()])],
+                vec![(PcodeOpcode::Copy, v0.clone(), vec![t1.clone()])],
             ],
         );
-        assert!(
-            !returns_wide(&overflow),
-            "{abi:?} {big_endian}:\n{overflow}"
-        );
-    }
-}
-
-/// `lwzu r3,4(r4)` leaves the advanced pointer in `r4`; nothing reads it, and
-/// it is not half of the result.
-#[test]
-fn an_advanced_pointer_is_not_half_of_the_result() {
-    for (abi, big_endian) in PAIR_ABIS {
-        let pointer = reg(PAIR_SECOND, 4);
-        let address = uniq(0x100, 4);
-        let code = render_pair_block(
-            abi,
-            big_endian,
-            vec![vec![
-                (
-                    PcodeOpcode::IntAdd,
-                    address.clone(),
-                    vec![pointer.clone(), cst(4, 4)],
-                ),
-                (
-                    PcodeOpcode::Load,
-                    reg(PAIR_FIRST, 4),
-                    vec![cst(0, 4), address.clone()],
-                ),
-                (PcodeOpcode::Copy, pointer.clone(), vec![address]),
-            ]],
-        );
-        assert!(!returns_wide(&code), "{abi:?} {big_endian}:\n{code}");
+        assert_one_register_result("high product", &code);
     }
 }

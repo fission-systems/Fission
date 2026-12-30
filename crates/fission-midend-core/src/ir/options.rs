@@ -327,11 +327,6 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub cspec_return_offset: Option<u64>,
 
-    /// The second integer return register, for results twice the register
-    /// width.
-    #[serde(default, skip)]
-    pub cspec_return_second_offset: Option<u64>,
-
     /// Ghidra `.cspec` float/double return register offset (REGISTER-space),
     /// e.g. x86's `ST0`. Distinct from `cspec_return_offset` -- a function
     /// returns through one or the other depending on its return type.
@@ -1101,7 +1096,6 @@ impl NirRenderOptions {
             cspec_extrapop: None,
             sla_register_map: None,
             cspec_return_offset: None,
-            cspec_return_second_offset: None,
             cspec_float_return_offset: None,
             cspec_return_live_outs: None,
             cspec_return_target: None,

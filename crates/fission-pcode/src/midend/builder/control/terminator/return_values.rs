@@ -1,25 +1,14 @@
-use super::return_pair;
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
-    /// The two registers, in ABI order, of a result twice the register width.
-    fn return_pair_offsets(&self) -> Option<(u64, u64)> {
-        match self.options.calling_convention {
-            CallingConvention::Arm32 => Some((0x20, 0x24)),
-            CallingConvention::Mips32 | CallingConvention::PowerPc32 => Some((
-                self.options.cspec_return_offset?,
-                self.options.cspec_return_second_offset?,
-            )),
-            _ => None,
-        }
-    }
-
     fn arm32_return_pair_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Option<((usize, Varnode), (usize, Varnode))> {
-        let (first, second) = self.return_pair_offsets()?;
+        if self.options.calling_convention != CallingConvention::Arm32 {
+            return None;
+        }
         let start = block
             .ops
             .iter()
@@ -46,17 +35,13 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             match output.offset {
-                offset
-                    if offset == first
-                        && low.is_none()
-                        && !self.is_return_target_copy(op, output) =>
-                {
+                0x20 if low.is_none() && !self.is_return_target_copy(op, output) => {
                     if self.arm32_return_pair_def_materializes_address(op) {
                         return None;
                     }
                     low = Some((op_idx, output.clone()));
                 }
-                offset if offset == second && high.is_none() => {
+                0x24 if high.is_none() => {
                     if self.arm32_return_pair_def_materializes_address(op) {
                         return None;
                     }
@@ -68,20 +53,7 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
-        let (low, high) = (low?, high?);
-        // ARM keeps its own, older evidence rule.
-        if self.options.calling_convention != CallingConvention::Arm32 {
-            // `first` holds the high word on a big-endian target.
-            let (low_word, high_word) = if self.options.is_big_endian {
-                (&high, &low)
-            } else {
-                (&low, &high)
-            };
-            if return_pair::either_half_is_scratch(&block.ops, term_idx, low_word, high_word) {
-                return None;
-            }
-        }
-        Some((low, high))
+        Some((low?, high?))
     }
 
     fn arm32_return_pair_def_materializes_address(&self, op: &PcodeOp) -> bool {

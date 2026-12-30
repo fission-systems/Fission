@@ -2380,11 +2380,9 @@ mod preparation_cache_tests {
     }
 
     #[test]
-    fn mips32_returns_a_wide_result_in_v0_v1_and_a_single_in_f0() {
+    fn mips32_returns_a_single_in_the_low_half_of_f0() {
         let options = elf_options("MIPS:BE:32:default", false);
         let namer = RegisterNamer::from_options(&options);
-        let second = options.cspec_return_second_offset.expect("v1");
-        assert_eq!(namer.hw_name_at(second, 4).as_deref(), Some("v1"));
         let double = namer.float_return_offset.expect("f0_1");
         let single = Varnode {
             space_id: RUST_SLEIGH_REGISTER_SPACE_ID,

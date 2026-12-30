@@ -112,7 +112,6 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_extrapop = proto.extrapop;
     options.cspec_return_offset = proto.return_offset;
     options.cspec_float_return_offset = proto.float_return_offset;
-    options.cspec_return_second_offset = proto.return_second_offset;
     options.cspec_return_live_outs = proto.return_live_outs.clone();
 }
 
@@ -275,7 +274,6 @@ mod tests {
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             return_offset: Some(0x00),
-            return_second_offset: None,
             float_return_offset: None,
             stack_pointer_offset: Some(0x10),
             stack_arg_base: Some(4),

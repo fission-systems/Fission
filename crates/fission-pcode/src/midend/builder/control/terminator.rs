@@ -5,7 +5,6 @@ mod branch_condition;
 mod dispatch;
 mod predicate_matching;
 mod return_lowering;
-mod return_pair;
 mod return_values;
 mod switch_recovery;
 mod tail_calls;
