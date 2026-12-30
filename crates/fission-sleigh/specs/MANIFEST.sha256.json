@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "87f2eb228ef03261980adc61a96b04ccb408729b3a949b2ecc104f57597dca01",
-      "size": 88432,
+      "sha256": "a7e46ce6c51772ca0fc0ad0bdd40c80642717152c47a60783f2edac124fbc7cf",
+      "size": 88960,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "530fcd8b799ea059e9f0c646ad3a8ad51555796b99f5f3aa24ba06ee8b5ef919",
+      "sha256": "014882fb57b2082fdfb7a095a940ae1381a4434b3644945b3d72eb129b9deaef",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -1515,8 +1515,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc",
-      "sha256": "cc1c3c6e82fb3a61759dc4e7723307e25a1efa89cbe94126074e975380d25a77",
-      "size": 36286,
+      "sha256": "81764d738a48dc8e5e307598661f0077596d28d9483bf7e3997a252a7f80c0df",
+      "size": 38320,
       "source_path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc"
     },
     {

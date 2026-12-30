@@ -466,3 +466,8 @@ args = ["HCS08/HCS_HC.sinc"]
 id = "mcs51_movx_page"
 form = "in-place"
 args = ["8051/8051_main.sinc"]
+
+[[patch]]
+id = "avr8_flags_stack_and_fmul"
+form = "in-place"
+args = ["Atmel/avr8.sinc"]

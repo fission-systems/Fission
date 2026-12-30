@@ -170,3 +170,17 @@ fn a_text_file_is_not_routed_to_the_dol_loader() {
     }
     assert!(LoaderPipeline::route(&text).is_err());
 }
+
+/// An ATmega328P flash image starts with `jmp` vectors, whose words have the
+/// shape of DOL text offsets far past the end of the file.
+#[test]
+fn an_avr_jmp_vector_table_is_not_a_dol() {
+    let mut avr = [0x0c, 0x94, 0x34, 0x00].to_vec();
+    for _ in 0..63 {
+        avr.extend_from_slice(&[0x0c, 0x94, 0x48, 0x00]);
+    }
+    avr.resize(0x400, 0);
+    let binary = LoadedBinary::from_bytes(avr, "t.bin".to_string()).expect("AVR image loads");
+    assert_eq!(binary.format, "AVR ROM");
+    assert_eq!(binary.entry_point, 0x68);
+}

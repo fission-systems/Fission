@@ -11,6 +11,7 @@
 
 mod aarch64_neon_operands;
 mod arm_spec_defects;
+mod avr8_flags_stack_and_fmul;
 mod cfg_snapshot_fixture;
 // A directory module: the decoder against llvm-mc and GNU objdump.
 mod decode_differential;
