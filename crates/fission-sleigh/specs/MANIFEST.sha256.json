@@ -5001,8 +5001,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-risc.sinc",
-      "sha256": "6550eb63b8d3fe92a7c1a27a96c0eecbc8cf1529381f10da64c3d64a621e5c81",
-      "size": 87764,
+      "sha256": "a131d1b2754192b2a77a960213253659f526ad2e67cc52ebb3c88fad09018208",
+      "size": 87893,
       "source_path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-risc.sinc"
     },
     {
@@ -5025,8 +5025,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-riscInstructions.sinc",
-      "sha256": "2a7dc0491297c41b7612fe339c20e4880f64e199cbfb8fa1625067473c60b810",
-      "size": 77703,
+      "sha256": "d4e19f69ddaf8eca000c38aafcb643a1647a4105896d53a75e3e8922ab4f4e51",
+      "size": 77845,
       "source_path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-riscInstructions.sinc"
     },
     {

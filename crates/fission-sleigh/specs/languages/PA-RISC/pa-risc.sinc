@@ -134,7 +134,7 @@ define register offset=0x6000 size=4 [
 
 # special hidden registers to support the nullify and delay slot features of PA-RISC
 define register offset=0x7000 size=1 [nullifyCond nullifyNextCond branchCond branchExecuted branchTaken]; 
-define register offset=0x7100 size=4 [branchIndDest nullifyCondResult addCondA addCondB addCondC zeroSink];
+define register offset=0x7100 size=4 [branchIndDest nullifyCondResult addCondA addCondB addCondC zeroSink unitResult unitCarry];
 
 define register offset=0x7200 size=12   contextreg;
 define context contextreg
@@ -278,7 +278,7 @@ define token instr(32)
     im14		= (0,13)
     im14less0	= (1,13)
     im11		= (0,10) signed
-    im11less0	= (1,11)
+    im11less0	= (1,10)
     sim5		= (0,4) signed
     im5			= (0,4)
     im5less0	= (1,4)
@@ -1546,11 +1546,11 @@ BBCond:					is c=6 & R1 & bboffset { tmp:1 = ((R1 >> (31-bboffset)) & 0x1) == 0 
 # unit conditions for checking byte ranges within a word
 #
 RegUnitCond:		is c=0 { export 0:1; } # never
-RegUnitCond:		is c=2 & RT  { tmp:1 = (RT:1 == 0) || ((RT:2 & 0xFF00) == 0) || ((RT:3 & 0xFF0000) == 0) || ((RT & 0xFF000000) == 0)   ; export tmp; } # some byte zero
-RegUnitCond:		is c=3 & RT { tmp:1 = ((RT:2 & 0xFFFF) == 0) || ((RT & 0xFFFF0000) == 0) ; export tmp; } # some halfword zero
-RegUnitCond:		is c=4  { export 0:1; } # some digit carry -- TODO FIGURE OUT BCD
-RegUnitCond:		is c=6  { export 0:1; } # some byte carry -- TODO BCD
-RegUnitCond:		is c=7  { export 0:1; } # some halfword carry -- TODO BCD
+RegUnitCond:		is c=2  { tmp:1 = (unitResult:1 == 0) || ((unitResult:2 & 0xFF00) == 0) || ((unitResult:3 & 0xFF0000) == 0) || ((unitResult & 0xFF000000) == 0)   ; export tmp; } # some byte zero
+RegUnitCond:		is c=3 { tmp:1 = ((unitResult:2 & 0xFFFF) == 0) || ((unitResult & 0xFFFF0000) == 0) ; export tmp; } # some halfword zero
+RegUnitCond:		is c=4  { tmp:1 = (unitCarry & 0x88888888) != 0; export tmp; } # some digit carry
+RegUnitCond:		is c=6  { tmp:1 = (unitCarry & 0x80808080) != 0; export tmp; } # some byte carry
+RegUnitCond:		is c=7  { tmp:1 = (unitCarry & 0x80008000) != 0; export tmp; } # some halfword carry
 
 UnitCond: ""			is RegUnitCond & fv=0 { export RegUnitCond; }
 UnitCond: ""			is RegUnitCond & fv=1 { tmp:1 = ! RegUnitCond; export tmp; }
