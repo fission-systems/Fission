@@ -195,7 +195,6 @@ pub struct UefiFirmware {
     pub boot_services_active: bool,
     pub map_key: u64,
     heap_start: u64,
-    alloc_cursor: u64,
     alloc_limit: u64,
     allocated_pages: BTreeMap<u64, (u64, EfiMemoryType)>, // start_phys -> (page_count, mem_type)
     pool_allocs: BTreeMap<u64, usize>,
@@ -220,7 +219,6 @@ impl UefiFirmware {
             boot_services_active: true,
             map_key: 1,
             heap_start: base,
-            alloc_cursor: base,
             alloc_limit: limit,
             allocated_pages: BTreeMap::new(),
             pool_allocs: BTreeMap::new(),
@@ -560,6 +558,38 @@ impl UefiFirmware {
         &self.console
     }
 
+    /// Find the lowest free page-aligned span of `bytes` within
+    /// `[self.heap_start, self.alloc_limit]` (and `<= max_addr_inclusive` when set).
+    fn find_free_span(&self, bytes: u64, max_addr_inclusive: Option<u64>) -> Option<u64> {
+        let mut cursor = self.heap_start;
+        for (&start, &(cnt, _)) in &self.allocated_pages {
+            if start > cursor
+                && let Some(end) = cursor.checked_add(bytes)
+                && end <= start
+                && end <= self.alloc_limit
+                && max_addr_inclusive.is_none_or(|m| end.saturating_sub(1) <= m)
+            {
+                return Some(cursor);
+            }
+            let entry_end = start.saturating_add(cnt.saturating_mul(EFI_PAGE_SIZE));
+            if entry_end > cursor {
+                cursor = entry_end;
+            }
+            if let Some(m) = max_addr_inclusive
+                && cursor > m
+            {
+                return None;
+            }
+        }
+        let end = cursor.checked_add(bytes)?;
+        if end <= self.alloc_limit && max_addr_inclusive.is_none_or(|m| end.saturating_sub(1) <= m)
+        {
+            Some(cursor)
+        } else {
+            None
+        }
+    }
+
     /// `EFI_BOOT_SERVICES::AllocatePages`.
     pub fn allocate_pages(
         &mut self,
@@ -575,24 +605,12 @@ impl UefiFirmware {
             .checked_mul(EFI_PAGE_SIZE)
             .ok_or(EFI_OUT_OF_RESOURCES)?;
         let addr = match alloc_type {
-            EfiAllocateType::AnyPages => {
-                let start = self.alloc_cursor;
-                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
-                if end > self.alloc_limit {
-                    return Err(EFI_OUT_OF_RESOURCES);
-                }
-                self.alloc_cursor = end;
-                start
-            }
-            EfiAllocateType::MaxAddress => {
-                let start = self.alloc_cursor;
-                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
-                if end > self.alloc_limit || end.saturating_sub(1) > requested {
-                    return Err(EFI_OUT_OF_RESOURCES);
-                }
-                self.alloc_cursor = end;
-                start
-            }
+            EfiAllocateType::AnyPages => self
+                .find_free_span(bytes, None)
+                .ok_or(EFI_OUT_OF_RESOURCES)?,
+            EfiAllocateType::MaxAddress => self
+                .find_free_span(bytes, Some(requested))
+                .ok_or(EFI_OUT_OF_RESOURCES)?,
             EfiAllocateType::Address => {
                 if !requested.is_multiple_of(EFI_PAGE_SIZE) {
                     return Err(EFI_INVALID_PARAMETER);
@@ -607,9 +625,6 @@ impl UefiFirmware {
                 });
                 if overlaps {
                     return Err(EFI_OUT_OF_RESOURCES);
-                }
-                if end > self.alloc_cursor {
-                    self.alloc_cursor = end;
                 }
                 requested
             }
@@ -959,5 +974,58 @@ mod tests {
         assert_eq!(fw.block_read(1, 0, 513), Err(EFI_BAD_BUFFER_SIZE));
         // Wrong media ID returns EFI_MEDIA_CHANGED.
         assert_eq!(fw.block_read(2, 0, 512), Err(EFI_MEDIA_CHANGED));
+    }
+
+    #[test]
+    fn allocate_pages_reuses_freed_holes_for_any_and_max_address() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x24_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        // Small 8-page (32 KiB) heap to verify churn exceeds total capacity.
+        let mut fw = UefiFirmware::new(0x20_0000, 8 * EFI_PAGE_SIZE, gop, 0x10_0000);
+
+        let a = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 4, 0)
+            .unwrap();
+        let b = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 4, 0)
+            .unwrap();
+        assert_eq!((a, b), (0x20_0000, 0x20_4000));
+        assert_eq!(
+            fw.allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 1, 0),
+            Err(EFI_OUT_OF_RESOURCES)
+        );
+
+        // Free first 4 pages and confirm AnyPages + MaxAddress reuse the freed hole.
+        assert_eq!(fw.free_pages(a, 4), EFI_SUCCESS);
+        let c = fw
+            .allocate_pages(
+                EfiAllocateType::MaxAddress,
+                EfiMemoryType::BootServicesData,
+                2,
+                0x20_3FFF,
+            )
+            .unwrap();
+        assert_eq!(c, 0x20_0000);
+        let d = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 2, 0)
+            .unwrap();
+        assert_eq!(d, 0x20_2000);
+
+        assert_eq!(fw.free_pages(b, 4), EFI_SUCCESS);
+        assert_eq!(fw.free_pages(c, 2), EFI_SUCCESS);
+        assert_eq!(fw.free_pages(d, 2), EFI_SUCCESS);
+
+        // Repeated pool churn far exceeding the 8-page heap must never OOM.
+        for _ in 0..32 {
+            let p = fw.allocate_pool(4 * EFI_PAGE_SIZE as usize).unwrap();
+            assert_eq!(p, 0x20_0000);
+            assert_eq!(fw.free_pool(p), EFI_SUCCESS);
+        }
+
+        // Memory map stays sorted and non-overlapping.
+        let (st, need, _) = fw.get_memory_map(&mut bus, 0x11_0000, 512);
+        assert_eq!(st, EFI_SUCCESS);
+        assert_eq!(need, EFI_MEMORY_DESCRIPTOR_SIZE);
     }
 }
