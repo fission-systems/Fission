@@ -286,8 +286,14 @@ impl PcMachine {
         }
 
         let rsdp = m.acpi_layout.map_or(0, |a| a.rsdp);
-        let heap_base = 0x20_0000u64.min(ram_bytes);
-        let heap_size = ram_bytes.saturating_sub(heap_base).min(0x40_0000);
+        // Reserve 0x10_0000..0x0100_0000 (15 MiB) for real bootmgfw.efi/winload.efi
+        // images on >= 32 MiB machines, and expose all remaining sparse RAM to UEFI.
+        let heap_base = if ram_bytes >= 0x0200_0000 {
+            0x0100_0000
+        } else {
+            0x0020_0000u64.min(ram_bytes)
+        };
+        let heap_size = ram_bytes.saturating_sub(heap_base);
         let (uefi_env, uefi_fw) = install_uefi_dispatch_env(
             &mut m.bus,
             0xE1000,
@@ -374,6 +380,23 @@ mod tests {
         assert!(m.deliver_msi(0xFEE0_0000, 0x45));
         let lapic = m.bus.device_mut::<LocalApic>(m.lapic).unwrap();
         assert_eq!(lapic.highest_pending_vector(), Some(0x45));
+
+        // On >= 32 MiB machines, UEFI heap starts at 16 MiB and spans remaining sparse RAM
+        // so real multi-megabyte bootmgfw.efi/winload.efi images never overlap the heap.
+        let (mut m64, _ids64, _env64, mut fw64) =
+            PcMachine::standard_modern(64 * 1024 * 1024, 2, 128).unwrap();
+        let addr = fw64
+            .allocate_pages(
+                crate::system::boot::EfiAllocateType::AnyPages,
+                crate::system::boot::EfiMemoryType::LoaderData,
+                4096, // 16 MiB — exceeds the old 4 MiB cap
+                0,
+            )
+            .unwrap();
+        assert_eq!(addr, 0x0100_0000);
+        let (st, req, _) = fw64.get_memory_map(&mut m64.bus, 0x0200_0000, 256);
+        assert_eq!(st, crate::system::boot::EFI_SUCCESS);
+        assert!(req >= 2 * crate::system::boot::EFI_MEMORY_DESCRIPTOR_SIZE);
     }
 }
 

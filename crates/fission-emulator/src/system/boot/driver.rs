@@ -177,6 +177,10 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
         SystemBootKind::UefiPe => {
             machine.cpu.cr0 &= !cr0::PG;
             let loaded = load_pe32_plus_image(&mut machine.bus, image, DEFAULT_UEFI_LOAD_BASE)?;
+            // Place `hlt` at the return sentinel so returning from efi_main halts cleanly.
+            machine
+                .bus
+                .write_phys_bytes(DEFAULT_UEFI_RETURN_SENTINEL, &[0xF4])?;
             machine
                 .bus
                 .write_phys_u64(DEFAULT_UEFI_STACK_TOP, DEFAULT_UEFI_RETURN_SENTINEL);
@@ -205,6 +209,9 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                 DEFAULT_UEFI_PROTO_BASE,
             )?;
             boot_path = Some(plan.boot_path);
+            machine
+                .bus
+                .write_phys_bytes(DEFAULT_UEFI_RETURN_SENTINEL, &[0xF4])?;
             machine
                 .bus
                 .write_phys_u64(DEFAULT_UEFI_STACK_TOP, DEFAULT_UEFI_RETURN_SENTINEL);
