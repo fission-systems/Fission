@@ -1,6 +1,6 @@
 # Fission Compiler — COMP-08 Instruction Templates
 
-**Status:** Approved by the owner, 2026-12-29. The amendments at the end were found while planning and await the owner.
+**Status:** Approved by the owner, 2026-12-29; the amendments at the end, found while planning, approved 2026-12-30.
 **Related:** [COMP-07](2026-12-29-fission-compiler-comp07.md) (the search encoder this builds on; this document changes one of its rules), [COMP-06](2026-12-27-fission-compiler-comp06.md), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent
