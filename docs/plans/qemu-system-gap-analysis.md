@@ -103,7 +103,7 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
-- **#3298–#3312 (all merged to `main`):**
+- **#3298–#3321 (all merged to `main`):**
   - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
   - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
   - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
@@ -114,5 +114,12 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3307 (`e0feb8ffc`):** Fixed P0 JIT `Fallback` partial-state corruption via `undo_log` rollback and `fallback_pcs` skip-list; added ELF32 `PT_LOAD` loader + 3-way QEMU differential test (`clang` Multiboot1 ELF32 matches `qemu-system-x86_64 -machine q35`, interpreter, and opt-in JIT byte-for-byte: `"MB1=OK BSS=OK SUM=000003E8\n"`).
   - **#3308 (`76c8a3933`) & #3309 (`9d0f05c22`):** 32/64-bit `IntCarry`/`IntSCarry`/`IntSBorrow` and 1/2/4/8-byte `IntSLess`/`IntSLessEqual` lowering across both `aarch64` and `x86_64` backends.
   - **#3310 (`ee11dbe18`):** Real UEFI 2.70 §7.1 per-event state (`CreateEvent`, `SetTimer`, `SignalEvent`, `CloseEvent`, `CheckEvent`, `WaitForEvent`) replacing `BsEventNoop`.
-  - **#3312 (`14d237447`):** 1/2/4/8-byte `IntDiv`/`IntRem`/`IntSDiv`/`IntSRem` lowering on both `x86_64` and `aarch64` backends (`fission-jit` **22/22**).
+  - **#3312 (`14d237447`):** 1/2/4/8-byte `IntDiv`/`IntRem`/`IntSDiv`/`IntSRem` lowering on both `x86_64` and `aarch64` backends.
+  - **#3313 (`4c8778a20`):** Real `clang`+`lld-link` Win64 UEFI PE32+ integration test exercising events, timers, and sorted `GetNextVariableName` enumeration under both interpreter and opt-in JIT.
+  - **#3316 (`5f70d65c0`):** Fixed narrow `IntSRight` sign-extension, dirty narrow `IntRight` constant masking, and `>= 64` shift-count guards across both `fission-jit` backends.
+  - **#3317 (`7340e25fa`):** Wired `PcMachine::smp: SmpCluster` and `route_pending_ipis()` into `route_irqs()`/`tick_and_route()` so live guest `INIT`/`SIPI`/`Fixed` IPIs reach APs and BSP broadcasts.
+  - **#3318 (`246a1670f`):** Multiboot1 §3.2 flat 32-bit `DS`/`ES`/`FS`/`GS`/`SS` (`0x10`, `0xC092`) and `CR4 = 0`.
+  - **#3319 (`04c5c7757`):** Canonical narrow constant masking (`mask_const`), `SubPiece` `skip >= a.size` bounds guard, and `Piece` lowering (`<= 8 B`) on both `fission-jit` backends (`fission-jit` **24/24**).
+  - **#3320 (`7ffa17ebd`):** `IA32_MCG_CAP` (`0x179`), `IA32_MCG_STATUS` (`0x17A`), and all 11 fixed-range MTRR MSRs (`0x250`, `0x258..=0x259`, `0x268..=0x26F`) matching advertised CPUID `MCE`/`MCA` and `MTRRCAP.FIX=1`.
+  - **#3321 (`30dcb056f`):** `IA32_XSS` (`0xDA0`), `CPUID.0DH:00H:ECX = 832` + `subleaf 2`, and `832`-byte `XSAVE` AVX area when `XCR0.AVX` is set.
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).
