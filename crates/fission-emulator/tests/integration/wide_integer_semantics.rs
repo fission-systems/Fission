@@ -987,3 +987,68 @@ fn a_u64_result_lands_in_the_low_bytes_of_a_wide_big_endian_output() {
     evaluator.step(&op).expect("step");
     assert_eq!(get_bytes(&mut state, &out), value);
 }
+
+/// Multiply, divide, remainder and the carry and overflow flags on 32-byte
+/// operands, the width of an EVM word: none had a wide form, so they ran on
+/// the low eight bytes. The expected values are two's-complement arithmetic
+/// on 256-bit words, written as (high, low) halves.
+#[test]
+fn a_256_bit_word_multiplies_and_divides_whole() {
+    const MAX: u128 = u128::MAX;
+    let minus_two = (MAX, MAX - 1);
+    let mut bench = Bench::new();
+    let mut run = |opcode, a: (u128, u128), b: (u128, u128), out_size: u32| {
+        let (va, vb, vo) = (slot(0x00, 32), slot(0x40, 32), slot(0x80, out_size));
+        for (vn, (high, low)) in [(&va, a), (&vb, b)] {
+            let mut bytes = low.to_le_bytes().to_vec();
+            bytes.extend(high.to_le_bytes());
+            bench
+                .state
+                .write_space(vn.space_id, vn.offset, &bytes)
+                .expect("write");
+        }
+        bench.run(opcode, &[va, vb], &vo);
+        let data = bench
+            .state
+            .read_space(vo.space_id, vo.offset, out_size as usize)
+            .expect("read");
+        let mut wide = [0u8; 32];
+        wide[..data.len()].copy_from_slice(&data);
+        (
+            u128::from_le_bytes(wide[16..].try_into().unwrap()),
+            u128::from_le_bytes(wide[..16].try_into().unwrap()),
+        )
+    };
+    use PcodeOpcode as Op;
+
+    // -2 * 32 = -64.
+    assert_eq!(run(Op::IntMult, minus_two, (0, 32), 32), (MAX, MAX - 63));
+    // (2^128 + 1)^2 = 2^129 + 1 modulo 2^256.
+    assert_eq!(run(Op::IntMult, (1, 1), (1, 1), 32), (2, 1));
+    // 2^128 / 3 = 0x55..55 (128 bits) remainder 1.
+    assert_eq!(run(Op::IntDiv, (1, 0), (0, 3), 32), (0, MAX / 3));
+    assert_eq!(run(Op::IntRem, (1, 0), (0, 3), 32), (0, 1));
+    // Division by 2^128: the quotient is the high half.
+    assert_eq!(run(Op::IntDiv, (7, 9), (1, 0), 32), (0, 7));
+    assert_eq!(run(Op::IntRem, (7, 9), (1, 0), 32), (0, 9));
+    // Signed division truncates toward zero; the remainder takes the
+    // dividend's sign: -7 / 2 = -3 rem -1.
+    let minus = |n: u128| (MAX, 0u128.wrapping_sub(n));
+    assert_eq!(run(Op::IntSDiv, minus(7), (0, 2), 32), minus(3));
+    assert_eq!(run(Op::IntSRem, minus(7), (0, 2), 32), minus(1));
+    assert_eq!(run(Op::IntSDiv, (0, 7), minus(2), 32), minus(3));
+    assert_eq!(run(Op::IntSRem, (0, 7), minus(2), 32), (0, 1));
+    // The most negative word divided by -1 wraps to itself.
+    let min = (1u128 << 127, 0);
+    assert_eq!(run(Op::IntSDiv, min, (MAX, MAX), 32), min);
+    assert_eq!(run(Op::IntDiv, (1, 2), (0, 0), 32), (0, 0));
+
+    assert_eq!(run(Op::IntCarry, (MAX, MAX), (0, 1), 1), (0, 1));
+    assert_eq!(run(Op::IntCarry, (0, MAX), (0, 1), 1), (0, 0));
+    let max_signed = (MAX >> 1, MAX);
+    assert_eq!(run(Op::IntSCarry, max_signed, (0, 1), 1), (0, 1));
+    assert_eq!(run(Op::IntSCarry, minus_two, (0, 1), 1), (0, 0));
+    assert_eq!(run(Op::IntSBorrow, min, (0, 1), 1), (0, 1));
+    assert_eq!(run(Op::IntSBorrow, (0, 0), (0, 1), 1), (0, 0));
+    assert_eq!(run(Op::IntSBorrow, (0, 0), min, 1), (0, 1));
+}
