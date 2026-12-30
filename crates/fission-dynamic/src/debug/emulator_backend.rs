@@ -48,7 +48,7 @@ enum GuestKind {
 fn guest_kind(format: &str) -> FissionResult<GuestKind> {
     match format {
         "PE" => Ok(GuestKind::Pe),
-        "ELF" | "ELF64" => Ok(GuestKind::Elf),
+        "ELF" | "ELF32" | "ELF64" => Ok(GuestKind::Elf),
         // Loading anything else as an ELF maps garbage and fails far from the
         // cause; the emulator has no loader for it, so say so.
         other => Err(fission_core::err!(
@@ -1605,6 +1605,28 @@ mod hand_change_replay_tests {
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
         backend.seek_step(0).unwrap();
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn thread_start_address_stays_the_launch_entry_across_steps() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let initial = backend
+            .get_state()
+            .threads
+            .get(&EMULATED_THREAD_ID)
+            .expect("main thread")
+            .start_address;
+        assert_eq!(initial, START, "start_address must be the launch entry");
+        backend.single_step().expect("step");
+        let after_step = backend
+            .get_state()
+            .threads
+            .get(&EMULATED_THREAD_ID)
+            .expect("main thread")
+            .start_address;
+        assert_eq!(after_step, START, "start_address must not follow PC");
     }
 }
 

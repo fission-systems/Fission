@@ -153,6 +153,9 @@ re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
 - **Passes**, registered on a `PassManager` with `RepeatMode::Once` and one
   round: `EarlyReturnPass`, `IrreducibleReductionPass`, `SeseStructuringPass`,
   `OrphanGotoRepairPass` (`crates/fission-pcode/src/midend/pass/structuring.rs`).
+  Under the research switch `FISSION_FCS=only` the round is `EarlyReturnPass`
+  and `FcsOnlyPass`: FCS is the only structurer, and a body it declines prints
+  its gotos (`add_structuring_passes`).
   `MAX_STRUCTURING_PASSES` = 6 caps the count (CI: `scripts/check/max_structuring_passes.sh`).
 - **Invariant checks:** `STRUCTURING_CFG` on entry; `STRUCTURING_OUTPUT` (or
   `STRUCTURING_CFG` when no structured body exists) on exit; under `VerifyEach`
@@ -323,6 +326,8 @@ crates/fission-pcode/src/midend/pass/structuring.rs EarlyReturnPass
 crates/fission-pcode/src/midend/pass/structuring.rs IrreducibleReductionPass
 crates/fission-pcode/src/midend/pass/structuring.rs SeseStructuringPass
 crates/fission-pcode/src/midend/pass/structuring.rs OrphanGotoRepairPass
+crates/fission-pcode/src/midend/pass/structuring.rs add_structuring_passes
+crates/fission-pcode/src/midend/pass/structuring.rs FcsOnlyPass
 crates/fission-midend-prehir/src/ir/convert.rs prehir_stmts_to_hir_stmts
 crates/fission-midend-prehir/src/ir/function.rs into_hir_function
 crates/fission-pcode/src/render/layered/mod.rs printed_hir_tree

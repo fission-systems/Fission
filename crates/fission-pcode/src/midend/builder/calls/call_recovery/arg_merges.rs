@@ -177,7 +177,7 @@ impl<'a> PreviewBuilder<'a> {
         let ty = type_from_size(output.size, false);
         let name = self.next_unused_temp_binding_name(&ty);
         if is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
         self.temps.insert(
             name.clone(),
@@ -308,7 +308,7 @@ impl<'a> PreviewBuilder<'a> {
                     .groups
                     .retain(|_, group| !dropped.contains(group));
             }
-            let lowered = super::super::super::with_isolated_register_origins(|| {
+            let lowered: Result<Option<Vec<PreHirStmt>>, MlilPreviewError> = (|| {
                 let body = self.lower_function_body()?;
                 let broken = self.broken_call_argument_promises();
                 if broken.is_empty() {
@@ -337,7 +337,8 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 dropped.extend(broken);
                 Ok(None)
-            })?;
+            })();
+            let lowered = lowered?;
             if let Some(body) = lowered {
                 return Ok(body);
             }

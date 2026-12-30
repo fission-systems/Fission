@@ -264,10 +264,11 @@ fn a_plan_is_given_up_exactly_when_the_full_chart_exceeds_the_budget() {
 /// `k` blocks of a set of `n` keep at least `k` candidates, so the pairs number
 /// at least `n (n - 1) 3^(n - 2)`: 590,490 for 10 blocks.
 #[test]
-fn no_chart_is_begun_for_ten_or_more_blocks_in_a_host_run() {
+fn no_chart_is_begun_for_ten_or_more_blocks_on_a_small_budget() {
+    const BUDGET: u64 = 200_000;
     let mut rng = Rng(0xBB67_AE85_84CA_A73B);
     let config = Config {
-        exact_budget: Some(super::super::host::HOST_EXACT_BUDGET),
+        exact_budget: Some(BUDGET),
         ..Config::default()
     };
     let begun = FILLED.with(Cell::get);
@@ -277,7 +278,7 @@ fn no_chart_is_begun_for_ten_or_more_blocks_in_a_host_run() {
             let Outcome::Inconclusive { work } = plan(&cfg, &config) else {
                 panic!("{cfg:?} was planned");
             };
-            assert_eq!(work, super::super::host::HOST_EXACT_BUDGET + 1);
+            assert_eq!(work, BUDGET + 1);
         }
     }
     assert_eq!(FILLED.with(Cell::get), begun);

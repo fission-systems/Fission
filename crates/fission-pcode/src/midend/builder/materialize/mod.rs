@@ -49,11 +49,23 @@ pub(in crate::midend::builder) struct SameBlockRegisterJoinProof {
 }
 
 impl<'a> PreviewBuilder<'a> {
-    pub(in crate::midend::builder) fn is_callee_saved_push_store(&self, op: &PcodeOp) -> bool {
-        if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
-            return false;
+    fn saved_register_input<'b>(&self, def: &'b PcodeOp) -> Option<&'b Varnode> {
+        let namer = self.register_namer();
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                def.inputs.first()
+            }
+            // An encoded link-register save XORs the register with a frame key.
+            PcodeOpcode::IntXor => def.inputs.iter().find(|input| {
+                namer.is_return_target_register(input)
+                    || namer.is_frame_pointer_varnode(input)
+                    || namer.is_stack_pointer_varnode(input)
+            }),
+            _ => None,
         }
-        let saved = &op.inputs[2];
+    }
+
+    fn saved_register_origin(&self, saved: &Varnode) -> (Varnode, bool) {
         let register_namer = self.register_namer();
         let mut saved_origin = saved.clone();
         let mut saved_name = None;
@@ -65,35 +77,17 @@ impl<'a> PreviewBuilder<'a> {
             let Some((_, def)) = self.lookup_def_site(&saved_origin) else {
                 break;
             };
-            match def.opcode {
-                PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt
-                    if !def.inputs.is_empty() =>
-                {
-                    saved_origin = def.inputs[0].clone();
-                }
-                // Encoded link-register save (`LR ^ FRAMEKEY`): peel the XOR
-                // back to the architectural register it protects.
-                PcodeOpcode::IntXor => {
-                    let Some(chosen) = def.inputs.iter().find(|input| {
-                        register_namer.is_return_target_register(input)
-                            || register_namer.is_frame_pointer_varnode(input)
-                            || register_namer.is_stack_pointer_varnode(input)
-                    }) else {
-                        break;
-                    };
-                    saved_origin = chosen.clone();
-                }
-                _ => break,
-            }
+            let Some(input) = self.saved_register_input(def) else {
+                break;
+            };
+            saved_origin = input.clone();
         }
         // Frame-prologue save of the link register or frame pointer (Hexagon
         // `allocframe`, ARM `stmfd sp!, {.., lr}`): `unaffected` does not list
         // the link register (calls clobber it), but it is equally ABI
         // bookkeeping and not a source-visible store.
         let preserved = register_namer.is_return_target_register(&saved_origin)
+            || self.is_returned_link_register(&saved_origin)
             || saved_name.is_some_and(|saved_name| {
                 self.options.cspec_unaffected_offsets.iter().any(|offset| {
                     register_namer
@@ -102,40 +96,59 @@ impl<'a> PreviewBuilder<'a> {
                 })
             });
 
+        (saved_origin, preserved)
+    }
+
+    fn instruction_pushes_register(&self, op: &PcodeOp, saved: &Varnode) -> bool {
         // `asm_mnemonic` contains p-code opcode labels in the Rust-SLEIGH
         // pipeline, not disassembly.  Prove a push from its semantic shape:
         // the same machine instruction subtracts exactly one saved value
         // from SP and stores that preserved register through the new SP.
-        let pcode_proves_push = preserved
-            && self.pcode.blocks.first().is_some_and(|entry| {
-                entry.ops.iter().any(|candidate| {
-                    if candidate.address != op.address
-                        || !matches!(candidate.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub)
-                        || candidate.inputs.len() < 2
-                    {
-                        return false;
-                    }
-                    let writes_stack_pointer = candidate
-                        .output
-                        .as_ref()
-                        .is_some_and(|output| self.output_is_stack_pointer_register(output));
-                    if !writes_stack_pointer {
-                        return false;
-                    }
-                    // Direct `push`: the stack pointer is decremented by the
-                    // saved value's width. Multi-register prologue saves
-                    // (Hexagon `memd` beside `allocframe`, ARM `stmfd`) adjust
-                    // SP through a temporary in the same instruction, so the
-                    // exact-width check cannot be the only proof.
-                    let direct_push = self.output_is_stack_pointer_register(&candidate.inputs[0])
-                        && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size));
-                    direct_push
-                        || self
-                            .resolve_stack_address(&op.inputs[1])
-                            .is_some_and(|(base, _)| base == StackBase::Rsp)
-                })
-            });
-        if pcode_proves_push {
+        self.pcode.blocks.first().is_some_and(|entry| {
+            entry.ops.iter().any(|candidate| {
+                if candidate.address != op.address
+                    || !matches!(candidate.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub)
+                    || candidate.inputs.len() < 2
+                {
+                    return false;
+                }
+                let writes_stack_pointer = candidate
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| self.output_is_stack_pointer_register(output));
+                if !writes_stack_pointer {
+                    return false;
+                }
+                // Direct `push`: the stack pointer is decremented by the
+                // saved value's width. Multi-register prologue saves
+                // (Hexagon `memd` beside `allocframe`, ARM `stmfd`) adjust
+                // SP through a temporary in the same instruction, so the
+                // exact-width check cannot be the only proof.
+                let direct_push = self.output_is_stack_pointer_register(&candidate.inputs[0])
+                    && const_offset(&candidate.inputs[1]) == Some(i64::from(saved.size));
+                direct_push
+                    || self
+                        .resolve_stack_address(&op.inputs[1])
+                        .is_some_and(|(base, _)| base == StackBase::Rsp)
+            })
+        })
+    }
+
+    pub(in crate::midend::builder) fn is_callee_saved_push_store(&self, op: &PcodeOp) -> bool {
+        if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+            return false;
+        }
+        let saved = &op.inputs[2];
+        let (saved_origin, preserved) = self.saved_register_origin(saved);
+        if preserved && self.instruction_pushes_register(op, saved) {
+            return true;
+        }
+
+        // Caller-allocated save area (e.g. s390x `stmg r11, r15, 88(r15)` paired
+        // with `lmg`): a preserved register still holding its entry value is
+        // stored to `SP + const` in the entry block and restored at a return
+        // block without being read as a source value afterwards.
+        if preserved && self.is_paired_save(op, &saved_origin) {
             return true;
         }
 
@@ -153,6 +166,161 @@ impl<'a> PreviewBuilder<'a> {
             || asm.starts_with("PUSH R13")
             || asm.starts_with("PUSH R14")
             || asm.starts_with("PUSH R15")
+    }
+
+    fn is_returned_link_register(&self, saved: &Varnode) -> bool {
+        !self.options.calling_convention.call_pushes_return_address()
+            && self.options.cspec_return_offset != Some(saved.offset)
+            && self.pcode.blocks.iter().any(|block| {
+                block.ops.iter().any(|ret_op| {
+                    ret_op.opcode == PcodeOpcode::Return
+                        && ret_op.inputs.first().is_some_and(|inp| {
+                            inp.space_id == saved.space_id
+                                && inp.offset == saved.offset
+                                && inp.size == saved.size
+                        })
+                })
+            })
+    }
+
+    fn is_paired_save(&self, op: &PcodeOp, saved: &Varnode) -> bool {
+        let Some(site) = self
+            .current_lowering_site
+            .filter(|site| site.block_idx == 0)
+        else {
+            return false;
+        };
+        let Some(offset) = self.resolve_stack_pointer_plus_const_at(&op.inputs[1], site, 8) else {
+            return false;
+        };
+        let Some(before) = self
+            .pcode
+            .blocks
+            .first()
+            .and_then(|block| block.ops.get(..site.op_idx))
+        else {
+            return false;
+        };
+        let overwritten = before
+            .iter()
+            .filter_map(|op| op.output.as_ref())
+            .any(|out| {
+                out.space_id == saved.space_id
+                    && out.offset < saved.offset.saturating_add(u64::from(saved.size))
+                    && saved.offset < out.offset.saturating_add(u64::from(out.size))
+            });
+        !overwritten && self.has_epilogue_restore_for_register(saved, offset)
+    }
+
+    fn resolve_stack_pointer_plus_const_at(
+        &self,
+        vn: &Varnode,
+        use_site: LoweringSite,
+        depth: usize,
+    ) -> Option<i64> {
+        let register_namer = self.register_namer();
+        if register_namer.is_stack_pointer_varnode(vn) {
+            return Some(0);
+        }
+        let depth = depth.checked_sub(1)?;
+        let (def_site, def) = self.lookup_def_site_at(vn, Some(use_site))?;
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                self.resolve_stack_pointer_plus_const_at(def.inputs.first()?, def_site, depth)
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd if def.inputs.len() >= 2 => {
+                let add = |base, offset| {
+                    let base = self.resolve_stack_pointer_plus_const_at(base, def_site, depth)?;
+                    let delta = self.constant_value_at(offset, def_site)?;
+                    base.checked_add(delta as i64)
+                };
+                add(&def.inputs[0], &def.inputs[1]).or_else(|| add(&def.inputs[1], &def.inputs[0]))
+            }
+            PcodeOpcode::IntSub | PcodeOpcode::PtrSub if def.inputs.len() >= 2 => {
+                let base =
+                    self.resolve_stack_pointer_plus_const_at(&def.inputs[0], def_site, depth)?;
+                let c = self.constant_value_at(&def.inputs[1], def_site)?;
+                base.checked_sub(c as i64)
+            }
+            _ => None,
+        }
+    }
+
+    fn has_epilogue_restore_for_register(&self, saved: &Varnode, offset: i64) -> bool {
+        let is_return = self.register_namer().is_return_target_register(saved)
+            || self.is_returned_link_register(saved);
+        (0..self.pcode.blocks.len())
+            .any(|idx| self.block_restores_saved_slot(idx, saved, offset, is_return))
+    }
+
+    fn block_restores_saved_slot(
+        &self,
+        block_idx: usize,
+        saved: &Varnode,
+        offset: i64,
+        is_return: bool,
+    ) -> bool {
+        let block = &self.pcode.blocks[block_idx];
+        let Some(ret_idx) = block
+            .ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::Return)
+        else {
+            return false;
+        };
+        let ret_addr = block.ops[ret_idx].address;
+        let Some(load_idx) = block.ops[..ret_idx].iter().rposition(|op| {
+            op.opcode == PcodeOpcode::Load
+                && op.output.as_ref().is_some_and(|out| {
+                    out.space_id == saved.space_id
+                        && out.offset == saved.offset
+                        && out.size == saved.size
+                })
+        }) else {
+            return false;
+        };
+        let site = LoweringSite {
+            block_idx,
+            op_idx: load_idx,
+        };
+        if block.ops[load_idx]
+            .inputs
+            .get(1)
+            .and_then(|addr| self.resolve_stack_pointer_plus_const_at(addr, site, 8))
+            != Some(offset)
+        {
+            return false;
+        }
+        let load_addr = block.ops[load_idx].address;
+        // All ops from the restore load to the return belong to the
+        // epilogue (either the same multi-register restore instruction or
+        // the return itself), and non-return registers are not read before
+        // returning.
+        Self::clean_restore_tail(
+            &block.ops[load_idx + 1..ret_idx],
+            saved,
+            load_addr,
+            ret_addr,
+            is_return,
+        )
+    }
+
+    fn clean_restore_tail(
+        ops: &[PcodeOp],
+        saved: &Varnode,
+        load_addr: u64,
+        ret_addr: u64,
+        is_return: bool,
+    ) -> bool {
+        ops.iter().all(|mid| {
+            (mid.address == load_addr || mid.address == ret_addr)
+                && (is_return
+                    || !mid.inputs.iter().any(|inp| {
+                        inp.space_id == saved.space_id
+                            && inp.offset < saved.offset + u64::from(saved.size)
+                            && saved.offset < inp.offset + u64::from(inp.size)
+                    }))
+        })
     }
 
     /// Element/value type for a store/load varnode: float when the defining
@@ -196,6 +364,7 @@ impl<'a> PreviewBuilder<'a> {
         // forward path. Keeping it as terminator bare-skips the guard and either
         // drops or unconditionally applies INT_MIN/INT_MAX-style copies.
         let terminator_index = self.materialize_block_terminator_index(block);
+        let materialized_before = self.materialized_vns.len();
         let diag = preview_builder_diag_enabled();
         let stage_started = diag.then(std::time::Instant::now);
         let mut body = self.composed_entry_stmts(block_idx);
@@ -211,25 +380,13 @@ impl<'a> PreviewBuilder<'a> {
         let stage_started = diag.then(std::time::Instant::now);
         let lowered = self.lower_block_ops_range(block, 0, block.ops.len(), terminator_index)?;
         if diag {
-            // Which *statement* carries a runaway expression, so a blow-up can
-            // be attributed to one op rather than to the block as a whole.
-            for (i, stmt) in lowered.iter().enumerate() {
-                let size = diag_stmt_expr_size(stmt);
-                if size > 200 {
-                    eprintln!(
-                        "[DIAG] huge stmt: block={} stmt={} expr_nodes={} target={}",
-                        block_idx,
-                        i,
-                        size,
-                        diag_stmt_target(stmt)
-                    );
-                }
-            }
+            Self::report_large_statements(block_idx, &lowered);
         }
         body.extend(lowered);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
+        self.insert_stale_read_copies(block_idx, &mut body);
         if let Some(started) = stage_started {
             eprintln!(
                 "[DIAG] lower_block_stmts ops: block={} ops={} elapsed_ms={:.3}",
@@ -241,7 +398,39 @@ impl<'a> PreviewBuilder<'a> {
 
         self.lowered_block_stmts_cache
             .insert(block_idx, std::rc::Rc::new(body.clone()));
+        self.refresh_materialized_terminators(block_idx, materialized_before);
         Ok(body)
+    }
+
+    fn report_large_statements(block_idx: usize, lowered: &[PreHirStmt]) {
+        // Which *statement* carries a runaway expression, so a blow-up can
+        // be attributed to one op rather than to the block as a whole.
+        for (i, stmt) in lowered.iter().enumerate() {
+            let size = diag_stmt_expr_size(stmt);
+            if size > 200 {
+                eprintln!(
+                    "[DIAG] huge stmt: block={} stmt={} expr_nodes={} target={}",
+                    block_idx,
+                    i,
+                    size,
+                    diag_stmt_target(stmt)
+                );
+            }
+        }
+    }
+
+    fn refresh_materialized_terminators(&mut self, block_idx: usize, materialized_before: usize) {
+        // Lookahead can cache a hardware name before its binding exists.
+        if self.materialized_vns.len() == materialized_before {
+            return;
+        }
+        self.terminator_cache.remove(&block_idx);
+        let first_virtual = self.pcode.blocks.len();
+        for (offset, &source) in self.virtual_block_map.iter().enumerate() {
+            if source == block_idx {
+                self.terminator_cache.remove(&(first_virtual + offset));
+            }
+        }
     }
 
     fn lower_block_ops_range(
@@ -652,6 +841,20 @@ impl<'a> PreviewBuilder<'a> {
         self.address_to_index.get(&block.start_address).copied()
     }
 
+    fn may_write_global(&self, candidate: &PcodeOp, read_address: u64, addresses: &[u64]) -> bool {
+        (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+            && candidate.address != read_address)
+            || self.is_ordered_userop(candidate)
+            || candidate.output.as_ref().is_some_and(|written| {
+                !written.is_constant
+                    && self.output_is_mapped_global_memory(written)
+                    && addresses.iter().any(|address| {
+                        written.offset <= *address
+                            && *address < written.offset + u64::from(written.size)
+                    })
+            })
+    }
+
     /// Whether this op's output names a location in memory rather than a
     /// register or a temporary.
     ///
@@ -704,18 +907,7 @@ impl<'a> PreviewBuilder<'a> {
         if addresses.is_empty() {
             return false;
         }
-        let writes = |candidate: &PcodeOp| {
-            (matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && candidate.address != op.address)
-                || candidate.output.as_ref().is_some_and(|written| {
-                    !written.is_constant
-                        && self.output_is_mapped_global_memory(written)
-                        && addresses.iter().any(|address| {
-                            written.offset <= *address
-                                && *address < written.offset + u64::from(written.size)
-                        })
-                })
-        };
+        let writes = |candidate: &PcodeOp| self.may_write_global(candidate, op.address, &addresses);
         // Reads of any part of `output`, until a write covers all of it: the
         // read that matters is often a narrower view (`mov edx, eax` after
         // `rax = zext(eax)`), which an exact-key use scan does not see.
@@ -2151,6 +2343,10 @@ mod cmov_merge_select_tests;
 #[cfg(test)]
 mod fcs_host_tests;
 #[cfg(test)]
+mod fcs_loop_tests;
+#[cfg(test)]
+mod fcs_only_tests;
+#[cfg(test)]
 mod fcs_switch_tests;
 #[cfg(test)]
 mod join_web_repair_tests;
@@ -2158,6 +2354,8 @@ mod join_web_repair_tests;
 mod join_web_tests;
 #[cfg(test)]
 mod split_join_tests;
+#[cfg(test)]
+mod stale_read_tests;
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.

@@ -37,11 +37,10 @@ impl CollapseDriver {
         builder: &mut PreviewBuilder<'_>,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
         use crate::midend::pass::{
-            AnalysisStore, EarlyReturnPass, IrreducibleReductionPass, NirFunc,
-            OrphanGotoRepairPass, PassManager, PassRunError, RepeatMode, SeseStructuringPass,
+            AnalysisStore, NirFunc, PassManager, PassRunError, RepeatMode, add_structuring_passes,
         };
 
-        builder.structuring_start = Some(std::time::Instant::now());
+        builder.structuring.start = Some(std::time::Instant::now());
         builder.reset_sese_region_proof_budget();
         builder.reset_structuring_total_work_counter();
 
@@ -49,10 +48,7 @@ impl CollapseDriver {
         let mut store = AnalysisStore::new();
 
         let mut pm = PassManager::new(RepeatMode::Once, 1);
-        pm.add_pass(Box::new(EarlyReturnPass));
-        pm.add_pass(Box::new(IrreducibleReductionPass));
-        pm.add_pass(Box::new(SeseStructuringPass));
-        pm.add_pass(Box::new(OrphanGotoRepairPass));
+        add_structuring_passes(&mut pm);
 
         match pm.run_checked(&mut ir, &mut store) {
             Ok(_) => {

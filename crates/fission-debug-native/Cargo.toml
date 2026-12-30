@@ -28,7 +28,7 @@ serde_json = "1.0"
 # The debugger has never compiled on Windows: the module list was missing
 # the ones holding `SystemServices`, `SystemInformation` and the WOW64 and
 # `NtQueryInformation*` entry points. Nothing built it, so nothing said so.
-windows = { version = "0.54", features = [
+windows = { version = "0.101", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Threading",
     "Win32_System_Memory",

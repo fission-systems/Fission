@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline::with_storage_context;
 
 #[test]
 fn inline_single_use_temps_does_not_cross_label_boundary() {
@@ -939,6 +940,68 @@ fn inlining_keeps_the_extension_a_wider_binding_held() {
             expr: Box::new(narrow.clone()),
         }
     );
+}
+
+/// A global is read as `Var(g)`, so nothing in a copy of one says it reads
+/// memory, but a call or a store can change it. A body FCS nested can put
+/// such a write in the arm ahead of the use: `t = g; if (rax) { writer();
+/// rax = f(t); }` passes what `g` held before the call, and inlining it read
+/// `g` after.
+#[test]
+fn a_copy_of_a_global_is_not_inlined_into_an_if_arm_past_a_call_or_store() {
+    let global = || PreHirExpr::Var("g".to_string());
+    let call = || {
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "writer".to_string(),
+                args: Vec::new(),
+                ty: int(32),
+            },
+            Default::default(),
+        )
+    };
+    let store = || PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Deref {
+            ptr: Box::new(PreHirExpr::Var("p".to_string())),
+            ty: int(32),
+        },
+        rhs: PreHirExpr::Const(0, int(32)),
+    };
+    for pass in [
+        |stmts: &mut Vec<PreHirStmt>| inline_single_use_temps(stmts, &HashSet::default()),
+        collapse_adjacent_pure_copy_into_if,
+    ] {
+        for write in [call(), store()] {
+            let mut stmts = copy_used_in_an_if_arm(global(), vec![write]);
+            with_storage_context(true, true, || pass(&mut stmts));
+            assert_eq!(
+                argument_of_f(&stmts),
+                PreHirExpr::Var("xVar0".to_string()),
+                "{stmts:?}"
+            );
+        }
+
+        // Controls: the copy folds when `g` is not file-scope storage, and in
+        // a body FCS did not nest.
+        for (g_is_global, calls_change_storage) in [(false, true), (true, false)] {
+            let mut stmts = copy_used_in_an_if_arm(global(), vec![call()]);
+            with_storage_context(g_is_global, calls_change_storage, || {
+                assert!(pass(&mut stmts), "{stmts:?}");
+            });
+            assert_eq!(argument_of_f(&stmts), global());
+        }
+    }
+
+    // The address of a global is no read of it: no write changes it. (The
+    // adjacent-copy pass takes no address at all.)
+    let address = || PreHirExpr::AddressOfGlobal("g".to_string());
+    let mut stmts = copy_used_in_an_if_arm(address(), vec![call()]);
+    with_storage_context(true, true, || {
+        assert!(inline_single_use_temps(&mut stmts, &HashSet::default()));
+    });
+    assert_eq!(argument_of_f(&stmts), address(), "{stmts:?}");
 }
 
 /// A list of 32 statements or more has its sequential use counts read from a
