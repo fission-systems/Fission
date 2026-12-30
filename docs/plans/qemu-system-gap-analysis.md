@@ -103,7 +103,7 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
-- **#3298–#3333 (all merged to `main`):**
+- **#3298–#3337 (all merged to `main`):**
   - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
   - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
   - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
@@ -131,5 +131,8 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3330 (`e0e2108b7`):** NVMe `MDTS` (`128 KiB`) enforcement, `io_sq` `NSID == 1` validation, and `NVM_FLUSH` calling `disk.flush()`.
   - **#3331 (`bbea00f4e`):** Flush `JitSession` whenever `ModeSwitcher::ensure_mode` transitions x86 decode width via `CS.L`/`CS.D` alone.
   - **#3332 (`ababf5910`):** FAT32 `read_chain` `cluster < 2` underflow guard and directory-entry `cluster == 0` root alias.
-  - **#3333 (`9499a4707`):** UEFI `BlockIo::ReadBlocks` pre-allocation `16 MiB` and `[lba, lba + sectors)` bounds check (`fission-jit` **24/24**, `fission-emulator --features jit --lib system::` **94/94**).
+  - **#3333 (`9499a4707`):** UEFI `BlockIo::ReadBlocks` pre-allocation `16 MiB` and `[lba, lba + sectors)` bounds check.
+  - **#3335 (`6cb673274`):** Replaced bump-only UEFI `alloc_cursor` with first-fit `find_free_span` so `AnyPages` and `MaxAddress` reuse freed holes after `FreePages`/`FreePool`.
+  - **#3336 (`25be60ece`):** Canonicalized narrow constants via `mask_const` across x86-64 `fission-jit` `const op const` folding, `IntAnd` peephole elision, ALU `imm32`, and `cmp_imm32`.
+  - **#3337 (`8fc349075`):** Bounded GPT `entry_size <= 4096` and `checked_mul <= 4 MiB` before allocating the entry table buffer (`fission-jit` **25/25**, `fission-emulator --features jit --lib system::` **96/96**).
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).
