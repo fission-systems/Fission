@@ -69,11 +69,14 @@ pub struct JitSession {
     reg_space: u64,
     unique_space: u64,
     unique_maps: HashMap<u64, Vec<u64>>,
+    /// Cached `(fallthrough_pc, insn_count)` per compiled TB so hot loops skip SLEIGH re-lifting.
+    tb_meta: HashMap<u64, (u64, u64)>,
     pub fallback_exits: u64,
     pub budget_exits: u64,
     pub branch_exits: u64,
     pub hybrid_ops_jit: u64,
     pub hybrid_ops_fallback: u64,
+    pub relifts_skipped: u64,
 }
 
 impl JitSession {
@@ -93,11 +96,13 @@ impl JitSession {
             reg_space,
             unique_space,
             unique_maps: HashMap::new(),
+            tb_meta: HashMap::new(),
             fallback_exits: 0,
             budget_exits: 0,
             branch_exits: 0,
             hybrid_ops_jit: 0,
             hybrid_ops_fallback: 0,
+            relifts_skipped: 0,
         })
     }
 
@@ -205,11 +210,53 @@ impl JitSession {
         }
     }
 
+    /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
+    pub fn record_tb_meta(&mut self, entry_pc: u64, fallthrough_pc: u64, insn_count: u64) {
+        self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
+    }
+
+    /// Execute an already-compiled TB without re-lifting guest bytes through SLEIGH.
+    /// Returns `Some((fallthrough_pc, insn_count))` on cache hit.
+    pub fn try_run_cached_tb(
+        &mut self,
+        state: &mut MachineState,
+        entry_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<Option<(u64, u64)>, JitEngineError> {
+        let Some(&(fallthrough_pc, insn_count)) = self.tb_meta.get(&entry_pc) else {
+            return Ok(None);
+        };
+        if !self.engine.has_block(entry_pc) {
+            self.tb_meta.remove(&entry_pc);
+            return Ok(None);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        let reason = self.engine.run_block(entry_pc, &mut ctx)?;
+        self.sync_ctx_to_regs(&ctx, state);
+        if matches!(
+            reason,
+            JitExitReason::Fallback | JitExitReason::BudgetExhausted
+        ) {
+            if reason == JitExitReason::Fallback {
+                self.fallback_exits += 1;
+            } else {
+                self.budget_exits += 1;
+            }
+            return Ok(None);
+        }
+        self.branch_exits += 1;
+        self.relifts_skipped = self.relifts_skipped.saturating_add(1);
+        Ok(Some((fallthrough_pc, insn_count)))
+    }
+
     /// Flush all compiled blocks, IBTC pointers, SoftTLB entries, and hit counts
     /// (e.g., on `CR3` switch or self-modifying code invalidation).
     pub fn flush_all(&mut self) -> Result<(), JitEngineError> {
         self.hit_counts.clear();
         self.unique_maps.clear();
+        self.tb_meta.clear();
         self.engine.flush_all()?;
         Ok(())
     }

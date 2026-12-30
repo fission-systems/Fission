@@ -300,14 +300,14 @@ impl BlockCompiler {
     }
 
     fn slot_offset(&self, vn: &Varnode) -> Option<i32> {
-        if vn.is_constant || vn.size == 0 || vn.size > 8 || !vn.offset.is_multiple_of(8) {
+        if vn.is_constant || vn.size == 0 || vn.size > 8 {
             return None;
         }
-        let idx = (vn.offset / 8) as usize;
-        if vn.space_id == self.reg_space && idx < MAX_JIT_REGS {
-            Some(offset::REGS + (idx * 8) as i32)
-        } else if vn.space_id == self.unique_space && idx < MAX_JIT_UNIQUES {
-            Some(offset::UNIQUES + (idx * 8) as i32)
+        let end = vn.offset.checked_add(u64::from(vn.size))?;
+        if vn.space_id == self.reg_space && end <= (MAX_JIT_REGS * 8) as u64 {
+            Some(offset::REGS + vn.offset as i32)
+        } else if vn.space_id == self.unique_space && end <= (MAX_JIT_UNIQUES * 8) as u64 {
+            Some(offset::UNIQUES + vn.offset as i32)
         } else {
             None
         }
@@ -380,6 +380,9 @@ impl BlockCompiler {
             return None;
         }
         let off = self.slot_offset(vn)?;
+        if (off & 7) != 0 {
+            return None;
+        }
         if let Some(idx) = self.reg_cache.find(off) {
             let stamp = self.reg_cache.next_stamp();
             if let Some(slot) = &mut self.reg_cache.slots[idx] {
@@ -407,18 +410,19 @@ impl BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
-        if vn.size == 8 {
+        if vn.size == 8 && (off & 7) == 0 {
             if let Some(gpr) = self.load_vn_to_cached(vn) {
                 self.emitter.mov_r64_r64(dst, gpr);
                 return true;
             }
             return false;
         }
-        self.flush_slot_if_cached(off, false);
+        self.flush_slot_if_cached(off & !7, false);
         match vn.size {
             1 => self.emitter.movzx_r64_mem8(dst, Gpr::R15, off),
             2 => self.emitter.movzx_r64_mem16(dst, Gpr::R15, off),
             4 => self.emitter.mov_r32_mem(dst, Gpr::R15, off),
+            8 => self.emitter.mov_r64_mem(dst, Gpr::R15, off),
             _ => return false,
         }
         true
@@ -428,7 +432,7 @@ impl BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
-        if vn.size == 8 {
+        if vn.size == 8 && (off & 7) == 0 {
             let idx = self.alloc_cache_slot(off);
             let gpr = CACHE_GPRS[idx];
             self.emitter.mov_r64_r64(gpr, src);
@@ -440,11 +444,12 @@ impl BlockCompiler {
             });
             return true;
         }
-        self.flush_slot_if_cached(off, true);
+        self.flush_slot_if_cached(off & !7, true);
         match vn.size {
             1 => self.emitter.mov_mem_r8(Gpr::R15, off, src),
             2 => self.emitter.mov_mem_r16(Gpr::R15, off, src),
             4 => self.emitter.mov_mem_r32(Gpr::R15, off, src),
+            8 => self.emitter.mov_mem_r64(Gpr::R15, off, src),
             _ => return false,
         }
         true

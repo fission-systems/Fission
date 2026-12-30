@@ -274,6 +274,14 @@ impl A64Emitter {
         self.emit(0xDAC0_1000 | (rn.enc() << 5) | rd.enc());
     }
 
+    /// Exact 64-bit `POPCOUNT` via ARMv8-A NEON (`fmov d0, rn; cnt v0.8b, v0.8b; addv b0, v0.8b; umov rd, v0.b[0]`).
+    pub fn popcnt_r64(&mut self, rd: A64Reg, rn: A64Reg) {
+        self.emit(0x9E67_0000 | (rn.enc() << 5)); // fmov d0, rn
+        self.emit(0x0E20_5800); // cnt v0.8b, v0.8b
+        self.emit(0x0E31_B800); // addv b0, v0.8b
+        self.emit(0x0E01_3C00 | rd.enc()); // umov wd, v0.b[0] (zero-extends into Xd)
+    }
+
     pub fn uxtb(&mut self, rd: A64Reg, rn: A64Reg) {
         self.emit(0xD340_1C00 | (rn.enc() << 5) | rd.enc());
     }

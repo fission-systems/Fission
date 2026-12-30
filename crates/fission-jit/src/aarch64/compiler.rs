@@ -131,14 +131,14 @@ impl A64BlockCompiler {
     }
 
     fn slot_offset(&self, vn: &Varnode) -> Option<u32> {
-        if vn.is_constant || vn.size == 0 || vn.size > 8 || !vn.offset.is_multiple_of(8) {
+        if vn.is_constant || vn.size == 0 || vn.size > 8 {
             return None;
         }
-        let idx = (vn.offset / 8) as usize;
-        if vn.space_id == self.reg_space && idx < MAX_JIT_REGS {
-            Some((offset::REGS as u32) + (idx * 8) as u32)
-        } else if vn.space_id == self.unique_space && idx < MAX_JIT_UNIQUES {
-            Some((offset::UNIQUES as u32) + (idx * 8) as u32)
+        let end = vn.offset.checked_add(u64::from(vn.size))?;
+        if vn.space_id == self.reg_space && end <= (MAX_JIT_REGS * 8) as u64 {
+            Some((offset::REGS as u32) + vn.offset as u32)
+        } else if vn.space_id == self.unique_space && end <= (MAX_JIT_UNIQUES * 8) as u64 {
+            Some((offset::UNIQUES as u32) + vn.offset as u32)
         } else {
             None
         }
@@ -152,11 +152,26 @@ impl A64BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
+        if vn.size == 1 {
+            self.emitter.ldr_u8(dst, A64Reg::X19, off);
+            return true;
+        }
+        if off.is_multiple_of(vn.size) {
+            match vn.size {
+                2 => self.emitter.ldr_u16(dst, A64Reg::X19, off),
+                4 => self.emitter.ldr_u32(dst, A64Reg::X19, off),
+                8 => self.emitter.ldr_u64(dst, A64Reg::X19, off),
+                _ => return false,
+            }
+            return true;
+        }
+        // Unaligned sub-register load: compute exact byte pointer in X14.
+        self.emitter.mov_r64_imm64(A64Reg::X14, u64::from(off));
+        self.emitter.add_r64(A64Reg::X14, A64Reg::X19, A64Reg::X14);
         match vn.size {
-            1 => self.emitter.ldr_u8(dst, A64Reg::X19, off),
-            2 => self.emitter.ldr_u16(dst, A64Reg::X19, off),
-            4 => self.emitter.ldr_u32(dst, A64Reg::X19, off),
-            8 => self.emitter.ldr_u64(dst, A64Reg::X19, off),
+            2 => self.emitter.ldr_u16(dst, A64Reg::X14, 0),
+            4 => self.emitter.ldr_u32(dst, A64Reg::X14, 0),
+            8 => self.emitter.ldr_u64(dst, A64Reg::X14, 0),
             _ => return false,
         }
         true
@@ -166,11 +181,25 @@ impl A64BlockCompiler {
         let Some(off) = self.slot_offset(vn) else {
             return false;
         };
+        if vn.size == 1 {
+            self.emitter.str_u8(src, A64Reg::X19, off);
+            return true;
+        }
+        if off.is_multiple_of(vn.size) {
+            match vn.size {
+                2 => self.emitter.str_u16(src, A64Reg::X19, off),
+                4 => self.emitter.str_u32(src, A64Reg::X19, off),
+                8 => self.emitter.str_u64(src, A64Reg::X19, off),
+                _ => return false,
+            }
+            return true;
+        }
+        self.emitter.mov_r64_imm64(A64Reg::X14, u64::from(off));
+        self.emitter.add_r64(A64Reg::X14, A64Reg::X19, A64Reg::X14);
         match vn.size {
-            1 => self.emitter.str_u8(src, A64Reg::X19, off),
-            2 => self.emitter.str_u16(src, A64Reg::X19, off),
-            4 => self.emitter.str_u32(src, A64Reg::X19, off),
-            8 => self.emitter.str_u64(src, A64Reg::X19, off),
+            2 => self.emitter.str_u16(src, A64Reg::X14, 0),
+            4 => self.emitter.str_u32(src, A64Reg::X14, 0),
+            8 => self.emitter.str_u64(src, A64Reg::X14, 0),
             _ => return false,
         }
         true
@@ -319,6 +348,16 @@ impl A64BlockCompiler {
                 } else {
                     self.store_vn(out, A64Reg::X11)
                 }
+            }
+            PcodeOpcode::PopCount => {
+                let (Some(out), Some(a)) = (op.output.as_ref(), op.inputs.first()) else {
+                    return false;
+                };
+                if !self.load_vn(a, A64Reg::X9) {
+                    return false;
+                }
+                self.emitter.popcnt_r64(A64Reg::X9, A64Reg::X9);
+                self.store_vn(out, A64Reg::X9)
             }
             PcodeOpcode::LzCount => {
                 let (Some(out), Some(a)) = (op.output.as_ref(), op.inputs.first()) else {
@@ -729,6 +768,11 @@ mod tests {
                 vec![const_vn(29, 8), const_vn(6, 8)],
                 Some(r(6)),
             ),
+            op(
+                PcodeOpcode::PopCount,
+                vec![const_vn(0xF0F0, 8)],
+                Some(r(17)),
+            ),
             op(PcodeOpcode::LzCount, vec![const_vn(1, 4)], Some(r(7))),
             op(
                 PcodeOpcode::IntCarry,
@@ -817,6 +861,7 @@ mod tests {
         assert_eq!(ctx.regs[4], 0);
         assert_eq!(ctx.regs[5], 0);
         assert_eq!(ctx.regs[6], 5);
+        assert_eq!(ctx.regs[17], 8);
         assert_eq!(ctx.regs[7], 31);
         assert_eq!(ctx.regs[8], 1);
         assert_eq!(ctx.regs[10], 0x1122_3344_5566_7788);

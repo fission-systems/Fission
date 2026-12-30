@@ -236,7 +236,16 @@ impl SystemRunner {
                     {
                         let mut session = jit_arc.lock().expect("JitSession lock poisoned");
                         let start_pc = emu.pc;
-                        if session.record_hit(start_pc) {
+                        // Fast path: execute already-compiled TB with zero SLEIGH re-lifting.
+                        if let Ok(Some((next_pc, insn_count))) =
+                            session.try_run_cached_tb(&mut emu.state, start_pc, 1024)
+                        {
+                            emu.pc = next_pc;
+                            stats.instructions = stats.instructions.saturating_add(insn_count);
+                            stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
+                            self.sync_control_regs(emu);
+                            Some(insn_count)
+                        } else if session.record_hit(start_pc) {
                             // Lift a multi-instruction straight-line basic block (up to 32 insns)
                             // stopping cleanly before any branch, call, memory, or privileged op.
                             const MAX_TB_INSNS: u64 = 32;
@@ -282,6 +291,7 @@ impl SystemRunner {
                                 insn_count += 1;
                             }
                             if insn_count > 0 {
+                                let prev_fb = session.fallback_exits;
                                 if let Ok(next_pc) = session.execute_block_hybrid(
                                     &mut emu.state,
                                     start_pc,
@@ -289,6 +299,11 @@ impl SystemRunner {
                                     cur_pc,
                                     1024,
                                 ) {
+                                    if session.engine.has_block(start_pc)
+                                        && session.fallback_exits == prev_fb
+                                    {
+                                        session.record_tb_meta(start_pc, next_pc, insn_count);
+                                    }
                                     emu.pc = next_pc;
                                     stats.instructions =
                                         stats.instructions.saturating_add(insn_count);
@@ -895,6 +910,17 @@ mod tests {
             stats_jit.jit_blocks_run <= 4,
             "expected multi-instruction TB fusion (got {} TB runs)",
             stats_jit.jit_blocks_run
+        );
+        let s = session.lock().unwrap();
+        assert_eq!(
+            s.fallback_exits, 0,
+            "expected 100% native JIT coverage on x64 arithmetic loop"
+        );
+        assert_eq!(s.hybrid_ops_fallback, 0);
+        assert!(
+            s.relifts_skipped >= 3,
+            "expected cached TB execution to skip SLEIGH re-lifting (got {})",
+            s.relifts_skipped
         );
     }
 }

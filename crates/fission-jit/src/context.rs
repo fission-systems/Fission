@@ -2,8 +2,10 @@
 //!
 //! Host register `R15` holds `*mut JitContext` across every compiled block.
 
-/// Maximum number of 8-byte guest register slots directly addressed inside [`JitContext`].
-pub const MAX_JIT_REGS: usize = 64;
+/// Maximum number of 8-byte guest register slots directly addressed inside [`JitContext`]
+/// (`128 × 8 = 1024 B`, covering x86-64 GPRs, segment bases, `CF`/`OF`/`ZF`/`SF`/`PF` at `0x200..`,
+/// and `RIP` at `0x288`).
+pub const MAX_JIT_REGS: usize = 128;
 /// Maximum number of 8-byte p-code unique/temp slots directly addressed inside [`JitContext`].
 pub const MAX_JIT_UNIQUES: usize = 64;
 
@@ -120,10 +122,13 @@ mod tests {
     #[test]
     fn context_offsets_match_emitter_constants() {
         assert_eq!(offset::REGS, 0);
-        assert_eq!(offset::UNIQUES, 512);
-        assert_eq!(offset::REMAINING_CYCLES, 1024);
-        assert_eq!(offset::EXIT_PC, 1032);
-        assert_eq!(offset::EXIT_REASON, 1040);
-        assert_eq!(offset::EXIT_OP_INDEX, 1044);
+        assert_eq!(offset::UNIQUES, (MAX_JIT_REGS * 8) as i32);
+        assert_eq!(
+            offset::REMAINING_CYCLES,
+            ((MAX_JIT_REGS + MAX_JIT_UNIQUES) * 8) as i32
+        );
+        assert_eq!(offset::EXIT_PC, offset::REMAINING_CYCLES + 8);
+        assert_eq!(offset::EXIT_REASON, offset::REMAINING_CYCLES + 16);
+        assert_eq!(offset::EXIT_OP_INDEX, offset::REMAINING_CYCLES + 20);
     }
 }
