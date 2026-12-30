@@ -1380,8 +1380,9 @@ impl<'a> PreviewBuilder<'a> {
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs,
             };
-            let mut pieces =
-                self.ssa_definition_piece_stmts(self.lowering_block_index(block), op_idx, &name);
+            let block_idx = self.lowering_block_index(block);
+            let mut pieces = self.ssa_definition_piece_stmts(block_idx, op_idx, &name);
+            pieces.extend(self.call_argument_merge_copy(block_idx, op_idx, output, &name));
             return Ok(Some(if pieces.is_empty() {
                 assignment
             } else {
