@@ -651,6 +651,8 @@ mod tests {
             "json_required",
             "input_not_found",
             "input_unsupported_format",
+            "input_is_model",
+            "input_not_a_model",
             "resource_root_missing",
             "function_timeout",
             "all_items_failed",

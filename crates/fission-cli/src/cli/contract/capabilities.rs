@@ -225,6 +225,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "model",
+        category: "analysis",
+        effects: &["read"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "call",
         category: "debugging",
         effects: &["read", "execute"],

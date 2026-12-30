@@ -63,6 +63,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
             include_str!("../../../../../docs/schemas/cli-languages-data.v1.schema.json")
         }
         "leads" => include_str!("../../../../../docs/schemas/cli-leads-data.v1.schema.json"),
+        "model" => include_str!("../../../../../docs/schemas/cli-model-data.v1.schema.json"),
         "nir-stats" => {
             include_str!("../../../../../docs/schemas/cli-nir-stats-data.v1.schema.json")
         }

@@ -96,7 +96,7 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         code: "partial_failure",
         kind: ErrorKind::Partial,
         retryable: false,
-        summary: "Some batch items failed, or a function was only partly lifted, and --fail-on-partial was given (or skill installation failed in part); data has all.",
+        summary: "Some batch items failed, a function was only partly lifted, or a model file only partly analyzed, and --fail-on-partial was given (or skill installation failed in part); data has all.",
     },
     CodeInfo {
         code: "output_not_json",
@@ -147,6 +147,18 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         summary: "A debug provider crashed, timed out or broke the protocol.",
     },
     CodeInfo {
+        code: "input_is_model",
+        kind: ErrorKind::Input,
+        retryable: false,
+        summary: "The input is a model file, not a program; inspect it with `model`.",
+    },
+    CodeInfo {
+        code: "input_not_a_model",
+        kind: ErrorKind::Input,
+        retryable: false,
+        summary: "`model` was given a file that is no model format, nor one that a model file comes in.",
+    },
+    CodeInfo {
         code: "unclassified",
         kind: ErrorKind::Failed,
         retryable: false,
@@ -190,6 +202,10 @@ impl std::error::Error for InputFileReadError {
         Some(&self.0)
     }
 }
+
+/// How the error for a member that cannot be selected starts. The hint for a
+/// member that is a model file looks for it.
+pub(crate) const MEMBER_SELECTION_FAILED: &str = "failed to select member";
 
 pub(crate) fn mark_input_read_error(error: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(InputFileReadError(error))
@@ -330,6 +346,22 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
     }) {
         return "resource_root_missing";
     }
+    if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<fission_core::FissionError>(),
+            Some(fission_core::FissionError::InputIsModel(_))
+        )
+    }) {
+        return "input_is_model";
+    }
+    if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<fission_model::AnalyzeError>(),
+            Some(fission_model::AnalyzeError::NotAModel)
+        )
+    }) {
+        return "input_not_a_model";
+    }
     let by_text = classify_message(&format!("{error:#}"));
     if by_text != "unclassified" {
         return by_text;
@@ -455,6 +487,26 @@ mod tests {
                 "input_unsupported_format",
                 "{message}"
             );
+        }
+    }
+
+    /// Told by type: a path or a file name in the message cannot change the
+    /// code.
+    #[test]
+    fn model_inputs_have_their_own_codes() {
+        let refused = anyhow::Error::new(fission_core::FissionError::InputIsModel(
+            "input is a gguf model file".into(),
+        ))
+        .context("cannot load `/tmp/resource not found/x` as a program");
+        assert_eq!(classify_error(&refused), "input_is_model");
+
+        let no_model = anyhow::Error::new(fission_model::AnalyzeError::NotAModel)
+            .context("`/tmp/does not exist.txt` is not a model file");
+        assert_eq!(classify_error(&no_model), "input_not_a_model");
+
+        for code in ["input_is_model", "input_not_a_model"] {
+            let info = lookup(code).expect("registered");
+            assert_eq!((info.kind, info.retryable), (ErrorKind::Input, false));
         }
     }
 

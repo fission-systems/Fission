@@ -31,6 +31,7 @@ mod languages;
 mod leads;
 mod load;
 mod lookup;
+mod model;
 mod nir_stats;
 mod patch;
 mod pcode_diagnostics;
@@ -296,6 +297,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
         ParsedInvocation::Mcp(args) => crate::cli::mcp::run_mcp(args),
         ParsedInvocation::Languages(args) => languages::run(&args),
+        ParsedInvocation::Model(args) => model::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
@@ -1659,7 +1661,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting sandbox for {}", binary_path.display());
 
     // Parse binary using fission-loader
-    crate::cli::unpack::require_runtime_resources()?;
+    // Refuses a model file, then looks for the resources.
     let binary = load::load_execution_image(binary_path, &args.load)?;
 
     let mut state = fission_emulator::MachineState::new();
@@ -2085,6 +2087,32 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     execute_command_with(cli, None)
 }
 
+/// `info` on a model file: a summary of what `model` reports. The flags that
+/// ask for a view of a program, or say how to load one, have nothing to do, and
+/// say so.
+fn summarize_model(cli: &OneShotArgs) -> Result<()> {
+    for (given, flag) in [
+        (cli.info_detections, "--detections"),
+        (cli.info_identity, "--identity"),
+        (cli.info_xrefs, "--xrefs"),
+        (cli.language_override.is_some(), "--language"),
+        (!cli.library_paths.is_empty(), "--library-path"),
+        (cli.analysis_db.is_some(), "--db"),
+        (cli.no_analysis_db, "--no-db"),
+    ] {
+        if given {
+            eprintln!("warning: `{flag}` is ignored for a model file");
+        }
+    }
+    // The summary lists no tensor or metadata rows.
+    let options = fission_model::Options {
+        limit: 0,
+        ..fission_model::Options::default()
+    };
+    let report = model::analyze(&cli.binary, &options)?;
+    model::print_info_summary(&cli.binary, &report, cli.json)
+}
+
 /// [`execute_command`] inside a process that runs several of them.
 fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     if cli.verbose {
@@ -2122,6 +2150,7 @@ fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
                 cli.json,
             )?);
         }
+        load::Loaded::Model => return summarize_model(cli),
     };
     let load::LoadedProgram {
         mut binary,

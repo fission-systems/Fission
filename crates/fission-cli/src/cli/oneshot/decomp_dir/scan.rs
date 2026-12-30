@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use fission_loader::loader::containers::archive::is_archive;
 use fission_loader::loader::macho::default_universal_slice_range;
 use fission_loader::loader::pipeline::{LoaderPipeline, LoaderRoute};
+use fission_loader::loader::{ModelFormat, model_format_of_file};
 use fission_util::sha256::sha256;
 
 /// What `decomp-dir` does with one file.
@@ -51,8 +52,13 @@ pub(crate) fn classify(bytes: &[u8]) -> FileClass {
         Ok(LoaderRoute::KnownUnsupported(family)) => {
             FileClass::Unloadable(format!("unsupported loader family ({family:?})"))
         }
+        Ok(LoaderRoute::Model(format)) => model_file(format),
         Err(_) => FileClass::Skipped("not a program".to_string()),
     }
+}
+
+fn model_file(format: ModelFormat) -> FileClass {
+    FileClass::Skipped(format!("a model file ({format})"))
 }
 
 /// Every entry under `dir` that is not a directory it could list, sorted by the
@@ -137,20 +143,28 @@ fn walk(
             // A FIFO or a device: reading it could block forever.
             FileClass::Skipped("not a regular file".to_string())
         } else {
-            // It is read whole, so say which before that stalls or runs out of
-            // memory.
-            if let Some(note) = large_file_note(&rel, size) {
-                eprintln!("{note}");
-            }
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let class = classify(&bytes);
-                    if !matches!(class, FileClass::Skipped(_)) {
-                        hash = hex_sha256(&bytes);
+            // Asked by range first, so that a model file is neither read whole
+            // nor hashed.
+            match model_format_of_file(&path) {
+                Ok(Some(format)) => model_file(format),
+                Ok(None) => {
+                    // It is read whole, so say which before that stalls or
+                    // runs out of memory.
+                    if let Some(note) = large_file_note(&rel, size) {
+                        eprintln!("{note}");
                     }
-                    class
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let class = classify(&bytes);
+                            if !matches!(class, FileClass::Skipped(_)) {
+                                hash = hex_sha256(&bytes);
+                            }
+                            class
+                        }
+                        Err(error) => cannot_read(&error),
+                    }
                 }
-                Err(error) => FileClass::Skipped(format!("cannot read: {error}")),
+                Err(error) => cannot_read(&error),
             }
         };
         entries.push(ScanEntry {
@@ -179,12 +193,16 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn cannot_read(error: &std::io::Error) -> FileClass {
+    FileClass::Skipped(format!("cannot read: {error}"))
+}
+
 fn unread(rel: PathBuf, path: PathBuf, error: &std::io::Error) -> ScanEntry {
     ScanEntry {
         name: rel.clone(),
         rel,
         path,
-        class: FileClass::Skipped(format!("cannot read: {error}")),
+        class: cannot_read(error),
         hash: String::new(),
         size: 0,
     }
@@ -346,6 +364,22 @@ mod tests {
         assert_eq!(classify(b"!<arch>\nmember"), skipped("archive"));
         assert_eq!(classify(b"just some notes\n"), skipped("not a program"));
         assert_eq!(classify(b""), skipped("not a program"));
+    }
+
+    #[test]
+    fn a_model_file_is_skipped_and_not_hashed() {
+        // One BIOS segment with a near jump at the reset vector, after the
+        // GGUF magic.
+        let mut model = b"GGUF".to_vec();
+        model.resize(0x1_0000, 0);
+        model[0xfff0] = 0xe9;
+        assert_eq!(classify(&model), skipped("a model file (gguf)"));
+
+        let tree = tempdir().unwrap();
+        std::fs::write(tree.path().join("m"), &model).unwrap();
+        let entries = scan(tree.path(), &[]).unwrap();
+        assert_eq!(entry(&entries, "m").class, skipped("a model file (gguf)"));
+        assert_eq!(entry(&entries, "m").hash, "");
     }
 
     #[test]

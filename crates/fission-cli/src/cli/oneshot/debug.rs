@@ -703,6 +703,9 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Init(args) => {
+            // Before the backend sees it: it reports a refusal of its own as
+            // a launch failure.
+            crate::cli::unpack::refuse_model_file(std::path::Path::new(&args.path))?;
             let guest_stdin =
                 super::debug_session::read_guest_stdin(args.stdin.as_deref(), emulator)?;
             let mut session = {
