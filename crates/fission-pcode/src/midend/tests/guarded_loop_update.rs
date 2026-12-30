@@ -94,3 +94,61 @@ fn a_flag_set_by_a_guarded_update_in_a_loop_is_the_variable_zeroed_before_it() {
         );
     }
 }
+
+/// A counted loop as `clang -O2` (x86-64 ELF) emits it: `eax` is scratch for the compare (`lea eax, [rdx+rcx]; cmp eax, 1`)
+/// before it is the value the loop hands on (`mov eax, 0; cmove eax, esi`).
+const SCRATCH_BEFORE_GUARDED_UPDATE: [u8; 74] = [
+    0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp, rsp
+    0x83, 0xe7, 0x07, // and edi, 7
+    0xf7, 0xdf, // neg edi
+    0x45, 0x31, 0xc0, // xor r8d, r8d
+    0xb9, 0x01, 0x00, 0x00, 0x00, // mov ecx, 1
+    0x45, 0x31, 0xd2, // xor r10d, r10d
+    0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, // nop
+    0x66, 0x90, // nop
+    0x45, 0x89, 0xd1, // head: mov r9d, r10d
+    0x8d, 0x04, 0x0a, // lea eax, [rdx+rcx]
+    0x83, 0xf8, 0x01, // cmp eax, 1
+    0xb8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+    0x0f, 0x44, 0xc6, // cmove eax, esi
+    0x47, 0x8d, 0x14, 0x08, // lea r10d, [r8+r9]
+    0x41, 0x01, 0xc2, // add r10d, eax
+    0x41, 0x83, 0xc0, 0x01, // add r8d, 1
+    0x83, 0xc1, 0xff, // add ecx, -1
+    0x39, 0xcf, // cmp edi, ecx
+    0x75, 0xdd, // jne head
+    0x44, 0x01, 0xc8, // add eax, r9d
+    0x29, 0xc8, // sub eax, ecx
+    0x5d, 0xc3, // pop rbp; ret
+];
+
+/// The value a guarded update keeps is the one the register held just before
+/// it, not an unrelated value the same register held earlier in the block. The
+/// variable of the update must not be the variable of the scratch use: that
+/// made the skipped path keep the compared sum instead of the zero.
+#[test]
+fn a_guarded_loop_update_keeps_the_value_written_before_it_not_a_scratch_use() {
+    let pcode = lift_x86_64(&SCRATCH_BEFORE_GUARDED_UPDATE, 0x1000);
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF".to_string();
+    options.image_base = 0;
+    options.sections = vec![(0x1000, 0x2000)];
+    let code = render_mlil_preview(&pcode, "func", 0x1000, &options).expect("renders");
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let update = lines
+        .iter()
+        .position(|line| line.contains("param_2") && line.contains(" = "))
+        .unwrap_or_else(|| panic!("no guarded update:\n{code}"));
+    let (variable, value) = lines[update].split_once(" = ").expect("an assignment");
+    // Printed as one conditional value, or as a write before the `if`.
+    let kept = match value.rsplit_once(" : ") {
+        Some((_, kept)) => kept.trim_end_matches(';'),
+        None => lines[..update]
+            .iter()
+            .rev()
+            .find_map(|line| line.strip_prefix(&format!("{variable} = ")))
+            .unwrap_or_else(|| panic!("`{variable}` has no value to keep:\n{code}"))
+            .trim_end_matches(';'),
+    };
+    assert_eq!(kept, "0", "{code}");
+}

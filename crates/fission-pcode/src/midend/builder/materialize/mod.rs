@@ -34,7 +34,7 @@ pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
 pub(in crate::midend::builder) use self::loop_carried::{
-    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow,
+    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow, RegisterWebs,
 };
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
@@ -1748,7 +1748,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let loop_carried_name_claim_is_safe = |this: &Self, name: &str| {
             block_idx_for_rhs.is_none_or(|bi| {
-                !this.cover_proves_other_storage_claim_interferes(bi, op_idx, output, name)
+                !this.cover_proves_claim_outside_register_web_interferes(bi, op_idx, output, name)
             })
         };
         let mut lhs_name_is_proven_loop_carried = false;

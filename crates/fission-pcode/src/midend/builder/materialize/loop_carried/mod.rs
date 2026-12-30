@@ -2,9 +2,11 @@ mod alias;
 mod binding;
 mod phi_latch;
 mod provenance;
+mod register_web;
 mod seed;
 mod shape;
 mod web;
+pub(in crate::midend::builder) use register_web::RegisterWebs;
 pub(in crate::midend::builder) use web::PhiFlow;
 
 pub(in crate::midend::builder) use shape::{BlockKeyScan, LoopCarriedDefinitionProof};

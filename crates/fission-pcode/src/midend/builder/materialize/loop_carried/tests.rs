@@ -2869,8 +2869,8 @@ fn carried_to_a_loop_head_by_lists(
 ///
 /// The guarded write keeps the register out of scalar SSA emission, so the
 /// seed and the loop-carried add are distinct interfering high variables on
-/// the same storage; cover-interference filtering must ignore same-storage
-/// claims for a proven loop-carried update.
+/// the same storage; the cover check must not count the claims of values that
+/// stay in the loop's own variable.
 #[test]
 fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
     let r0 = reg(0x20, 4);
