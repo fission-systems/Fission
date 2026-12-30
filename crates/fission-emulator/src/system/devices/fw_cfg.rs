@@ -4,6 +4,7 @@
 //! and firmware tables (e.g. `etc/acpi/tables`, `etc/e820`).
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::system::bus::IoDevice;
@@ -43,9 +44,9 @@ impl FwCfgDevice {
         self.files.insert(name.into(), data);
     }
 
-    fn current_bytes(&self) -> Vec<u8> {
-        match self.selector {
-            FW_CFG_SIGNATURE => b"QEMU".to_vec(),
+    fn current_bytes(&self) -> Cow<'_, [u8]> {
+        let owned = match self.selector {
+            FW_CFG_SIGNATURE => return Cow::Borrowed(b"QEMU"),
             FW_CFG_ID => 0x0000_0001u32.to_le_bytes().to_vec(),
             FW_CFG_RAM_SIZE => self.ram_bytes.to_le_bytes().to_vec(),
             FW_CFG_NB_CPUS => self.cpu_count.to_le_bytes().to_vec(),
@@ -68,10 +69,12 @@ impl FwCfgDevice {
             }
             sel if sel >= FW_CFG_FILE_FIRST => {
                 let idx = (sel - FW_CFG_FILE_FIRST) as usize;
-                self.files.values().nth(idx).cloned().unwrap_or_default()
+                let file = self.files.values().nth(idx);
+                return Cow::Borrowed(file.map_or(&[], Vec::as_slice));
             }
-            _ => Vec::new(),
-        }
+            _ => return Cow::Borrowed(&[]),
+        };
+        Cow::Owned(owned)
     }
 }
 
@@ -87,10 +90,10 @@ impl IoDevice for FwCfgDevice {
         let data = self.current_bytes();
         let mut out = 0u64;
         for i in 0..usize::from(size) {
-            let b = data.get(self.offset).copied().unwrap_or(0);
-            out |= u64::from(b) << (i * 8);
-            self.offset = self.offset.saturating_add(1);
+            let b = data.get(self.offset.saturating_add(i)).copied();
+            out |= u64::from(b.unwrap_or(0)) << (i * 8);
         }
+        self.offset = self.offset.saturating_add(usize::from(size));
         out
     }
 
@@ -99,6 +102,11 @@ impl IoDevice for FwCfgDevice {
             self.selector = value as u16;
             self.offset = 0;
         }
+    }
+
+    fn reset(&mut self) {
+        self.selector = 0;
+        self.offset = 0;
     }
 
     fn as_any(&self) -> &dyn Any {

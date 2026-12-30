@@ -1,9 +1,15 @@
 //! Core PC platform devices (cleanroom, pure Rust, zero unsafe).
+//!
+//! Every register value, ring entry and address comes from the guest, so a
+//! device checks it before use and reports the error the way its driver looks
+//! for it (a status bit, a completion code, a fault interrupt). Bus masters do
+//! their work in `IoDevice::service_dma`, a bounded amount per bus tick.
 
 pub mod acpi;
 pub mod ahci;
 pub mod ata;
 pub mod cmos_rtc;
+mod dma;
 pub mod fw_cfg;
 pub mod hpet;
 pub mod ioapic;
@@ -16,6 +22,7 @@ pub mod ps2;
 pub mod uart16550;
 pub mod vga;
 pub mod virtio_blk;
+pub mod virtio_mmio;
 pub mod virtio_net;
 pub mod xhci;
 

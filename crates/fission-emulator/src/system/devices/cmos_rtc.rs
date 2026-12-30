@@ -1,6 +1,8 @@
 //! MC146818 CMOS / Real-Time Clock (`0x70` index + NMI disable bit, `0x71` data).
 //!
-//! Deterministic clock by default so replays and tests stay reproducible.
+//! The clock is stopped at a fixed date so replays and tests stay reproducible:
+//! it never advances, and the alarm, periodic and update-ended interrupts never
+//! fire. Storage keeps what the guest writes.
 
 use std::any::Any;
 
@@ -111,6 +113,15 @@ impl IoDevice for CmosRtc {
             }
             _ => {}
         }
+    }
+
+    /// The battery keeps the RAM; RESET clears the interrupt enables of
+    /// Status B and the flags of Status C.
+    fn reset(&mut self) {
+        self.index = 0;
+        self.nmi_disabled = false;
+        self.regs[0x0B] &= !0x78;
+        self.regs[0x0C] = 0;
     }
 
     fn as_any(&self) -> &dyn Any {

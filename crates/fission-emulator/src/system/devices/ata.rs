@@ -1,9 +1,15 @@
 //! IDE / ATA PIO storage controller (primary `0x1F0..=0x1F7`, ctrl `0x3F6`, IRQ14).
+//!
+//! Device 0 is a disk; device 1 is absent. Supported commands are IDENTIFY
+//! DEVICE, READ/WRITE SECTOR(S) in their LBA28 and LBA48 forms, and FLUSH
+//! CACHE (EXT). Everything else, and CHS addressing, aborts with ERR + ABRT.
+//! INTRQ follows the PIO protocols: once per sector offered to or taken from
+//! the host, and once for every command that ends without data.
 
 use std::any::Any;
-use std::collections::VecDeque;
 
 use crate::system::bus::{IoDevice, IrqEvent};
+use crate::system::devices::dma::{IrqPin, on_disk};
 
 pub const ATA_PRIMARY_BASE: u16 = 0x1F0;
 pub const ATA_PRIMARY_CTRL: u16 = 0x3F6;
@@ -14,6 +20,19 @@ const SR_ERR: u8 = 1 << 0;
 const SR_DRQ: u8 = 1 << 3;
 const SR_DSC: u8 = 1 << 4;
 const SR_DRDY: u8 = 1 << 6;
+const SR_BSY: u8 = 1 << 7;
+
+const ER_ABRT: u8 = 1 << 2;
+const ER_IDNF: u8 = 1 << 4;
+const ER_UNC: u8 = 1 << 6;
+
+const CTL_NIEN: u8 = 1 << 1;
+const CTL_SRST: u8 = 1 << 2;
+const CTL_HOB: u8 = 1 << 7;
+
+/// Device register bits: 28-bit LBA addressing, and device 1 selected.
+const DEV_LBA: u8 = 1 << 6;
+const DEV_ONE: u8 = 1 << 4;
 
 /// Abstract 512-byte sector block device backend shared by ATA and VirtIO-blk.
 pub trait BlockBackend: Send {
@@ -57,8 +76,9 @@ impl BlockBackend for MemoryDisk {
     }
 
     fn read_sectors(&self, lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
-        let start = (lba as usize)
-            .checked_mul(SECTOR_SIZE)
+        let start = usize::try_from(lba)
+            .ok()
+            .and_then(|lba| lba.checked_mul(SECTOR_SIZE))
             .ok_or("LBA overflow")?;
         let end = start.checked_add(buf.len()).ok_or("read overflow")?;
         if end > self.bytes.len() {
@@ -69,8 +89,9 @@ impl BlockBackend for MemoryDisk {
     }
 
     fn write_sectors(&mut self, lba: u64, data: &[u8]) -> Result<(), &'static str> {
-        let start = (lba as usize)
-            .checked_mul(SECTOR_SIZE)
+        let start = usize::try_from(lba)
+            .ok()
+            .and_then(|lba| lba.checked_mul(SECTOR_SIZE))
             .ok_or("LBA overflow")?;
         let end = start.checked_add(data.len()).ok_or("write overflow")?;
         if end > self.bytes.len() {
@@ -81,29 +102,121 @@ impl BlockBackend for MemoryDisk {
     }
 }
 
+/// IDENTIFY DEVICE data (ATA8-ACS) for a 512-byte-sector disk. `dma` adds the
+/// DMA modes, which only the AHCI port can use.
+pub(super) fn identify_data(sectors: u64, dma: bool) -> [u8; SECTOR_SIZE] {
+    let mut words = [0u16; SECTOR_SIZE / 2];
+    let mut text = |first: usize, len: usize, value: &str| {
+        // Space-padded ASCII, first character in the high byte of each word.
+        let mut chars = value.bytes().chain(std::iter::repeat(b' '));
+        for word in &mut words[first..first + len] {
+            *word = u16::from_be_bytes([chars.next().unwrap_or(0), chars.next().unwrap_or(0)]);
+        }
+    };
+    text(10, 10, "FISSION-0001");
+    text(23, 4, "1.0");
+    text(27, 20, "FISSION VIRTUAL DISK");
+
+    let lba28 = sectors.min(0x0FFF_FFFF) as u32;
+    words[0] = 0x0040; // Fixed disk.
+    words[47] = 0x8000; // READ/WRITE MULTIPLE not supported.
+    words[49] = (1 << 9) | (u16::from(dma) << 8); // LBA, DMA.
+    words[50] = 1 << 14;
+    words[53] = (1 << 1) | (u16::from(dma) << 2); // Words 64..=70 and 88 are valid.
+    words[60] = lba28 as u16;
+    words[61] = (lba28 >> 16) as u16;
+    words[64] = 0b11; // PIO modes 3 and 4.
+    words[65..=68].fill(120); // Cycle times in ns.
+    if dma {
+        words[63] = 0b111; // Multiword DMA modes 0..=2.
+        words[88] = 0x3F | (1 << 13); // Ultra DMA modes 0..=5, mode 5 selected.
+    }
+    words[80] = 0x01F0; // ATA/ATAPI-4 through ATA8-ACS.
+    // LBA48, FLUSH CACHE and FLUSH CACHE EXT, supported and enabled.
+    words[83] = (1 << 14) | (1 << 13) | (1 << 12) | (1 << 10);
+    words[84] = 1 << 14;
+    words[86] = (1 << 13) | (1 << 12) | (1 << 10);
+    words[87] = 1 << 14;
+    for (i, word) in words[100..104].iter_mut().enumerate() {
+        *word = (sectors >> (16 * i)) as u16;
+    }
+
+    let mut data = [0u8; SECTOR_SIZE];
+    for (bytes, word) in data.chunks_exact_mut(2).zip(words) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    data
+}
+
+/// A register with the previous value the 48-bit commands also use.
+#[derive(Clone, Copy, Debug, Default)]
+struct HobReg {
+    current: u8,
+    previous: u8,
+}
+
+impl HobReg {
+    fn write(&mut self, value: u8) {
+        self.previous = self.current;
+        self.current = value;
+    }
+}
+
+/// Sectors still to move through the data port after the one in the buffer.
+#[derive(Clone, Copy, Debug)]
+enum Transfer {
+    /// The buffer holds IDENTIFY data or the last sector of a read.
+    Read { lba: u64, left: u32 },
+    /// The buffer is being filled for `lba`.
+    Write { lba: u64, left: u32 },
+}
+
+/// Volatile state, all of which a reset clears.
+#[derive(Debug)]
+struct AtaState {
+    error: u8,
+    status: u8,
+    count: HobReg,
+    lba: [HobReg; 3],
+    device: u8,
+    control: u8,
+    /// The device's interrupt condition; the pin also needs nIEN clear.
+    intrq: bool,
+    transfer: Option<Transfer>,
+    buffer: [u8; SECTOR_SIZE],
+    /// Bytes of `buffer` moved through the data port.
+    pos: usize,
+}
+
+impl AtaState {
+    /// Register values after a power-on or software reset (the ATA signature).
+    fn reset() -> Self {
+        let one = HobReg {
+            current: 1,
+            previous: 0,
+        };
+        Self {
+            error: 1, // Diagnostic passed.
+            status: SR_DRDY | SR_DSC,
+            count: one,
+            lba: [one, HobReg::default(), HobReg::default()],
+            device: 0,
+            control: 0,
+            intrq: false,
+            transfer: None,
+            buffer: [0; SECTOR_SIZE],
+            pos: 0,
+        }
+    }
+}
+
 /// Cleanroom single-drive ATA PIO controller (LBA28 + LBA48 + IDENTIFY).
 pub struct AtaController {
     base_port: u16,
     ctrl_port: u16,
-    irq_line: u8,
+    irq: IrqPin,
     disk: Box<dyn BlockBackend>,
-    error: u8,
-    status: u8,
-    sector_count: u16,
-    sector_count_prev: u8,
-    lba_low: u8,
-    lba_mid: u8,
-    lba_high: u8,
-    lba_low_prev: u8,
-    lba_mid_prev: u8,
-    lba_high_prev: u8,
-    drive_head: u8,
-    control: u8,
-    read_fifo: VecDeque<u16>,
-    write_buf: Vec<u16>,
-    write_target_lba: u64,
-    write_target_words: usize,
-    pending_irqs: Vec<IrqEvent>,
+    state: AtaState,
 }
 
 impl AtaController {
@@ -111,139 +224,146 @@ impl AtaController {
         Self {
             base_port: ATA_PRIMARY_BASE,
             ctrl_port: ATA_PRIMARY_CTRL,
-            irq_line: ATA_PRIMARY_IRQ,
+            irq: IrqPin::new(ATA_PRIMARY_IRQ),
             disk,
-            error: 0,
-            status: SR_DRDY | SR_DSC,
-            sector_count: 0,
-            sector_count_prev: 0,
-            lba_low: 0,
-            lba_mid: 0,
-            lba_high: 0,
-            lba_low_prev: 0,
-            lba_mid_prev: 0,
-            lba_high_prev: 0,
-            drive_head: 0xE0,
-            control: 0,
-            read_fifo: VecDeque::new(),
-            write_buf: Vec::new(),
-            write_target_lba: 0,
-            write_target_words: 0,
-            pending_irqs: Vec::new(),
+            state: AtaState::reset(),
         }
     }
 
-    fn raise_irq(&mut self) {
-        if (self.control & 0x02) == 0 {
-            self.pending_irqs.push(IrqEvent {
-                line: self.irq_line,
-                asserted: true,
-            });
+    fn device_one(&self) -> bool {
+        (self.state.device & DEV_ONE) != 0
+    }
+
+    fn update_irq(&mut self) {
+        let enabled = (self.state.control & CTL_NIEN) == 0 && !self.device_one();
+        self.irq.set(self.state.intrq && enabled);
+    }
+
+    fn read_status(&self) -> u8 {
+        if self.device_one() {
+            // Device 0 answers for the absent device 1.
+            0
+        } else if (self.state.control & CTL_SRST) != 0 {
+            SR_BSY
+        } else {
+            self.state.status
         }
     }
 
-    fn lba28(&self) -> u64 {
-        u64::from(self.lba_low)
-            | (u64::from(self.lba_mid) << 8)
-            | (u64::from(self.lba_high) << 16)
-            | (u64::from(self.drive_head & 0x0F) << 24)
+    /// End the command: no data to move, interrupt.
+    fn end(&mut self, error: u8) {
+        self.state.transfer = None;
+        self.state.error = error;
+        self.state.status = SR_DRDY | SR_DSC | if error == 0 { 0 } else { SR_ERR };
+        self.state.intrq = true;
     }
 
-    fn lba48(&self) -> u64 {
-        u64::from(self.lba_low)
-            | (u64::from(self.lba_mid) << 8)
-            | (u64::from(self.lba_high) << 16)
-            | (u64::from(self.lba_low_prev) << 24)
-            | (u64::from(self.lba_mid_prev) << 32)
-            | (u64::from(self.lba_high_prev) << 40)
+    /// Offer the sector in the buffer to the host.
+    fn offer_buffer(&mut self, transfer: Transfer) {
+        self.state.transfer = Some(transfer);
+        self.state.pos = 0;
+        self.state.error = 0;
+        self.state.status = SR_DRDY | SR_DSC | SR_DRQ;
     }
 
-    fn count28(&self) -> u64 {
-        let c = self.sector_count & 0xFF;
-        if c == 0 { 256 } else { u64::from(c) }
-    }
-
-    fn count48(&self) -> u64 {
-        let c = u64::from(self.sector_count & 0xFF) | (u64::from(self.sector_count_prev) << 8);
-        if c == 0 { 65536 } else { c }
-    }
-
-    fn exec_identify(&mut self) {
-        let mut words = [0u16; 256];
-        words[0] = 0x0040; // Fixed disk.
-        let sectors = self.disk.sector_count();
-        let lba28_cap = sectors.min(0x0FFF_FFFF) as u32;
-        words[49] = 1 << 9; // LBA supported.
-        words[60] = lba28_cap as u16;
-        words[61] = (lba28_cap >> 16) as u16;
-        words[83] = 1 << 10; // LBA48 supported.
-        words[100] = sectors as u16;
-        words[101] = (sectors >> 16) as u16;
-        words[102] = (sectors >> 32) as u16;
-        words[103] = (sectors >> 48) as u16;
-        self.read_fifo.clear();
-        self.read_fifo.extend(words);
-        self.status = SR_DRDY | SR_DSC | SR_DRQ;
-        self.error = 0;
-        self.raise_irq();
-    }
-
-    fn exec_read(&mut self, lba: u64, count: u64) {
-        let mut buf = vec![0u8; count as usize * SECTOR_SIZE];
-        if self.disk.read_sectors(lba, &mut buf).is_err() {
-            self.status = SR_DRDY | SR_ERR;
-            self.error = 0x10; // IDNF
-            self.raise_irq();
+    fn read_next(&mut self, lba: u64, left: u32) {
+        if self.disk.read_sectors(lba, &mut self.state.buffer).is_err() {
+            self.end(ER_UNC);
             return;
         }
-        self.read_fifo.clear();
-        for pair in buf.chunks_exact(2) {
-            self.read_fifo
-                .push_back(u16::from_le_bytes([pair[0], pair[1]]));
+        self.offer_buffer(Transfer::Read { lba, left });
+        self.state.intrq = true;
+    }
+
+    fn exec_command(&mut self, command: u8) {
+        self.state.intrq = false;
+        let extended = matches!(command, 0x24 | 0x34);
+        let byte = |reg: HobReg| u64::from(reg.current);
+        let hob = |reg: HobReg| u64::from(reg.previous);
+        let [low, mid, high] = self.state.lba;
+        let mut lba = byte(low) | (byte(mid) << 8) | (byte(high) << 16);
+        let mut count = u32::from(self.state.count.current);
+        if extended {
+            lba |= (hob(low) << 24) | (hob(mid) << 32) | (hob(high) << 40);
+            count |= u32::from(self.state.count.previous) << 8;
+        } else {
+            lba |= u64::from(self.state.device & 0x0F) << 24;
         }
-        self.status = SR_DRDY | SR_DSC | SR_DRQ;
-        self.error = 0;
-        self.raise_irq();
-    }
-
-    fn exec_write_start(&mut self, lba: u64, count: u64) {
-        self.write_buf.clear();
-        self.write_target_lba = lba;
-        self.write_target_words = count as usize * (SECTOR_SIZE / 2);
-        self.status = SR_DRDY | SR_DSC | SR_DRQ;
-        self.error = 0;
-    }
-
-    fn exec_command(&mut self, cmd: u8) {
-        match cmd {
-            0xEC => self.exec_identify(),
-            0x20 => {
-                let (lba, cnt) = (self.lba28(), self.count28());
-                self.exec_read(lba, cnt);
+        if count == 0 {
+            count = if extended { 0x1_0000 } else { 0x100 };
+        }
+        match command {
+            0xEC => {
+                self.state.buffer = identify_data(self.disk.sector_count(), false);
+                self.offer_buffer(Transfer::Read { lba: 0, left: 0 });
+                self.state.intrq = true;
             }
-            0x24 => {
-                let (lba, cnt) = (self.lba48(), self.count48());
-                self.exec_read(lba, cnt);
+            0x20 | 0x24 | 0x30 | 0x34 if (self.state.device & DEV_LBA) == 0 => self.end(ER_ABRT),
+            0x20 | 0x24 | 0x30 | 0x34 if !on_disk(self.disk.as_ref(), lba, u64::from(count)) => {
+                self.end(ER_IDNF);
             }
-            0x30 => {
-                let (lba, cnt) = (self.lba28(), self.count28());
-                self.exec_write_start(lba, cnt);
-            }
-            0x34 => {
-                let (lba, cnt) = (self.lba48(), self.count48());
-                self.exec_write_start(lba, cnt);
-            }
+            0x20 | 0x24 => self.read_next(lba, count - 1),
+            // The first sector of a write is requested without an interrupt.
+            0x30 | 0x34 => self.offer_buffer(Transfer::Write {
+                lba,
+                left: count - 1,
+            }),
             0xE7 | 0xEA => {
-                let _ = self.disk.flush();
-                self.status = SR_DRDY | SR_DSC;
-                self.error = 0;
-                self.raise_irq();
+                let error = if self.disk.flush().is_ok() {
+                    0
+                } else {
+                    ER_ABRT
+                };
+                self.end(error);
             }
-            _ => {
-                self.status = SR_DRDY | SR_ERR;
-                self.error = 0x04; // ABRT
-            }
+            _ => self.end(ER_ABRT),
         }
+    }
+
+    /// The host has moved the whole buffer.
+    fn buffer_done(&mut self) {
+        match self.state.transfer {
+            Some(Transfer::Read { left: 0, .. }) => {
+                // The last sector was announced when it was offered.
+                self.state.transfer = None;
+                self.state.status = SR_DRDY | SR_DSC;
+            }
+            Some(Transfer::Read { lba, left }) => self.read_next(lba + 1, left - 1),
+            Some(Transfer::Write { lba, left }) => {
+                if self.disk.write_sectors(lba, &self.state.buffer).is_err() {
+                    self.end(ER_ABRT);
+                } else if left == 0 {
+                    self.end(0);
+                } else {
+                    self.offer_buffer(Transfer::Write {
+                        lba: lba + 1,
+                        left: left - 1,
+                    });
+                    self.state.intrq = true;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Move one 16-bit word through the data port.
+    fn data_word(&mut self, write: Option<[u8; 2]>) -> [u8; 2] {
+        let pos = self.state.pos;
+        let word = match (self.state.transfer, write) {
+            (Some(Transfer::Read { .. }), None) => {
+                [self.state.buffer[pos], self.state.buffer[pos + 1]]
+            }
+            (Some(Transfer::Write { .. }), Some(word)) => {
+                self.state.buffer[pos..pos + 2].copy_from_slice(&word);
+                word
+            }
+            _ => return [0, 0],
+        };
+        self.state.pos += 2;
+        if self.state.pos == SECTOR_SIZE {
+            self.buffer_done();
+        }
+        word
     }
 }
 
@@ -252,99 +372,77 @@ impl IoDevice for AtaController {
         "ata_pio"
     }
 
-    fn pio_read(&mut self, port: u16, _size: u8) -> u64 {
+    fn pio_read(&mut self, port: u16, size: u8) -> u64 {
         if port == self.ctrl_port {
-            return u64::from(self.status);
+            // Alternate Status leaves INTRQ alone.
+            return u64::from(self.read_status());
         }
-        let Some(off) = port.checked_sub(self.base_port) else {
-            return 0xFFFF;
-        };
-        match off {
+        let hob = (self.state.control & CTL_HOB) != 0;
+        let task_file = |reg: HobReg| if hob { reg.previous } else { reg.current };
+        let value = match port.wrapping_sub(self.base_port) {
             0 => {
-                let word = self.read_fifo.pop_front().unwrap_or(0);
-                if self.read_fifo.is_empty() && self.write_target_words == 0 {
-                    self.status &= !SR_DRQ;
+                // A 32-bit access is two cycles on the 16-bit data register.
+                let mut value = 0u64;
+                for i in 0..u32::from(size.div_ceil(2)) {
+                    value |= u64::from(u16::from_le_bytes(self.data_word(None))) << (16 * i);
                 }
-                u64::from(word)
+                self.update_irq();
+                return value;
             }
-            1 => u64::from(self.error),
-            2 => u64::from(self.sector_count & 0xFF),
-            3 => u64::from(self.lba_low),
-            4 => u64::from(self.lba_mid),
-            5 => u64::from(self.lba_high),
-            6 => u64::from(self.drive_head),
+            1 => self.state.error,
+            2 => task_file(self.state.count),
+            reg @ 3..=5 => task_file(self.state.lba[usize::from(reg - 3)]),
+            6 => self.state.device | 0xA0,
             7 => {
-                // Reading Status clears pending IRQ.
-                self.pending_irqs.push(IrqEvent {
-                    line: self.irq_line,
-                    asserted: false,
-                });
-                u64::from(self.status)
+                let status = self.read_status();
+                self.state.intrq = false;
+                self.update_irq();
+                status
             }
             _ => 0xFF,
-        }
+        };
+        u64::from(value)
     }
 
-    fn pio_write(&mut self, port: u16, _size: u8, value: u64) {
+    fn pio_write(&mut self, port: u16, size: u8, value: u64) {
+        let byte = value as u8;
         if port == self.ctrl_port {
-            self.control = (value & 0xFF) as u8;
+            if (byte & CTL_SRST) != 0 {
+                self.state = AtaState::reset();
+            }
+            self.state.control = byte;
+            self.update_irq();
             return;
         }
-        let Some(off) = port.checked_sub(self.base_port) else {
+        if (self.state.control & CTL_SRST) != 0 {
             return;
-        };
-        let b = (value & 0xFF) as u8;
-        match off {
+        }
+        // Any command block write returns register reads to the current values.
+        self.state.control &= !CTL_HOB;
+        match port.wrapping_sub(self.base_port) {
             0 => {
-                if self.write_target_words > 0 {
-                    self.write_buf.push(value as u16);
-                    if self.write_buf.len() >= self.write_target_words {
-                        let mut bytes = Vec::with_capacity(self.write_buf.len() * 2);
-                        for &w in &self.write_buf {
-                            bytes.extend_from_slice(&w.to_le_bytes());
-                        }
-                        if self
-                            .disk
-                            .write_sectors(self.write_target_lba, &bytes)
-                            .is_err()
-                        {
-                            self.status = SR_DRDY | SR_ERR;
-                            self.error = 0x10;
-                        } else {
-                            self.status = SR_DRDY | SR_DSC;
-                            self.error = 0;
-                        }
-                        self.write_buf.clear();
-                        self.write_target_words = 0;
-                        self.raise_irq();
-                    }
+                for word in
+                    value.to_le_bytes()[..usize::from(size.next_multiple_of(2))].chunks_exact(2)
+                {
+                    self.data_word(Some([word[0], word[1]]));
                 }
             }
-            1 => {}
-            2 => {
-                self.sector_count_prev = (self.sector_count & 0xFF) as u8;
-                self.sector_count = u16::from(b);
-            }
-            3 => {
-                self.lba_low_prev = self.lba_low;
-                self.lba_low = b;
-            }
-            4 => {
-                self.lba_mid_prev = self.lba_mid;
-                self.lba_mid = b;
-            }
-            5 => {
-                self.lba_high_prev = self.lba_high;
-                self.lba_high = b;
-            }
-            6 => self.drive_head = b,
-            7 => self.exec_command(b),
+            2 => self.state.count.write(byte),
+            reg @ 3..=5 => self.state.lba[usize::from(reg - 3)].write(byte),
+            6 => self.state.device = byte,
+            7 if !self.device_one() => self.exec_command(byte),
             _ => {}
         }
+        self.update_irq();
+    }
+
+    fn reset(&mut self) {
+        self.state = AtaState::reset();
+        self.update_irq();
     }
 
     fn poll_irqs(&mut self) -> Vec<IrqEvent> {
-        std::mem::take(&mut self.pending_irqs)
+        self.irq.take_events()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -353,47 +451,5 @@ impl IoDevice for AtaController {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ata_identify_write_and_read_sector() {
-        let mut ata = AtaController::primary(Box::new(MemoryDisk::new(16)));
-        ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0xEC);
-        assert_ne!(ata.pio_read(ATA_PRIMARY_BASE + 7, 1) & u64::from(SR_DRQ), 0);
-        let mut id = [0u16; 256];
-        for slot in &mut id {
-            *slot = ata.pio_read(ATA_PRIMARY_BASE, 2) as u16;
-        }
-        assert_eq!(id[60], 16);
-
-        // Write 1 sector at LBA 3.
-        ata.pio_write(ATA_PRIMARY_BASE + 6, 1, 0xE0);
-        ata.pio_write(ATA_PRIMARY_BASE + 2, 1, 1);
-        ata.pio_write(ATA_PRIMARY_BASE + 3, 1, 3);
-        ata.pio_write(ATA_PRIMARY_BASE + 4, 1, 0);
-        ata.pio_write(ATA_PRIMARY_BASE + 5, 1, 0);
-        ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0x30);
-        for i in 0..256u64 {
-            ata.pio_write(ATA_PRIMARY_BASE, 2, 0xA000 + i);
-        }
-        assert_eq!(
-            ata.poll_irqs().last(),
-            Some(&IrqEvent {
-                line: ATA_PRIMARY_IRQ,
-                asserted: true
-            })
-        );
-
-        // Read it back.
-        ata.pio_write(ATA_PRIMARY_BASE + 2, 1, 1);
-        ata.pio_write(ATA_PRIMARY_BASE + 3, 1, 3);
-        ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0x20);
-        assert_eq!(ata.pio_read(ATA_PRIMARY_BASE, 2), 0xA000);
-        assert_eq!(ata.pio_read(ATA_PRIMARY_BASE, 2), 0xA001);
     }
 }

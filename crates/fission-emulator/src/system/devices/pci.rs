@@ -1,5 +1,16 @@
 //! PCI configuration mechanism #1 (`0xCF8`/`0xCFC..=0xCFF`) and PCIe ECAM
 //! MMCONFIG (`0xB000_0000`, 4 KiB per function, matching ACPI `MCFG`).
+//!
+//! The functions are descriptors of devices wired at fixed addresses:
+//! - A BAR answers the write-all-ones sizing probe and nothing else. Any other
+//!   value reads back as the original address, so a driver that tries to move
+//!   the window sees that it did not move.
+//! - No capabilities are listed. In particular there is no MSI: the devices
+//!   signal through their interrupt line only.
+//! - Command is storage. Its bits do not gate the device's decoding, bus
+//!   mastering or interrupts, so INTx Disable reads as 0 (not implemented).
+//! - Everything else but Cache Line Size, Latency Timer and Interrupt Line is
+//!   read-only, extended space included.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -11,9 +22,13 @@ pub const PCI_CONFIG_DATA: u16 = 0xCFC;
 pub const PCIE_ECAM_BASE: u64 = 0xB000_0000;
 /// 256 MiB covers buses `0..=255`, 32 devices × 8 functions × 4 KiB.
 pub const PCIE_ECAM_SIZE: u64 = 0x1000_0000;
-pub const PCI_CAP_ID_MSI: u8 = 0x05;
 
-/// Decoded x86 MSI interrupt target derived from Intel SDM Vol. 3A §10.11.
+const CFG_COMMAND: usize = 0x04;
+const CFG_BAR0: usize = 0x10;
+/// I/O, memory, bus master, parity error response and SERR# enables.
+const COMMAND_WRITABLE: u16 = 0x0147;
+
+/// An x86 MSI message aimed at one local APIC (Intel SDM Vol. 3A §11.11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MsiTarget {
     pub dest_apic_id: u8,
@@ -22,9 +37,11 @@ pub struct MsiTarget {
 }
 
 impl MsiTarget {
-    /// Decode an x86 APIC MSI write (`addr` in `0xFEE0_0000..0xFEF0_0000`).
+    /// Decode a message written to `0xFEE0_0000..0xFEF0_0000`. Gives `None`
+    /// for a logical destination (address bit 2) and for delivery modes other
+    /// than Fixed and Lowest Priority, which carry no vector.
     pub const fn decode(addr: u64, data: u32) -> Option<Self> {
-        if (addr & 0xFFF0_0000) != 0xFEE0_0000 {
+        if addr >> 20 != 0xFEE || addr & 4 != 0 || (data >> 8) & 7 > 1 {
             return None;
         }
         Some(Self {
@@ -39,9 +56,9 @@ impl MsiTarget {
 #[derive(Clone, Debug)]
 pub struct PciDeviceConfig {
     space: Box<[u8; 4096]>,
-    /// Writable size mask for each of the 6 BARs (e.g. `0xFFFF_F000` for a 4 KiB MMIO BAR).
-    bar_masks: [u32; 6],
-    msi_cap_offset: Option<u8>,
+    /// Fixed value and size mask (e.g. `0xFFFF_F000` for 4 KiB) of each BAR.
+    /// An unimplemented BAR has mask 0 and reads as 0.
+    bars: [(u32, u32); 6],
 }
 
 impl PciDeviceConfig {
@@ -53,8 +70,7 @@ impl PciDeviceConfig {
         space[0x0E] = header_type;
         Self {
             space,
-            bar_masks: [0; 6],
-            msi_cap_offset: None,
+            bars: [(0, 0); 6],
         }
     }
 
@@ -63,47 +79,13 @@ impl PciDeviceConfig {
         Self::new(0x8086, 0x1237, 0x0600_00, 0x00)
     }
 
-    /// Attach a 64-bit-capable MSI capability at `offset` (e.g. `0x40`).
-    pub fn add_msi_cap(&mut self, offset: u8) {
-        let off = offset as usize;
-        if off + 16 > 256 || !off.is_multiple_of(4) {
-            return;
+    /// Implement a BAR at the fixed address `value`, with the size mask that
+    /// answers a sizing probe.
+    pub fn set_bar(&mut self, index: usize, value: u32, size_mask: u32) {
+        if let Some(bar) = self.bars.get_mut(index) {
+            *bar = (value, size_mask);
+            self.store_bar(index, value);
         }
-        // Status register Capabilities List bit (offset 0x06 bit 4).
-        let status = u16::from_le_bytes([self.space[0x06], self.space[0x07]]) | (1 << 4);
-        self.space[0x06..0x08].copy_from_slice(&status.to_le_bytes());
-        self.space[0x34] = offset; // Capabilities Pointer
-        self.space[off] = PCI_CAP_ID_MSI;
-        self.space[off + 1] = 0x00; // Next Pointer = end
-        // Message Control: 64-bit address capable (bit 7).
-        self.space[off + 2..off + 4].copy_from_slice(&(1u16 << 7).to_le_bytes());
-        self.msi_cap_offset = Some(offset);
-    }
-
-    /// Decode the currently configured MSI target if MSI is enabled (bit 0 of Message Control).
-    pub fn msi_target(&self) -> Option<MsiTarget> {
-        let off = self.msi_cap_offset? as usize;
-        let ctrl = u16::from_le_bytes([self.space[off + 2], self.space[off + 3]]);
-        if (ctrl & 1) == 0 {
-            return None;
-        }
-        let addr_lo = u32::from_le_bytes(self.space[off + 4..off + 8].try_into().ok()?);
-        let addr_hi = u32::from_le_bytes(self.space[off + 8..off + 12].try_into().ok()?);
-        let data = u16::from_le_bytes(self.space[off + 12..off + 14].try_into().ok()?);
-        MsiTarget::decode(
-            u64::from(addr_lo) | (u64::from(addr_hi) << 32),
-            u32::from(data),
-        )
-    }
-
-    /// Configure a BAR's initial value and size mask (standard PCI write-all-1s sizing).
-    pub fn set_bar(&mut self, index: usize, initial: u32, writable_mask: u32) {
-        if index >= 6 {
-            return;
-        }
-        let off = 0x10 + index * 4;
-        self.space[off..off + 4].copy_from_slice(&initial.to_le_bytes());
-        self.bar_masks[index] = writable_mask;
     }
 
     pub fn set_subsystem(&mut self, vendor_id: u16, device_id: u16) {
@@ -116,38 +98,58 @@ impl PciDeviceConfig {
         self.space[0x3D] = pin;
     }
 
+    fn store_bar(&mut self, index: usize, value: u32) {
+        let at = CFG_BAR0 + index * 4;
+        self.space[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Power-on values, except the Interrupt Line: that is firmware's record of
+    /// the board routing, and there is no firmware here to write it again.
+    fn reset(&mut self) {
+        for index in 0..self.bars.len() {
+            self.store_bar(index, self.bars[index].0);
+        }
+        self.space[CFG_COMMAND..CFG_COMMAND + 2].fill(0);
+        self.space[0x0C..0x0E].fill(0);
+    }
+
     pub fn read_bytes_ext(&self, offset: usize, size: u8) -> u32 {
         let mut out = 0u32;
-        for i in 0..usize::from(size) {
-            if offset + i < 4096 {
-                out |= u32::from(self.space[offset + i]) << (i * 8);
+        for i in 0..usize::from(size.min(4)) {
+            if let Some(&byte) = self.space.get(offset + i) {
+                out |= u32::from(byte) << (i * 8);
             }
         }
         out
     }
 
     pub fn write_bytes_ext(&mut self, offset: usize, size: u8, value: u32) {
-        if (0x10..0x28).contains(&offset) && size == 4 && offset.is_multiple_of(4) {
-            let idx = (offset - 0x10) / 4;
-            let mask = self.bar_masks[idx];
-            if mask != 0 {
-                let flags = self.read_bytes_ext(offset, 4) & !mask;
-                let updated = (value & mask) | flags;
-                self.space[offset..offset + 4].copy_from_slice(&updated.to_le_bytes());
-                return;
+        if (CFG_BAR0..CFG_BAR0 + 24).contains(&offset) {
+            if size == 4 && offset.is_multiple_of(4) {
+                let index = (offset - CFG_BAR0) / 4;
+                let (address, mask) = self.bars[index];
+                let sizing = mask != 0 && value & mask == mask;
+                self.store_bar(
+                    index,
+                    if sizing {
+                        mask | (address & !mask)
+                    } else {
+                        address
+                    },
+                );
             }
+            return;
         }
-        for i in 0..usize::from(size) {
-            let pos = offset + i;
-            // Vendor ID, device ID, class code, and header type are read-only.
-            if pos >= 0x04
-                && pos != 0x08
-                && !(0x09..=0x0B).contains(&pos)
-                && pos != 0x0E
-                && pos < 4096
-            {
-                self.space[pos] = ((value >> (i * 8)) & 0xFF) as u8;
-            }
+        for i in 0..usize::from(size.min(4)) {
+            let byte = (value >> (i * 8)) as u8;
+            let writable = match offset + i {
+                CFG_COMMAND => COMMAND_WRITABLE as u8,
+                0x05 => (COMMAND_WRITABLE >> 8) as u8,
+                // Cache Line Size, Latency Timer, Interrupt Line.
+                0x0C | 0x0D | 0x3C => 0xFF,
+                _ => continue,
+            };
+            self.space[offset + i] = byte & writable;
         }
     }
 
@@ -216,9 +218,14 @@ impl IoDevice for PciBus {
 
     fn mmio_read(&mut self, offset: u64, size: u8) -> u64 {
         let (bdf, reg) = Self::decode_ecam(offset);
-        match self.devices.get(&bdf) {
-            Some(dev) => u64::from(dev.read_bytes_ext(reg, size.min(4))),
-            None => 0xFFFF_FFFF,
+        let Some(dev) = self.devices.get(&bdf) else {
+            return u64::MAX;
+        };
+        let low = u64::from(dev.read_bytes_ext(reg, size));
+        if size == 8 {
+            low | (u64::from(dev.read_bytes_ext(reg + 4, 4)) << 32)
+        } else {
+            low
         }
     }
 
@@ -226,6 +233,9 @@ impl IoDevice for PciBus {
         let (bdf, reg) = Self::decode_ecam(offset);
         if let Some(dev) = self.devices.get_mut(&bdf) {
             dev.write_bytes_ext(reg, size.min(4), value as u32);
+            if size == 8 {
+                dev.write_bytes_ext(reg + 4, 4, (value >> 32) as u32);
+            }
         }
     }
 
@@ -260,6 +270,7 @@ impl IoDevice for PciBus {
 
     fn reset(&mut self) {
         self.config_addr = 0;
+        self.devices.values_mut().for_each(PciDeviceConfig::reset);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -294,35 +305,58 @@ mod tests {
         pci.pio_write(PCI_CONFIG_ADDR, 4, 0x8000_1810);
         pci.pio_write(PCI_CONFIG_DATA, 4, 0xFFFF_FFFF);
         assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0xFFFF_FFC1);
+        // The window cannot move, and the register says so.
         pci.pio_write(PCI_CONFIG_DATA, 4, 0xD000);
-        assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0xD001);
+        assert_eq!(pci.pio_read(PCI_CONFIG_DATA, 4), 0xC001);
     }
 
     #[test]
-    fn pcie_ecam_extended_space_and_msi_capability_decode() {
+    fn unimplemented_config_space_is_read_only() {
         let mut pci = PciBus::new();
         let mut nvme = PciDeviceConfig::new(0x1B36, 0x0010, 0x0108_02, 0x00);
-        nvme.add_msi_cap(0x40);
+        nvme.set_bar(0, 0xFEB1_0000, 0xFFFF_C000);
+        nvme.set_irq(11, 1);
         pci.register(0, 4, 0, nvme);
 
         // ECAM address for 00:04.0 = 4 << 15 = 0x20000.
-        let bdf_off = 4u64 << 15;
-        assert_eq!(pci.mmio_read(bdf_off, 4), 0x0010_1B36);
+        let base = 4u64 << 15;
+        for reg in (0..0x1000).step_by(4) {
+            pci.mmio_write(base + reg, 4, 0xFFFF_FFFF);
+        }
+        // BAR1..5, the expansion ROM BAR, the capability pointer and extended
+        // space do not claim to exist.
+        for reg in (0x14..0x3C).step_by(4).chain((0x40..0x1000).step_by(4)) {
+            assert_eq!(pci.mmio_read(base + reg, 4), 0, "register {reg:#x}");
+        }
+        assert_eq!(pci.mmio_read(base, 4), 0x0010_1B36);
+        assert_eq!(pci.mmio_read(base + 4, 4), u64::from(COMMAND_WRITABLE));
+        assert_eq!(pci.mmio_read(base + 8, 8), 0x0000_FFFF_0108_0200);
+        assert_eq!(pci.mmio_read(base + 0x10, 8), 0xFFFF_C000);
+        assert_eq!(pci.mmio_read(base + 0x3C, 4), 0x01FF);
+        // An 8-byte access covers both registers.
+        pci.mmio_write(base + 0x10, 8, 0xFEB1_0000);
+        assert_eq!(pci.mmio_read(base + 0x10, 4), 0xFEB1_0000);
+        assert_eq!(pci.mmio_read(1 << 20, 8), u64::MAX);
 
-        // Extended PCIe register at offset 0x100 is shared and writable.
-        pci.mmio_write(bdf_off + 0x100, 4, 0xABCD_1234);
-        assert_eq!(pci.mmio_read(bdf_off + 0x100, 4), 0xABCD_1234);
+        pci.reset();
+        assert_eq!(pci.mmio_read(base + 4, 4), 0);
+        assert_eq!(pci.mmio_read(base + 0x3C, 4), 0x01FF);
+    }
 
-        // Configure and enable 64-bit MSI via ECAM at cap offset 0x40.
-        pci.mmio_write(bdf_off + 0x44, 4, 0xFEE0_2000); // dest APIC ID = 2
-        pci.mmio_write(bdf_off + 0x48, 4, 0);
-        pci.mmio_write(bdf_off + 0x4C, 2, 0x0041); // vector 0x41
-        let ctrl = pci.mmio_read(bdf_off + 0x42, 2);
-        pci.mmio_write(bdf_off + 0x42, 2, ctrl | 1); // enable MSI
-
-        let target = pci.config(0, 4, 0).unwrap().msi_target().unwrap();
-        assert_eq!(target.dest_apic_id, 2);
-        assert_eq!(target.vector, 0x41);
-        assert!(!target.level_triggered);
+    #[test]
+    fn msi_message_decode_checks_the_whole_address_and_delivery_mode() {
+        assert_eq!(
+            MsiTarget::decode(0xFEE0_2000, 0x8141),
+            Some(MsiTarget {
+                dest_apic_id: 2,
+                vector: 0x41,
+                level_triggered: true,
+            })
+        );
+        assert_eq!(MsiTarget::decode(0x1_FEE0_2000, 0x41), None);
+        assert_eq!(MsiTarget::decode(0xFEF0_0000, 0x41), None);
+        assert_eq!(MsiTarget::decode(0xFEE0_200C, 0x41), None);
+        // NMI delivery.
+        assert_eq!(MsiTarget::decode(0xFEE0_0000, 0x441), None);
     }
 }

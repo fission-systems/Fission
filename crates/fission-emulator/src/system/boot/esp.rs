@@ -651,7 +651,7 @@ mod tests {
 
         // Wire PcMachine::standard_modern + prepare_uefi_disk_boot (identity physical addressing).
         let (mut machine, _ids, uefi_env, uefi_fw) =
-            PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+            PcMachine::standard_modern(0x80_0000, 128).unwrap();
         machine.cpu.cr0 &= !crate::system::x86::cr0::PG;
         let plan = prepare_uefi_disk_boot(
             Box::new(MemoryDisk::from_bytes(disk)),

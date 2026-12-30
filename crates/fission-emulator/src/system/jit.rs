@@ -626,7 +626,7 @@ mod tests {
         };
         use crate::system::machine::PcMachine;
 
-        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 128).unwrap();
         let mut state = MachineState::new();
         let reg_sp = state.register_space();
         let ram_sp = state.ram_space();

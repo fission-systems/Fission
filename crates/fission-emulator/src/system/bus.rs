@@ -9,6 +9,11 @@
 //! - Explicit accounting of unhandled MMIO/PIO accesses; floating-bus reads
 //!   return all-1s masked to access width so OS hardware probing does not
 //!   mistake unmapped space for zeroed device registers.
+//! - Bus-master devices reach guest memory only through [`PhysMemory`], from
+//!   [`IoDevice::service_dma`], which [`SystemBus::tick`] calls once per tick.
+//!   DMA to unmapped, read-only or MMIO space is an error the device must
+//!   report to its driver; it never reaches another device's registers.
+//! - Each IRQ line is the logical OR of the devices that drive it.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -84,11 +89,23 @@ pub trait IoDevice: Send + Any {
     /// Write `size` bytes (1, 2, or 4) to an absolute x86 I/O port.
     fn pio_write(&mut self, _port: u16, _size: u8, _value: u64) {}
 
-    /// Reset device state to power-on defaults.
-    fn reset(&mut self) {}
+    /// Reset device state to power-on defaults. Attached media and the
+    /// device's own configuration (IRQ line, MAC, topology) are kept.
+    ///
+    /// There is no default body: a device that forgets its reset would keep
+    /// DMAing into memory the next owner of the machine reuses.
+    fn reset(&mut self);
 
     /// Advance internal timers/state by `cycles` simulated CPU cycles.
     fn tick(&mut self, _cycles: u64) {}
+
+    /// Do the bus-master work the guest has already requested.
+    ///
+    /// Called once per [`SystemBus::tick`], after [`IoDevice::tick`]. Every
+    /// address and length comes from the guest, so an implementation validates
+    /// each one, bounds the work it does per call, and carries the rest over
+    /// to the next tick.
+    fn service_dma(&mut self, _mem: &mut PhysMemory) {}
 
     /// Drain pending IRQ state transitions since the previous poll.
     fn poll_irqs(&mut self) -> Vec<IrqEvent> {
@@ -186,13 +203,174 @@ struct PioRegion {
     device: DeviceId,
 }
 
+/// The memory half of the physical address space: RAM, ROM and the MMIO windows.
+///
+/// This is what a bus-master device sees. Reads reach RAM and ROM, writes reach
+/// RAM, and anything else is a [`BusError`].
+#[derive(Default)]
+pub struct PhysMemory(Vec<MemoryRegion>);
+
+impl PhysMemory {
+    #[cfg(test)]
+    pub(crate) fn with_ram(len: u64) -> Self {
+        let mut mem = Self::default();
+        mem.insert(0, len, MemoryKind::Ram(SparseRam::new()))
+            .expect("one region cannot overlap");
+        mem
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, MemoryRegion> {
+        self.0.iter()
+    }
+
+    /// Read bytes from RAM/ROM. Fails on unmapped or MMIO space.
+    pub fn read_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<(), BusError> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let end = checked_end(addr, buf.len() as u64)?;
+        let mut cur = addr;
+        let mut dst = 0usize;
+        while cur < end {
+            let idx = self.find_region(cur).ok_or(BusError::UnmappedRange {
+                addr: cur,
+                size: (end - cur) as usize,
+            })?;
+            let region = &self.0[idx];
+            let chunk = ((region.end.min(end)) - cur) as usize;
+            let rel = cur - region.start;
+            match &region.kind {
+                MemoryKind::Ram(ram) => ram.read(rel, &mut buf[dst..dst + chunk]),
+                MemoryKind::Rom(rom) => {
+                    let off = rel as usize;
+                    buf[dst..dst + chunk].copy_from_slice(&rom[off..off + chunk]);
+                }
+                MemoryKind::Mmio(_) => {
+                    return Err(BusError::UnmappedRange {
+                        addr: cur,
+                        size: chunk,
+                    });
+                }
+            }
+            cur += chunk as u64;
+            dst += chunk;
+        }
+        Ok(())
+    }
+
+    /// Write bytes into RAM. Fails on unmapped, ROM, or MMIO space.
+    pub fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), BusError> {
+        self.store(addr, data, false)
+    }
+
+    pub fn read_u16(&self, addr: u64) -> Result<u16, BusError> {
+        let mut raw = [0u8; 2];
+        self.read_bytes(addr, &mut raw)?;
+        Ok(u16::from_le_bytes(raw))
+    }
+
+    pub fn read_u32(&self, addr: u64) -> Result<u32, BusError> {
+        let mut raw = [0u8; 4];
+        self.read_bytes(addr, &mut raw)?;
+        Ok(u32::from_le_bytes(raw))
+    }
+
+    pub fn read_u64(&self, addr: u64) -> Result<u64, BusError> {
+        let mut raw = [0u8; 8];
+        self.read_bytes(addr, &mut raw)?;
+        Ok(u64::from_le_bytes(raw))
+    }
+
+    /// Whether every byte of `[addr, addr + len)` is RAM. An empty range is not.
+    pub fn is_ram(&self, addr: u64, len: u64) -> bool {
+        let Ok(end) = checked_end(addr, len) else {
+            return false;
+        };
+        let mut cur = addr;
+        while cur < end {
+            let Some(idx) = self.find_region(cur) else {
+                return false;
+            };
+            if !matches!(self.0[idx].kind, MemoryKind::Ram(_)) {
+                return false;
+            }
+            cur = self.0[idx].end;
+        }
+        true
+    }
+
+    fn store(&mut self, addr: u64, data: &[u8], load_rom: bool) -> Result<(), BusError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let end = checked_end(addr, data.len() as u64)?;
+        let mut cur = addr;
+        let mut src = 0usize;
+        while cur < end {
+            let idx = self.find_region(cur).ok_or(BusError::UnmappedRange {
+                addr: cur,
+                size: (end - cur) as usize,
+            })?;
+            let region = &mut self.0[idx];
+            let chunk = ((region.end.min(end)) - cur) as usize;
+            let rel = cur - region.start;
+            match &mut region.kind {
+                MemoryKind::Ram(ram) => ram.write(rel, &data[src..src + chunk]),
+                MemoryKind::Rom(rom) if load_rom => {
+                    let off = rel as usize;
+                    rom[off..off + chunk].copy_from_slice(&data[src..src + chunk]);
+                }
+                MemoryKind::Rom(_) | MemoryKind::Mmio(_) => {
+                    return Err(BusError::UnmappedRange {
+                        addr: cur,
+                        size: chunk,
+                    });
+                }
+            }
+            cur += chunk as u64;
+            src += chunk;
+        }
+        Ok(())
+    }
+
+    fn find_region(&self, addr: u64) -> Option<usize> {
+        let idx = self.0.partition_point(|r| r.end <= addr);
+        self.0
+            .get(idx)
+            .filter(|r| addr >= r.start && addr < r.end)
+            .map(|_| idx)
+    }
+
+    fn insert(&mut self, start: u64, len: u64, kind: MemoryKind) -> Result<(), BusError> {
+        let end = checked_end(start, len)?;
+        for r in &self.0 {
+            if start < r.end && r.start < end {
+                return Err(BusError::OverlappingRegion {
+                    kind: "memory",
+                    start,
+                    end,
+                });
+            }
+        }
+        let pos = self.0.partition_point(|r| r.start < start);
+        self.0.insert(pos, MemoryRegion { start, end, kind });
+        Ok(())
+    }
+}
+
 /// Physical address space, Port I/O router, and IRQ line aggregator.
 pub struct SystemBus {
-    regions: Vec<MemoryRegion>,
+    regions: PhysMemory,
     pio: Vec<PioRegion>,
     devices: Vec<Box<dyn IoDevice>>,
-    /// Bitmask of currently asserted legacy IRQ lines (0..=63).
+    /// Lines (0..=63) each device currently drives high, by device index.
+    device_irqs: Vec<u64>,
+    /// Lines driven by [`SystemBus::set_irq_line`].
+    manual_irqs: u64,
+    /// OR of `device_irqs` and `manual_irqs`.
     irq_lines: u64,
+    /// Lines that went low to high since [`SystemBus::take_irq_rises`].
+    irq_rises: u64,
     stats: BusStats,
 }
 
@@ -205,10 +383,13 @@ impl Default for SystemBus {
 impl SystemBus {
     pub fn new() -> Self {
         Self {
-            regions: Vec::new(),
+            regions: PhysMemory::default(),
             pio: Vec::new(),
             devices: Vec::new(),
+            device_irqs: Vec::new(),
+            manual_irqs: 0,
             irq_lines: 0,
+            irq_rises: 0,
             stats: BusStats::default(),
         }
     }
@@ -236,10 +417,17 @@ impl SystemBus {
         (self.irq_lines & (1u64 << line)) != 0
     }
 
+    /// Lines that rose since the last call. A pulse that is already over is
+    /// still reported, so an edge-triggered input cannot miss it.
+    pub fn take_irq_rises(&mut self) -> u64 {
+        std::mem::take(&mut self.irq_rises)
+    }
+
     /// Register a device and return its [`DeviceId`].
     pub fn register_device(&mut self, device: Box<dyn IoDevice>) -> DeviceId {
         let id = DeviceId(self.devices.len());
         self.devices.push(device);
+        self.device_irqs.push(0);
         id
     }
 
@@ -255,27 +443,14 @@ impl SystemBus {
 
     /// Map a sparse physical RAM region covering `[start, start + len)`.
     pub fn map_ram(&mut self, start: u64, len: u64) -> Result<(), BusError> {
-        let end = checked_end(start, len)?;
-        self.ensure_no_memory_overlap(start, end)?;
-        self.insert_memory_region(MemoryRegion {
-            start,
-            end,
-            kind: MemoryKind::Ram(SparseRam::new()),
-        });
-        Ok(())
+        self.regions
+            .insert(start, len, MemoryKind::Ram(SparseRam::new()))
     }
 
     /// Map a read-only ROM region covering `[start, start + len)` populated from `data`.
     pub fn map_rom(&mut self, start: u64, data: Vec<u8>) -> Result<(), BusError> {
-        let len = data.len() as u64;
-        let end = checked_end(start, len)?;
-        self.ensure_no_memory_overlap(start, end)?;
-        self.insert_memory_region(MemoryRegion {
-            start,
-            end,
-            kind: MemoryKind::Rom(data),
-        });
-        Ok(())
+        self.regions
+            .insert(start, data.len() as u64, MemoryKind::Rom(data))
     }
 
     /// Map an MMIO region covering `[start, start + len)` routed to `device`.
@@ -283,14 +458,7 @@ impl SystemBus {
         if device.0 >= self.devices.len() {
             return Err(BusError::UnknownDevice(device));
         }
-        let end = checked_end(start, len)?;
-        self.ensure_no_memory_overlap(start, end)?;
-        self.insert_memory_region(MemoryRegion {
-            start,
-            end,
-            kind: MemoryKind::Mmio(device),
-        });
-        Ok(())
+        self.regions.insert(start, len, MemoryKind::Mmio(device))
     }
 
     /// Map an inclusive x86 I/O port range `[start, end]` to `device`.
@@ -332,103 +500,17 @@ impl SystemBus {
     /// Load initial bytes into RAM or ROM (used by firmware/kernel loaders before boot).
     /// Fails if the span touches unmapped or MMIO space.
     pub fn load_phys_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), BusError> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        let end = checked_end(addr, data.len() as u64)?;
-        let mut cur = addr;
-        let mut src = 0usize;
-        while cur < end {
-            let idx = self.find_region(cur).ok_or(BusError::UnmappedRange {
-                addr: cur,
-                size: (end - cur) as usize,
-            })?;
-            let region = &mut self.regions[idx];
-            let chunk = ((region.end.min(end)) - cur) as usize;
-            let rel = cur - region.start;
-            match &mut region.kind {
-                MemoryKind::Ram(ram) => ram.write(rel, &data[src..src + chunk]),
-                MemoryKind::Rom(rom) => {
-                    let off = rel as usize;
-                    rom[off..off + chunk].copy_from_slice(&data[src..src + chunk]);
-                }
-                MemoryKind::Mmio(_) => {
-                    return Err(BusError::UnmappedRange {
-                        addr: cur,
-                        size: chunk,
-                    });
-                }
-            }
-            cur += chunk as u64;
-            src += chunk;
-        }
-        Ok(())
+        self.regions.store(addr, data, true)
     }
 
     /// Read a byte slice directly from RAM/ROM (DMA helper). Fails on unmapped or MMIO space.
     pub fn read_phys_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<(), BusError> {
-        if buf.is_empty() {
-            return Ok(());
-        }
-        let end = checked_end(addr, buf.len() as u64)?;
-        let mut cur = addr;
-        let mut dst = 0usize;
-        while cur < end {
-            let idx = self.find_region(cur).ok_or(BusError::UnmappedRange {
-                addr: cur,
-                size: (end - cur) as usize,
-            })?;
-            let region = &self.regions[idx];
-            let chunk = ((region.end.min(end)) - cur) as usize;
-            let rel = cur - region.start;
-            match &region.kind {
-                MemoryKind::Ram(ram) => ram.read(rel, &mut buf[dst..dst + chunk]),
-                MemoryKind::Rom(rom) => {
-                    let off = rel as usize;
-                    buf[dst..dst + chunk].copy_from_slice(&rom[off..off + chunk]);
-                }
-                MemoryKind::Mmio(_) => {
-                    return Err(BusError::UnmappedRange {
-                        addr: cur,
-                        size: chunk,
-                    });
-                }
-            }
-            cur += chunk as u64;
-            dst += chunk;
-        }
-        Ok(())
+        self.regions.read_bytes(addr, buf)
     }
 
     /// Write a byte slice directly into RAM (DMA helper). Fails on unmapped, ROM, or MMIO space.
     pub fn write_phys_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), BusError> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        let end = checked_end(addr, data.len() as u64)?;
-        let mut cur = addr;
-        let mut src = 0usize;
-        while cur < end {
-            let idx = self.find_region(cur).ok_or(BusError::UnmappedRange {
-                addr: cur,
-                size: (end - cur) as usize,
-            })?;
-            let region = &mut self.regions[idx];
-            let chunk = ((region.end.min(end)) - cur) as usize;
-            let rel = cur - region.start;
-            match &mut region.kind {
-                MemoryKind::Ram(ram) => ram.write(rel, &data[src..src + chunk]),
-                MemoryKind::Rom(_) | MemoryKind::Mmio(_) => {
-                    return Err(BusError::UnmappedRange {
-                        addr: cur,
-                        size: chunk,
-                    });
-                }
-            }
-            cur += chunk as u64;
-            src += chunk;
-        }
-        Ok(())
+        self.regions.write_bytes(addr, data)
     }
 
     /// Read a scalar (1, 2, 4, or 8 bytes, little-endian) through RAM/ROM/MMIO.
@@ -438,7 +520,7 @@ impl SystemBus {
             self.record_unhandled_mmio(addr, size, false);
             return width_mask(size);
         }
-        let Some(idx) = self.find_region(addr) else {
+        let Some(idx) = self.regions.find_region(addr) else {
             self.record_unhandled_mmio(addr, size, false);
             return width_mask(size);
         };
@@ -450,9 +532,9 @@ impl SystemBus {
             }
         };
         // Fast path: access fits entirely inside one region.
-        if end <= self.regions[idx].end {
-            let rel = addr - self.regions[idx].start;
-            return match &self.regions[idx].kind {
+        if end <= self.regions.0[idx].end {
+            let rel = addr - self.regions.0[idx].start;
+            return match &self.regions.0[idx].kind {
                 MemoryKind::Ram(ram) => {
                     let mut buf = [0u8; 8];
                     ram.read(rel, &mut buf[..size as usize]);
@@ -488,7 +570,7 @@ impl SystemBus {
             self.record_unhandled_mmio(addr, size, true);
             return;
         }
-        let Some(idx) = self.find_region(addr) else {
+        let Some(idx) = self.regions.find_region(addr) else {
             self.record_unhandled_mmio(addr, size, true);
             return;
         };
@@ -496,10 +578,10 @@ impl SystemBus {
             self.record_unhandled_mmio(addr, size, true);
             return;
         };
-        if end <= self.regions[idx].end {
-            let rel = addr - self.regions[idx].start;
+        if end <= self.regions.0[idx].end {
+            let rel = addr - self.regions.0[idx].start;
             let masked = value & width_mask(size);
-            match &mut self.regions[idx].kind {
+            match &mut self.regions.0[idx].kind {
                 MemoryKind::Ram(ram) => {
                     let bytes = masked.to_le_bytes();
                     ram.write(rel, &bytes[..size as usize]);
@@ -579,48 +661,51 @@ impl SystemBus {
         self.record_unhandled_pio(port, size, true);
     }
 
-    /// Advance all attached devices by `cycles` and collect any IRQ updates.
+    /// Advance all attached devices by `cycles`, let bus masters do a bounded
+    /// amount of DMA, and collect any IRQ updates.
     pub fn tick(&mut self, cycles: u64) {
         for idx in 0..self.devices.len() {
             self.devices[idx].tick(cycles);
+            self.devices[idx].service_dma(&mut self.regions);
             self.drain_device_irqs(idx);
         }
     }
 
     /// Reset all devices and clear asserted IRQ lines (RAM and ROM contents are retained).
     pub fn reset_devices(&mut self) {
-        self.irq_lines = 0;
         for dev in &mut self.devices {
             dev.reset();
+            // Transitions queued before the reset describe the old state.
+            dev.poll_irqs();
         }
+        self.device_irqs.fill(0);
+        self.manual_irqs = 0;
+        self.irq_lines = 0;
+        self.irq_rises = 0;
     }
 
-    /// Manually assert or deassert a bus IRQ line (0..64).
+    /// Manually assert or deassert a bus IRQ line (0..64). This is one more
+    /// driver of the line: it cannot pull down a line a device holds high.
     pub fn set_irq_line(&mut self, line: u8, asserted: bool) {
-        if line >= 64 {
-            return;
-        }
-        let bit = 1u64 << line;
-        if asserted {
-            self.irq_lines |= bit;
-        } else {
-            self.irq_lines &= !bit;
-        }
+        set_line(&mut self.manual_irqs, line, asserted);
+        self.update_irq_lines();
     }
 
     fn drain_device_irqs(&mut self, dev_idx: usize) {
         let events = self.devices[dev_idx].poll_irqs();
         for ev in events {
-            self.set_irq_line(ev.line, ev.asserted);
+            set_line(&mut self.device_irqs[dev_idx], ev.line, ev.asserted);
+            self.update_irq_lines();
         }
     }
 
-    fn find_region(&self, addr: u64) -> Option<usize> {
-        let idx = self.regions.partition_point(|r| r.end <= addr);
-        self.regions
-            .get(idx)
-            .filter(|r| addr >= r.start && addr < r.end)
-            .map(|_| idx)
+    fn update_irq_lines(&mut self) {
+        let lines = self
+            .device_irqs
+            .iter()
+            .fold(self.manual_irqs, |acc, driven| acc | driven);
+        self.irq_rises |= lines & !self.irq_lines;
+        self.irq_lines = lines;
     }
 
     fn find_pio(&self, port: u16) -> Option<DeviceId> {
@@ -629,24 +714,6 @@ impl SystemBus {
             .get(idx)
             .filter(|r| port >= r.start && port <= r.end)
             .map(|r| r.device)
-    }
-
-    fn ensure_no_memory_overlap(&self, start: u64, end: u64) -> Result<(), BusError> {
-        for r in &self.regions {
-            if start < r.end && r.start < end {
-                return Err(BusError::OverlappingRegion {
-                    kind: "memory",
-                    start,
-                    end,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn insert_memory_region(&mut self, region: MemoryRegion) {
-        let pos = self.regions.partition_point(|r| r.start < region.start);
-        self.regions.insert(pos, region);
     }
 
     fn record_unhandled_mmio(&mut self, addr: u64, size: u8, is_write: bool) {
@@ -676,6 +743,15 @@ pub const fn width_mask(size: u8) -> u64 {
         4 => 0xFFFF_FFFF,
         8 => u64::MAX,
         _ => 0,
+    }
+}
+
+fn set_line(lines: &mut u64, line: u8, asserted: bool) {
+    let bit = 1u64.checked_shl(u32::from(line)).unwrap_or(0);
+    if asserted {
+        *lines |= bit;
+    } else {
+        *lines &= !bit;
     }
 }
 
@@ -858,6 +934,55 @@ mod tests {
         assert_eq!(d.reg, 0);
         assert_eq!(d.resets, 1);
         assert_eq!(bus.irq_lines(), 0);
+    }
+
+    #[test]
+    fn shared_irq_line_is_the_or_of_its_drivers_and_pulses_are_latched() {
+        let mut bus = SystemBus::new();
+        let a = bus.register_device(Box::new(TestDevice::new("a")));
+        let b = bus.register_device(Box::new(TestDevice::new("b")));
+        for (id, asserted) in [(a, true), (b, true), (a, false)] {
+            bus.device_mut::<TestDevice>(id)
+                .unwrap()
+                .pending
+                .push(IrqEvent { line: 4, asserted });
+            bus.tick(1);
+        }
+        assert!(bus.is_irq_asserted(4), "device b still drives the line");
+        bus.set_irq_line(4, true);
+        bus.set_irq_line(4, false);
+        assert!(bus.is_irq_asserted(4), "the host cannot pull b's line down");
+
+        bus.take_irq_rises();
+        let events = &mut bus.device_mut::<TestDevice>(b).unwrap().pending;
+        for asserted in [false, true, false] {
+            events.push(IrqEvent { line: 4, asserted });
+        }
+        bus.tick(1);
+        assert!(!bus.is_irq_asserted(4));
+        assert_eq!(bus.take_irq_rises(), 1 << 4);
+        assert_eq!(bus.take_irq_rises(), 0);
+    }
+
+    #[test]
+    fn dma_reaches_ram_only_and_rejects_wrapping_ranges() {
+        let mut bus = SystemBus::new();
+        let dev = bus.register_device(Box::new(TestDevice::new("d")));
+        bus.map_ram(0x1000, 0x1000).unwrap();
+        bus.map_rom(0x2000, vec![7; 0x1000]).unwrap();
+        bus.map_mmio(0x3000, 0x1000, dev).unwrap();
+        let mem = &mut bus.regions;
+
+        assert!(mem.write_bytes(0x1FFE, &[1, 2]).is_ok());
+        assert!(mem.write_bytes(0x2000, &[1]).is_err());
+        assert_eq!(mem.read_u16(0x2000).unwrap(), 0x0707);
+        assert!(mem.read_u32(0x3000).is_err());
+        assert!(mem.read_u64(u64::MAX - 3).is_err());
+        assert!(mem.write_bytes(u64::MAX, &[1]).is_err());
+        assert!(mem.is_ram(0x1000, 0x1000));
+        assert!(!mem.is_ram(0x1000, 0x1001));
+        assert!(!mem.is_ram(u64::MAX, 2));
+        assert_eq!(bus.device::<TestDevice>(dev).unwrap().reg, 0x1234_5678);
     }
 
     #[test]

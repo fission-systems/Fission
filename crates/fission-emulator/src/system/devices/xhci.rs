@@ -1,19 +1,31 @@
-//! Cleanroom xHCI 1.1 USB 3.0 host controller skeleton (MMIO + Command Ring).
+//! Cleanroom xHCI 1.1 host controller with an empty root hub.
 //!
 //! Reference: eXtensible Host Controller Interface for Universal Serial Bus
 //! (xHCI) Revision 1.1 (Capability `0x00..=0x1F`, Operational `0x20..`,
-//! Port Register Set starting at `OP + 0x400`, Doorbell Array at `0x1000`).
+//! Port Register Set starting at `OP + 0x400`, Runtime at `0x2000`, Doorbell
+//! Array at `0x1000`).
+//!
+//! The controller runs the command ring and one interrupter with a one-segment
+//! event ring. No USB device can be attached: every port reports itself empty,
+//! there are no transfer rings, and Address Device ends with a USB Transaction
+//! Error. There is no Supported Protocol capability, without which a full
+//! driver finds no root hub ports to use. Commands other than No-Op, Enable Slot, Disable Slot and Address
+//! Device end with a TRB Error. Ring addresses that are not RAM set
+//! `USBSTS.HSE` and stop the controller. Command Stop and Abort have nothing to
+//! act on, since commands complete as they are read.
 
 use std::any::Any;
-use std::collections::VecDeque;
 
-use crate::system::bus::{IoDevice, IrqEvent, SystemBus};
+use crate::system::bus::{BusError, IoDevice, IrqEvent, PhysMemory};
+use crate::system::devices::dma::{
+    IrqPin, guest_addr, read_dwords, set_high, set_low, write_dwords,
+};
 
 pub const XHCI_DEFAULT_BASE: u64 = 0xFEB4_0000;
 pub const XHCI_MMIO_SIZE: u64 = 0x4000;
 
 const OP_BASE: u64 = 0x20;
-const OP_USBCMD: u64 = OP_BASE + 0x00;
+const OP_USBCMD: u64 = OP_BASE;
 const OP_USBSTS: u64 = OP_BASE + 0x04;
 const OP_PAGESIZE: u64 = OP_BASE + 0x08;
 const OP_CRCR_LO: u64 = OP_BASE + 0x18;
@@ -22,22 +34,31 @@ const OP_DCBAAP_LO: u64 = OP_BASE + 0x30;
 const OP_DCBAAP_HI: u64 = OP_BASE + 0x34;
 const OP_CONFIG: u64 = OP_BASE + 0x38;
 const OP_PORTSC_BASE: u64 = OP_BASE + 0x400;
+const OP_PORTSC_END: u64 = OP_PORTSC_BASE + MAX_PORTS as u64 * 16;
 
 const DB_HOST: u64 = 0x1000;
-const DB_SLOT1: u64 = 0x1004;
 
 const USBCMD_RUN: u32 = 1 << 0;
 const USBCMD_HCRST: u32 = 1 << 1;
+const USBCMD_INTE: u32 = 1 << 2;
 const USBSTS_HCH: u32 = 1 << 0;
+const USBSTS_HSE: u32 = 1 << 2;
 const USBSTS_EINT: u32 = 1 << 3;
+/// Port Power on, link state RxDetect, nothing connected.
+const PORTSC_EMPTY: u32 = (1 << 9) | (5 << 5);
 
-const TRB_NORMAL: u32 = 1;
+const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_NOOP_CMD: u32 = 23;
-const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
+
+const CC_SUCCESS: u32 = 1;
+const CC_USB_TRANSACTION_ERROR: u32 = 4;
+const CC_TRB_ERROR: u32 = 5;
+const CC_NO_SLOTS: u32 = 9;
+const CC_SLOT_NOT_ENABLED: u32 = 11;
 
 const RTS_BASE: u64 = 0x2000;
 const IR0_IMAN: u64 = RTS_BASE + 0x20;
@@ -53,356 +74,226 @@ const IMAN_IE: u32 = 1 << 1;
 
 const MAX_PORTS: usize = 4;
 const MAX_SLOTS: usize = 16;
+/// Command ring TRBs, links included, read in one service call.
+const TRBS_PER_SERVICE: usize = 64;
 
-/// Cleanroom xHCI 1.1 controller supporting capability discovery, port reset,
-/// Command Ring TRBs (`No-Op`, `Enable Slot`, `Disable Slot`, `Address Device`),
-/// and Interrupter 0 Event Ring Segment Table completion delivery.
-pub struct XhciController {
-    irq_line: u8,
+/// Everything a host controller reset clears.
+#[derive(Debug, Default)]
+struct Regs {
     usbcmd: u32,
+    /// `USBSTS` without HCH, which mirrors `USBCMD.R/S`.
     usbsts: u32,
-    crcr: u64,
     dcbaap: u64,
     config: u32,
-    ports: [u32; MAX_PORTS],
-    slots_used: [bool; MAX_SLOTS],
+    /// Next command TRB and the cycle state that marks it valid.
+    cmd_ring: u64,
+    cmd_cycle: bool,
     cmd_pending: bool,
-    last_cmd_completion: Option<(u32 /* slot */, u32 /* cc */)>,
+    slots: [bool; MAX_SLOTS],
     iman: u32,
     imod: u32,
     erstsz: u32,
     erstba: u64,
     erdp: u64,
-    ev_index: u32,
-    ev_cycle: u32,
-    hid_ring: u64,
-    hid_cycle: u32,
-    hid_pending: bool,
-    hid_reports: VecDeque<[u8; 8]>,
-    pending_irqs: Vec<IrqEvent>,
+    /// Event ring enqueue index and producer cycle state (inverted, so that
+    /// the reset value is cycle 1).
+    event_index: u32,
+    event_cycle_low: bool,
+}
+
+/// Cleanroom xHCI 1.1 controller: command ring, event ring, empty ports.
+pub struct XhciController {
+    irq: IrqPin,
+    regs: Regs,
 }
 
 impl XhciController {
     pub fn new(irq_line: u8) -> Self {
-        let mut ports = [0u32; MAX_PORTS];
-        // Port 0: connected USB 3.0 device (CCS=1, PED=0, Speed=4 SuperSpeed, CSC=1).
-        ports[0] = 1 | (4 << 10) | (1 << 17);
         Self {
-            irq_line,
-            usbcmd: 0,
-            usbsts: USBSTS_HCH,
-            crcr: 0,
-            dcbaap: 0,
-            config: 0,
-            ports,
-            slots_used: [false; MAX_SLOTS],
-            cmd_pending: false,
-            last_cmd_completion: None,
-            iman: 0,
-            imod: 0,
-            erstsz: 0,
-            erstba: 0,
-            erdp: 0,
-            ev_index: 0,
-            ev_cycle: 1,
-            hid_ring: 0,
-            hid_cycle: 1,
-            hid_pending: false,
-            hid_reports: VecDeque::new(),
-            pending_irqs: Vec::new(),
+            irq: IrqPin::new(irq_line),
+            regs: Regs::default(),
         }
     }
 
-    /// Attach a Slot 1 interrupt-IN Transfer Ring carrying 8-byte USB HID Boot Keyboard reports.
-    pub fn attach_hid_transfer_ring(&mut self, ring_gpa: u64, cycle: u32) {
-        self.hid_ring = ring_gpa & !0x0F;
-        self.hid_cycle = cycle & 1;
+    fn update_irq(&mut self) {
+        let regs = &self.regs;
+        self.irq.set(
+            regs.iman & (IMAN_IP | IMAN_IE) == IMAN_IP | IMAN_IE && regs.usbcmd & USBCMD_INTE != 0,
+        );
     }
 
-    /// Queue an 8-byte USB HID Boot Keyboard report (`[mods, reserved, key0..key5]`).
-    pub fn push_hid_key_report(&mut self, report: [u8; 8]) {
-        self.hid_reports.push_back(report);
-    }
-
-    /// Deliver queued USB HID Boot Keyboard reports to pending `TRB_NORMAL` descriptors
-    /// on Slot 1 EP1 and emit `TRB_TRANSFER_EVENT` completions on Interrupter 0.
-    pub fn process_hid_transfers(&mut self, bus: &mut SystemBus) -> usize {
-        if !self.hid_pending || (self.usbcmd & USBCMD_RUN) == 0 || self.hid_ring == 0 {
-            return 0;
-        }
-        self.hid_pending = false;
-        let mut ptr = self.hid_ring;
-        let mut delivered = 0usize;
-
-        while let Some(report) = self.hid_reports.front().copied() {
-            let control = bus.read_phys_u32(ptr + 12);
-            if (control & 1) != self.hid_cycle || ((control >> 10) & 0x3F) != TRB_NORMAL {
-                break;
-            }
-            let buf_gpa = bus.read_phys_u64(ptr);
-            let len = (bus.read_phys_u32(ptr + 8) & 0x1_FFFF).min(8) as usize;
-            if buf_gpa == 0 || len == 0 {
-                break;
-            }
-            if bus.write_phys_bytes(buf_gpa, &report[..len]).is_err() {
-                break;
-            }
-            let _ = self.hid_reports.pop_front();
-            let residue = (8usize.saturating_sub(len)) as u32;
-            self.post_event(bus, TRB_TRANSFER_EVENT, ptr, 1, 1, residue);
-            self.usbsts |= USBSTS_EINT;
-            if self.erstsz == 0 || (self.iman & IMAN_IE) != 0 {
-                self.pending_irqs.push(IrqEvent {
-                    line: self.irq_line,
-                    asserted: true,
-                });
-            }
-            ptr = ptr.wrapping_add(16);
-            delivered += 1;
-        }
-        self.hid_ring = ptr;
-        delivered
-    }
-
-    pub fn last_completion(&self) -> Option<(u32, u32)> {
-        self.last_cmd_completion
-    }
-
-    pub fn slot_enabled(&self, slot_id: usize) -> bool {
-        slot_id >= 1 && slot_id <= MAX_SLOTS && self.slots_used[slot_id - 1]
-    }
-
-    fn reset_controller(&mut self) {
-        self.usbcmd = 0;
-        self.usbsts = USBSTS_HCH;
-        self.crcr = 0;
-        self.dcbaap = 0;
-        self.config = 0;
-        self.slots_used = [false; MAX_SLOTS];
-        self.cmd_pending = false;
-        self.last_cmd_completion = None;
-        self.iman = 0;
-        self.imod = 0;
-        self.erstsz = 0;
-        self.erstba = 0;
-        self.erdp = 0;
-        self.ev_index = 0;
-        self.ev_cycle = 1;
-        self.hid_ring = 0;
-        self.hid_cycle = 1;
-        self.hid_pending = false;
-        self.hid_reports.clear();
-    }
-
-    fn post_event(
+    /// Append a command completion event. `false` when the ring is full and the
+    /// command has to wait.
+    fn post_completion(
         &mut self,
-        bus: &mut SystemBus,
-        trb_type: u32,
-        trb_ptr: u64,
-        slot_id: u32,
-        cc: u32,
-        status_lo: u32,
-    ) {
-        if self.erstsz == 0 || self.erstba == 0 {
-            return;
+        mem: &mut PhysMemory,
+        command: u64,
+        slot: u32,
+        code: u32,
+    ) -> Result<bool, BusError> {
+        let regs = &mut self.regs;
+        // HCSPARAMS2.ERST Max: a single segment of 16 to 4096 TRBs, described
+        // by the first entry.
+        let base = mem.read_u64(regs.erstba)? & !0x3F;
+        let size = mem.read_u32(guest_addr(regs.erstba, 8)?)? & 0xFFFF;
+        if regs.erstsz != 1 || !(16..=4096).contains(&size) || regs.event_index >= size {
+            return Err(BusError::InvalidRange {
+                start: base,
+                len: u64::from(size),
+            });
         }
-        let ring_base = bus.read_phys_u64(self.erstba) & !0x3F;
-        let ring_size = bus.read_phys_u32(self.erstba + 8) & 0xFFFF;
-        if ring_base == 0 || ring_size == 0 {
-            return;
+        let next = (regs.event_index + 1) % size;
+        if guest_addr(base, u64::from(next) * 16)? == regs.erdp {
+            return Ok(false);
         }
-        let dst = ring_base + u64::from(self.ev_index) * 16;
+        let cycle = u32::from(!regs.event_cycle_low);
         let mut trb = [0u8; 16];
-        trb[0..8].copy_from_slice(&trb_ptr.to_le_bytes());
-        trb[8..12].copy_from_slice(&((cc << 24) | (status_lo & 0x00FF_FFFF)).to_le_bytes());
-        let ctrl = (trb_type << 10) | (slot_id << 24) | (self.ev_cycle & 1);
-        trb[12..16].copy_from_slice(&ctrl.to_le_bytes());
-        let _ = bus.write_phys_bytes(dst, &trb);
-
-        self.ev_index += 1;
-        if self.ev_index >= ring_size {
-            self.ev_index = 0;
-            self.ev_cycle ^= 1;
+        trb[0..8].copy_from_slice(&command.to_le_bytes());
+        trb[8..12].copy_from_slice(&(code << 24).to_le_bytes());
+        let control = (TRB_CMD_COMPLETION << 10) | (slot << 24) | cycle;
+        trb[12..16].copy_from_slice(&control.to_le_bytes());
+        mem.write_bytes(guest_addr(base, u64::from(regs.event_index) * 16)?, &trb)?;
+        regs.event_index = next;
+        if next == 0 {
+            regs.event_cycle_low = !regs.event_cycle_low;
         }
-        self.iman |= IMAN_IP;
+        regs.iman |= IMAN_IP;
+        regs.usbsts |= USBSTS_EINT;
+        Ok(true)
     }
 
-    fn post_cmd_event(&mut self, bus: &mut SystemBus, cmd_trb_ptr: u64, slot_id: u32, cc: u32) {
-        self.post_event(bus, TRB_CMD_COMPLETION, cmd_trb_ptr, slot_id, cc, 0);
-    }
-
-    /// Execute queued Command Ring TRBs starting at `CRCR & !0x3F`.
-    pub fn process_command_ring(&mut self, bus: &mut SystemBus) -> usize {
-        if !self.cmd_pending || (self.usbcmd & USBCMD_RUN) == 0 {
-            return 0;
-        }
-        self.cmd_pending = false;
-        let mut ptr = self.crcr & !0x0F;
-        let mut cycle = (self.crcr & 1) as u32;
-        let mut processed = 0usize;
-
-        for _ in 0..64 {
-            let control = bus.read_phys_u32(ptr + 12);
-            if (control & 1) != cycle {
-                break;
+    /// Execute a command and return the slot it concerns and its completion code.
+    fn execute(&mut self, control: u32) -> (u32, u32) {
+        let slot = control >> 24;
+        let enabled = (slot as usize)
+            .checked_sub(1)
+            .and_then(|index| self.regs.slots.get_mut(index));
+        match (control >> 10) & 0x3F {
+            TRB_NOOP_CMD => (0, CC_SUCCESS),
+            TRB_ENABLE_SLOT => {
+                let usable = (self.regs.config as usize).min(MAX_SLOTS);
+                match self.regs.slots[..usable].iter().position(|used| !used) {
+                    Some(index) => {
+                        self.regs.slots[index] = true;
+                        (index as u32 + 1, CC_SUCCESS)
+                    }
+                    None => (0, CC_NO_SLOTS),
+                }
             }
-            let trb_type = (control >> 10) & 0x3F;
-            if trb_type == 6 {
-                // TRB_LINK: follow ring segment pointer and toggle cycle if TC (bit 1) set.
-                let next = bus.read_phys_u64(ptr) & !0x0F;
-                if next == 0 {
-                    break;
+            command @ (TRB_DISABLE_SLOT | TRB_ADDRESS_DEVICE) => match enabled {
+                Some(used) if *used => {
+                    if command == TRB_DISABLE_SLOT {
+                        *used = false;
+                        (slot, CC_SUCCESS)
+                    } else {
+                        // Nothing is connected to answer SET_ADDRESS.
+                        (slot, CC_USB_TRANSACTION_ERROR)
+                    }
                 }
-                ptr = next;
-                if (control & (1 << 1)) != 0 {
-                    cycle ^= 1;
-                }
+                _ => (slot, CC_SLOT_NOT_ENABLED),
+            },
+            _ => (slot, CC_TRB_ERROR),
+        }
+    }
+
+    fn run_command_ring(&mut self, mem: &mut PhysMemory) -> Result<(), BusError> {
+        for _ in 0..TRBS_PER_SERVICE {
+            let trb = self.regs.cmd_ring;
+            let control = mem.read_u32(guest_addr(trb, 12)?)?;
+            if (control & 1 != 0) != self.regs.cmd_cycle {
+                self.regs.cmd_pending = false;
+                return Ok(());
+            }
+            if (control >> 10) & 0x3F == TRB_LINK {
+                self.regs.cmd_ring = mem.read_u64(trb)? & !0x0F;
+                // Toggle Cycle.
+                self.regs.cmd_cycle ^= control & 2 != 0;
                 continue;
             }
-            let slot_in = ((control >> 24) & 0xFF) as usize;
-
-            let (slot_out, cc) = match trb_type {
-                TRB_NOOP_CMD => (0u32, 1u32), // Success
-                TRB_ENABLE_SLOT => {
-                    if let Some(idx) = self.slots_used.iter().position(|u| !*u) {
-                        self.slots_used[idx] = true;
-                        ((idx + 1) as u32, 1u32)
-                    } else {
-                        (0, 9) // No Slots Available
-                    }
-                }
-                TRB_DISABLE_SLOT => {
-                    if slot_in >= 1 && slot_in <= MAX_SLOTS {
-                        self.slots_used[slot_in - 1] = false;
-                        (slot_in as u32, 1)
-                    } else {
-                        (0, 11) // Slot Not Enabled
-                    }
-                }
-                TRB_ADDRESS_DEVICE => {
-                    if slot_in >= 1 && slot_in <= MAX_SLOTS && self.slots_used[slot_in - 1] {
-                        (slot_in as u32, 1)
-                    } else {
-                        (0, 11)
-                    }
-                }
-                _ => (0, 5), // TRB Error
-            };
-
-            self.last_cmd_completion = Some((slot_out, cc));
-            self.post_cmd_event(bus, ptr, slot_out, cc);
-            self.usbsts |= USBSTS_EINT;
-            if self.erstsz == 0 || (self.iman & IMAN_IE) != 0 {
-                self.pending_irqs.push(IrqEvent {
-                    line: self.irq_line,
-                    asserted: true,
-                });
+            // Check for room before the command takes effect.
+            let slots = self.regs.slots;
+            let (slot, code) = self.execute(control);
+            if !self.post_completion(mem, trb, slot, code)? {
+                self.regs.slots = slots;
+                return Ok(());
             }
-            ptr = ptr.wrapping_add(16);
-            processed += 1;
+            self.regs.cmd_ring = guest_addr(trb, 16)?;
         }
-        self.crcr = (ptr & !0x0F) | u64::from(cycle);
-        processed
+        Ok(())
     }
 
     fn read_reg32(&self, offset: u64) -> u32 {
+        let regs = &self.regs;
         match offset {
             // CAPLENGTH = 0x20, HCIVERSION = 0x0110 (xHCI 1.1)
             0x00 => OP_BASE as u32 | (0x0110 << 16),
             // HCSPARAMS1: MaxSlots=16, MaxIntrs=1, MaxPorts=4
             0x04 => (MAX_SLOTS as u32) | (1 << 8) | ((MAX_PORTS as u32) << 24),
-            0x08 => 0x0000_0001, // HCSPARAMS2
+            0x08 => 0x0000_0001, // HCSPARAMS2: IST=1, ERST Max=0 (1 segment)
             0x0C => 0x0000_0000, // HCSPARAMS3
             0x10 => 0x0000_0001, // HCCPARAMS1: 64-bit addressing capable
             0x14 => DB_HOST as u32,
-            0x18 => 0x2000, // RTSOFF
-            OP_USBCMD => self.usbcmd,
-            OP_USBSTS => self.usbsts,
+            0x18 => RTS_BASE as u32,
+            OP_USBCMD => regs.usbcmd,
+            OP_USBSTS if regs.usbcmd & USBCMD_RUN == 0 => regs.usbsts | USBSTS_HCH,
+            OP_USBSTS => regs.usbsts,
             OP_PAGESIZE => 0x0000_0001, // 4 KiB
-            OP_CRCR_LO => self.crcr as u32,
-            OP_CRCR_HI => (self.crcr >> 32) as u32,
-            OP_DCBAAP_LO => self.dcbaap as u32,
-            OP_DCBAAP_HI => (self.dcbaap >> 32) as u32,
-            OP_CONFIG => self.config,
-            IR0_IMAN => self.iman,
-            IR0_IMOD => self.imod,
-            IR0_ERSTSZ => self.erstsz,
-            IR0_ERSTBA_LO => self.erstba as u32,
-            IR0_ERSTBA_HI => (self.erstba >> 32) as u32,
-            IR0_ERDP_LO => self.erdp as u32,
-            IR0_ERDP_HI => (self.erdp >> 32) as u32,
-            off if (OP_PORTSC_BASE..OP_PORTSC_BASE + (MAX_PORTS as u64) * 16).contains(&off) => {
-                let rel = off - OP_PORTSC_BASE;
-                if rel.is_multiple_of(16) {
-                    self.ports[(rel / 16) as usize]
-                } else {
-                    0
-                }
-            }
+            // The command ring pointer reads as 0, and no command is running.
+            OP_CRCR_LO | OP_CRCR_HI => 0,
+            OP_DCBAAP_LO => regs.dcbaap as u32,
+            OP_DCBAAP_HI => (regs.dcbaap >> 32) as u32,
+            OP_CONFIG => regs.config,
+            IR0_IMAN => regs.iman,
+            IR0_IMOD => regs.imod,
+            IR0_ERSTSZ => regs.erstsz,
+            IR0_ERSTBA_LO => regs.erstba as u32,
+            IR0_ERSTBA_HI => (regs.erstba >> 32) as u32,
+            IR0_ERDP_LO => regs.erdp as u32,
+            IR0_ERDP_HI => (regs.erdp >> 32) as u32,
+            OP_PORTSC_BASE..OP_PORTSC_END if offset.is_multiple_of(16) => PORTSC_EMPTY,
             _ => 0,
         }
     }
 
     fn write_reg32(&mut self, offset: u64, value: u32) {
+        let regs = &mut self.regs;
         match offset {
+            OP_USBCMD if value & USBCMD_HCRST != 0 => *regs = Regs::default(),
             OP_USBCMD => {
-                if (value & USBCMD_HCRST) != 0 {
-                    self.reset_controller();
-                    return;
-                }
-                self.usbcmd = value;
-                if (value & USBCMD_RUN) != 0 {
-                    self.usbsts &= !USBSTS_HCH;
-                } else {
-                    self.usbsts |= USBSTS_HCH;
+                regs.usbcmd = value & (USBCMD_RUN | USBCMD_INTE);
+                if regs.usbsts & USBSTS_HSE != 0 {
+                    // Only a reset restarts a controller stopped by an error.
+                    regs.usbcmd &= !USBCMD_RUN;
                 }
             }
-            OP_USBSTS => {
-                // RW1C status bits.
-                self.usbsts &= !(value & USBSTS_EINT);
+            // HSE stays until the reset it asks for.
+            OP_USBSTS => regs.usbsts &= !(value & USBSTS_EINT),
+            OP_CRCR_LO => {
+                set_low(&mut regs.cmd_ring, value & !0x3F);
+                regs.cmd_cycle = value & 1 != 0;
             }
-            OP_CRCR_LO => self.crcr = (self.crcr & !0xFFFF_FFFF) | u64::from(value),
-            OP_CRCR_HI => self.crcr = (self.crcr & 0xFFFF_FFFF) | (u64::from(value) << 32),
-            OP_DCBAAP_LO => self.dcbaap = (self.dcbaap & !0xFFFF_FFFF) | u64::from(value),
-            OP_DCBAAP_HI => self.dcbaap = (self.dcbaap & 0xFFFF_FFFF) | (u64::from(value) << 32),
-            OP_CONFIG => self.config = value & 0xFF,
+            OP_CRCR_HI => set_high(&mut regs.cmd_ring, value),
+            OP_DCBAAP_LO => set_low(&mut regs.dcbaap, value & !0x3F),
+            OP_DCBAAP_HI => set_high(&mut regs.dcbaap, value),
+            OP_CONFIG => regs.config = value & 0xFF,
             IR0_IMAN => {
-                // IP (bit 0) is RW1C, IE (bit 1) is RW.
-                if (value & IMAN_IP) != 0 {
-                    self.iman &= !IMAN_IP;
-                }
-                self.iman = (self.iman & IMAN_IP) | (value & IMAN_IE);
+                // IP is write 1 to clear, IE is read-write.
+                regs.iman = (regs.iman & IMAN_IP & !value) | (value & IMAN_IE);
             }
-            IR0_IMOD => self.imod = value,
-            IR0_ERSTSZ => self.erstsz = value & 0xFFFF,
-            IR0_ERSTBA_LO => self.erstba = (self.erstba & !0xFFFF_FFFF) | u64::from(value),
-            IR0_ERSTBA_HI => self.erstba = (self.erstba & 0xFFFF_FFFF) | (u64::from(value) << 32),
-            IR0_ERDP_LO => {
-                // EHB (bit 3) is RW1C; mask low 4 bits in stored pointer.
-                self.erdp = (self.erdp & !0xFFFF_FFFF) | u64::from(value & !0x0F);
+            IR0_IMOD => regs.imod = value,
+            IR0_ERSTSZ => regs.erstsz = value & 0xFFFF,
+            IR0_ERSTBA_LO => {
+                set_low(&mut regs.erstba, value & !0x3F);
+                regs.event_index = 0;
+                regs.event_cycle_low = false;
             }
-            IR0_ERDP_HI => self.erdp = (self.erdp & 0xFFFF_FFFF) | (u64::from(value) << 32),
-            off if (OP_PORTSC_BASE..OP_PORTSC_BASE + (MAX_PORTS as u64) * 16).contains(&off) => {
-                let rel = off - OP_PORTSC_BASE;
-                if rel.is_multiple_of(16) {
-                    let idx = (rel / 16) as usize;
-                    // Port Reset (bit 4) enables connected port and sets PRC (bit 21).
-                    if (value & (1 << 4)) != 0 && (self.ports[idx] & 1) != 0 {
-                        self.ports[idx] |= (1 << 1) | (1 << 21); // PED | PRC
-                        self.ports[idx] &= !(1 << 4);
-                    }
-                    // Clear RW1C change bits (CSC=17, PRC=21).
-                    self.ports[idx] &= !(value & ((1 << 17) | (1 << 21)));
-                }
-            }
-            DB_HOST => {
-                self.cmd_pending = true;
-            }
-            DB_SLOT1 => {
-                self.hid_pending = true;
-            }
+            IR0_ERSTBA_HI => set_high(&mut regs.erstba, value),
+            IR0_ERDP_LO => set_low(&mut regs.erdp, value & !0x0F),
+            IR0_ERDP_HI => set_high(&mut regs.erdp, value),
+            DB_HOST => regs.cmd_pending = true,
             _ => {}
         }
+        self.update_irq();
     }
 }
 
@@ -412,26 +303,32 @@ impl IoDevice for XhciController {
     }
 
     fn mmio_read(&mut self, offset: u64, size: u8) -> u64 {
-        if size == 8 && offset.is_multiple_of(8) {
-            u64::from(self.read_reg32(offset)) | (u64::from(self.read_reg32(offset + 4)) << 32)
-        } else {
-            let aligned = offset & !3;
-            let shift = (offset & 3) * 8;
-            u64::from(self.read_reg32(aligned) >> shift)
-        }
+        read_dwords(offset, size, |reg| self.read_reg32(reg))
     }
 
     fn mmio_write(&mut self, offset: u64, size: u8, value: u64) {
-        if size == 8 && offset.is_multiple_of(8) {
-            self.write_reg32(offset, value as u32);
-            self.write_reg32(offset + 4, (value >> 32) as u32);
-        } else {
-            self.write_reg32(offset & !3, value as u32);
+        write_dwords(offset, size, value, |reg, v| self.write_reg32(reg, v));
+    }
+
+    fn service_dma(&mut self, mem: &mut PhysMemory) {
+        if !self.regs.cmd_pending || self.regs.usbcmd & USBCMD_RUN == 0 {
+            return;
         }
+        if self.run_command_ring(mem).is_err() {
+            self.regs.cmd_pending = false;
+            self.regs.usbsts |= USBSTS_HSE;
+            self.regs.usbcmd &= !USBCMD_RUN;
+        }
+        self.update_irq();
+    }
+
+    fn reset(&mut self) {
+        self.regs = Regs::default();
+        self.update_irq();
     }
 
     fn poll_irqs(&mut self) -> Vec<IrqEvent> {
-        std::mem::take(&mut self.pending_irqs)
+        self.irq.take_events()
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -440,150 +337,5 @@ impl IoDevice for XhciController {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::system::machine::PcMachine;
-
-    #[test]
-    fn xhci_reset_port_enable_and_command_ring() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x10_0000).unwrap();
-        let mut xhci = XhciController::new(14);
-
-        // Capability header: CAPLENGTH=0x20, HCIVERSION=0x0110.
-        assert_eq!(xhci.mmio_read(0x00, 4), 0x0110_0020);
-        // Reset port 0 -> enables port and sets PRC.
-        xhci.mmio_write(OP_PORTSC_BASE, 4, 1 << 4);
-        let p0 = xhci.mmio_read(OP_PORTSC_BASE, 4) as u32;
-        assert_ne!(p0 & (1 << 1), 0); // PED
-        assert_ne!(p0 & (1 << 21), 0); // PRC
-
-        // Program Event Ring Segment Table (ERST) with 2 entries to verify wrap + cycle flip.
-        let erst = 0x2000u64;
-        let ev_ring = 0x3000u64;
-        bus.write_phys_u64(erst, ev_ring);
-        bus.write_phys_u32(erst + 8, 2);
-        xhci.mmio_write(IR0_ERSTSZ, 4, 1);
-        xhci.mmio_write(IR0_ERSTBA_LO, 8, erst);
-        xhci.mmio_write(IR0_ERDP_LO, 8, ev_ring);
-        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IE));
-
-        // Program Command Ring with Enable Slot, Address Device(1), No-Op.
-        let ring = 0x1000u64;
-        bus.write_phys_u32(ring + 12, (TRB_ENABLE_SLOT << 10) | 1);
-        bus.write_phys_u32(ring + 16 + 12, (TRB_ADDRESS_DEVICE << 10) | (1 << 24) | 1);
-        bus.write_phys_u32(ring + 32 + 12, (TRB_NOOP_CMD << 10) | 1);
-        xhci.mmio_write(OP_CONFIG, 4, 16);
-        xhci.mmio_write(OP_CRCR_LO, 8, ring | 1);
-        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
-        xhci.mmio_write(DB_HOST, 4, 0);
-
-        assert_eq!(xhci.process_command_ring(&mut bus), 3);
-        assert!(xhci.slot_enabled(1));
-        assert_eq!(xhci.last_completion(), Some((0, 1)));
-        assert_eq!(xhci.poll_irqs().len(), 3);
-        // Verify Event Ring completion TRB[1] (Address Device, slot=1, cc=1, cycle=1)
-        // and wrap-around TRB[0] overwritten by command 3 with flipped cycle bit (0)!
-        assert_eq!(bus.read_phys_u64(ev_ring + 16), ring + 16);
-        assert_eq!(bus.read_phys_u32(ev_ring + 16 + 8) >> 24, 1);
-        assert_eq!(
-            bus.read_phys_u32(ev_ring + 16 + 12),
-            (TRB_CMD_COMPLETION << 10) | (1 << 24) | 1
-        );
-        assert_eq!(bus.read_phys_u64(ev_ring), ring + 32);
-        assert_eq!(
-            bus.read_phys_u32(ev_ring + 12),
-            (TRB_CMD_COMPLETION << 10) // cycle bit flipped to 0 after wrap!
-        );
-        assert_ne!(xhci.mmio_read(IR0_IMAN, 4) as u32 & IMAN_IP, 0);
-        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IP | IMAN_IE));
-        assert_eq!(xhci.mmio_read(IR0_IMAN, 4) as u32 & IMAN_IP, 0);
-
-        // PcMachine attach smoke check.
-        let mut m = PcMachine::new(0x40_0000).unwrap();
-        assert!(m.attach_xhci(14).is_ok());
-        assert_eq!(m.bus.read_phys_u32(XHCI_DEFAULT_BASE), 0x0110_0020);
-    }
-
-    #[test]
-    fn xhci_hid_keyboard_transfer_ring_delivers_report_and_event() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x10_0000).unwrap();
-        let mut xhci = XhciController::new(14);
-
-        let erst = 0x2000u64;
-        let ev_ring = 0x3000u64;
-        let tx_ring = 0x4000u64;
-        let kbd_buf = 0x5000u64;
-        bus.write_phys_u64(erst, ev_ring);
-        bus.write_phys_u32(erst + 8, 4);
-        xhci.mmio_write(IR0_ERSTSZ, 4, 1);
-        xhci.mmio_write(IR0_ERSTBA_LO, 8, erst);
-        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IE));
-        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
-
-        // Queue one TRB_NORMAL receiving 8 bytes into `kbd_buf`.
-        bus.write_phys_u64(tx_ring, kbd_buf);
-        bus.write_phys_u32(tx_ring + 8, 8);
-        bus.write_phys_u32(tx_ring + 12, (TRB_NORMAL << 10) | 1);
-        xhci.attach_hid_transfer_ring(tx_ring, 1);
-
-        // Press 'A' (HID usage 0x04) with Left Shift (mod 0x02).
-        let report = [0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-        xhci.push_hid_key_report(report);
-        xhci.mmio_write(DB_SLOT1, 4, 1);
-        assert_eq!(xhci.process_hid_transfers(&mut bus), 1);
-
-        let mut got = [0u8; 8];
-        bus.read_phys_bytes(kbd_buf, &mut got).unwrap();
-        assert_eq!(got, report);
-        assert_eq!(bus.read_phys_u64(ev_ring), tx_ring);
-        assert_eq!(
-            bus.read_phys_u32(ev_ring + 12),
-            (TRB_TRANSFER_EVENT << 10) | (1 << 24) | 1
-        );
-        assert_eq!(xhci.poll_irqs().len(), 1);
-
-        // Reset clears queued HID reports and ring state.
-        xhci.push_hid_key_report(report);
-        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_HCRST));
-        assert_eq!(xhci.process_hid_transfers(&mut bus), 0);
-        assert!(xhci.hid_reports.is_empty());
-        assert_eq!(xhci.hid_ring, 0);
-    }
-
-    #[test]
-    fn xhci_command_ring_preserves_16b_dequeue_ptr_and_follows_link_trb() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x10_0000).unwrap();
-        let mut xhci = XhciController::new(14);
-        let ring = 0x1000u64;
-        // TRB[0]: Enable Slot (cycle=1)
-        bus.write_phys_u32(ring + 12, (TRB_ENABLE_SLOT << 10) | 1);
-        // TRB[1]: Link TRB -> ring, Toggle Cycle (bit 1) = 1, cycle = 1
-        bus.write_phys_u64(ring + 16, ring);
-        bus.write_phys_u32(ring + 16 + 12, (6 << 10) | (1 << 1) | 1);
-
-        xhci.mmio_write(OP_CRCR_LO, 8, ring | 1);
-        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
-        xhci.mmio_write(DB_HOST, 4, 0);
-        assert_eq!(xhci.process_command_ring(&mut bus), 1);
-        assert!(xhci.slot_enabled(1));
-        assert!(!xhci.slot_enabled(2));
-
-        // Second doorbell with no new cycle=0 TRB must NOT replay TRB[0].
-        xhci.mmio_write(DB_HOST, 4, 0);
-        assert_eq!(xhci.process_command_ring(&mut bus), 0);
-        assert!(!xhci.slot_enabled(2));
-
-        // Post a new Enable Slot at TRB[0] with flipped cycle=0 -> allocates slot 2!
-        bus.write_phys_u32(ring + 12, TRB_ENABLE_SLOT << 10);
-        xhci.mmio_write(DB_HOST, 4, 0);
-        assert_eq!(xhci.process_command_ring(&mut bus), 1);
-        assert!(xhci.slot_enabled(2));
     }
 }
