@@ -1156,7 +1156,13 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(value) = self.in_place_skip_value(block_idx, op, &skips, vn, visiting)? {
             return Ok(BlockValue::Known(value));
         }
-        let written = self.lower_def_op_at(
+        if skips.is_empty()
+            && let Some(name) = self.entry_carrier_shared_at_merge(block_idx, def_idx)
+        {
+            let value = self.project_alias_def_expr(vn, op, PreHirExpr::Var(name));
+            return Ok(BlockValue::Known(value));
+        }
+        let mut written = self.lower_def_op_at(
             LoweringSite {
                 block_idx,
                 op_idx: def_idx,
@@ -1164,8 +1170,30 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
+        if self.reads_entry_carrier_updated_before(block_idx, def_idx, end_idx, &written) {
+            let Some(name) = self.name_kept_for_definition(op, skips.is_empty()) else {
+                return Ok(BlockValue::Clobbered);
+            };
+            written = PreHirExpr::Var(name);
+        }
         let value = self.project_alias_def_expr(vn, op, written);
         self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+    }
+
+    /// The variable the statement of `op` assigns, chosen now when `op` has not
+    /// been lowered yet and `may_choose`.
+    fn name_kept_for_definition(&mut self, op: &PcodeOp, may_choose: bool) -> Option<String> {
+        let output = op.output.as_ref()?;
+        let key = MaterializedVarnodeKey::new(output, op);
+        if let Some(name) = self.materialized_vns.get(&key) {
+            return Some(name.clone());
+        }
+        if !may_choose {
+            return None;
+        }
+        let binding = self.ensure_temp_binding_for_output(op, output, true);
+        self.early_named_definitions.insert(key);
+        Some(binding.name)
     }
 
     /// When a predicated instruction was already emitted as an in-place

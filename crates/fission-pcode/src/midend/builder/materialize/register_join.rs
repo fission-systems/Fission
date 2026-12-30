@@ -192,6 +192,85 @@ impl<'a> PreviewBuilder<'a> {
         self.register_param_for_write(output)
     }
 
+    /// The parameter variable the write at `def_idx` shares with a guarded
+    /// write in a sibling of its block
+    /// (`merge_sibling_cmov_entry_register_binding_name`), for a read at their
+    /// merge. The statement has updated the parameter by then, so the read is
+    /// the variable; expanding the write again would apply `c -= a` twice.
+    ///
+    /// The merge can be lowered before the write. The write is then given the
+    /// name here, which its statement takes.
+    pub(in crate::midend::builder) fn entry_carrier_shared_at_merge(
+        &mut self,
+        block_idx: usize,
+        def_idx: usize,
+    ) -> Option<String> {
+        let pcode = self.pcode;
+        let block = pcode.blocks.get(block_idx)?;
+        let op = block.ops.get(def_idx)?;
+        let output = op.output.as_ref()?;
+        // Only a write some read takes through the merge is sure to keep its
+        // statement.
+        if !self.output_is_read_by_phi(Some(block_idx), def_idx)
+            || self.ssa_emitted_definition(block_idx, def_idx).is_some()
+        {
+            return None;
+        }
+        let carrier =
+            self.merge_sibling_cmov_entry_register_binding_name(block, def_idx, output)?;
+        let key = MaterializedVarnodeKey::new(output, op);
+        if let Some(name) = self.materialized_vns.get(&key) {
+            return (*name == carrier).then_some(carrier);
+        }
+        if self
+            .merged_read_name_claims
+            .get(&key)
+            .is_some_and(|claimed| *claimed != carrier)
+            || self
+                .cover_proves_existing_name_claim_interferes(block_idx, def_idx, output, &carrier)
+        {
+            return None;
+        }
+        self.bind_materialized_output_to_existing_name(op, output, &carrier, true);
+        self.early_named_definitions.insert(key);
+        Some(carrier)
+    }
+
+    /// Whether `expr`, the value of the write at `def_idx`, reads a parameter
+    /// that a later write of the block before `end_idx` updates in place
+    /// (`entry_carrier_shared_at_merge`): `b = c + 1; c = c - a`. At the merge
+    /// the parameter no longer holds what the expression was computed from.
+    pub(in crate::midend::builder) fn reads_entry_carrier_updated_before(
+        &mut self,
+        block_idx: usize,
+        def_idx: usize,
+        end_idx: usize,
+        expr: &PreHirExpr,
+    ) -> bool {
+        let mut read = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut read);
+        if read.is_empty() {
+            return false;
+        }
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
+            return false;
+        };
+        (def_idx + 1..end_idx.min(block.ops.len())).any(|later_idx| {
+            block.ops[later_idx]
+                .output
+                .as_ref()
+                .and_then(|written| {
+                    self.register_namer()
+                        .register_name_with_param_owned(written.offset, written.size)
+                })
+                .is_some_and(|(name, _)| read.contains(&name))
+                && self
+                    .entry_carrier_shared_at_merge(block_idx, later_idx)
+                    .is_some_and(|carrier| read.contains(&carrier))
+        })
+    }
+
     /// The materialized name of the nearest write of `output` that dominates
     /// the op at `block_idx`/`op_idx`.
     ///
