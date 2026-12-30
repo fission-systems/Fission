@@ -22,7 +22,7 @@ crc32fast = { version = "1", default-features = false, features = ["default"] }
 fission-kb = { workspace = true, features = ["writer"] }
 indexmap = { version = "2", default-features = false, features = ["default", "std"] }
 libc = { version = "0.2", default-features = false, features = ["default", "extra_traits", "std"] }
-once_cell = { version = "1", default-features = false, features = ["portable-atomic"] }
+once_cell = { version = "1", default-features = false, features = ["default", "portable-atomic"] }
 regex-automata = { version = "0.4", default-features = false, features = [
     "dfa-build", "dfa-onepass", "dfa-search", "hybrid", "meta", "nfa-backtrack", "nfa-pikevm", "perf-inline",
     "perf-literal", "perf-literal-multisubstring", "perf-literal-substring", "std", "unicode",
