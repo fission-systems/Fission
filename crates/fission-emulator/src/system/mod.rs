@@ -6,5 +6,6 @@
 
 pub mod bus;
 pub mod devices;
+pub mod x86;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
