@@ -1194,10 +1194,13 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
             if !converted && !ctx.expr_has_pointer_like_result(rhs) {
                 format!("({})({rhs_str})", print_type(lhs_ty))
             } else if ctx.pointer_assignment_needs_decl_cast(var_name, rhs) {
-                if let Some(declaration) = ctx.decl_type_text.get(var_name.as_str()) {
-                    format!("({declaration})({rhs_str})")
-                } else {
-                    rhs_str
+                match ctx.decl_type_text.get(var_name.as_str()) {
+                    // A result converted back to the declared type needs no
+                    // second cast to it.
+                    Some(declaration) if !(converted && *declaration == print_type(lhs_ty)) => {
+                        format!("({declaration})({rhs_str})")
+                    }
+                    _ => rhs_str,
                 }
             } else {
                 rhs_str
