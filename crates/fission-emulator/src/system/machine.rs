@@ -137,4 +137,53 @@ impl PcMachine {
             .device::<VgaDevice>(self.vga)
             .map_or_else(Vec::new, VgaDevice::text_lines)
     }
+
+    /// Synchronize legacy bus IRQ lines into both Dual 8259A PIC and I/O APIC,
+    /// then forward any unmasked I/O APIC deliveries into the Local APIC.
+    pub fn route_irqs(&mut self) {
+        let lines = self.bus.irq_lines();
+        if let Some(pic) = self.bus.device_mut::<DualPic8259>(self.pic) {
+            for irq in 0..16u8 {
+                let asserted = (lines & (1u64 << irq)) != 0;
+                pic.set_irq(irq, asserted);
+            }
+        }
+        let deliveries = if let Some(ioapic) = self.bus.device_mut::<IoApic>(self.ioapic) {
+            for irq in 0..24u8 {
+                let asserted = (lines & (1u64 << irq)) != 0;
+                ioapic.set_irq(irq, asserted);
+            }
+            ioapic.drain_deliveries()
+        } else {
+            Vec::new()
+        };
+        if !deliveries.is_empty()
+            && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)
+        {
+            for d in deliveries {
+                lapic.raise_vector(d.vector);
+            }
+        }
+    }
+
+    /// Advance all attached devices by `cycles` and route resulting IRQs.
+    pub fn tick_and_route(&mut self, cycles: u64) {
+        self.bus.tick(cycles);
+        self.route_irqs();
+    }
+
+    /// Acknowledge and return the highest-priority pending interrupt vector
+    /// from the Local APIC (if enabled) or cascaded 8259A PIC.
+    pub fn poll_next_interrupt(&mut self) -> Option<u8> {
+        if let Some(vec) = self
+            .bus
+            .device_mut::<LocalApic>(self.lapic)
+            .and_then(LocalApic::ack_next_vector)
+        {
+            return Some(vec);
+        }
+        self.bus
+            .device_mut::<DualPic8259>(self.pic)
+            .and_then(DualPic8259::ack_next_vector)
+    }
 }

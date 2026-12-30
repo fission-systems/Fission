@@ -9,8 +9,10 @@ pub mod bus;
 pub mod devices;
 pub mod env;
 pub mod machine;
+pub mod runner;
 pub mod x86;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
 pub use env::SystemEnv;
 pub use machine::PcMachine;
+pub use runner::{SystemRunStats, SystemRunner};

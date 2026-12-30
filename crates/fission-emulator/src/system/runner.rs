@@ -1,0 +1,289 @@
+//! Full-system execution loop coupling `Emulator`, `PcMachine`, device ticks,
+//! IRQ routing (PIT/UART/PS2/ATA/HPET -> PIC/IOAPIC -> LAPIC), and `HLT` wakeup.
+
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+
+use crate::core::Emulator;
+use crate::system::devices::{AcpiPmDevice, Ps2Controller};
+use crate::system::machine::PcMachine;
+use crate::system::x86::{InterruptRegs, deliver_interrupt, rflags};
+
+/// Outcome and telemetry returned by [`SystemRunner::run`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemRunStats {
+    pub instructions: u64,
+    pub interrupts_delivered: u64,
+    pub triple_faulted: bool,
+    pub powered_off: bool,
+    pub reset_requested: bool,
+    pub serial_output: Vec<u8>,
+}
+
+/// System-mode driver stepping an [`Emulator`] with synchronized [`PcMachine`]
+/// timers, IRQ delivery, and power/reset handling.
+pub struct SystemRunner {
+    pub machine: Arc<Mutex<PcMachine>>,
+    pub cycles_per_instruction: u64,
+}
+
+impl SystemRunner {
+    pub fn new(machine: Arc<Mutex<PcMachine>>) -> Self {
+        Self {
+            machine,
+            cycles_per_instruction: 1000,
+        }
+    }
+
+    pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
+        let mut stats = SystemRunStats::default();
+
+        for _ in 0..max_steps {
+            // 1. Check poweroff / reset / triple-fault flags before stepping.
+            let (powered_off, reset_req, triple_fault) = {
+                let m = self.machine.lock().expect("PcMachine lock poisoned");
+                let po = m
+                    .bus
+                    .device::<AcpiPmDevice>(m.acpi_pm)
+                    .is_some_and(AcpiPmDevice::poweroff_requested);
+                let rr = m
+                    .bus
+                    .device::<AcpiPmDevice>(m.acpi_pm)
+                    .is_some_and(AcpiPmDevice::reset_requested)
+                    || m.bus
+                        .device::<Ps2Controller>(m.ps2)
+                        .is_some_and(Ps2Controller::reset_requested);
+                (po, rr, m.cpu.triple_faulted)
+            };
+            if powered_off || reset_req || triple_fault {
+                stats.powered_off = powered_off;
+                stats.reset_requested = reset_req;
+                stats.triple_faulted = triple_fault;
+                break;
+            }
+
+            // 2. Deliver any pending external interrupt if IF=1 (or wake from HLT).
+            let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0)
+                || (emu.read_register_u64("rflags").unwrap_or(0) & rflags::IF) != 0;
+            if if_set {
+                let delivered = {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    if m.cpu.interrupt_shadow {
+                        m.cpu.interrupt_shadow = false;
+                        None
+                    } else if let Some(vec) = m.poll_next_interrupt() {
+                        let regs = InterruptRegs {
+                            rip: emu.pc,
+                            rsp: emu.read_register_u64("RSP").unwrap_or(0),
+                            rflags: emu.read_register_u64("rflags").unwrap_or(rflags::RESERVED1)
+                                | rflags::IF,
+                        };
+                        let m_ref = &mut *m;
+                        match deliver_interrupt(
+                            &mut m_ref.cpu,
+                            &mut m_ref.mmu,
+                            &mut m_ref.bus,
+                            regs,
+                            vec,
+                            None,
+                            false,
+                        ) {
+                            Ok(outcome) => Some(outcome),
+                            Err(_) => {
+                                stats.triple_faulted = m_ref.cpu.triple_faulted;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(outcome) = delivered {
+                    emu.pc = outcome.new_rip;
+                    let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                    let _ = emu.write_register_u64("rflags", outcome.new_rflags);
+                    let _ = emu.write_register_u64(
+                        "IF",
+                        u64::from((outcome.new_rflags & rflags::IF) != 0),
+                    );
+                    stats.interrupts_delivered = stats.interrupts_delivered.saturating_add(1);
+                }
+            }
+
+            if stats.triple_faulted {
+                break;
+            }
+
+            // 3. Execute one guest instruction (unless halted waiting for IRQ).
+            let halted = self
+                .machine
+                .lock()
+                .expect("PcMachine lock poisoned")
+                .cpu
+                .halted;
+            if !halted {
+                let keep_going = emu.step_single_instruction()?;
+                stats.instructions = stats.instructions.saturating_add(1);
+                if !keep_going {
+                    break;
+                }
+            }
+
+            // 4. Advance platform timers and route IRQs into PIC/IOAPIC/LAPIC.
+            self.machine
+                .lock()
+                .expect("PcMachine lock poisoned")
+                .tick_and_route(self.cycles_per_instruction);
+        }
+
+        stats.serial_output = self
+            .machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .serial_output()
+            .to_vec();
+        Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::ArchInfo;
+    use crate::pcode::page_map::prot;
+    use crate::pcode::state::MachineState;
+    use crate::system::devices::pic8259::{PIC1_CMD, PIC1_DATA, PIC2_CMD, PIC2_DATA};
+    use crate::system::env::SystemEnv;
+    use crate::system::x86::cr0;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    const CODE_BASE: u64 = 0x10_0000;
+    const STACK_BASE: u64 = 0x20_0000;
+
+    fn make_emu(code: &[u8]) -> (Emulator, Arc<Mutex<PcMachine>>) {
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        // Use identity map so IDT handler writes go directly to RAM.
+        machine.cpu.cr0 &= !cr0::PG;
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+
+        let binary = LoadedBinaryBuilder::new("sys.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, Box::new(env)).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(CODE_BASE, 0x2000, prot::RWX, true);
+        emu.state
+            .page_map
+            .map_region(STACK_BASE, 0x4000, prot::RW, true);
+        emu.state.write_space(ram, CODE_BASE, code).unwrap();
+        emu.write_register_u64("RSP", STACK_BASE + 0x3000).unwrap();
+        (emu, shared)
+    }
+
+    #[test]
+    fn pit_irq0_routes_through_pic_idt_prints_serial_and_triggers_poweroff() {
+        // Entry at CODE_BASE:
+        //   sti
+        //   nop
+        //   nop
+        // Handler at CODE_BASE + 0x100:
+        //   mov dx, 0x3F8; mov al, '!'; out dx, al
+        //   mov dx, 0x20;  mov al, 0x20; out dx, al   (PIC EOI)
+        //   mov dx, 0x604; mov ax, 0x2000; out dx, ax (ACPI S5 poweroff)
+        let mut code = vec![0x90u8; 0x200];
+        code[0] = 0xFB; // sti
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0x66, 0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'!',                   // mov al, '!'
+            0xEE,                         // out dx, al
+            0x66, 0xBA, 0x20, 0x00,       // mov dx, 0x20
+            0xB0, 0x20,                   // mov al, 0x20 (EOI)
+            0xEE,                         // out dx, al
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000 (SLP_EN)
+            0x66, 0xEF,                   // out dx, ax
+            0x90,
+        ];
+        code[0x100..0x100 + handler.len()].copy_from_slice(handler);
+
+        let (mut emu, shared) = make_emu(&code);
+        {
+            let mut m = shared.lock().unwrap();
+            // Remap dual 8259A PIC to vectors 0x20 / 0x28, unmask IRQ0.
+            m.bus.write_pio(PIC1_CMD, 1, 0x11);
+            m.bus.write_pio(PIC2_CMD, 1, 0x11);
+            m.bus.write_pio(PIC1_DATA, 1, 0x20);
+            m.bus.write_pio(PIC2_DATA, 1, 0x28);
+            m.bus.write_pio(PIC1_DATA, 1, 0x04);
+            m.bus.write_pio(PIC2_DATA, 1, 0x02);
+            m.bus.write_pio(PIC1_DATA, 1, 0x01);
+            m.bus.write_pio(PIC2_DATA, 1, 0x01);
+            m.bus.write_pio(PIC1_DATA, 1, 0xFE);
+            m.bus.write_pio(PIC2_DATA, 1, 0xFF);
+
+            // Install 64-bit IDT gate for vector 0x20 -> CODE_BASE + 0x100.
+            let idt = 0x5000u64;
+            let handler_addr = CODE_BASE + 0x100;
+            let lo = (handler_addr & 0xFFFF)
+                | (0x10u64 << 16)
+                | (0x8Eu64 << 40)
+                | ((handler_addr & 0xFFFF_0000) << 32);
+            let hi = handler_addr >> 32;
+            m.bus.write_phys_u64(idt + 0x20 * 16, lo);
+            m.bus.write_phys_u64(idt + 0x20 * 16 + 8, hi);
+            m.cpu.idtr.base = idt;
+            m.cpu.idtr.limit = 0x0FFF;
+
+            // Fire PIT IRQ0 quickly (after 2 ticks).
+            let pit_id = m.pit;
+            if let Some(pit) = m.bus.device_mut::<crate::system::devices::Pit8254>(pit_id) {
+                pit.set_cycles_per_tick(1);
+            }
+            m.bus.write_pio(0x43, 1, 0x34);
+            m.bus.write_pio(0x40, 1, 2);
+            m.bus.write_pio(0x40, 1, 0);
+        }
+
+        let runner = SystemRunner {
+            machine: Arc::clone(&shared),
+            cycles_per_instruction: 1,
+        };
+        let stats = runner.run(&mut emu, 64).unwrap();
+        assert!(
+            stats.powered_off,
+            "guest IRQ handler must power off via ACPI PM1a"
+        );
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"!");
+        assert!(!stats.triple_faulted);
+    }
+}
