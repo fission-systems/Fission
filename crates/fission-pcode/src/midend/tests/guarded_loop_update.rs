@@ -1,4 +1,4 @@
-use super::unrolled_remainder_loop::lift_x86_64;
+use super::unrolled_remainder_loop::{lift_code, lift_x86_64};
 use super::*;
 
 /// The Csmith `lost-loop-store` reproducer, reduced: two flags zeroed before
@@ -95,8 +95,9 @@ fn a_flag_set_by_a_guarded_update_in_a_loop_is_the_variable_zeroed_before_it() {
     }
 }
 
-/// A counted loop as `clang -O2` (x86-64 ELF) emits it: `eax` is scratch for the compare (`lea eax, [rdx+rcx]; cmp eax, 1`)
-/// before it is the value the loop hands on (`mov eax, 0; cmove eax, esi`).
+/// A counted loop as `clang -O2` (x86-64 ELF) emits it: `eax` is scratch for
+/// the compare (`lea eax, [rdx+rcx]; cmp eax, 1`) before it is the value the
+/// loop hands on (`mov eax, 0; cmove eax, esi`).
 const SCRATCH_BEFORE_GUARDED_UPDATE: [u8; 74] = [
     0x55, 0x48, 0x89, 0xe5, // push rbp; mov rbp, rsp
     0x83, 0xe7, 0x07, // and edi, 7
@@ -151,4 +152,52 @@ fn a_guarded_loop_update_keeps_the_value_written_before_it_not_a_scratch_use() {
             .trim_end_matches(';'),
     };
     assert_eq!(kept, "0", "{code}");
+}
+
+/// `int f(int a, int b, int c) { int s = 5; for (int i = 0; i < (a & 7) + 1;
+/// i++) { if (c & 8) s = 0; if (a == 50) s += 50; } return s * 5; }` as
+/// `gcc -O2` (ARM) emits it.
+const SEED_READ_BY_A_SKIPPED_WRITE: [u32; 14] = [
+    0xe200_c007, // and   ip, r0, #7
+    0xe202_2008, // and   r2, r2, #8
+    0xe3a0_3000, // mov   r3, #0
+    0xe28c_c001, // add   ip, ip, #1
+    0xe3a0_1005, // mov   r1, #5
+    0xe352_0000, // head: cmp r2, #0
+    0xe283_3001, // add   r3, r3, #1
+    0x13a0_1000, // movne r1, #0
+    0xe350_0032, // cmp   r0, #50
+    0x0281_1032, // addeq r1, r1, #50
+    0xe15c_0003, // cmp   ip, r3
+    0x1aff_fff8, // bne   head
+    0xe081_0101, // add   r0, r1, r1, lsl #2
+    0xe12f_ff1e, // bx    lr
+];
+
+/// The first write in the loop replaces the register whole, so no operation of
+/// the loop reads the seed or the value of the previous pass: only the path
+/// that skips the write does. They are the loop's variable all the same.
+#[test]
+fn a_seed_only_a_skipped_write_keeps_is_the_variable_of_the_loop() {
+    let bytes: Vec<u8> = SEED_READ_BY_A_SKIPPED_WRITE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let pcode = lift_code("ARM:LE:32:v8", &bytes, 0x1000);
+    let mut options = preview_options_for(CallingConvention::Arm32);
+    options.image_base = 0;
+    options.sections = vec![(0x1000, 0x2000)];
+    let code = render_mlil_preview(&pcode, "func", 0x1000, &options).expect("renders");
+    let (before_loop, rest) = code
+        .split_once("do {")
+        .unwrap_or_else(|| panic!("no loop:\n{code}"));
+    let variable = rest
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" += 50;"))
+        .unwrap_or_else(|| panic!("no guarded update:\n{code}"));
+    assert!(rest.contains(&format!("{variable} = 0;")), "{code}");
+    assert!(
+        before_loop.contains(&format!("{variable} = 5;")),
+        "`{variable}` has no value on the first pass:\n{code}"
+    );
 }
