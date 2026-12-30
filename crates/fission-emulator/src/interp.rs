@@ -1689,6 +1689,13 @@ impl Emulator {
         }
         self.callother_result = 0;
         self.pending_unanswered_userop = None;
+        // Alpha's `callsys` lifts to `v0 = syscall(..); a3 = syscall_error();`.
+        // The handler has already set both registers, so these two values are
+        // read back from them. `syscall_error` is not a second kernel entry.
+        if userop_name == "syscall_error" && self.arch.name.starts_with("21264:") {
+            self.callother_result = self.read_register_u64("a3")?;
+            return Ok(());
+        }
         if crate::arch::kvx::answer_word_count(self, &userop_name, op) {
             return self.settle_unanswered_userop();
         }
@@ -1824,6 +1831,12 @@ impl Emulator {
         // that is what the trap's result names.
         if syscall_entry && userop_name == "sw_trap" {
             self.callother_result = self.current_instruction_fallthrough();
+        }
+        if syscall_entry && userop_name == "syscall" && output_size != 0 {
+            if let Some(abi) = crate::os::linux::syscall_conv::SyscallAbi::try_for_arch(&self.arch)
+            {
+                self.callother_result = self.read_register_u64(abi.result)?;
+            }
         }
         // Under `UnansweredUseropPolicy::Fail` this stops here, before the
         // caller writes `callother_result` (a `0` nothing computed) to the
