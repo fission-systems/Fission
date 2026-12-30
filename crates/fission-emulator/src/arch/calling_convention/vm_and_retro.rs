@@ -367,10 +367,10 @@ impl CallingConvention for Chip8Cc {
 pub struct Z80Cc;
 impl CallingConvention for Z80Cc {
     fn killed_by_call(&self) -> &[&'static str] {
-        &["A", "F", "BC", "DE", "HL"]
+        &["A", "F", "BC", "DE", "HL", "IX", "IY"]
     }
     fn arg_regs(&self) -> &[&'static str] {
-        &[]
+        &["A", "BC", "HL", "DE", "IY", "IX"]
     }
     fn return_reg(&self) -> &'static str {
         "A"
@@ -387,10 +387,10 @@ impl CallingConvention for Z80Cc {
 pub struct I8085Cc;
 impl CallingConvention for I8085Cc {
     fn killed_by_call(&self) -> &[&'static str] {
-        &["A", "BC", "DE", "HL"]
+        &["A", "B", "BC", "DE", "HL"]
     }
     fn arg_regs(&self) -> &[&'static str] {
-        &[]
+        &["A", "B"]
     }
     fn return_reg(&self) -> &'static str {
         "A"

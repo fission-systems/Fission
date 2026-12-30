@@ -361,8 +361,10 @@ impl Emulator {
         // A flat image (raw, Intel HEX, S-record, UF2) on a 16-bit address
         // space carries only its own bytes, so a part's RAM would be missing
         // and the first stack push would fault. Without a memory map, the
-        // whole 64 KiB around the image is RAM.
-        if emu.arch.pointer_size == 2 && crate::os::is_flat_image_format(&emu.binary.inner().format)
+        // whole 64 KiB around the image is RAM. The Z380 has 32-bit registers
+        // but resets into Native mode, with that same 64 KiB space.
+        if (emu.arch.pointer_size == 2 || emu.arch.name.starts_with("Z380:"))
+            && crate::os::is_flat_image_format(&emu.binary.inner().format)
         {
             emu.state
                 .page_map
