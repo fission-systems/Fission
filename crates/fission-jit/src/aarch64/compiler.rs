@@ -149,6 +149,103 @@ impl A64BlockCompiler {
         }
     }
 
+    fn emit_shift(&mut self, op: &PcodeOp) -> bool {
+        let (Some(out), Some(a), Some(b)) =
+            (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+        else {
+            return false;
+        };
+        if !matches!(a.size, 1 | 2 | 4 | 8) || !matches!(b.size, 1 | 2 | 4 | 8) {
+            return false;
+        }
+        let load_a = |this: &mut Self, vn: &Varnode| -> bool {
+            if vn.is_constant {
+                let raw = vn.constant_val as u64;
+                let val = if op.opcode == PcodeOpcode::IntSRight {
+                    match vn.size {
+                        1 => (raw as u8 as i8 as i64) as u64,
+                        2 => (raw as u16 as i16 as i64) as u64,
+                        4 => (raw as u32 as i32 as i64) as u64,
+                        _ => raw,
+                    }
+                } else if op.opcode == PcodeOpcode::IntRight {
+                    match vn.size {
+                        1 => raw & 0xFF,
+                        2 => raw & 0xFFFF,
+                        4 => raw & 0xFFFF_FFFF,
+                        _ => raw,
+                    }
+                } else {
+                    raw
+                };
+                this.emitter.mov_r64_imm64(A64Reg::X9, val);
+                return true;
+            }
+            if !this.load_vn(vn, A64Reg::X9) {
+                return false;
+            }
+            if op.opcode == PcodeOpcode::IntSRight {
+                match vn.size {
+                    1 => this.emitter.sxtb(A64Reg::X9, A64Reg::X9),
+                    2 => this.emitter.sxth(A64Reg::X9, A64Reg::X9),
+                    4 => this.emitter.sxtw(A64Reg::X9, A64Reg::X9),
+                    _ => {}
+                }
+            }
+            true
+        };
+        if !load_a(self, a) {
+            return false;
+        }
+        if b.is_constant {
+            let raw_sh = b.constant_val as u64;
+            let sh = match b.size {
+                1 => raw_sh & 0xFF,
+                2 => raw_sh & 0xFFFF,
+                4 => raw_sh & 0xFFFF_FFFF,
+                _ => raw_sh,
+            };
+            if sh >= 64 {
+                if op.opcode == PcodeOpcode::IntSRight {
+                    self.emitter.asr_imm(A64Reg::X9, A64Reg::X9, 63);
+                } else {
+                    self.emitter.mov_r64_imm64(A64Reg::X9, 0);
+                }
+            } else {
+                match op.opcode {
+                    PcodeOpcode::IntLeft => self.emitter.lsl_imm(A64Reg::X9, A64Reg::X9, sh as u32),
+                    PcodeOpcode::IntRight => {
+                        self.emitter.lsr_imm(A64Reg::X9, A64Reg::X9, sh as u32)
+                    }
+                    _ => self.emitter.asr_imm(A64Reg::X9, A64Reg::X9, sh as u32),
+                }
+            }
+            return self.store_vn(out, A64Reg::X9);
+        }
+        if !self.load_vn(b, A64Reg::X10) {
+            return false;
+        }
+        self.emitter.mov_r64_imm64(A64Reg::X11, 64);
+        self.emitter.cmp_r64(A64Reg::X10, A64Reg::X11);
+        let over_patch = self.emitter.b_cond_patchable(A64Cond::Hs);
+        match op.opcode {
+            PcodeOpcode::IntLeft => self.emitter.lslv(A64Reg::X9, A64Reg::X9, A64Reg::X10),
+            PcodeOpcode::IntRight => self.emitter.lsrv(A64Reg::X9, A64Reg::X9, A64Reg::X10),
+            _ => self.emitter.asrv(A64Reg::X9, A64Reg::X9, A64Reg::X10),
+        }
+        let done_patch = self.emitter.b_patchable();
+        let over_pos = self.emitter.position();
+        self.emitter.patch_cond_or_cbz(over_patch, over_pos);
+        if op.opcode == PcodeOpcode::IntSRight {
+            self.emitter.asr_imm(A64Reg::X9, A64Reg::X9, 63);
+        } else {
+            self.emitter.mov_r64_imm64(A64Reg::X9, 0);
+        }
+        let done_pos = self.emitter.position();
+        self.emitter.patch_b(done_patch, done_pos);
+        self.store_vn(out, A64Reg::X9)
+    }
+
     fn load_vn(&mut self, vn: &Varnode, dst: A64Reg) -> bool {
         if vn.is_constant {
             self.emitter.mov_r64_imm64(dst, vn.constant_val as u64);
@@ -455,36 +552,7 @@ impl A64BlockCompiler {
                 self.store_vn(out, A64Reg::X9)
             }
             PcodeOpcode::IntLeft | PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
-                let (Some(out), Some(a), Some(b)) =
-                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
-                else {
-                    return false;
-                };
-                if !self.load_vn(a, A64Reg::X9) {
-                    return false;
-                }
-                if b.is_constant {
-                    let sh = (b.constant_val & 63) as u32;
-                    match op.opcode {
-                        PcodeOpcode::IntLeft => self.emitter.lsl_imm(A64Reg::X9, A64Reg::X9, sh),
-                        PcodeOpcode::IntRight => self.emitter.lsr_imm(A64Reg::X9, A64Reg::X9, sh),
-                        _ => self.emitter.asr_imm(A64Reg::X9, A64Reg::X9, sh),
-                    }
-                } else {
-                    if !self.load_vn(b, A64Reg::X10) {
-                        return false;
-                    }
-                    match op.opcode {
-                        PcodeOpcode::IntLeft => {
-                            self.emitter.lslv(A64Reg::X9, A64Reg::X9, A64Reg::X10)
-                        }
-                        PcodeOpcode::IntRight => {
-                            self.emitter.lsrv(A64Reg::X9, A64Reg::X9, A64Reg::X10)
-                        }
-                        _ => self.emitter.asrv(A64Reg::X9, A64Reg::X9, A64Reg::X10),
-                    }
-                }
-                self.store_vn(out, A64Reg::X9)
+                self.emit_shift(op)
             }
             PcodeOpcode::IntEqual
             | PcodeOpcode::IntNotEqual
@@ -1201,5 +1269,92 @@ mod tests {
         assert_eq!(ctx.regs[5] as u32, 0);
         assert_eq!(ctx.regs[6] as u8, i8::MIN as u8);
         assert_eq!(ctx.regs[7] as u16, (-1i16) as u16);
+    }
+
+    #[test]
+    fn live_aarch64_narrow_sright_and_overshift_match_pcode_semantics() {
+        let mut engine = crate::JitEngine::new(256 * 1024, 2, 1, 3).unwrap();
+        let reg = |off: u64, size: u32| Varnode {
+            space_id: 2,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |opcode, inputs, output| PcodeOp {
+            opcode,
+            inputs,
+            output,
+            address: 0x6000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+
+        let ops = vec![
+            // Sub-64-bit arithmetic right shift must sign-extend before shifting.
+            op(
+                PcodeOpcode::IntSRight,
+                vec![reg(64, 4), Varnode::constant(1, 1)],
+                Some(reg(0, 4)),
+            ),
+            op(
+                PcodeOpcode::IntSRight,
+                vec![reg(72, 1), Varnode::constant(1, 1)],
+                Some(reg(8, 1)),
+            ),
+            // Narrow logical right shift on dirty negative constant must zero-extend first.
+            op(
+                PcodeOpcode::IntRight,
+                vec![Varnode::constant(-1i64, 4), Varnode::constant(4, 1)],
+                Some(reg(16, 4)),
+            ),
+            // Constant overshifts >= 64.
+            op(
+                PcodeOpcode::IntLeft,
+                vec![reg(80, 8), Varnode::constant(64, 8)],
+                Some(reg(24, 8)),
+            ),
+            op(
+                PcodeOpcode::IntRight,
+                vec![reg(80, 8), Varnode::constant(100, 8)],
+                Some(reg(32, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSRight,
+                vec![reg(80, 8), Varnode::constant(64, 8)],
+                Some(reg(40, 8)),
+            ),
+            // Dynamic overshifts >= 64.
+            op(
+                PcodeOpcode::IntLeft,
+                vec![reg(80, 8), reg(88, 8)],
+                Some(reg(48, 8)),
+            ),
+            op(
+                PcodeOpcode::IntSRight,
+                vec![reg(80, 8), reg(88, 8)],
+                Some(reg(56, 8)),
+            ),
+        ];
+
+        engine.compile_and_install(0x6000, &ops, 0x6040, 8).unwrap();
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 100;
+        ctx.regs[8] = u64::from((-8i32) as u32); // offset 64
+        ctx.regs[9] = u64::from((-8i8) as u8); // offset 72
+        ctx.regs[10] = (-5i64) as u64; // offset 80
+        ctx.regs[11] = 64; // offset 88
+        assert_eq!(
+            engine.run_block(0x6000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[0] as u32, (-4i32) as u32);
+        assert_eq!(ctx.regs[1] as u8, (-4i8) as u8);
+        assert_eq!(ctx.regs[2] as u32, 0x0FFF_FFFF);
+        assert_eq!(ctx.regs[3], 0);
+        assert_eq!(ctx.regs[4], 0);
+        assert_eq!(ctx.regs[5], u64::MAX);
+        assert_eq!(ctx.regs[6], 0);
+        assert_eq!(ctx.regs[7], u64::MAX);
     }
 }
