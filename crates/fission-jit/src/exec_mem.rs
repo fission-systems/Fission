@@ -341,6 +341,7 @@ mod tests {
 
         slab.patch_rel32(off0 + 1, off1).unwrap();
         // Verify relative offset: 16 - (1 + 4) = 11.
+        // SAFETY: `off0 == 0` and at least 5 bytes were appended to this live slab.
         let bytes = unsafe { core::slice::from_raw_parts(slab.base_ptr(), 5) };
         assert_eq!(&bytes[1..5], &11i32.to_le_bytes());
 
