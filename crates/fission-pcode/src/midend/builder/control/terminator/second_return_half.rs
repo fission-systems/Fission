@@ -39,6 +39,45 @@ pub(super) fn is_written_for_the_caller(
         && products.all(|product| !is_read_before_overwritten(rest, product))
 }
 
+/// What `ops` leave in `register`, when moves and extensions alone put it
+/// there: the register or constant it comes from, unwritten in `ops`, and the
+/// extensions it goes through, each as the size it widens to and whether by
+/// the sign.
+pub(super) fn moved_from(
+    ops: &[PcodeOp],
+    register: &Varnode,
+) -> Option<(Varnode, Vec<(u32, bool)>)> {
+    let mut value = register.clone();
+    let mut extensions = Vec::new();
+    let mut end = ops.len();
+    while !value.is_constant {
+        let Some(at) = last_write(&ops[..end], &value) else {
+            if !is_register_space_id(value.space_id) {
+                return None;
+            }
+            break;
+        };
+        let op = &ops[at];
+        if op.output.as_ref() != Some(&value) {
+            return None;
+        }
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [_]) => {}
+            (PcodeOpcode::IntZExt, [_]) => extensions.push((value.size, false)),
+            (PcodeOpcode::IntSExt, [_]) => extensions.push((value.size, true)),
+            (PcodeOpcode::IntXor | PcodeOpcode::IntSub, [lhs, rhs]) if lhs == rhs => {
+                value = Varnode::constant(0, value.size);
+                break;
+            }
+            _ => return None,
+        }
+        value = op.inputs[0].clone();
+        end = at;
+    }
+    extensions.reverse();
+    Some((value, extensions))
+}
+
 /// Whether `register` holds zero at the end of `ops`. A cleared scratch
 /// register (`-fzero-call-used-regs`) and a zero half look the same.
 pub(super) fn is_zeroed(ops: &[PcodeOp], register: &Varnode) -> bool {
@@ -61,7 +100,7 @@ pub(super) fn is_zeroed(ops: &[PcodeOp], register: &Varnode) -> bool {
         }
 }
 
-fn last_write(ops: &[PcodeOp], register: &Varnode) -> Option<usize> {
+pub(super) fn last_write(ops: &[PcodeOp], register: &Varnode) -> Option<usize> {
     ops.iter().rposition(|op| {
         op.output
             .as_ref()

@@ -3107,6 +3107,11 @@ pub(super) fn surface_type_byte_size(
     let mut name = name;
     // A longer chain of typedefs than this is a cycle.
     for _ in 0..16 {
+        // Debug info gives a type such as Rust's `(*const u8, usize)` its own
+        // layout, whatever its name looks like in C.
+        if let Some(layout) = context.struct_types.get(name) {
+            return (layout.size > 0).then_some(layout.size);
+        }
         let spaced = name.replace('*', " * ").replace('&', " & ");
         let words = spaced
             .split_whitespace()

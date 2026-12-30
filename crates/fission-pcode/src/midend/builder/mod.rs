@@ -795,7 +795,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         MlilPreviewError::work_budget_checkpoint()?;
 
-        let mut body = self.lower_body_keeping_call_argument_promises()?;
+        let mut body = self.lower_body_with_uniform_returns()?;
         self.finish_composed_reads(&mut body);
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);

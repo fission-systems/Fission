@@ -10,6 +10,7 @@ const RDX: u64 = 0x10;
 const RSP: u64 = 0x20;
 const RSI: u64 = 0x30;
 const RDI: u64 = 0x38;
+const R8: u64 = 0x80;
 const ZF: u64 = 0x206;
 
 /// The address of a global with a symbol.
@@ -72,24 +73,56 @@ fn clear_edx() -> Instruction {
 /// Where the blocks of `f` start.
 const STARTS: [u64; 3] = [0x1000, 0x2000, 0x3000];
 
+/// Another function.
+const OTHER: u64 = 0x9000;
+
+/// How a block of `f` ends.
+#[derive(Clone, Copy)]
+enum End {
+    Return,
+    /// To the block of this index if `rdi` is zero, and else to the next.
+    IfZero(usize),
+    /// Into the next block.
+    Next,
+    /// A jump to another function.
+    TailCall,
+}
+
 /// The code of `f`, whose blocks these are. A lone one returns; of three, the
 /// first goes to the third if `rdi` is zero, and the other two return.
 fn render(blocks: &[Vec<Instruction>], context: Option<&PreviewTypeContext>) -> String {
+    let ends = match blocks.len() {
+        3 => vec![End::IfZero(2), End::Return, End::Return],
+        _ => vec![End::Return; blocks.len()],
+    };
+    let blocks: Vec<_> = blocks.iter().cloned().zip(ends).collect();
+    render_flow(&blocks, context)
+}
+
+fn render_flow(blocks: &[(Vec<Instruction>, End)], context: Option<&PreviewTypeContext>) -> String {
     let mut func = PcodeFunction { blocks: vec![] };
     let mut seq_num = 0;
-    for (index, instructions) in blocks.iter().enumerate() {
-        let branches = blocks.len() == 3 && index == 0;
-        let last = if branches {
-            let is_zero = uniq(0x200, 1);
-            let to = cst(STARTS[2] as i64, 8);
-            let zero = vec![reg(RDI, 8), cst(0, 8)];
-            let mut jump = set(is_zero.clone(), PcodeOpcode::IntEqual, zero);
-            jump.push((PcodeOpcode::CBranch, None, vec![to, is_zero]));
-            jump
-        } else {
-            let mut ret = pop(uniq(0x300, 8));
-            ret.push((PcodeOpcode::Return, None, vec![uniq(0x300, 8)]));
-            ret
+    for (index, (instructions, end)) in blocks.iter().enumerate() {
+        let next = index as u32 + 1;
+        let (last, successors) = match *end {
+            End::IfZero(target) => {
+                let is_zero = uniq(0x200, 1);
+                let to = cst(STARTS[target] as i64, 8);
+                let zero = vec![reg(RDI, 8), cst(0, 8)];
+                let mut jump = set(is_zero.clone(), PcodeOpcode::IntEqual, zero);
+                jump.push((PcodeOpcode::CBranch, None, vec![to, is_zero]));
+                (jump, vec![next, target as u32])
+            }
+            End::Return => {
+                let mut ret = pop(uniq(0x300, 8));
+                ret.push((PcodeOpcode::Return, None, vec![uniq(0x300, 8)]));
+                (ret, vec![])
+            }
+            End::Next => (vec![], vec![next]),
+            End::TailCall => {
+                let jump = vec![(PcodeOpcode::Branch, None, vec![cst(OTHER as i64, 8)])];
+                (jump, vec![])
+            }
         };
         let mut ops = Vec::new();
         for (position, instruction) in instructions.iter().chain([&last]).enumerate() {
@@ -108,7 +141,7 @@ fn render(blocks: &[Vec<Instruction>], context: Option<&PreviewTypeContext>) -> 
         func.blocks.push(PcodeBasicBlock {
             index: index as u32,
             start_address: STARTS[index],
-            successors: if branches { vec![1, 2] } else { vec![] },
+            successors,
             ops,
         });
     }
@@ -255,6 +288,58 @@ fn a_zero_is_a_half_where_another_path_returns_more() {
     assert!(returns_two_halves(&code), "{code}");
 }
 
+/// `rcx` and `r8` hold the result and one `ret` moves them into place. Each way
+/// into it once had a `return` of its own with the first half alone:
+/// `return v1;`, of a function declared `unsigned __int128`.
+#[test]
+fn each_way_into_a_shared_return_carries_both_halves() {
+    let moves = vec![mov(RAX, RCX), mov(RDX, R8)];
+    let code = render_flow(
+        &[
+            (vec![mov(RCX, RDI), mov(R8, RSI)], End::IfZero(2)),
+            (
+                vec![load(RCX, reg(RSI, 8)), load(R8, reg(RDI, 8))],
+                End::Next,
+            ),
+            (moves, End::Return),
+        ],
+        None,
+    );
+    assert!(returns_two_halves(&code), "{code}");
+    let returns = code.matches("return ").count();
+    assert_eq!(code.matches("<< 64").count(), returns, "{code}");
+}
+
+/// `mov rax, rdi; mov al, cl` leaves seven bytes of `rdi` in `rax`, and the
+/// same goes for `rdx`. The byte alone was returned as the whole half.
+#[test]
+fn a_byte_written_into_a_half_keeps_the_others() {
+    let set_byte = |to| set(reg(to, 1), PcodeOpcode::Copy, vec![reg(RCX, 1)]);
+    for changed in [RAX, RDX] {
+        let body = vec![mov(RAX, RDI), mov(RDX, RSI), set_byte(changed)];
+        let code = render(&[body], None);
+        assert!(returns_two_halves(&code), "{code}");
+        for part in ["param_1", "param_2", "param_4"] {
+            assert!(code.matches(part).count() >= 2, "{part} is lost:\n{code}");
+        }
+    }
+}
+
+/// `if (!x) return g(x); return {x, y};`: nothing says that `g` returns two
+/// registers, and its result was one half of a function that does.
+#[test]
+fn a_tail_call_leaves_the_second_register_unknown() {
+    let code = render_flow(
+        &[
+            (vec![], End::IfZero(2)),
+            (vec![mov(RAX, RDI), mov(RDX, RSI)], End::Return),
+            (vec![], End::TailCall),
+        ],
+        None,
+    );
+    assert!(!code.contains("__int128"), "{code}");
+}
+
 /// A declared type decides over the registers: two moves are no pair where the
 /// type fits `rax`, or is so large that `rax` holds its address.
 #[test]
@@ -273,9 +358,15 @@ fn a_declared_type_of_one_register_wins() {
                 return_type_name: Some(name.to_string()),
                 ..Default::default()
             }),
-            struct_types: [layout("One", 8), layout("Two", 16), layout("Three", 24)]
-                .into_iter()
-                .collect(),
+            struct_types: [
+                layout("One", 8),
+                layout("Two", 16),
+                layout("Three", 24),
+                // A Rust tuple, which is no C pointer to anything.
+                layout("(*const u8, usize)", 16),
+            ]
+            .into_iter()
+            .collect(),
             typedef_aliases: [("handle_t", "id_t"), ("id_t", "long unsigned int")]
                 .map(|(alias, target)| (alias.to_string(), target.to_string()))
                 .into_iter()
@@ -296,7 +387,12 @@ fn a_declared_type_of_one_register_wins() {
         let code = render_declared(one_register);
         assert!(!code.contains("<< 64"), "{one_register}:\n{code}");
     }
-    for two_registers in ["Two", "unsigned __int128", "a_type_nothing_describes"] {
+    for two_registers in [
+        "Two",
+        "unsigned __int128",
+        "(*const u8, usize)",
+        "a_type_nothing_describes",
+    ] {
         let code = render_declared(two_registers);
         assert!(code.contains("<< 64"), "{two_registers}:\n{code}");
     }

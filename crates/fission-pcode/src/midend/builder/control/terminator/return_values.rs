@@ -1,9 +1,10 @@
+use super::super::super::state::PairReturns;
 use super::super::super::type_hints::surface_type_byte_size;
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
     /// Return-pair register layout `(low_offset, high_offset, part_bytes, pair_bits)`.
-    fn return_pair_layout(&self) -> Option<(u64, u64, u32, u32)> {
+    pub(super) fn return_pair_layout(&self) -> Option<(u64, u64, u32, u32)> {
         match self.options.calling_convention {
             CallingConvention::Arm32 => Some((0x20, 0x24, 4, 64)),
             // Not every x86-64 prototype has `rdx` as its second one: Go's is `rbx`.
@@ -17,7 +18,9 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn return_pair_def_after_barrier(
+    /// The writes of all of either half before the `return` at `term_idx`. A
+    /// narrower write may follow one ([`Self::lower_return_half`]).
+    pub(super) fn return_pair_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
@@ -109,7 +112,7 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    fn compose_return_pair(
+    pub(super) fn compose_return_pair(
         &self,
         first: PreHirExpr,
         second: PreHirExpr,
@@ -198,8 +201,10 @@ impl<'a> PreviewBuilder<'a> {
     /// `rax:rdx`) defines both registers on every return path. If some return
     /// block returns only the primary register, the other paths' second
     /// register is scratch, not a high word. On SysV one of them has to return
-    /// more than a zero there: a cleared scratch register is no high half.
-    fn function_returns_consistent_pair(&self) -> bool {
+    /// more than a zero there: a cleared scratch register is no high half. A
+    /// path that ends in a tail call returns what the callee does, of which no
+    /// instruction here shows a second half.
+    pub(super) fn function_returns_consistent_pair(&self) -> bool {
         let zero_is_evidence = self.options.calling_convention == CallingConvention::Arm32;
         let mut saw_pair = false;
         for block in &self.pcode.blocks {
@@ -215,7 +220,7 @@ impl<'a> PreviewBuilder<'a> {
             saw_pair |=
                 zero_is_evidence || !second_return_half::is_zeroed(&block.ops[..term_idx], &high);
         }
-        saw_pair
+        saw_pair && (zero_is_evidence || !self.hands_its_return_to_another_function())
     }
 
     /// Whether the declared return type (debug info or type context) has no
@@ -223,7 +228,7 @@ impl<'a> PreviewBuilder<'a> {
     /// large for both. The second register is then scratch or argument state,
     /// and composing a pair would put it into the result -- into its low half
     /// on big-endian ARM.
-    fn declared_return_is_no_pair(&self, part_bytes: u32) -> bool {
+    pub(super) fn declared_return_is_no_pair(&self, part_bytes: u32) -> bool {
         let declared_size = self.type_context.and_then(|context| {
             let hints = context.function_hints.as_ref()?;
             let name = hints.return_type_name.as_deref()?;
@@ -241,7 +246,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some((_, _, part_bytes, pair_bits)) = self.return_pair_layout() else {
             return Ok(None);
         };
-        if self.declared_return_is_no_pair(part_bytes) || !self.function_returns_consistent_pair() {
+        if !self.returns_a_pair() {
             return Ok(None);
         }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =
@@ -249,6 +254,17 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if self.options.calling_convention == CallingConvention::SystemVAmd64 {
+            let halves = [&low_vn, &high_vn]
+                .map(|half| self.lower_return_half(block_idx, block, term_idx, half));
+            let [Ok(Some(low)), Ok(Some(high))] = halves else {
+                self.pair_returns = PairReturns::Incomplete;
+                return Ok(None);
+            };
+            return Ok(Some(
+                self.compose_return_pair(low, high, part_bytes, pair_bits),
+            ));
+        }
         self.with_lowering_site(
             LoweringSite {
                 block_idx,
@@ -258,9 +274,8 @@ impl<'a> PreviewBuilder<'a> {
                 let low = this.lower_wrapped_varnode(&low_vn, &mut HashSet::default())?;
                 let high = this.lower_wrapped_varnode(&high_vn, &mut HashSet::default())?;
                 // As in `return_pair_def_materializes_address`.
-                if this.options.calling_convention == CallingConvention::Arm32
-                    && (this.return_pair_part_is_address_like(&high)
-                        || this.return_pair_part_is_address_like(&low))
+                if this.return_pair_part_is_address_like(&high)
+                    || this.return_pair_part_is_address_like(&low)
                 {
                     return Ok(None);
                 }

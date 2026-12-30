@@ -159,6 +159,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
+        if self.options.calling_convention == CallingConvention::SystemVAmd64
+            && self.returns_a_pair()
+        {
+            return Ok(self.lower_return_pair_for_predecessor(
+                pred_idx,
+                return_block,
+                return_term_idx,
+            ));
+        }
         if self.options.is_64bit
             && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
