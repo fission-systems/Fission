@@ -64,6 +64,8 @@ pub const EVT_NOTIFY_SIGNAL: u32 = 0x0000_0200;
 pub const EVT_SIGNAL_EXIT_BOOT_SERVICES: u32 = 0x0000_0201;
 /// `EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE` (UEFI 2.70 §7.1).
 pub const EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE: u32 = 0x6000_0202;
+/// `EFI_OPTIONAL_PTR` disposition flag for `ConvertPointer` (UEFI 2.70 §8.4).
+pub const EFI_OPTIONAL_PTR: u64 = 1;
 
 /// `EFI_EVENT_GROUP_EXIT_BOOT_SERVICES` (`27ABF055-B1B8-4C26-8048-748F37BAA2DF`).
 pub const EFI_EVENT_GROUP_EXIT_BOOT_SERVICES: [u8; 16] = [
@@ -217,6 +219,7 @@ pub struct UefiFirmware {
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
+    virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
     next_event_id: u64,
     events: BTreeMap<u64, UefiEventState>,
@@ -241,6 +244,7 @@ impl UefiFirmware {
             gop,
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
+            virtual_mappings: Vec::new(),
             reset_request: None,
             next_event_id: 1,
             events: BTreeMap::new(),
@@ -789,6 +793,30 @@ impl UefiFirmware {
             EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE,
         );
         EFI_SUCCESS
+    }
+
+    /// Install parsed virtual-to-physical mappings from `SetVirtualAddressMap`.
+    pub fn set_virtual_mappings(&mut self, entries: Vec<(u64, u64, u64)>) {
+        self.virtual_mappings = entries;
+    }
+
+    /// `EFI_RUNTIME_SERVICES::ConvertPointer` (UEFI 2.70 §8.4).
+    pub fn convert_pointer(&self, debug_disposition: u64, old_addr: u64) -> Result<u64, u64> {
+        if !self.virtual_address_map_set {
+            return Err(EFI_UNSUPPORTED);
+        }
+        if old_addr == 0 {
+            return if (debug_disposition & EFI_OPTIONAL_PTR) != 0 {
+                Ok(0)
+            } else {
+                Err(EFI_INVALID_PARAMETER)
+            };
+        }
+        self.virtual_mappings
+            .iter()
+            .find(|&&(ps, pe, _)| old_addr >= ps && old_addr < pe)
+            .map(|&(ps, _, vs)| vs.wrapping_add(old_addr - ps))
+            .ok_or(EFI_NOT_FOUND)
     }
 
     /// `EFI_BOOT_SERVICES::ExitBootServices` (requires exact current `map_key`).

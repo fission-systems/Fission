@@ -71,6 +71,7 @@ pub enum UefiServiceId {
     BsCloseEvent = 45,
     BsCheckEvent = 46,
     BsCreateEventEx = 47,
+    RsConvertPointer = 48,
 }
 
 impl UefiServiceId {
@@ -131,6 +132,7 @@ impl UefiServiceId {
             45 => Some(Self::BsCloseEvent),
             46 => Some(Self::BsCheckEvent),
             47 => Some(Self::BsCreateEventEx),
+            48 => Some(Self::RsConvertPointer),
             _ => None,
         }
     }
@@ -434,6 +436,7 @@ pub fn install_uefi_dispatch_env(
             .trap_addr()
             .to_le_bytes(),
     );
+    rs[0x40..0x48].copy_from_slice(&UefiServiceId::RsConvertPointer.trap_addr().to_le_bytes());
     rs[0x48..0x50].copy_from_slice(&UefiServiceId::RsGetVariable.trap_addr().to_le_bytes());
     rs[0x50..0x58].copy_from_slice(
         &UefiServiceId::RsGetNextVariableName
@@ -481,6 +484,68 @@ pub fn install_uefi_dispatch_env(
     };
     let fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
     Ok((env, fw))
+}
+
+fn dispatch_set_virtual_address_map(
+    fw: &mut UefiFirmware,
+    bus: &SystemBus,
+    map_size: u64,
+    desc_size: u64,
+    desc_ver: u64,
+    map_ptr: u64,
+) -> u64 {
+    let status = fw.set_virtual_address_map();
+    if status != EFI_SUCCESS {
+        return status;
+    }
+    if map_size == 0 || desc_size < 40 || map_ptr == 0 || desc_ver > 1 && desc_ver != 0 {
+        return EFI_SUCCESS;
+    }
+    let count = (map_size / desc_size).min(4096) as usize;
+    let mut mappings = Vec::new();
+    for i in 0..count {
+        let base = map_ptr.wrapping_add((i as u64).saturating_mul(desc_size));
+        let mut raw = [0u8; 40];
+        if bus.read_phys_bytes(base, &mut raw).is_err() {
+            break;
+        }
+        let phys_start = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+        let virt_start = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+        let pages = u64::from_le_bytes(raw[24..32].try_into().unwrap());
+        if virt_start != 0 && pages > 0 {
+            let phys_end = phys_start.saturating_add(pages.saturating_mul(4096));
+            if phys_end > phys_start {
+                mappings.push((phys_start, phys_end, virt_start));
+            }
+        }
+    }
+    fw.set_virtual_mappings(mappings);
+    EFI_SUCCESS
+}
+
+fn dispatch_convert_pointer(
+    fw: &UefiFirmware,
+    bus: &mut SystemBus,
+    disposition: u64,
+    addr_ptr: u64,
+) -> u64 {
+    if addr_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mut raw = [0u8; 8];
+    if bus.read_phys_bytes(addr_ptr, &mut raw).is_err() {
+        return EFI_INVALID_PARAMETER;
+    }
+    let old_addr = u64::from_le_bytes(raw);
+    match fw.convert_pointer(disposition, old_addr) {
+        Ok(new_addr) => {
+            if old_addr != 0 {
+                let _ = bus.write_phys_bytes(addr_ptr, &new_addr.to_le_bytes());
+            }
+            EFI_SUCCESS
+        }
+        Err(status) => status,
+    }
 }
 
 fn dispatch_create_event_ex(fw: &mut UefiFirmware, bus: &mut SystemBus, rcx: u64, rsp: u64) -> u64 {
@@ -721,7 +786,10 @@ pub fn dispatch_uefi_call(
             }
             EFI_SUCCESS
         }
-        UefiServiceId::RsSetVirtualAddressMap => fw.set_virtual_address_map(),
+        UefiServiceId::RsSetVirtualAddressMap => {
+            dispatch_set_virtual_address_map(fw, bus, rcx, rdx, r8, r9)
+        }
+        UefiServiceId::RsConvertPointer => dispatch_convert_pointer(fw, bus, rcx, rdx),
         UefiServiceId::SfsOpenVolume => match fw.sfs_open_volume() {
             Ok(root_ptr) => {
                 let _ = bus.write_phys_bytes(rdx, &root_ptr.to_le_bytes());
@@ -2894,5 +2962,141 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         // SetVirtualAddressMap signals the VirtualAddressChange group event.
         assert_eq!(fw.set_virtual_address_map(), EFI_SUCCESS);
         assert_eq!(fw.is_event_signaled(ev_group_vac), Some(true));
+    }
+
+    #[test]
+    fn uefi_runtime_convert_pointer_translates_virtual_map_entries() {
+        use crate::system::boot::uefi_services::{
+            EFI_NOT_FOUND, EFI_OPTIONAL_PTR, EFI_UNSUPPORTED, EfiMemoryDescriptor,
+        };
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        // RuntimeServices CRC32 remains valid with ConvertPointer at +0x40.
+        let mut rs = [0u8; 144];
+        bus.read_phys_bytes(env.runtime_services, &mut rs).unwrap();
+        let stored_crc = u32::from_le_bytes(rs[16..20].try_into().unwrap());
+        rs[16..20].fill(0);
+        assert_eq!(efi_crc32(&rs), stored_crc);
+        assert_eq!(
+            UefiServiceId::from_trap_addr(bus.read_phys_u64(env.runtime_services + 0x40)),
+            Some(UefiServiceId::RsConvertPointer)
+        );
+
+        let ptr_slot = 0x19_0000u64;
+        let map_buf = 0x19_0100u64;
+        bus.write_phys_bytes(ptr_slot, &0x20_1234u64.to_le_bytes())
+            .unwrap();
+
+        // Before SetVirtualAddressMap, ConvertPointer returns EFI_UNSUPPORTED.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsConvertPointer,
+                0,
+                ptr_slot,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_UNSUPPORTED
+        );
+
+        // Install a runtime virtual mapping: [0x20_0000, 0x20_4000) -> 0xFFFF_F800_0020_0000.
+        assert_eq!(fw.exit_boot_services(fw.map_key), EFI_SUCCESS);
+        let desc = EfiMemoryDescriptor {
+            mem_type: EfiMemoryType::RuntimeServicesData,
+            physical_start: 0x20_0000,
+            virtual_start: 0xFFFF_F800_0020_0000,
+            number_of_pages: 4,
+            attribute: 0x8000_0000_0000_000F,
+        };
+        bus.write_phys_bytes(map_buf, &desc.encode()).unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVirtualAddressMap,
+                EFI_MEMORY_DESCRIPTOR_SIZE as u64,
+                EFI_MEMORY_DESCRIPTOR_SIZE as u64,
+                EFI_MEMORY_DESCRIPTOR_VERSION as u64,
+                map_buf,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+
+        // Mapped address translates cleanly.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsConvertPointer,
+                0,
+                ptr_slot,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(ptr_slot), 0xFFFF_F800_0020_1234);
+
+        // Unmapped address returns EFI_NOT_FOUND.
+        bus.write_phys_bytes(ptr_slot, &0x30_0000u64.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsConvertPointer,
+                0,
+                ptr_slot,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_NOT_FOUND
+        );
+
+        // NULL address respects EFI_OPTIONAL_PTR.
+        bus.write_phys_bytes(ptr_slot, &0u64.to_le_bytes()).unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsConvertPointer,
+                0,
+                ptr_slot,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsConvertPointer,
+                EFI_OPTIONAL_PTR,
+                ptr_slot,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
     }
 }
