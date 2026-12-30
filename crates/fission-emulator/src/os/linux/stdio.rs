@@ -817,6 +817,63 @@ mod tests {
         assert_eq!(emu.guest_stdin(1), b"!");
     }
 
+    fn scanf(emu: &mut Emulator, format: u64, destination: u64) -> i32 {
+        emu.write_register_u64("RDI", format).unwrap();
+        emu.write_register_u64("RSI", destination).unwrap();
+        Scanf.run(emu).unwrap();
+        emu.read_register_u64("RAX").unwrap() as i32
+    }
+
+    /// The byte that ended a field goes back in front of the host's input,
+    /// not in place of it.
+    #[test]
+    fn scanf_goes_on_reading_the_host_after_a_byte_it_put_back() {
+        let mut emu = tiny_emu();
+        let base = 0x402000;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.host_stdin = true;
+        emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"5 6\n7\n".to_vec())));
+        emu.state.write_ram_unwatched(base, b"%d\0").unwrap();
+        let ram = emu.state.ram_space();
+        for expected in [5u32, 6, 7] {
+            assert_eq!(scanf(&mut emu, base, base + 32), 1, "{expected}");
+            let stored = emu.state.read_space(ram, base + 32, 4).unwrap();
+            assert_eq!(stored, expected.to_le_bytes());
+        }
+        assert_eq!(scanf(&mut emu, base, base + 32), -1);
+    }
+
+    #[test]
+    fn scanf_stores_a_field_at_its_declared_width() {
+        let mut emu = tiny_emu();
+        let base = 0x402000;
+        emu.state
+            .page_map
+            .map_region(base, 0x2000, crate::pcode::page_map::prot::RW, true);
+        emu.seed_stdin(b"1.5 -2.25e1 -3 -4 9.5 6");
+        let ram = emu.state.ram_space();
+        for (format, expected) in [
+            (&b"%f\0"[..], 1.5f32.to_le_bytes().to_vec()),
+            (b"%lf\0", (-22.5f64).to_le_bytes().to_vec()),
+            (b"%hd\0", (-3i16).to_le_bytes().to_vec()),
+            (b"%ld\0", (-4i64).to_le_bytes().to_vec()),
+        ] {
+            emu.state.write_ram_unwatched(base, format).unwrap();
+            emu.state
+                .write_ram_unwatched(base + 32, &[0xee; 9])
+                .unwrap();
+            assert_eq!(scanf(&mut emu, base, base + 32), 1, "{format:?}");
+            let stored = emu.state.read_space(ram, base + 32, 9).unwrap();
+            assert_eq!(stored[..expected.len()], expected, "{format:?}");
+            assert!(stored[expected.len()..].iter().all(|byte| *byte == 0xee));
+        }
+        // x87's `long double` is not modelled, so nothing is stored.
+        emu.state.write_ram_unwatched(base, b"%Lf\0").unwrap();
+        assert_eq!(scanf(&mut emu, base, base + 32), 0);
+    }
+
     #[test]
     fn scanf_fgets_and_getchar_match_the_probe() {
         let mut emu = tiny_emu();

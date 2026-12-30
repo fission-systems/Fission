@@ -31,6 +31,7 @@ mod shadow_ops;
 pub mod snapshot;
 pub mod softfloat;
 pub mod srd;
+pub mod system;
 pub mod taint;
 pub mod trace;
 mod typed_call;

@@ -20,7 +20,7 @@ use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
 };
 use fission_loader::loader::LoadedBinary;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -118,6 +118,58 @@ const CALLER_STACK_AUDIT_WINDOW: u64 = 4096;
 
 /// Maximum representative addresses retained in per-run audit summaries.
 const MAX_AUDIT_SAMPLES: usize = 16;
+
+type RegisterLocation = (u64, u64, u32);
+
+/// Register names read by a verify harness stay the same across its many
+/// sampled calls. Cache the emulator's case-insensitive lookup once per name
+/// so a mixed-case SLEIGH name does not scan the language's full register map
+/// for every run.
+#[derive(Default)]
+struct RegisterLocationCache(HashMap<String, Option<RegisterLocation>>);
+
+impl RegisterLocationCache {
+    fn get_or_lookup(
+        &mut self,
+        register_map: &HashMap<String, RegisterLocation>,
+        name: &str,
+    ) -> Option<RegisterLocation> {
+        if let Some(cached) = self.0.get(name) {
+            return *cached;
+        }
+        let location = lookup_register_location(register_map, name);
+        self.0.insert(name.to_owned(), location);
+        location
+    }
+}
+
+/// Match `Emulator::register_location` while resolving a name for the first
+/// time in this harness. Keeping exact and uppercase lookups before the scan
+/// preserves the emulator's register alias precedence.
+fn lookup_register_location(
+    register_map: &HashMap<String, RegisterLocation>,
+    name: &str,
+) -> Option<RegisterLocation> {
+    if let Some(location) = register_map.get(name) {
+        return Some(*location);
+    }
+    let mut uppercase = [0u8; 32];
+    if name.len() <= uppercase.len() {
+        let uppercase = &mut uppercase[..name.len()];
+        uppercase.copy_from_slice(name.as_bytes());
+        uppercase.make_ascii_uppercase();
+        if let Some(location) = std::str::from_utf8(uppercase)
+            .ok()
+            .and_then(|name| register_map.get(name))
+        {
+            return Some(*location);
+        }
+    }
+    register_map
+        .iter()
+        .find(|(register, _)| register.eq_ignore_ascii_case(name))
+        .map(|(_, location)| *location)
+}
 
 /// Exact ABI-derived specification of which addresses belong to a called
 /// function's private stack frame versus observable caller-owned / aliased
@@ -626,6 +678,7 @@ impl ProcessBaseline {
 /// side effects can't leak into the next.
 pub struct EmulatorHarness {
     emu: Emulator,
+    register_locations: RegisterLocationCache,
     baseline_state: MachineState,
     baseline_pc: u64,
     baseline_process: ProcessBaseline,
@@ -1087,6 +1140,7 @@ impl EmulatorHarness {
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
         Ok(Self {
+            register_locations: RegisterLocationCache::default(),
             emu,
             baseline_state,
             baseline_pc,
@@ -1149,6 +1203,11 @@ impl EmulatorHarness {
                 .conditional_exits
                 .iter()
                 .map(|(&site, &target)| (site.wrapping_add(bias), target.wrapping_add(bias)))
+                .collect(),
+            fallthrough_exits: flow
+                .fallthrough_exits
+                .iter()
+                .map(|(&next, &site)| (next.wrapping_add(bias), site.wrapping_add(bias)))
                 .collect(),
             delay_slots: flow
                 .delay_slots
@@ -1546,6 +1605,7 @@ impl EmulatorHarness {
             flow.calls.is_empty()
                 && flow.tail_jumps.is_empty()
                 && flow.return_jumps.is_empty()
+                && flow.fallthrough_exits.is_empty()
                 && !flow.instructions.is_empty(),
             "typed memory observation requires a decoded leaf function"
         );
@@ -1781,6 +1841,15 @@ impl EmulatorHarness {
         u32::from(self.emu.arch.pointer_size) * 8
     }
 
+    /// What a caller on this target leaves above a 32-bit argument of a
+    /// function whose tree was built for `abi`.
+    pub fn word32_extension(
+        &self,
+        abi: fission_midend_core::CallingConvention,
+    ) -> crate::initial_state::Word32Extension {
+        crate::initial_state::Word32Extension::for_target(abi, self.emu.arch.name)
+    }
+
     /// The canonical frame address of the call [`Self::begin_run`] set up:
     /// the stack pointer before the call. A target that pushes its return
     /// address (x86) entered one word below it; one that keeps it in a link
@@ -1891,10 +1960,18 @@ impl EmulatorHarness {
         names
             .iter()
             .filter_map(|n| {
+                let (space, offset, size) = self
+                    .register_locations
+                    .get_or_lookup(&self.emu.register_map, n)?;
+                let size = size as usize;
+                if size > 8 {
+                    return None;
+                }
                 self.emu
-                    .read_register_u64(n)
+                    .state
+                    .read_space_u64(space, offset, size)
                     .ok()
-                    .map(|v| (n.clone(), v as i64))
+                    .map(|value| (n.clone(), value as i64))
             })
             .collect()
     }
@@ -2064,6 +2141,7 @@ impl EmulatorHarness {
             .keys()
             .chain(&flow.tail_jumps)
             .chain(&flow.return_jumps)
+            .chain(flow.fallthrough_exits.keys())
             .copied()
             .collect();
         let breakpoints_match = self
@@ -2077,6 +2155,11 @@ impl EmulatorHarness {
             }
         }
 
+        let outside = |pc: u64| {
+            !instructions_arc.is_empty()
+                && !instructions_arc.contains(&pc)
+                && !flow.fallthrough_exits.contains_key(&pc)
+        };
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -2086,7 +2169,7 @@ impl EmulatorHarness {
             if pc == SENTINEL_RET {
                 break StubbedEnd::Returned(self.emu.read_register_u64(return_reg)?);
             }
-            if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
+            if outside(pc) {
                 break StubbedEnd::LeftDecodedCode(self.loader_addr(pc));
             }
             if flow.return_jumps.contains(&pc) {
@@ -2094,7 +2177,8 @@ impl EmulatorHarness {
                 continue;
             }
             let is_call = flow.calls.contains_key(&pc);
-            if is_call || flow.tail_jumps.contains(&pc) {
+            let fell_from = flow.fallthrough_exits.get(&pc);
+            if is_call || fell_from.is_some() || flow.tail_jumps.contains(&pc) {
                 // A conditional jump out of the function is a tail call only
                 // on the runs where it is taken. Execute it and see where it
                 // went: untaken, execution goes on in this function.
@@ -2138,7 +2222,7 @@ impl EmulatorHarness {
                 }
                 let writes = (stub.writes)(n, &args);
                 calls.push(ObservedCall {
-                    site: self.loader_addr(pc),
+                    site: self.loader_addr(*fell_from.unwrap_or(&pc)),
                     args,
                 });
                 if is_call && flow.calls[&pc].is_none() {
@@ -2191,11 +2275,12 @@ impl EmulatorHarness {
             // from the same `instructions` set. (A per-block observer check
             // used to repeat the allowlist's test; every block goes through
             // the run loop since the JIT is gone, so it could not fire first.)
-            if !instructions_arc.is_empty()
-                && self.emu.pc != SENTINEL_RET
-                && !instructions_arc.contains(&self.emu.pc)
-            {
+            if self.emu.pc != SENTINEL_RET && outside(self.emu.pc) {
                 break StubbedEnd::LeftDecodedCode(self.loader_addr(self.emu.pc));
+            }
+            // Not in the allowlist either, so the run may have halted there.
+            if flow.fallthrough_exits.contains_key(&self.emu.pc) {
+                continue;
             }
             match outcome {
                 RunOutcome::HitBreakpoint(_) => continue,
