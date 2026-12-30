@@ -77,6 +77,10 @@ pub enum DefaultNan {
     /// extended 7fff ffffffff ffffffff): the NaN the m68k FPU creates
     /// (M68000 Family PRM, "Not-a-Numbers").
     AllOnes,
+    /// PA-RISC quiet NaN (PA-RISC 1.1, "IEEE floating-point formats"): the
+    /// most significant fraction bit is clear and the next one set (binary32
+    /// 0x7fa00000; binary64 0x7ff4000000000000), as `qemu-hppa` produces.
+    PaRisc,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be

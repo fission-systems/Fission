@@ -133,8 +133,8 @@ define register offset=0x6000 size=4 [
 ];
 
 # special hidden registers to support the nullify and delay slot features of PA-RISC
-define register offset=0x7000 size=1 [nullifyCond nullifyNextCond branchCond branchExecuted]; 
-define register offset=0x7100 size=4 [branchIndDest nullifyCondResult];
+define register offset=0x7000 size=1 [nullifyCond nullifyNextCond branchCond branchExecuted branchTaken]; 
+define register offset=0x7100 size=4 [branchIndDest nullifyCondResult addCondA addCondB addCondC zeroSink unitResult unitCarry];
 
 define register offset=0x7200 size=12   contextreg;
 define context contextreg
@@ -153,6 +153,7 @@ define context contextreg
 #    branchIsCond    = (8,8) noflow
 #    branchIsCall    = (9,9) noflow
  branchIsReturn  = (10,10) noflow # used for returns
+ setsNullify   = (11,11) noflow # the parsed instruction nullifies conditionally
  padding = (10,31) noflow
  branchImmDest = (32,63) noflow  
  temp32 = (64,95) noflow
@@ -277,7 +278,7 @@ define token instr(32)
     im14		= (0,13)
     im14less0	= (1,13)
     im11		= (0,10) signed
-    im11less0	= (1,11)
+    im11less0	= (1,10)
     sim5		= (0,4) signed
     im5			= (0,4)
     im5less0	= (1,4)
@@ -457,28 +458,58 @@ attach names [ fusedfmt ] [
 
 immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 
+# A delay-slot instruction that nullifies conditionally nullifies the next instruction
+# executed, which after a taken branch is the target. Calls are left alone: the
+# callee's first instruction is not a place compilers nullify.
+nullSkipDest: skipDest is branchImmDest [ skipDest = branchImmDest + 4; ] { export *:$(ADDRSIZE) skipDest; }
+delayGoto: is setsNullify=1 & nullSkipDest {
+	if (!(nullifyNextCond && branchTaken)) goto <plain>;
+	nullifyNextCond = 0;
+	goto nullSkipDest;
+	<plain>
+}
+delayGoto: is setsNullify=0 & nullSkipDest { }
+delayGotoInd: is setsNullify=1 {
+	if (!(nullifyNextCond && branchTaken)) goto <plain>;
+	nullifyNextCond = 0;
+	dest:$(ADDRSIZE) = branchIndDest + 4; goto [dest];
+	<plain>
+}
+delayGotoInd: is setsNullify=0 { }
+delayReturn: is setsNullify=1 {
+	if (!(nullifyNextCond && branchTaken)) goto <plain>;
+	nullifyNextCond = 0;
+	dest:$(ADDRSIZE) = branchIndDest + 4; return [dest];
+	<plain>
+}
+delayReturn: is setsNullify=0 { }
+
 # previous instruction was a branch, but this instruction was not nullified
 # but branch instruction could have been nullified
 # branchType = 0, unconditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=0 & branchCouldBeNullified=1 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=0 & branchCouldBeNullified=1 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond = 0;
 	local previousBranchExecuted = branchExecuted;
         branchCond = 0;
 	branchExecuted = 0;
 	build instruction;
+	branchTaken = previousBranchExecuted;
+	build delayGoto;
 	if ( previousBranchExecuted ) goto immediateDest;
 	nullifyCond=nullifyNextCond;
 }
 
 # previous instruction was a branch, but this instruction was not nullified
 # branchType = 0, unconditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=0 & branchCouldBeNullified=0 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=0 & branchCouldBeNullified=0 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond = 0;
         branchCond = 0;
 	branchExecuted=0;
 	build instruction;
+	branchTaken = 1;
+	build delayGoto;
 	goto immediateDest;
 }
 
@@ -512,7 +543,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # the preceding instruction was a branch that may or may not have been taken and may or may not have been nullified
 # but was not nullifying itself (the delay slot must execute)
 # this doesn't handle the case where the instruction in the branch delay slot nullifies the next instruction
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=2 & branchCouldBeNullified=1 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=2 & branchCouldBeNullified=1 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond=0;
 	local previousBranchExecuted = branchExecuted;
@@ -520,6 +551,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	local previousBranchCond = branchCond;
         branchCond = 0;
 	build instruction;
+	branchTaken = previousBranchCond && previousBranchExecuted;
+	build delayGoto;
 	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 	nullifyCond=nullifyNextCond;
 }
@@ -528,13 +561,15 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # the preceding instruction was a branch that may or may not have been taken and may or may not have been nullified
 # but was not nullifying itself (the delay slot must execute)
 # this doesn't handle the case where the instruction in the branch delay slot nullifies the next instruction
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=2 & branchCouldBeNullified=0 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=2 & branchCouldBeNullified=0 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond = 0;
 	branchExecuted = 0;
 	local previousBranchCond = branchCond;
         branchCond = 0;
 	build instruction;
+	branchTaken = previousBranchCond;
+	build delayGoto;
 	if (previousBranchCond) goto immediateDest;
 	nullifyCond=nullifyNextCond;}
 
@@ -568,13 +603,15 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # branchType = 4, unconditional indirect branch
 # the preceding instruction was a branch that did not nullify its branch delay slot inst
 # The branch is indirect and may have been nullified
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=1 & branchType=4 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=1 & branchType=4 & instruction & delayGotoInd [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond = 0;
 	local previousBranchExecuted = branchExecuted;
 	branchExecuted = 0;
 	build instruction;
 	if ( ! previousBranchExecuted ) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
@@ -584,19 +621,23 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # the preceding instruction was a branch that did not nullify its branch delay slot inst
 # The branch is indirect and WAS NOT nullified
 #
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=0 & branchType=4 & instruction & branchIsReturn=0 [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=0 & branchType=4 & instruction & branchIsReturn=0 & delayGotoInd [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond = 0;
 	branchExecuted = 0;
 	build instruction;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 }
 
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=0 & branchType=4 & instruction & branchIsReturn=1 [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchCouldBeNullified=0 & branchType=4 & instruction & branchIsReturn=1 & delayReturn [ phase=1; ] {
         nullifyCond = 0;
         nullifyNextCond = 0;
         branchExecuted = 0;
         build instruction;
+        branchTaken = 1;
+        build delayReturn;
         return [branchIndDest];
 }
 
@@ -626,7 +667,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # branchType = 6, conditional indirect branch
 # previous instruction was a conditional branch that may or may not be taken and may have been nullified
 # however, the branch does not nullify the inst in its branch delay slot
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=6 & branchCouldBeNullified=1 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=6 & branchCouldBeNullified=1 & instruction & delayGotoInd [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond=0;
 	local previousBranchExecuted = branchExecuted;
@@ -635,6 +676,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	branchExecuted = 0;
 	build instruction;
 	if ( ! previousBranchExecuted || ! previousBranchCond) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
@@ -643,7 +686,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 # branchType = 6, conditional indirect branch
 # previous instruction was a conditional branch that may or may not be taken and may have been nullified
 # however, the branch does not nullify the inst in its branch delay slot
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=6 & branchCouldBeNullified=0 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=0 & branchType=6 & branchCouldBeNullified=0 & instruction & delayGotoInd [ phase=1; ] {
 	nullifyCond = 0;
 	nullifyNextCond=0;
 	branchExecuted = 0;
@@ -651,6 +694,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
         branchCond = 0;
 	build instruction;
 	if ( ! previousBranchCond ) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
@@ -690,7 +735,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 #
 
 # branchType = 0, unconditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=0 & branchCouldBeNullified=1 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=0 & branchCouldBeNullified=1 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond = 0;
@@ -699,12 +744,14 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	if (nullify) goto <skip>;
 	build instruction;
 	<skip>
+	branchTaken = previousBranchExecuted;
+	build delayGoto;
 	if ( previousBranchExecuted ) goto immediateDest;
 	nullifyCond=nullifyNextCond;
 }
 
 # branchType = 0, unconditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=0 & branchCouldBeNullified=0 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=0 & branchCouldBeNullified=0 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond = 0;
@@ -712,6 +759,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	if (nullify) goto <skip>;
 	build instruction;
 	<skip>
+	branchTaken = 1;
+	build delayGoto;
 	goto immediateDest;
 }
 
@@ -744,7 +793,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 }
 
 # branchType = 2, conditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=2 & branchCouldBeNullified=1 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=2 & branchCouldBeNullified=1 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond=0;
@@ -755,12 +804,14 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	if (nullify) goto <skip>;
 	build instruction;
 	<skip>
+	branchTaken = previousBranchCond && previousBranchExecuted;
+	build delayGoto;
 	if (previousBranchCond && previousBranchExecuted) goto immediateDest;
 	nullifyCond=nullifyNextCond;
 }
 
 # branchType = 2, conditional immediate branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=2 & branchCouldBeNullified=0 & instruction & immediateDest [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=2 & branchCouldBeNullified=0 & instruction & immediateDest & delayGoto [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond=0;
@@ -770,6 +821,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	if (nullify) goto <skip>;
 	build instruction;
 	<skip>
+	branchTaken = previousBranchCond;
+	build delayGoto;
 	if (previousBranchCond) goto immediateDest;
 	nullifyCond=nullifyNextCond;
 }
@@ -808,7 +861,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 }
 
 # branchType = 4, unconditional indirect branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=4 & branchCouldBeNullified=1 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=4 & branchCouldBeNullified=1 & instruction & delayGotoInd [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond = 0;
@@ -818,13 +871,15 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 		build instruction;
 	<wasnullified>
 	if ( ! previousBranchExecuted ) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
 }
 
 # branchType = 4, unconditional indirect branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=4 & branchCouldBeNullified=0 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=4 & branchCouldBeNullified=0 & instruction & delayGotoInd [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond = 0;
@@ -832,6 +887,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 	if (nullify) goto <wasnullified>;
 		build instruction;
 	<wasnullified>
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 }
 
@@ -864,7 +921,7 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 }
 
 # branchType = 6, conditional indirect branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=6 & branchCouldBeNullified=1 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=6 & branchCouldBeNullified=1 & instruction & delayGotoInd [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond=0;
@@ -876,13 +933,15 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 		build instruction;
 	<wasnullified>
 	if ( ! previousBranchExecuted || ! previousBranchCond) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
 }
 
 # branchType = 6, conditional indirect branch
-:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=6 & branchCouldBeNullified=0 & instruction [ phase=1; ] {
+:^instruction is phase=0 & branchEnable=1 & nullifyEnable=1 & branchType=6 & branchCouldBeNullified=0 & instruction & delayGotoInd [ phase=1; ] {
 	local nullify = nullifyCond;
 	nullifyCond = 0;
 	nullifyNextCond=0;
@@ -893,6 +952,8 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 		build instruction;
 	<wasnullified>
 	if ( ! previousBranchCond) goto <skip>;
+	branchTaken = 1;
+	build delayGotoInd;
 	goto [branchIndDest];
 	<skip>
 	nullifyCond=nullifyNextCond;
@@ -942,12 +1003,15 @@ immediateDest: is branchImmDest { export *:$(ADDRSIZE) branchImmDest; }
 R1: reg1					is reg1 & reg1=0 { export 0:$(REGSIZE); }
 R1: reg1					is reg1 { export reg1; }
 R1dst: reg1					is reg1 { export reg1; }
+R1dst: reg1					is reg1 & reg1=0 { export zeroSink; }
 
 R2: reg2					is reg2 & reg2=0 { export 0:$(REGSIZE); }
 R2: reg2					is reg2 { export reg2; }
 R2dst: reg2					is reg2 { export reg2; }
+R2dst: reg2					is reg2 & reg2=0 { export zeroSink; }
 
 RT:	t						is t { export t; }
+RT:	t						is t & t=0 { export zeroSink; }
 
 RB: b						is b & b=0 { export 0:$(REGSIZE); }
 RB: b						is b  { export b; }
@@ -1176,69 +1240,69 @@ FPRT32: fpt^"R"					is fptx = 1 & fpt & fpthalf = 31 { export fr31R; }
 
 fpcmp: ",FALSE?"		is fpcond=0 { result:1 = 0; export result; }
 fpcmp: ",false"			is fpcond=1 { result:1 = 0; export result; }
-fpcmp: ",?"				is fpcond=2 { result:1 = 0; export result; }
-fpcmp: ",!<=>"			is fpcond=3 { result:1 = 0; export result; }
-fpcmp: ",="				is fpcond=4 & FPR132 & FPR232 { result:1 = FPR232 f== FPR132; export result; }
-fpcmp: ",=T"			is fpcond=5 & FPR132 & FPR232 { result:1 = FPR232 f== FPR132; export result; }
-fpcmp: ",?="			is fpcond=6 & FPR132 & FPR232 { result:1 = FPR232 f== FPR132; export result; }
-fpcmp: ",!<>"			is fpcond=7 & FPR132 & FPR232 { result:1 = FPR232 f== FPR132; export result; }
-fpcmp: ",!?>="			is fpcond=8 & FPR132 & FPR232  { result:1 = FPR232 f< FPR132; export result; }
-fpcmp: ",<"				is fpcond=9 & FPR132 & FPR232  { result:1 = FPR232 f< FPR132; export result; }
-fpcmp: ",?<"			is fpcond=10 & FPR132 & FPR232 { result:1 = FPR232 f< FPR132; export result; }
-fpcmp: ",!>="			is fpcond=11 & FPR132 & FPR232 { result:1 = FPR232 f< FPR132; export result; }
-fpcmp: ",!?>"			is fpcond=12 & FPR132 & FPR232 { result:1 = FPR232 f<= FPR132; export result; }
-fpcmp: ",<="			is fpcond=13 & FPR132 & FPR232 { result:1 = FPR232 f<= FPR132; export result; }
-fpcmp: ",?<="			is fpcond=14 & FPR132 & FPR232 { result:1 = FPR232 f<= FPR132; export result; }
-fpcmp: ",!>"			is fpcond=15 & FPR132 & FPR232 { result:1 = FPR232 f<= FPR132; export result; }
-fpcmp: ",!?<="			is fpcond=16 & FPR132 & FPR232 { result:1 = FPR232 f> FPR132; export result; }
-fpcmp: ",>"				is fpcond=17 & FPR132 & FPR232 { result:1 = FPR232 f> FPR132; export result; }
-fpcmp: ",?>"			is fpcond=18 & FPR132 & FPR232 { result:1 = FPR232 f> FPR132; export result; }
-fpcmp: ",!<="			is fpcond=19 & FPR132 & FPR232 { result:1 = FPR232 f> FPR132; export result; }
-fpcmp: ",!?<"			is fpcond=20 & FPR132 & FPR232 { result:1 = FPR232 f>= FPR132; export result; }
-fpcmp: ",>="			is fpcond=21 & FPR132 & FPR232 { result:1 = FPR232 f>= FPR132; export result; }
-fpcmp: ",?>="			is fpcond=22 & FPR132 & FPR232 { result:1 = FPR232 f>= FPR132; export result; }
-fpcmp: ",!<;"			is fpcond=23 & FPR132 & FPR232 { result:1 = FPR232 f>= FPR132; export result; }
-fpcmp: ",!?="			is fpcond=24 & FPR132 & FPR232 { result:1 = FPR232 f!= FPR132; export result; }
-fpcmp: ",<>"			is fpcond=25 & FPR132 & FPR232 { result:1 = FPR232 f!= FPR132; export result; }
-fpcmp: ",!="			is fpcond=26 & FPR132 & FPR232 { result:1 = FPR232 f!= FPR132; export result; }
-fpcmp: ",!=T"			is fpcond=27 & FPR132 & FPR232 { result:1 = FPR232 f!= FPR132; export result; }
-fpcmp: ",!?"			is fpcond=28 { result:1 = 1; export result; }
-fpcmp: ",<=>"			is fpcond=29 { result:1 = 1; export result; }
-fpcmp: ",TRUE?"			is fpcond=30 { result:1 = 1; export result; }
-fpcmp: ",TRUE"			is fpcond=31 { result:1 = 1; export result; }
+fpcmp: ",?"				is fpcond=2 & FPR132 & FPR232 { result:1 = nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!<=>"			is fpcond=3 & FPR132 & FPR232 { result:1 = nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",="				is fpcond=4 & FPR132 & FPR232 { result:1 = (FPR232 f== FPR132); export result; }
+fpcmp: ",=T"			is fpcond=5 & FPR132 & FPR232 { result:1 = (FPR232 f== FPR132); export result; }
+fpcmp: ",?="			is fpcond=6 & FPR132 & FPR232 { result:1 = (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!<>"			is fpcond=7 & FPR132 & FPR232 { result:1 = (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?>="			is fpcond=8 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132); export result; }
+fpcmp: ",<"				is fpcond=9 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132); export result; }
+fpcmp: ",?<"			is fpcond=10 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!>="			is fpcond=11 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?>"			is fpcond=12 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",<="			is fpcond=13 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",?<="			is fpcond=14 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!>"			is fpcond=15 & FPR132 & FPR232 { result:1 = (FPR232 f< FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?<="			is fpcond=16 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132); export result; }
+fpcmp: ",>"				is fpcond=17 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132); export result; }
+fpcmp: ",?>"			is fpcond=18 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!<="			is fpcond=19 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?<"			is fpcond=20 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",>="			is fpcond=21 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",?>="			is fpcond=22 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!<;"			is fpcond=23 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?="			is fpcond=24 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132); export result; }
+fpcmp: ",<>"			is fpcond=25 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132); export result; }
+fpcmp: ",!="			is fpcond=26 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!=T"			is fpcond=27 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",!?"			is fpcond=28 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",<=>"			is fpcond=29 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || (FPR232 f== FPR132); export result; }
+fpcmp: ",TRUE?"			is fpcond=30 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
+fpcmp: ",TRUE"			is fpcond=31 & FPR132 & FPR232 { result:1 = (FPR232 f> FPR132) || (FPR232 f< FPR132) || (FPR232 f== FPR132) || nan(FPR232) || nan(FPR132); export result; }
 
 fpcmp64: ",FALSE?"		is fpcond=0 { result:1 = 0; export result; }
 fpcmp64: ",false"		is fpcond=1 { result:1 = 0; export result; }
-fpcmp64: ",?"			is fpcond=2 { result:1 = 0; export result; }
-fpcmp64: ",!<=>;"		is fpcond=3 { result:1 = 0; export result; }
-fpcmp64: ",="			is fpcond=4 & FPR164 & FPR264 { result:1 = FPR264 f== FPR164; export result; }
-fpcmp64: ",=T"			is fpcond=5 & FPR164 & FPR264 { result:1 = FPR264 f== FPR164; export result; }
-fpcmp64: ",?="			is fpcond=6 & FPR164 & FPR264 { result:1 = FPR264 f== FPR164; export result; }
-fpcmp64: ",!<>"			is fpcond=7 & FPR164 & FPR264 { result:1 = FPR264 f== FPR164; export result; }
-fpcmp64: ",!?>="		is fpcond=8 & FPR164 & FPR264 { result:1 = FPR264 f< FPR164; export result; }
-fpcmp64: ",<"			is fpcond=9 & FPR164 & FPR264 { result:1 = FPR264 f< FPR164; export result; }
-fpcmp64: ",?<"			is fpcond=10 & FPR164 & FPR264 { result:1 = FPR264 f< FPR164; export result; }
-fpcmp64: ",!>="			is fpcond=11 & FPR164 & FPR264 { result:1 = FPR264 f< FPR164; export result; }
-fpcmp64: ",!?>"			is fpcond=12 & FPR164 & FPR264 { result:1 = FPR264 f<= FPR164; export result; }
-fpcmp64: ",<="			is fpcond=13 & FPR164 & FPR264 { result:1 = FPR264 f<= FPR164; export result; }
-fpcmp64: ",?<="			is fpcond=14 & FPR164 & FPR264 { result:1 = FPR264 f<= FPR164; export result; }
-fpcmp64: ",!>"			is fpcond=15 & FPR164 & FPR264 { result:1 = FPR264 f<= FPR164; export result; }
-fpcmp64: ",!?<="		is fpcond=16 & FPR164 & FPR264 { result:1 = FPR264 f> FPR164; export result; }
-fpcmp64: ",>"			is fpcond=17 & FPR164 & FPR264 { result:1 = FPR264 f> FPR164; export result; }
-fpcmp64: ",?>"			is fpcond=18 & FPR164 & FPR264 { result:1 = FPR264 f> FPR164; export result; }
-fpcmp64: ",!<="			is fpcond=19 & FPR164 & FPR264 { result:1 = FPR264 f> FPR164; export result; }
-fpcmp64: ",!?<"			is fpcond=20 & FPR164 & FPR264 { result:1 = FPR264 f>= FPR164; export result; }
-fpcmp64: ",>="			is fpcond=21 & FPR164 & FPR264 { result:1 = FPR264 f>= FPR164; export result; }
-fpcmp64: ",?>="			is fpcond=22 & FPR164 & FPR264 { result:1 = FPR264 f>= FPR164; export result; }
-fpcmp64: ",!<"			is fpcond=23 & FPR164 & FPR264 { result:1 = FPR264 f>= FPR164; export result; }
-fpcmp64: ",!?="			is fpcond=24 & FPR164 & FPR264 { result:1 = FPR264 f!= FPR164; export result; }
-fpcmp64: ",<>"			is fpcond=25 & FPR164 & FPR264 { result:1 = FPR264 f!= FPR164; export result; }
-fpcmp64: ",!="			is fpcond=26 & FPR164 & FPR264 { result:1 = FPR264 f!= FPR164; export result; }
-fpcmp64: ",!=T"			is fpcond=27 & FPR164 & FPR264 { result:1 = FPR264 f!= FPR164; export result; }
-fpcmp64: ",!?"			is fpcond=28 { result:1 = 1; export result; }
-fpcmp64: ",<=>"			is fpcond=29 { result:1 = 1; export result; }
-fpcmp64: ",TRUE?"		is fpcond=30 { result:1 = 1; export result; }
-fpcmp64: ",TRUE"		is fpcond=31 { result:1 = 1; export result; }
+fpcmp64: ",?"			is fpcond=2 & FPR164 & FPR264 { result:1 = nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!<=>;"		is fpcond=3 & FPR164 & FPR264 { result:1 = nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",="			is fpcond=4 & FPR164 & FPR264 { result:1 = (FPR264 f== FPR164); export result; }
+fpcmp64: ",=T"			is fpcond=5 & FPR164 & FPR264 { result:1 = (FPR264 f== FPR164); export result; }
+fpcmp64: ",?="			is fpcond=6 & FPR164 & FPR264 { result:1 = (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!<>"			is fpcond=7 & FPR164 & FPR264 { result:1 = (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?>="		is fpcond=8 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164); export result; }
+fpcmp64: ",<"			is fpcond=9 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164); export result; }
+fpcmp64: ",?<"			is fpcond=10 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!>="			is fpcond=11 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?>"			is fpcond=12 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",<="			is fpcond=13 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",?<="			is fpcond=14 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!>"			is fpcond=15 & FPR164 & FPR264 { result:1 = (FPR264 f< FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?<="		is fpcond=16 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164); export result; }
+fpcmp64: ",>"			is fpcond=17 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164); export result; }
+fpcmp64: ",?>"			is fpcond=18 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!<="			is fpcond=19 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?<"			is fpcond=20 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",>="			is fpcond=21 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",?>="			is fpcond=22 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!<"			is fpcond=23 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?="			is fpcond=24 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164); export result; }
+fpcmp64: ",<>"			is fpcond=25 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164); export result; }
+fpcmp64: ",!="			is fpcond=26 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!=T"			is fpcond=27 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",!?"			is fpcond=28 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",<=>"			is fpcond=29 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || (FPR264 f== FPR164); export result; }
+fpcmp64: ",TRUE?"		is fpcond=30 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
+fpcmp64: ",TRUE"		is fpcond=31 & FPR164 & FPR264 { result:1 = (FPR264 f> FPR164) || (FPR264 f< FPR164) || (FPR264 f== FPR164) || nan(FPR264) || nan(FPR164); export result; }
  	
 
 #################################
@@ -1433,7 +1497,7 @@ ShiftCond:				is c=6 & RT { tmp:1 = (((nullifyCondResult >> ($(REGSIZE)*8 - 1)) 
 ShiftCond:				is c=7 & RT { tmp:1 = ((nullifyCondResult & 0x1) == 0) ; export tmp; } # rightmost bit is zero (even)
 
 ShiftCondNullify:	is c=0 { }
-ShiftCondNullify:	is ShiftCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+ShiftCondNullify:	is ShiftCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = ShiftCond;
 }
@@ -1449,7 +1513,7 @@ DepCond:				is c=6 { tmp:1 = (nullifyCondResult s>= 0) ; export tmp; } # leftmos
 DepCond:				is c=7 { tmp:1 = ((nullifyCondResult & 0x1) == 0) ; export tmp; } # rightmost bit is zero (even)
 
 DepCondNullify:	is c=0 { }
-DepCondNullify:	is DepCond [nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+DepCondNullify:	is DepCond [nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = DepCond;
 }
@@ -1465,7 +1529,7 @@ ExtrCond:				is c=6 { tmp:1 = (((nullifyCondResult >> ($(REGSIZE)*8 - 1)) & 1) =
 ExtrCond:				is c=7 { tmp:1 = ((nullifyCondResult & 0x1) == 0); export tmp; } # rightmost bit is zero (even)
 
 ExtrCondNullify:	is c=0 { }
-ExtrCondNullify:	is ExtrCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+ExtrCondNullify:	is ExtrCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = ExtrCond;
 }
@@ -1482,17 +1546,17 @@ BBCond:					is c=6 & R1 & bboffset { tmp:1 = ((R1 >> (31-bboffset)) & 0x1) == 0 
 # unit conditions for checking byte ranges within a word
 #
 RegUnitCond:		is c=0 { export 0:1; } # never
-RegUnitCond:		is c=2 & RT  { tmp:1 = (RT:1 == 0) || ((RT:2 & 0xFF00) == 0) || ((RT:3 & 0xFF0000) == 0) || ((RT & 0xFF000000) == 0)   ; export tmp; } # some byte zero
-RegUnitCond:		is c=3 & RT { tmp:1 = ((RT:2 & 0xFFFF) == 0) || ((RT & 0xFFFF0000) == 0) ; export tmp; } # some halfword zero
-RegUnitCond:		is c=4  { export 0:1; } # some digit carry -- TODO FIGURE OUT BCD
-RegUnitCond:		is c=6  { export 0:1; } # some byte carry -- TODO BCD
-RegUnitCond:		is c=7  { export 0:1; } # some halfword carry -- TODO BCD
+RegUnitCond:		is c=2  { tmp:1 = (unitResult:1 == 0) || ((unitResult:2 & 0xFF00) == 0) || ((unitResult:3 & 0xFF0000) == 0) || ((unitResult & 0xFF000000) == 0)   ; export tmp; } # some byte zero
+RegUnitCond:		is c=3 { tmp:1 = ((unitResult:2 & 0xFFFF) == 0) || ((unitResult & 0xFFFF0000) == 0) ; export tmp; } # some halfword zero
+RegUnitCond:		is c=4  { tmp:1 = (unitCarry & 0x88888888) != 0; export tmp; } # some digit carry
+RegUnitCond:		is c=6  { tmp:1 = (unitCarry & 0x80808080) != 0; export tmp; } # some byte carry
+RegUnitCond:		is c=7  { tmp:1 = (unitCarry & 0x80008000) != 0; export tmp; } # some halfword carry
 
 UnitCond: ""			is RegUnitCond & fv=0 { export RegUnitCond; }
 UnitCond: ""			is RegUnitCond & fv=1 { tmp:1 = ! RegUnitCond; export tmp; }
 
 UnitCondNullify:	is c=0 & fv=0 { }
-UnitCondNullify:	is UnitCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+UnitCondNullify:	is UnitCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = UnitCond;
 }
@@ -1504,19 +1568,19 @@ UnitCondSym: InvUnitCondSym	is InvUnitCondSym & fv=1 { }
 ##### The Add Conditions from table 5-4 on page 5-5
 #
 RegAddCond: 		is c = 0 { export 0:1; } # never
-RegAddCond: 		is c = 1 & R1 & R2 { tmp:1 = (R1 == R2) ; export tmp; } # equal
-RegAddCond: 		is c = 2 & R1 & R2 { tmp:1 = (R1 s< -R2) ; export tmp; } # signed less than negative of R2 
-RegAddCond: 		is c = 3 & R1 & R2 { tmp:1 = (R1 s<= R2) ; export tmp; } # signed less than or equal to R2
-RegAddCond: 		is c = 4 & R1 & R2 { tmp:1 = ! carry(R1,R2) ; export tmp; } # unsigned sum does not overflow
-RegAddCond: 		is c = 5 & R1 & R2 { tmp:1 = (R1 + R2) == 0 ; export tmp; } # sum is zero or no overflow (why two definitions??)
-RegAddCond: 		is c = 6 & R1 & R2 { tmp:1 = scarry(R1,R2); export tmp; } # signed sum overflows
-RegAddCond: 		is c = 7 & R1 & R2 { tmp:1 = ((R1+R2) & 0x1) == 0x1 ; export tmp; } # sum is odd
+RegAddCond: 		is c = 1 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0); export tmp; }
+RegAddCond: 		is c = 2 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s< 0); export tmp; }
+RegAddCond: 		is c = 3 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s<= 0); export tmp; }
+RegAddCond: 		is c = 4 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (carryOut == 0); export tmp; }
+RegAddCond: 		is c = 5 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0) || (carryOut == 0); export tmp; }
+RegAddCond: 		is c = 6 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide != sext(res)); export tmp; }
+RegAddCond: 		is c = 7 & R1 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = ((res & 1) != 0); export tmp; }
 
 AddCond:			is RegAddCond & fv=0 { export RegAddCond; }
 AddCond:			is RegAddCond & fv=1 { tmp:1 = ! RegAddCond; export tmp; }
 
 AddCondNullify:	is c=0 & fv=0 { }
-AddCondNullify:	is AddCond [ nullifyEnable=1; globalset(inst_next, nullifyEnable); ]
+AddCondNullify:	is AddCond [ nullifyEnable=1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = AddCond;
 }
@@ -1525,13 +1589,13 @@ AddCondSym: RegAddCondSym	is RegAddCondSym & fv=0 { }
 AddCondSym: InvAddCondSym	is InvAddCondSym & fv=1 { }
 
 RegAddCondI: 		is c = 0 { export 0:1; } # never
-RegAddCondI: 		is c = 1 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = (val == -R2) ; export tmp; } # equal to negated
-RegAddCondI: 		is c = 2 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = (val s< -R2) ; export tmp; } # signed less than negated R2 
-RegAddCondI: 		is c = 3 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = (val s<= -R2) ; export tmp; } # signed less than or equal to R2
-RegAddCondI: 		is c = 4 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = ! carry(val,R2) ; export tmp; } # unsigned sum does not overflow
-RegAddCondI: 		is c = 5 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = (val + R2) == 0 ; export tmp; } # sum is zero or no overflow (why two definitions??)
-RegAddCondI: 		is c = 6 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = scarry(val,R2); export tmp; } # signed sum overflows
-RegAddCondI: 		is c = 7 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp:1 = ((val+R2) & 0x1) == 0x1 ; export tmp; } # sum is odd
+RegAddCondI: 		is c = 1 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0); export tmp; }
+RegAddCondI: 		is c = 2 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s< 0); export tmp; }
+RegAddCondI: 		is c = 3 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s<= 0); export tmp; }
+RegAddCondI: 		is c = 4 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (carryOut == 0); export tmp; }
+RegAddCondI: 		is c = 5 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0) || (carryOut == 0); export tmp; }
+RegAddCondI: 		is c = 6 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide != sext(res)); export tmp; }
+RegAddCondI: 		is c = 7 & highlse5 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = ((res & 1) != 0); export tmp; }
 
 
 # Some notes-
@@ -1543,40 +1607,25 @@ RegAddCondI: 		is c = 7 & highlse5 & R2 { val:$(REGSIZE) = sext(highlse5:1); tmp
 
 RegAddCondI11: is c = 0 { export 0:1; } # never
 
-RegAddCondI11: is temp32 & c = 1 & lse11 & R2 {
-                                val:8 = sext(temp32:2); tmp_R2:8 = sext(R2);
-				tmp:1 = (val == -tmp_R2) ; export tmp; } # equal
+RegAddCondI11: is temp32 & c = 1 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0); export tmp; }
 
-RegAddCondI11: is temp32 & c = 2 & lse11 & R2 {
-                                val:8 = sext(temp32:2); tmp_R2:8 = sext(R2);
-				tmp:1 = (val s< -tmp_R2) ; export tmp; } # signed less than negative of R2
+RegAddCondI11: is temp32 & c = 2 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s< 0); export tmp; }
 
-RegAddCondI11: is temp32 & c = 3 & lse11 & R2 {
-				val:8 = sext(temp32:2); tmp_R2:8 = sext(R2);
-				tmp:1 = (val s<= -tmp_R2) ; export tmp; } # signed less than or equal to R2
+RegAddCondI11: is temp32 & c = 3 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s<= 0); export tmp; }
 
-RegAddCondI11: is temp32 & c = 4 & lse11 & R2 {
-				val:$(REGSIZE) = sext(temp32:2);
-				tmp:1 = ! carry(val,R2) ; export tmp; } # unsigned sum does not overflow
+RegAddCondI11: is temp32 & c = 4 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (carryOut == 0); export tmp; }
 
-RegAddCondI11: is temp32 & c = 5 & lse11 & R2 {
-				# Don't need 64-bit arithmetic here
-				val:$(REGSIZE) = sext(temp32:2);
-				tmp:1 = (val + R2) == 0 ; export tmp; } # sum is zero or no overflow (why two definitions??)
+RegAddCondI11: is temp32 & c = 5 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0) || (carryOut == 0); export tmp; }
 
-RegAddCondI11: is temp32 & c = 6 & lse11 & R2 {
-				val:$(REGSIZE) = sext(temp32:2);
-				tmp:1 = scarry(val,R2); export tmp; } # signed sum overflows
+RegAddCondI11: is temp32 & c = 6 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide != sext(res)); export tmp; }
 
-RegAddCondI11: is temp32 & c = 7 & lse11 & R2 {
-				val:8 = sext(temp32:2); tmp_R2:8 = sext(R2);
-				tmp:1 = ((val+tmp_R2) & 0x1) == 0x1 ; export tmp; } # sum is odd
+RegAddCondI11: is temp32 & c = 7 & lse11 & R2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = ((res & 1) != 0); export tmp; }
 
 AddCondI11:		is RegAddCondI11 & fv=0 { export RegAddCondI11; }
 AddCondI11:		is RegAddCondI11 & fv=1 { temp:1 = ! RegAddCondI11; export temp; }
 
 AddCondI11Nullify:	is c=0 & fv=0 { }
-AddCondI11Nullify:	is AddCondI11 [ nullifyEnable=1; globalset(inst_next, nullifyEnable); ]
+AddCondI11Nullify:	is AddCondI11 [ nullifyEnable=1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = AddCondI11;
 }
@@ -1597,7 +1646,7 @@ CSCond: 	is fv=0 & RegCSCond { export RegCSCond; }
 CSCond: 	is fv=1 & RegCSCond { tmp:1 = ! RegCSCond; export tmp; }
 
 CSCondNullify:	is c=0 & fv=0 { }
-CSCondNullify:	is CSCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+CSCondNullify:	is CSCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = CSCond;
 }
@@ -1613,7 +1662,7 @@ RegCSCondI: 		is  c=2 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 =
 RegCSCondI: 		is  c=3 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 = (val s<= R2) ; export tmp; } # signed less than equal
 RegCSCondI: 		is  c=4 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 = (val < R2) ; export tmp; } # unsigned less than 
 RegCSCondI: 		is  c=5 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 = (val <= R2) ; export tmp; } # unsigned less than equal
-RegCSCondI: 		is  c=6 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); local diff = (val - R2); tmp:1 = (val s> 0 && R2 s> 0 && diff s< 0) || (val s< 0 && R2 s< 0 && diff s> 0)  ; export tmp; } # overflow
+RegCSCondI: 		is  c=6 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 = sborrow(val, R2); export tmp; } # overflow
 RegCSCondI: 		is  c=7 & R2 & highlse5 { val:$(REGSIZE) = sext(highlse5); tmp:1 = ((val - R2) & 0x1) == 1 ; export tmp; } # odd
 
 # The Compare or Subtract conditions compared with 11 bit immediates. These are used with the SUBI[O] and COMICLR instructions. Both regular and inverted forms are used.
@@ -1623,16 +1672,33 @@ RegCSCondI11: 		is  c=2 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = (va
 RegCSCondI11: 		is  c=3 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = (val s<= R2) ; export tmp; } # signed less than equal
 RegCSCondI11: 		is  c=4 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = (val < R2) ; export tmp; } # unsigned less than 
 RegCSCondI11: 		is  c=5 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = (val <= R2) ; export tmp; } # unsigned less than equal
-RegCSCondI11: 		is  c=6 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); local diff = (val - R2); tmp:1 = (val s> 0 && R2 s> 0 && diff s< 0) || (val s< 0 && R2 s< 0 && diff s> 0)  ; export tmp; } # overflow
+RegCSCondI11: 		is  c=6 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = sborrow(val, R2); export tmp; } # overflow
 RegCSCondI11: 		is  c=7 & R2 & lse11 { val:$(REGSIZE) = sext(lse11); tmp:1 = ((val - R2) & 0x1) == 1 ; export tmp; } # odd
 
 CSCondI11:		is RegCSCondI11 & fv=0 { export RegCSCondI11; }
 CSCondI11:		is RegCSCondI11 & fv=1 { temp:1 = ! RegCSCondI11; export temp; }
 
 CSCondI11Nullify:	is c=0 & fv=0 { }
-CSCondI11Nullify:	is CSCondI11 [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+CSCondI11Nullify:	is CSCondI11 [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = CSCondI11;
+}
+
+# sub,b conditions: the adder computes R1 + ~R2 + CB.
+SubbCond0:	is c=0 { export 0:1; }
+SubbCond0:	is c=1 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (res == 0); export tmp; }
+SubbCond0:	is c=2 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s< 0); export tmp; }
+SubbCond0:	is c=3 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide s<= 0); export tmp; }
+SubbCond0:	is c=4 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (carryOut == 0); export tmp; }
+SubbCond0:	is c=5 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (carryOut == 0) || (res == 0); export tmp; }
+SubbCond0:	is c=6 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = (wide != sext(res)); export tmp; }
+SubbCond0:	is c=7 { res:4 = addCondA + addCondB + addCondC; wide:8 = sext(addCondA) + sext(addCondB) + zext(addCondC); carryOut:8 = (zext(addCondA) + zext(addCondB) + zext(addCondC)) >> 32; tmp:1 = ((res & 1) != 0); export tmp; }
+SubbCond:	is fv=0 & SubbCond0 { export SubbCond0; }
+SubbCond:	is fv=1 & SubbCond0 { tmp:1 = ! SubbCond0; export tmp; }
+SubbCondNullify:	is c=0 & fv=0 { }
+SubbCondNullify:	is SubbCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
+{
+	nullifyNextCond = SubbCond;
 }
 
 #
@@ -1651,7 +1717,7 @@ LogicCondSym: RegLogicCondSym	is RegLogicCondSym & fv=0 { }
 LogicCondSym: InvLogicCondSym	is InvLogicCondSym & fv=1 { }
 
 LogicCondNullify:	is c=0 & fv=0 { }
-LogicCondNullify:	is LogicCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); ]
+LogicCondNullify:	is LogicCond [ nullifyEnable = 1; globalset(inst_next, nullifyEnable); setsNullify = 1; ]
 {
 	nullifyNextCond = LogicCond;
 }

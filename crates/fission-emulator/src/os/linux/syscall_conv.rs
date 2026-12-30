@@ -66,6 +66,8 @@ pub enum SyscallTable {
     Sparc32,
     /// SPARC 64-bit (`asm/unistd_64.h`).
     Sparc64,
+    /// PA-RISC 32-bit (`asm/unistd_32.h`).
+    PaRisc32,
     /// Alpha, OSF/1 numbering (`asm/unistd_32.h`).
     Alpha,
     /// SuperH 32-bit (`asm/unistd_32.h`).
@@ -250,6 +252,22 @@ const SPARC64: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// PA-RISC 32-bit Linux ABI: a branch to the gateway page address 0x100 with
+/// the number in `r20`, arguments in `r26` down to `r21` and `-errno` in `r28`
+/// ([`super::parisc`]).
+const PARISC32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_parisc32",
+    table: SyscallTable::PaRisc32,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "r20",
+    args: ["r26", "r25", "r24", "r23", "r22", "r21"],
+    result: "r28",
+    generic_numbers: false,
+};
+
+/// Generic errno -> PA-RISC errno for the same four (`asm/errno.h`).
+const PARISC_ERRNO: [(u64, u64); 4] = [(36, 248), (38, 251), (95, 223), (110, 238)];
+
 /// Alpha Linux (`callsys`): `v0` holds the number, `a0..a5` the arguments,
 /// `v0` receives the result and a nonzero `a3` marks an error.
 const ALPHA: SyscallAbi = SyscallAbi {
@@ -341,6 +359,8 @@ impl SyscallAbi {
             } else {
                 MIPS_O32
             })
+        } else if arch.name.starts_with("pa-risc") {
+            Some(PARISC32)
         } else if arch.name.starts_with("sparc") {
             Some(if arch.pointer_size == 8 {
                 SPARC64
@@ -389,6 +409,7 @@ impl SyscallAbi {
             SyscallTable::MipsO32 => raw == 4210,
             SyscallTable::SuperH => raw == 192,
             SyscallTable::Sparc32 => raw == 56,
+            SyscallTable::PaRisc32 => raw == 89,
             _ => false,
         }
     }
@@ -416,6 +437,22 @@ impl SyscallAbi {
                 }
                 if flags & MIPS_NORESERVE != 0 {
                     generic |= GENERIC_NORESERVE;
+                }
+                Some(generic)
+            }
+            // `arch/parisc/include/uapi/asm/mman.h`: MAP_FIXED 0x04,
+            // MAP_ANONYMOUS 0x10, MAP_NORESERVE 0x4000.
+            SyscallTable::PaRisc32 => {
+                const SHARED_PRIVATE: u64 = 0x03;
+                if flags & !(SHARED_PRIVATE | 0x04 | 0x10 | GENERIC_NORESERVE) != 0 {
+                    return None;
+                }
+                let mut generic = flags & (SHARED_PRIVATE | GENERIC_NORESERVE);
+                if flags & 0x04 != 0 {
+                    generic |= 0x10;
+                }
+                if flags & 0x10 != 0 {
+                    generic |= GENERIC_ANONYMOUS;
                 }
                 Some(generic)
             }
@@ -481,6 +518,10 @@ impl SyscallAbi {
                 .iter()
                 .find(|(generic, _)| *generic == errno)
                 .map(|&(_, guest)| guest),
+            SyscallTable::PaRisc32 if errno > 34 => PARISC_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
             // 41 and 58 are unassigned in the generic numbering.
             SyscallTable::Alpha if errno <= 133 && !matches!(errno, 41 | 58) => Some(
                 ALPHA_ERRNO
@@ -498,6 +539,7 @@ impl SyscallAbi {
         let table: &[(u64, u64)] = match self.table {
             SyscallTable::MipsO32 | SyscallTable::MipsN64 => &MIPS_ERRNO,
             SyscallTable::Sparc32 | SyscallTable::Sparc64 => &SPARC_ERRNO,
+            SyscallTable::PaRisc32 => &PARISC_ERRNO,
             SyscallTable::Alpha => &ALPHA_ERRNO,
             _ => return guest as i64,
         };
@@ -534,11 +576,64 @@ impl SyscallAbi {
             SyscallTable::MipsN64 => mips_n64_to_x86_64(number),
             SyscallTable::Sparc32 => sparc32_to_x86_64(number),
             SyscallTable::Sparc64 => sparc64_to_x86_64(number),
+            SyscallTable::PaRisc32 => parisc32_to_x86_64(number),
             SyscallTable::Alpha => alpha_to_x86_64(number),
             SyscallTable::SuperH => superh_to_x86_64(number),
             SyscallTable::M68k => m68k_to_x86_64(number),
         }
     }
+}
+
+/// PA-RISC 32-bit (`arch/parisc/kernel/syscalls/syscall.tbl`) → x86-64 number.
+fn parisc32_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,
+        3 => 0,
+        4 => 1,
+        5 => 2,
+        6 => 3,
+        13 => 201,
+        19 => 8,
+        20 => 39,
+        24 => 102,
+        33 => 21,
+        37 => 62,
+        45 => 12,
+        47 => 104,
+        49 => 107,
+        50 => 108,
+        54 => 16,
+        59 => 63,
+        64 => 110,
+        65 => 111,
+        78 => 96,
+        89 | 90 => 9,
+        91 => 11,
+        28 | 112 => 5,
+        116 => 99,
+        120 => 56,
+        125 => 10,
+        132 => 121,
+        146 => 20,
+        147 => 124,
+        158 => 24,
+        173 => 15,
+        174 => 13,
+        175 => 14,
+        206 => 186,
+        208 => 200,
+        210 => 202,
+        222 => 231,
+        237 => 218,
+        256 => 228,
+        259 => 234,
+        275 => 257,
+        280 => 262,
+        285 => 267,
+        321 => 302,
+        339 => 318,
+        _ => return None,
+    })
 }
 
 /// Alpha `mmap` flags (`asm/mman.h`) in the generic numbering. Alpha numbers

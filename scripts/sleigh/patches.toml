@@ -369,6 +369,11 @@ form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
 
 [[patch]]
+id = "pa_risc_semantics"
+form = "in-place"
+args = ["PA-RISC"]
+
+[[patch]]
 id = "alpha_store_conditional"
 form = "in-place"
 args = ["Alpha/alpha.sinc"]

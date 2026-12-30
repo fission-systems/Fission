@@ -540,3 +540,29 @@ impl CallingConvention for Lm32Cc {
         4 + n as u64 * 4
     }
 }
+
+/// PA-RISC 32-bit runtime convention (`pa-risc32.cspec`): the stack grows up,
+/// arguments go in `r26` down to `r23`, the fifth word is at `sp - 52`.
+pub struct PaRiscCc;
+impl CallingConvention for PaRiscCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "rp", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r28", "r29", "r31",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r26", "r25", "r24", "r23"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r28"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        (-52i64 - 4 * n as i64) as u64
+    }
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        Some(["r29", "r28"])
+    }
+}

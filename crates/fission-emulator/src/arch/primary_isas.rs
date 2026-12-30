@@ -384,6 +384,30 @@ impl ArchInfo {
         }
     }
 
+    // ── PA-RISC ──────────────────────────────────────────────────────────────
+
+    /// PA-RISC 32-bit (the 32-bit runtime convention Linux uses).
+    pub fn parisc32() -> Self {
+        Self {
+            name: "pa-risc:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            // Which operand's payload propagates has not been checked: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::PaRisc,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r1", "rp", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+                "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+                "r26", "dp", "r28", "r29", "sp", "r31",
+            ],
+            cc: Box::new(PaRiscCc),
+        }
+    }
+
     // ── PowerPC ──────────────────────────────────────────────────────────────
 
     /// PowerPC 32-bit (ELF ABI)

@@ -269,6 +269,7 @@ pub(crate) fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
     let payload = match dn {
         DefaultNan::LegacyMips | DefaultNan::Sh4 => fmt.quiet_bit() - 1,
         DefaultNan::AllOnes => (fmt.quiet_bit() << 1) - 1,
+        DefaultNan::PaRisc => fmt.quiet_bit() >> 1,
         _ => fmt.quiet_bit(),
     };
     nan(fmt, dn == DefaultNan::Negative, payload)
@@ -2044,6 +2045,7 @@ mod tests {
             (DefaultNan::Positive, 0x7fc0_0000),
             (DefaultNan::LegacyMips, 0x7fbf_ffff),
             (DefaultNan::AllOnes, 0x7fff_ffff),
+            (DefaultNan::PaRisc, 0x7fa0_0000),
         ] {
             let run = |op, a, b| binop(op, Format::Single, NanPolicy::FirstOperand, dn, a, b);
             assert_eq!(run(FloatBinOp::Sub, inf, inf), want, "inf - inf");
@@ -2071,6 +2073,7 @@ mod tests {
         assert_eq!(d(DefaultNan::Negative), 0xfff8_0000_0000_0000);
         assert_eq!(d(DefaultNan::Positive), 0x7ff8_0000_0000_0000);
         assert_eq!(d(DefaultNan::LegacyMips), 0x7ff7_ffff_ffff_ffff);
+        assert_eq!(d(DefaultNan::PaRisc), 0x7ff4_0000_0000_0000);
         let h = binop(
             FloatBinOp::Sub,
             Format::Half,

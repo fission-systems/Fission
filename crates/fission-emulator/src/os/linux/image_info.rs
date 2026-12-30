@@ -60,6 +60,8 @@ pub struct ImageInfo {
     pub is_64bit: bool,
     #[serde(default)]
     pub big_endian: bool,
+    /// PA-RISC: the stack grows toward higher addresses.
+    pub stack_grows_up: bool,
     /// Dynamic linker scaffolding result (static / hle_got / interpreter).
     pub dynlink: DynlinkInfo,
 }
@@ -334,6 +336,7 @@ pub fn load_elf_image(
         execfn: execfn.clone(),
         is_64bit,
         big_endian: !binary.is_little_endian(),
+        stack_grows_up: inner.arch_spec.starts_with("pa-risc"),
         dynlink,
     };
 
@@ -352,6 +355,9 @@ pub fn load_elf_image(
     Ok(info)
 }
 
+/// Room for argv, envp and auxv at the bottom of an upward-growing stack.
+const UPWARD_STACK_TABLES: u64 = 1024 * 1024;
+
 /// Build argc / argv / envp / auxv on the guest stack (downward growth).
 /// Returns the final SP (pointer to argc).
 fn create_elf_tables(
@@ -363,7 +369,10 @@ fn create_elf_tables(
     let is64 = info.is_64bit;
     let big_endian = info.big_endian;
     let ptr_size = if is64 { 8u64 } else { 4u64 };
-    let mut sp = if is64 {
+    let mut sp = if info.stack_grows_up {
+        // The tables sit below this and the program's frames above it.
+        info.stack_limit + UPWARD_STACK_TABLES
+    } else if is64 {
         0x0000_7FFF_FFFF_F000u64
     } else {
         0xFFFF_E000u64
@@ -501,6 +510,16 @@ pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) ->
         .start_stack
         .saturating_sub(emu.arch.cc.register_window_save_bytes())
         .saturating_sub(emu.arch.cc.stack_bias());
+    if info.stack_grows_up {
+        // PA-RISC (`start_thread` with an upward stack): `sp` is above the
+        // tables, and argc, argv and envp arrive in `r25`, `r24` and `r23`.
+        let frame = (info.stack_limit + UPWARD_STACK_TABLES + 64).next_multiple_of(64);
+        emu.write_register_u64(sp_reg, frame)?;
+        emu.write_register_u64("r25", info.argc)?;
+        emu.write_register_u64("r24", info.argv)?;
+        emu.write_register_u64("r23", info.envp)?;
+        return Ok(());
+    }
     emu.write_register_u64(sp_reg, sp)?;
     // ABI: entry expects argc at [RSP]; we already placed it.
     Ok(())
