@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
 use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
 use fission_emulator::os::linux::image_info::PiePlacement;
-use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
+use fission_emulator::pcode::page_map::{AccessKind, PAGE_SIZE, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
 };
@@ -1075,6 +1075,22 @@ impl EmulatorHarness {
                 linux_image = Some(fission_emulator::os::linux::loader::load_elf(
                     &mut state, &binary,
                 )?);
+                // Keep link-time addresses, but leave the null page free for
+                // faults or synthetic bytes (#3174). A compact PIE can share
+                // that page with live data, e.g. a string in .rodata.
+                if placement == PiePlacement::LinkTime
+                    && fission_emulator::os::linux::image_info::elf_load_bias(
+                        binary.inner(),
+                        PiePlacement::Process,
+                    ) != 0
+                    && !binary.sections.iter().any(|section| {
+                        section.is_readable
+                            && section.virtual_size != 0
+                            && section.virtual_address < PAGE_SIZE
+                    })
+                {
+                    state.page_map.unmap_region(0, PAGE_SIZE);
+                }
             }
             // A flat image (raw `--base`, Intel HEX, S-record, UF2) has no
             // loader of its own: its sections are the image, and there is no
@@ -1697,10 +1713,7 @@ impl EmulatorHarness {
     }
 
     fn baseline_guest_addr(&self, addr: u64) -> u64 {
-        if self.image_bias != 0
-            && addr >= fission_emulator::pcode::page_map::PAGE_SIZE
-            && addr < self.image_end
-        {
+        if self.image_bias != 0 && addr >= PAGE_SIZE && addr < self.image_end {
             addr.wrapping_add(self.image_bias)
         } else {
             addr
