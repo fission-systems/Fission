@@ -1835,6 +1835,15 @@ impl EmulatorHarness {
         u32::from(self.emu.arch.pointer_size) * 8
     }
 
+    /// What a caller on this target leaves above a 32-bit argument of a
+    /// function whose tree was built for `abi`.
+    pub fn word32_extension(
+        &self,
+        abi: fission_midend_core::CallingConvention,
+    ) -> crate::initial_state::Word32Extension {
+        crate::initial_state::Word32Extension::for_target(abi, self.emu.arch.name)
+    }
+
     /// The canonical frame address of the call [`Self::begin_run`] set up:
     /// the stack pointer before the call. A target that pushes its return
     /// address (x86) entered one word below it; one that keeps it in a link
