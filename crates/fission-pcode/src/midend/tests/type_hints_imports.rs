@@ -288,6 +288,102 @@ fn exact_call_arity_recovers_a_tail_call_slot_from_the_preceding_block() {
     assert!(rendered.contains("two_args(11, 22)"), "{rendered}");
 }
 
+/// `cmove rdi, rsi; jmp two_args`: the move's copy runs on one path only, so
+/// its source is not the argument. Taking it printed `two_args(100, 100)` after
+/// `if (!a1) { a1 = 100; }`.
+#[test]
+fn a_tail_call_argument_a_conditional_move_writes_is_the_merged_value() {
+    let target = 0x401100;
+    let rdi = reg(0x38, 8);
+    let edi = reg(0x38, 4);
+    let rsi = reg(0x30, 8);
+    let op = |seq_num, address, opcode, output, inputs| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let cond = uniq(0x100, 1);
+    // The skip lands on the next instruction, as x86 `cmov` lifts.
+    let skip_to_jump = vec![cst(0x40100e, 8), cond.clone()];
+    let wide_move = vec![op(
+        3,
+        0x40100a,
+        PcodeOpcode::Copy,
+        Some(rdi.clone()),
+        vec![rsi.clone()],
+    )];
+    // `cmove edi, esi` clears the upper half whether or not it moves.
+    let narrow_move = vec![
+        op(
+            3,
+            0x40100a,
+            PcodeOpcode::Copy,
+            Some(edi.clone()),
+            vec![reg(0x30, 4)],
+        ),
+        op(
+            4,
+            0x40100b,
+            PcodeOpcode::IntZExt,
+            Some(rdi.clone()),
+            vec![edi],
+        ),
+    ];
+    for (skip, moved) in [
+        (skip_to_jump, wide_move),
+        (vec![cst(0x40100b, 8), cond.clone()], narrow_move),
+    ] {
+        let mut ops = vec![
+            op(
+                0,
+                0x401000,
+                PcodeOpcode::Copy,
+                Some(rsi.clone()),
+                vec![cst(100, 8)],
+            ),
+            op(
+                1,
+                0x401007,
+                PcodeOpcode::IntEqual,
+                Some(cond.clone()),
+                vec![rdi.clone(), cst(5, 8)],
+            ),
+            op(2, 0x40100a, PcodeOpcode::CBranch, None, skip),
+        ];
+        ops.extend(moved);
+        ops.push(op(
+            5,
+            0x40100e,
+            PcodeOpcode::Branch,
+            None,
+            vec![cst(target, 8)],
+        ));
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x401000,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let context = exact_import_context(target as u64, "two_args", 2);
+        let rendered = render_mlil_preview_with_context(
+            &func,
+            "caller",
+            0x401000,
+            &preview_options_for(CallingConvention::SystemVAmd64),
+            Some(&context),
+        )
+        .expect("preview render should succeed");
+        assert!(rendered.contains("two_args("), "{rendered}");
+        assert!(rendered.contains(", 100)"), "{rendered}");
+        assert!(!rendered.contains("two_args(100"), "{rendered}");
+    }
+}
+
 /// At a join where each arm loads a different value into `rdx`, no single
 /// definition reaches the call -- but `rdx` was written. Taking "no reaching
 /// definition" for "the entry value" printed the caller's third parameter

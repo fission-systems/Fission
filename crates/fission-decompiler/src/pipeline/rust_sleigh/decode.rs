@@ -1,5 +1,5 @@
 use super::incomplete::{IncompleteLift, LiftFailure};
-use crate::{PcodeFunction, PcodeOpcode, Varnode};
+use crate::{PcodeBasicBlock, PcodeFunction, PcodeOpcode, Varnode};
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, DecodeStopReason, DecodedPcodeFunction, FunctionLiftError,
@@ -164,63 +164,97 @@ fn fallthrough_into_function_targets(
         .collect()
 }
 
-/// Append a synthetic out-of-body `Branch` to each fall-through function
-/// target so prior setup ops (e.g. `mov rsi, 100`) are not deleted as dead and
-/// the transfer appears as a tail call rather than vanishing into an empty
-/// body. Call after `LiftEnd::of` so window-coverage diagnostics stay intact.
+/// The last instruction of `block`, and the one of `targets` it falls through
+/// into.
+fn block_falls_into(
+    block: &PcodeBasicBlock,
+    instruction_lengths: &std::collections::BTreeMap<u64, u64>,
+    targets: &[u64],
+) -> Option<(u64, u64)> {
+    let last = block.ops.last().filter(|last| {
+        !matches!(
+            last.opcode,
+            PcodeOpcode::Return | PcodeOpcode::Branch | PcodeOpcode::BranchInd
+        )
+    })?;
+    let fallthrough = last
+        .address
+        .checked_add(*instruction_lengths.get(&last.address)?)?;
+    targets
+        .contains(&fallthrough)
+        .then_some((last.address, fallthrough))
+}
+
+/// Make the transfer explicit where the lifted flow falls into one of
+/// `targets`, so prior setup ops (e.g. `mov rsi, 100`) are not deleted as dead
+/// and it reads as a tail call rather than vanishing into an empty body. Call
+/// after `LiftEnd::of` so window-coverage diagnostics stay intact.
+///
+/// The `Branch` ends the block that falls through. An instruction that itself
+/// jumps to an address keeps its block and every edge of it -- `jne`'s taken
+/// one, or a conditional move's skip to the next instruction: only the
+/// fall-through edge leaves the function, so the `Branch` gets a block of its
+/// own there. That edge runs to the next block in layout order, which can be
+/// the new one only behind the last block; elsewhere the body stays as lifted,
+/// and the incomplete-lift warning alone tells of the transfer.
 fn append_fallthrough_tail_branches(
     binary: &LoadedBinary,
     lifted: &mut DecodedPcodeFunction,
     targets: &[u64],
 ) {
-    if targets.is_empty() {
-        return;
-    }
     const RUNTIME_RAM_SPACE_ID: u64 = 3;
-    let ptr_size = if binary.is_64bit { 8 } else { 4 };
-    let mut next_seq = lifted
-        .function
-        .blocks
-        .iter()
-        .flat_map(|block| block.ops.iter().map(|op| op.seq_num))
-        .max()
-        .map_or(0, |max| max.saturating_add(1));
-    for block in &mut lifted.function.blocks {
-        let Some(last) = block.ops.last() else {
+    let blocks = &mut lifted.function.blocks;
+    let Some(last_block) = blocks.len().checked_sub(1).filter(|_| !targets.is_empty()) else {
+        return;
+    };
+    let ops = blocks.iter().flat_map(|block| &block.ops);
+    let mut next_seq = ops.map(|op| op.seq_num).max().map_or(0, |max| max + 1);
+    let exit_index = blocks.iter().map(|block| block.index).max().unwrap_or(0) + 1;
+    let mut exit_block = None;
+    for (position, block) in blocks.iter_mut().enumerate() {
+        let Some((address, target)) = block_falls_into(block, &lifted.instruction_lengths, targets)
+        else {
             continue;
         };
-        if matches!(
-            last.opcode,
-            PcodeOpcode::Return | PcodeOpcode::Branch | PcodeOpcode::BranchInd
-        ) {
-            continue;
-        }
-        let last_addr = last.address;
-        let Some(&len) = lifted.instruction_lengths.get(&last_addr) else {
-            continue;
-        };
-        let Some(fallthrough) = last_addr.checked_add(len) else {
-            continue;
-        };
-        if !targets.contains(&fallthrough) {
-            continue;
-        }
-        block.ops.push(crate::PcodeOp {
+        let transfer = crate::PcodeOp {
             seq_num: next_seq,
             opcode: PcodeOpcode::Branch,
-            address: last_addr,
+            address,
             output: None,
             inputs: vec![Varnode {
                 space_id: RUNTIME_RAM_SPACE_ID,
-                offset: fallthrough,
-                size: ptr_size,
+                offset: target,
+                size: if binary.is_64bit { 8 } else { 4 },
                 is_constant: false,
                 constant_val: 0,
             }],
             asm_mnemonic: None,
+        };
+        // A skip relative to its own op (MIPS `movz`) lands on the op after the
+        // instruction, which `transfer` is.
+        let mut last_instruction = block
+            .ops
+            .iter()
+            .rev()
+            .take_while(|op| op.address == address);
+        let jumps_to_an_address = last_instruction.any(|op| {
+            matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && op.inputs.first().is_some_and(|to| !to.is_constant)
         });
-        next_seq = next_seq.saturating_add(1);
+        if !jumps_to_an_address {
+            block.ops.push(transfer);
+        } else if position == last_block {
+            block.successors.push(exit_index);
+            exit_block = Some(PcodeBasicBlock {
+                index: exit_index,
+                start_address: address,
+                successors: Vec::new(),
+                ops: vec![transfer],
+            });
+        }
+        next_seq += 1;
     }
+    blocks.extend(exit_block);
 }
 
 /// Whether the instruction at `address` decodes, but is longer than what is
