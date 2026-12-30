@@ -1432,7 +1432,12 @@ mod tests {
             ),
             EFI_SUCCESS
         );
+        // Verify FileOpen allocated its struct from the pool (never overlapping BlockIo at +0x200).
         let file = bus.read_phys_u64(0x12_1110);
+        assert!(
+            file >= 0x20_0000,
+            "expected FileOpen handle from UEFI pool, got 0x{file:X}"
+        );
         let set_pos_fn = bus.read_phys_u64(file + 0x38);
         assert_eq!(
             dispatch_uefi_call(

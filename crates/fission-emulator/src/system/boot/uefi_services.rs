@@ -275,29 +275,48 @@ impl UefiFirmware {
         Ok(esp.file_proto_addr)
     }
 
-    /// `EFI_FILE_PROTOCOL::Open` (returns `(file_struct_ptr)` or `EFI_NOT_FOUND`).
-    /// Each open file handle encodes its slot as `file_proto_addr + slot * 0x80`.
+    /// `EFI_FILE_PROTOCOL::Open` (returns `file_struct_ptr` or `EFI_NOT_FOUND`).
+    /// Allocates each handle's 128-byte protocol struct cleanly from the UEFI
+    /// pool so opened files can never overwrite adjacent `BlockIo`/table structs.
     pub fn file_open(&mut self, path: &str) -> Result<u64, u64> {
+        let data = {
+            let esp = self.esp.as_ref().ok_or(EFI_NOT_FOUND)?;
+            esp.vol
+                .read_path(esp.disk.as_ref(), path)
+                .map_err(|_| EFI_NOT_FOUND)?
+        };
+        let handle = if self.boot_services_active {
+            self.allocate_pool(0x80)?
+        } else {
+            let esp = self.esp.as_mut().ok_or(EFI_NOT_FOUND)?;
+            let slot = esp.next_slot;
+            esp.next_slot = esp.next_slot.saturating_add(1);
+            esp.file_proto_addr
+                .wrapping_add(0x400)
+                .wrapping_add(slot.saturating_mul(0x80))
+        };
         let esp = self.esp.as_mut().ok_or(EFI_NOT_FOUND)?;
-        let data = esp
-            .vol
-            .read_path(esp.disk.as_ref(), path)
-            .map_err(|_| EFI_NOT_FOUND)?;
-        let slot = esp.next_slot;
-        esp.next_slot = esp.next_slot.saturating_add(1);
-        let handle = esp.file_proto_addr.wrapping_add(slot.saturating_mul(0x80));
         esp.files.insert(handle, OpenEfiFile { data, pos: 0 });
         Ok(handle)
     }
 
     pub fn file_close(&mut self, handle: u64) -> u64 {
-        let Some(esp) = self.esp.as_mut() else {
-            return EFI_NOT_FOUND;
+        let (is_root, removed) = {
+            let Some(esp) = self.esp.as_mut() else {
+                return EFI_NOT_FOUND;
+            };
+            if handle == esp.file_proto_addr {
+                (true, false)
+            } else {
+                (false, esp.files.remove(&handle).is_some())
+            }
         };
-        if handle == esp.file_proto_addr {
-            return EFI_SUCCESS;
-        }
-        if esp.files.remove(&handle).is_some() {
+        if is_root {
+            EFI_SUCCESS
+        } else if removed {
+            if self.pool_allocs.contains_key(&handle) {
+                let _ = self.free_pool(handle);
+            }
             EFI_SUCCESS
         } else {
             EFI_INVALID_PARAMETER
