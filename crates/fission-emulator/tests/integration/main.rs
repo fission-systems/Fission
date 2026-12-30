@@ -19,8 +19,8 @@ mod m6800_family_semantics;
 mod narrow_stack;
 mod parallel_packets;
 mod raw_image;
-mod userop_free_semantics;
 mod runtime_startup_syscalls;
+mod userop_free_semantics;
 // Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
 // the binary loads it once (clippy::duplicate_mod).
 #[path = "../common/hle_coverage.rs"]

@@ -104,7 +104,20 @@ fn ft32_bins_and_flip_match_the_sim() {
         emu.state.page_map.map_region(EXIT, 0x1000, prot::RX, true);
         let values = [0u32, 1, 0x8000_0001, 0x1234_5678, 0xdead_beef, u32::MAX];
         let operands = [
-            0u32, 1, 2, 4, 8, 16, 31, 0x1f, 0x25, 0x1e5, 0x3f0, 0x0012_3489, 0xffff_fc7c, u32::MAX,
+            0u32,
+            1,
+            2,
+            4,
+            8,
+            16,
+            31,
+            0x1f,
+            0x25,
+            0x1e5,
+            0x3f0,
+            0x0012_3489,
+            0xffff_fc7c,
+            u32::MAX,
         ];
         for value in values {
             for operand in operands {
