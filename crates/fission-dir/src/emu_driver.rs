@@ -973,11 +973,6 @@ fn call_frame_sp(sp: u64, ptr_size: u64, shadow_space: u64, stack_args: u64) -> 
     sp - arg_area - ptr_size - shadow_space
 }
 
-/// Whether an ELF image's `e_type` is `ET_REL`, in either byte order.
-fn is_relocatable_elf(image: &[u8]) -> bool {
-    matches!(image.get(16..18), Some([1, 0] | [0, 1]))
-}
-
 /// Stack pointer at the callee's entry for a link-register ABI (ARM/AArch64/
 /// MIPS/PowerPC) where no return address is pushed on the stack, reserving
 /// room below baseline `sp` for outgoing stack arguments (and any ABI base
@@ -2647,11 +2642,8 @@ impl EmulatorHarness {
             // An ELF process entry point is not called: the kernel enters it
             // with sp 16-byte aligned, and `_start` code relies on that. The
             // sentinel stays at `new_sp` so a returning run is still seen.
-            // A relocatable object (`e_type` 1) has no entry point; the
-            // loader's is its first function.
-            let is_process_entry = self.emu.binary.format.starts_with("ELF")
-                && address == self.emu.binary.entry_point
-                && !is_relocatable_elf(self.emu.binary.data.as_slice());
+            let is_process_entry =
+                self.emu.binary.format.starts_with("ELF") && address == self.emu.binary.entry_point;
             if is_process_entry {
                 new_sp &= !0xF;
             }

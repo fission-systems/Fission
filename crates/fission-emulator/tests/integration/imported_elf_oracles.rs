@@ -4919,13 +4919,13 @@ fn amdgpu_bit_operations_match_the_isa_manual() {
     // v_bfrev_b32 v1,v0; v_ffbh_u32 v2,v0; v_ffbl_b32 v3,v0; v_ffbh_i32 v4,v0;
     // s_brev_b32 s4,s0; s_ff1_i32_b64 s5,s[0:1]; s_ff0_i32_b32 s6,s0;
     // s_flbit_i32_i64 s7,s[0:1]; v_perm_b32 v5,v0,v1_in,v6
-    // (the perm reads v1 after v_bfrev_b32 wrote it)
-    let code: [u8; 40] = [
+    // (the perm reads v1 after v_bfrev_b32 wrote it); s_setpc_b64 s[30:31]
+    let code: [u8; 44] = [
         0x00, 0x59, 0x02, 0x7e, 0x00, 0x5b, 0x04, 0x7e, 0x00, 0x5d, 0x06, 0x7e, 0x00, 0x5f, 0x08,
         0x7e, 0x00, 0x08, 0x84, 0xbe, 0x00, 0x11, 0x85, 0xbe, 0x00, 0x0e, 0x86, 0xbe, 0x00, 0x15,
-        0x87, 0xbe, 0x05, 0x00, 0xed, 0xd1, 0x00, 0x03, 0x1a, 0x04,
+        0x87, 0xbe, 0x05, 0x00, 0xed, 0xd1, 0x00, 0x03, 0x1a, 0x04, 0x1e, 0x1d, 0x80, 0xbe,
     ];
-    let (elf, entry) = make_elf64(224, false, 0x2c, &code);
+    let (elf, _) = make_elf64(224, false, 0x2c, &code);
     let (mut emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX9", 64);
     for (register, value) in [
         ("exec", 1),
@@ -4933,12 +4933,11 @@ fn amdgpu_bit_operations_match_the_isa_manual() {
         ("s0", 0x0001_2340),
         ("s1", 0x8899_aabb),
         ("v6", 0x0d09_0500),
+        ("s30_31", STOP_ADDR),
     ] {
         emu.write_register_u64(register, value).unwrap();
     }
-    let outcome = emu
-        .run_until_pc(entry + code.len() as u64)
-        .expect("AMDGPU run");
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("AMDGPU run");
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     for (register, expected) in [
         ("v1", 0x02c4_8000),

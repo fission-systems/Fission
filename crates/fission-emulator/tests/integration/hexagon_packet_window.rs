@@ -112,9 +112,15 @@ fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
         .map_region(0x1000, 0x2000, prot::RWX, true);
     emu.state.write_space(ram, START, PACKET).expect("code");
     emu.pc = START;
-    let shape = emu
-        .instruction_at_pc()
+    emu.write_register_u64("R0", 7).expect("R0");
+    emu.write_register_u64("R1", 0).expect("R1");
+    // The block stops at the page boundary; the next one starts at the
+    // packet's third word.
+    emu.run_until_pc(START + 16)
         .expect("a packet word decodes across the page boundary");
-    assert_eq!(shape.address, START);
-    assert_eq!(shape.length, 4);
+    assert_eq!(
+        emu.read_register_u64("R1").expect("R1"),
+        6,
+        "add R1, R0, #-1"
+    );
 }
