@@ -146,11 +146,28 @@ jobs:
       # spec and format constants, so a restored one can hide the output of
       # the current compiler from the fuzzer.
       - name: Cache compiled SLEIGH specs
-        if: matrix.target == 'fuzz_sleigh_decode' || matrix.target == 'fuzz_decompile_raw'
+        if: matrix.target == 'fuzz_sleigh_decode' || matrix.target == 'fuzz_decompile_raw' || matrix.target == 'fuzz_wasm_binary'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .sleigh-cache/sla
           key: fuzz-sla-${{ matrix.target }}-${{ hashFiles('crates/fission-sleigh/specs/**', 'crates/fission-slacomp/src/**') }}
+
+      # A valid ELF load compiles its SLEIGH language on first use. Warm that
+      # one-time cache outside libFuzzer's per-input timeout so the campaign
+      # measures binary parsing rather than SLEIGH cold start.
+      - name: Warm SLEIGH cache for WASM binary loader
+        if: matrix.target == 'fuzz_wasm_binary'
+        working-directory: crates/fission-wasm
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run fuzz_wasm_binary -- \
+            -runs=1 \
+            -max_len=65536 \
+            -timeout=120 \
+            -seed=1 \
+            -print_final_stats=1
 
       - name: Run fuzzer — ${{ matrix.target }}
         working-directory: ${{ matrix.crate_dir }}
@@ -240,6 +257,20 @@ jobs:
             echo "unexpected target: $TARGET" >&2
             exit 1
           fi
+
+      - name: Warm SLEIGH cache for WASM binary loader
+        if: matrix.target == 'fuzz_wasm_binary'
+        working-directory: crates/fission-wasm
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run fuzz_wasm_binary -- \
+            -runs=1 \
+            -max_len=65536 \
+            -timeout=120 \
+            -seed=1 \
+            -print_final_stats=1
 
       - name: Run bounded fuzz smoke
         working-directory: crates/fission-wasm

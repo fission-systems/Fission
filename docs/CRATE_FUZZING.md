@@ -96,4 +96,6 @@ in the nightly matrix yet.
 The scheduled workflow now runs nine targets: the original seven plus the
 WASM request and binary boundaries. Pull requests that change `fission-wasm`
 also build both new fuzz targets and run a fixed-seed smoke capped at 1,000
-inputs or 30 seconds per target.
+inputs or 30 seconds per target. Before the binary-input campaign, one valid
+ELF seed warms the SLEIGH cache with a 120-second one-input limit; this keeps
+the per-input campaign timeout focused on binary loading after cold setup.
