@@ -714,13 +714,24 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != b.size || !matches!(a.size, 4 | 8) {
+                if a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8) {
                     return false;
                 }
                 if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
-                let is_32 = a.size == 4;
+                if a.size < 4 && op.opcode == PcodeOpcode::IntCarry {
+                    self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                    self.emitter.shr_r64_imm8(Gpr::Rax, (a.size * 8) as u8);
+                    self.emitter.and_r64_imm32(Gpr::Rax, 1);
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
+                if a.size < 4 {
+                    let shift = ((4 - a.size) * 8) as u8;
+                    self.emitter.shl_r64_imm8(Gpr::Rax, shift);
+                    self.emitter.shl_r64_imm8(Gpr::Rcx, shift);
+                }
+                let is_32 = a.size <= 4;
                 let cond = match op.opcode {
                     PcodeOpcode::IntCarry => {
                         if is_32 {
@@ -1576,11 +1587,11 @@ mod tests {
     #[test]
     fn sub64_carry_div_and_signed_cmp_fall_back_safely() {
         let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
-        // Sub-32-bit carry/overflow/borrow and odd/mismatched div/rem still fall back cleanly.
+        // Odd-width carry/overflow/borrow and odd/mismatched div/rem fall back cleanly.
         for (opcode, sz) in [
-            (PcodeOpcode::IntCarry, 2),
-            (PcodeOpcode::IntSCarry, 2),
-            (PcodeOpcode::IntSBorrow, 1),
+            (PcodeOpcode::IntCarry, 3),
+            (PcodeOpcode::IntSCarry, 3),
+            (PcodeOpcode::IntSBorrow, 3),
             (PcodeOpcode::IntDiv, 3),
             (PcodeOpcode::IntSDiv, 16),
         ] {
@@ -1684,11 +1695,17 @@ mod tests {
                 .fell_back_at,
             Some(0)
         );
-        // 32-bit carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
+        // 1/2/4-byte carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
         // (matching AArch64 backend parity).
         for (opcode, sz) in [
+            (PcodeOpcode::IntCarry, 1),
+            (PcodeOpcode::IntCarry, 2),
             (PcodeOpcode::IntCarry, 4),
+            (PcodeOpcode::IntSCarry, 1),
+            (PcodeOpcode::IntSCarry, 2),
             (PcodeOpcode::IntSCarry, 4),
+            (PcodeOpcode::IntSBorrow, 1),
+            (PcodeOpcode::IntSBorrow, 2),
             (PcodeOpcode::IntSBorrow, 4),
             (PcodeOpcode::IntSLess, 1),
             (PcodeOpcode::IntSLess, 2),
