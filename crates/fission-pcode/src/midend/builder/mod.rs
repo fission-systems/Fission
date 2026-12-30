@@ -772,6 +772,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
+        self.decide_pair_returns();
         self.plan_composed_reads(scalar_ssa_checked);
         Ok(())
     }

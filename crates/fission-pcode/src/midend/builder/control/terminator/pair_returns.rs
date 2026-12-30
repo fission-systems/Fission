@@ -23,17 +23,34 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// Settle that before anything is lowered: which bytes a `ret` reads
+    /// follows from it.
+    pub(in crate::midend::builder) fn decide_pair_returns(&mut self) {
+        self.pair_returns = match self.returns_a_pair() {
+            true => PairReturns::Yes,
+            false => PairReturns::No,
+        };
+    }
+
+    /// Whether the caller reads `register`, or part of it, as the second half
+    /// of the result.
+    pub(in crate::midend::builder) fn is_in_second_return_half(&self, register: &Varnode) -> bool {
+        self.pair_returns == PairReturns::Yes
+            && self
+                .return_pair_layout()
+                .is_some_and(|(_, second, part_bytes, _)| {
+                    let (offset, size) = (register.offset, register.size);
+                    Self::varnode_ranges_overlap(offset, size, second, part_bytes)
+                })
+    }
+
     /// Lower the body, and once more with one-register returns if some
     /// `return` came out without its second half.
     pub(in crate::midend::builder) fn lower_body_with_uniform_returns(
         &mut self,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
         use fission_midend_core::wave_stats;
-        self.pair_returns = match self.returns_a_pair() {
-            true => PairReturns::Yes,
-            false => PairReturns::No,
-        };
-        if self.pair_returns == PairReturns::No
+        if !self.returns_a_pair()
             || self.options.calling_convention != CallingConvention::SystemVAmd64
         {
             return self.lower_body_keeping_call_argument_promises();

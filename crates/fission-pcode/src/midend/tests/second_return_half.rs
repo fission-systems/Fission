@@ -325,6 +325,25 @@ fn a_byte_written_into_a_half_keeps_the_others() {
     }
 }
 
+/// The same in an earlier block, where only the plan of composed reads sees
+/// the two writes. It took the bytes `rdx` has at a `ret` for unread.
+#[test]
+fn a_byte_written_before_a_branch_keeps_the_others() {
+    let set_byte = set(reg(RSI, 1), PcodeOpcode::Copy, vec![reg(RCX, 1)]);
+    let code = render_flow(
+        &[
+            (vec![set_byte], End::IfZero(2)),
+            (vec![mov(RAX, RDI), mov(RDX, RSI)], End::Return),
+            (vec![mov(RAX, RDI), clear_edx()], End::Return),
+        ],
+        None,
+    );
+    assert!(returns_two_halves(&code), "{code}");
+    for part in ["param_2", "param_4"] {
+        assert!(code.matches(part).count() >= 2, "{part} is lost:\n{code}");
+    }
+}
+
 /// `if (!x) return g(x); return {x, y};`: nothing says that `g` returns two
 /// registers, and its result was one half of a function that does.
 #[test]
