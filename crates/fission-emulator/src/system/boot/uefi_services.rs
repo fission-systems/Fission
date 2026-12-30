@@ -60,12 +60,27 @@ pub const EFI_MEDIA_CHANGED: u64 = 0x8000_0000_0000_000D;
 pub const EVT_TIMER: u32 = 0x8000_0000;
 /// `EVT_NOTIFY_SIGNAL` (UEFI 2.70 §7.1).
 pub const EVT_NOTIFY_SIGNAL: u32 = 0x0000_0200;
+/// `EVT_SIGNAL_EXIT_BOOT_SERVICES` (UEFI 2.70 §7.1).
+pub const EVT_SIGNAL_EXIT_BOOT_SERVICES: u32 = 0x0000_0201;
+/// `EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE` (UEFI 2.70 §7.1).
+pub const EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE: u32 = 0x6000_0202;
 
-/// Per-handle state backing `CreateEvent` / `SetTimer` / `SignalEvent` /
-/// `CheckEvent` / `WaitForEvent` / `CloseEvent`.
+/// `EFI_EVENT_GROUP_EXIT_BOOT_SERVICES` (`27ABF055-B1B8-4C26-8048-748F37BAA2DF`).
+pub const EFI_EVENT_GROUP_EXIT_BOOT_SERVICES: [u8; 16] = [
+    0x55, 0xF0, 0xAB, 0x27, 0xB8, 0xB1, 0x26, 0x4C, 0x80, 0x48, 0x74, 0x8F, 0x37, 0xBA, 0xA2, 0xDF,
+];
+
+/// `EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE` (`13FA7698-C831-49C7-87EA-8F43FC321C85`).
+pub const EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE: [u8; 16] = [
+    0x98, 0x76, 0xFA, 0x13, 0x31, 0xC8, 0xC7, 0x49, 0x87, 0xEA, 0x8F, 0x43, 0xFC, 0x32, 0x1C, 0x85,
+];
+
+/// Per-handle state backing `CreateEvent` / `CreateEventEx` / `SetTimer` /
+/// `SignalEvent` / `CheckEvent` / `WaitForEvent` / `CloseEvent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UefiEventState {
     event_type: u32,
+    event_group: Option<[u8; 16]>,
     signaled: bool,
     timer_active: bool,
     timer_periodic: bool,
@@ -243,12 +258,18 @@ impl UefiFirmware {
 
     /// Allocate a tracked `EFI_EVENT` handle with its UEFI 2.70 §7.1 event type mask.
     pub fn create_event_typed(&mut self, event_type: u32) -> u64 {
+        self.create_event_ex(event_type, None)
+    }
+
+    /// Allocate a tracked `EFI_EVENT` handle with optional `EventGroup` GUID (`CreateEventEx`).
+    pub fn create_event_ex(&mut self, event_type: u32, event_group: Option<[u8; 16]>) -> u64 {
         let id = 0xE700_0000u64 | self.next_event_id;
         self.next_event_id = self.next_event_id.saturating_add(1);
         self.events.insert(
             id,
             UefiEventState {
                 event_type,
+                event_group,
                 signaled: false,
                 timer_active: false,
                 timer_periodic: false,
@@ -256,6 +277,19 @@ impl UefiFirmware {
             },
         );
         id
+    }
+
+    /// Query whether a tracked event is currently signaled (for lifecycle tests/telemetry).
+    pub fn is_event_signaled(&self, handle: u64) -> Option<bool> {
+        self.events.get(&handle).map(|ev| ev.signaled)
+    }
+
+    fn signal_events_matching(&mut self, legacy_type: u32, group: [u8; 16]) {
+        for ev in self.events.values_mut() {
+            if ev.event_type == legacy_type || ev.event_group == Some(group) {
+                ev.signaled = true;
+            }
+        }
     }
 
     /// `EFI_BOOT_SERVICES::SetTimer` (UEFI 2.70 §7.1).
@@ -750,6 +784,10 @@ impl UefiFirmware {
             return EFI_UNSUPPORTED;
         }
         self.virtual_address_map_set = true;
+        self.signal_events_matching(
+            EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE,
+            EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE,
+        );
         EFI_SUCCESS
     }
 
@@ -759,6 +797,10 @@ impl UefiFirmware {
             return EFI_INVALID_PARAMETER;
         }
         self.boot_services_active = false;
+        self.signal_events_matching(
+            EVT_SIGNAL_EXIT_BOOT_SERVICES,
+            EFI_EVENT_GROUP_EXIT_BOOT_SERVICES,
+        );
         EFI_SUCCESS
     }
 
