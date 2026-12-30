@@ -9,21 +9,25 @@
 //! **What is compiled.** Instructions whose p-code is integer arithmetic on
 //! the general registers and the arithmetic flags, and direct branches.
 //! `fission-jit` refuses the rest (memory, calls, user ops, floating point,
-//! division) and this module refuses other registers: control and segment
-//! registers, `IF` and `TF` change what the runner does between
+//! division). This module refuses the instructions the runner executes
+//! itself, whose p-code knows no privilege and no exceptions, and other
+//! registers: `IF` and `TF` change what the runner does between
 //! instructions. A block ends before the first instruction refused, and the
 //! interpreter runs that one. No instruction is ever run partly by each.
 //!
-//! **When it runs.** Never for a guest with system RAM attached, whose
-//! instruction fetches go through its page tables, and never with UEFI
-//! firmware, whose services are called by address: a session given to such a
-//! machine does nothing. Nor while something watches instructions, limits
-//! them, or carries a shadow (`Emulator::runs_unobserved`).
+//! **When it runs.** In 64-bit mode only, and never for a guest with system
+//! RAM attached, whose instruction fetches go through its page tables. A guest
+//! that can run compiled code therefore has no paging, no interrupts and no
+//! exceptions either: they stop its run
+//! ([`UnsupportedGuest`](crate::system::UnsupportedGuest)). Never with UEFI
+//! firmware, whose services are called by address, nor while something watches
+//! instructions, limits them, or carries a shadow
+//! (`Emulator::runs_unobserved`). In all these cases a session does nothing.
 //!
 //! **What it leaves.** The machine the interpreter would: registers, PC,
-//! instruction count, device time and the instruction an interrupt arrives
-//! at. Diagnostic counters (`metrics`, `pcode_ops`, the block cache) do not
-//! count compiled instructions.
+//! instruction count, device time and the instruction an interrupt is due at.
+//! Diagnostic counters (`metrics`, `pcode_ops`, the block cache) do not count
+//! compiled instructions.
 //!
 //! **Code that changes.** A session holds a reference to every page its code
 //! was decoded from. Guest memory is copy-on-write, so whoever writes such a
@@ -45,11 +49,12 @@ use crate::block_cache::PcHashMap;
 use crate::core::Emulator;
 use crate::pcode::state::{MachineState, MemoryPage};
 use crate::system::machine::PcMachine;
+use crate::system::step::is_system_instruction;
+use crate::system::x86::insn::MAX_INSTRUCTION_LEN;
 
-/// What compiled code may read and write, as bytes of register space: the
-/// same layout in all three x86 languages.
+/// What compiled code may read and write, as bytes of register space.
 const REGISTERS: [Range<u64>; 7] = [
-    0x00..0x40,   // the eight general registers of every mode
+    0x00..0x40,   // RAX to RDI
     0x80..0xC0,   // R8 to R15
     0x200..0x201, // CF
     0x202..0x203, // PF
@@ -126,8 +131,8 @@ impl JitSession {
         self.stats.flushes += 1;
     }
 
-    /// Run up to `limit` instructions from the PC as compiled code, giving
-    /// the devices of `machine` their time for each, and stop where an
+    /// Run up to `limit` instructions from the PC, which is 64-bit code, as
+    /// compiled code, giving the devices of `machine` their time for each, and stop where an
     /// interrupt is due. Returns how many ran; 0 leaves everything as it was,
     /// and the interpreter to run the next one.
     pub(crate) fn run_burst(
@@ -245,7 +250,11 @@ impl JitSession {
         let mut pages = Vec::new();
         for insn in &decoded.insns {
             let next_pc = insn.pc.wrapping_add(u64::from(insn.len));
-            if !is_compilable(insn, state.register_space())
+            let is_ordinary = state
+                .read_space_readonly(state.ram_space(), insn.pc, MAX_INSTRUCTION_LEN)
+                .is_ok_and(|bytes| !is_system_instruction(&bytes));
+            if !is_ordinary
+                || !is_compilable(insn, state.register_space())
                 || block.push_instruction(&insn.ops, next_pc).is_err()
             {
                 break;
@@ -364,7 +373,7 @@ fn code_pages(state: &MachineState, pc: u64) -> Option<Vec<(u64, CodePage)>> {
 
 /// Whether compiled code can take the interpreter's place on this guest.
 fn applies_to(emu: &Emulator) -> bool {
-    emu.arch.name.starts_with("x86:") && emu.state.system_ram.is_none() && emu.runs_unobserved()
+    emu.state.system_ram.is_none() && emu.runs_unobserved()
 }
 
 /// What this module asks of an instruction before `fission-jit` does.

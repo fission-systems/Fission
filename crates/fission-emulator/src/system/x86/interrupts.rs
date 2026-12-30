@@ -1,34 +1,81 @@
-//! x86 / x86-64 interrupt, exception, double-fault, triple-fault, and IRET delivery.
+//! Delivery of interrupts and exceptions, and `IRET`, in 64-bit mode
+//! (Intel SDM Vol. 3A chapter 6, Vol. 2A "INT n" and "IRET").
+//!
+//! Delivery reads the `IDT`, the `GDT` and the `TSS` through paging as the
+//! processor's own accesses, switches to `RSPn` or an `IST` stack, and changes
+//! nothing until the whole frame is known to be writable. A fault on the way is
+//! delivered in its place, or becomes `#DF` and then a triple fault, by the
+//! rules of SDM table 6-5.
+//!
+//! Not modelled, and refused with [`Abort::Unsupported`]: delivery in real,
+//! 16-bit and 32-bit protected and compatibility mode. Never raised at all:
+//! `#DB`, `#AC`, `#NM`, `#MC`, `#XM` and NMIs; the machine stops where a guest
+//! switches on what would raise the first three.
 
 use crate::system::bus::SystemBus;
-use crate::system::x86::mmu::{AccessType, X86Mmu};
-use crate::system::x86::regs::{SegmentCache, X86Mode, X86SystemState, rflags};
+use crate::system::x86::linear::LinearMemory;
+use crate::system::x86::mmu::{AccessType, Privilege, X86Mmu, is_canonical};
+use crate::system::x86::regs::{SegmentCache, X86Mode, X86SystemState, cr0, rflags};
+use crate::system::x86::segments::{
+    Abort, CodeEntry, DATA_SEGMENTS, Exception, after_return_to, vector,
+};
 
-/// Standard x86 architectural exception vectors.
-pub mod vector {
-    pub const DIVIDE_ERROR: u8 = 0;
-    pub const DEBUG: u8 = 1;
-    pub const NMI: u8 = 2;
-    pub const BREAKPOINT: u8 = 3;
-    pub const OVERFLOW: u8 = 4;
-    pub const BOUND_RANGE: u8 = 5;
-    pub const INVALID_OPCODE: u8 = 6;
-    pub const DEVICE_NOT_AVAILABLE: u8 = 7;
-    pub const DOUBLE_FAULT: u8 = 8;
-    pub const INVALID_TSS: u8 = 10;
-    pub const SEGMENT_NOT_PRESENT: u8 = 11;
-    pub const STACK_SEGMENT: u8 = 12;
-    pub const GENERAL_PROTECTION: u8 = 13;
-    pub const PAGE_FAULT: u8 = 14;
-    pub const X87_FP: u8 = 16;
-    pub const ALIGNMENT_CHECK: u8 = 17;
-    pub const MACHINE_CHECK: u8 = 18;
-    pub const SIMD_FP: u8 = 19;
+/// Where an event comes from, which decides the gate's privilege check and the
+/// EXT bit of the error codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventSource {
+    /// An interrupt controller.
+    External,
+    /// `INT n` or `INT3`: the gate's DPL must admit the caller.
+    Software,
+    /// A processor-detected exception, or `INT1`.
+    Exception,
 }
 
-/// Whether an exception vector pushes an error code onto the handler stack.
-pub const fn exception_has_error_code(vec: u8) -> bool {
-    matches!(vec, 8 | 10 | 11 | 12 | 13 | 14 | 17 | 21 | 29 | 30)
+/// An interrupt or exception to deliver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub exception: Exception,
+    pub source: EventSource,
+    /// Length of the instruction that raised it when the handler returns behind
+    /// that instruction, as after `INT n`; otherwise 0. A fault met during the
+    /// delivery returns to the instruction itself.
+    pub skipped: u8,
+}
+
+impl Event {
+    pub fn external(vector: u8) -> Self {
+        Self {
+            exception: Exception::without_code(vector),
+            source: EventSource::External,
+            skipped: 0,
+        }
+    }
+
+    /// `INT n` or `INT3`, an instruction of `len` bytes.
+    pub fn software(vector: u8, len: u8) -> Self {
+        Self {
+            exception: Exception::without_code(vector),
+            source: EventSource::Software,
+            skipped: len,
+        }
+    }
+
+    /// `INT1`: the gate's DPL does not matter.
+    pub fn int1(len: u8) -> Self {
+        Self {
+            skipped: len,
+            ..Self::exception(Exception::without_code(vector::DEBUG))
+        }
+    }
+
+    pub fn exception(exception: Exception) -> Self {
+        Self {
+            exception,
+            source: EventSource::Exception,
+            skipped: 0,
+        }
+    }
 }
 
 /// Register snapshot needed by interrupt delivery and `IRET`.
@@ -39,443 +86,336 @@ pub struct InterruptRegs {
     pub rflags: u64,
 }
 
+/// Why no handler was entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InterruptOutcome {
-    pub new_rip: u64,
-    pub new_rsp: u64,
-    pub new_rflags: u64,
-    pub triple_fault: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IretOutcome {
-    pub rip: u64,
-    pub rsp: u64,
-    pub rflags: u64,
-    pub cs: u16,
-    pub ss: Option<u16>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum InterruptError {
-    #[error("IDT limit exceeded for vector {vec}")]
-    IdtLimit { vec: u8 },
-    #[error("IDT gate not present for vector {vec}")]
-    GateNotPresent { vec: u8 },
-    #[error("fault accessing interrupt table/stack at 0x{addr:X}")]
-    MemoryFault { addr: u64 },
-    #[error("triple fault")]
+pub enum DeliveryError {
+    /// The processor shut down: `X86SystemState::triple_faulted` is set.
     TripleFault,
+    Unsupported(&'static str),
 }
 
-fn read_virt_u64(
-    cpu: &X86SystemState,
-    mmu: &mut X86Mmu,
-    bus: &mut SystemBus,
-    va: u64,
-    rf: u64,
-) -> Result<u64, InterruptError> {
-    let mut bytes = [0u8; 8];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        let t = mmu
-            .translate(cpu, bus, va.wrapping_add(i as u64), AccessType::Read, rf)
-            .map_err(|_| InterruptError::MemoryFault {
-                addr: va.wrapping_add(i as u64),
-            })?;
-        *b = bus.read_phys_u8(t.phys_addr);
-    }
-    Ok(u64::from_le_bytes(bytes))
-}
-
-fn write_virt_u64(
-    cpu: &X86SystemState,
-    mmu: &mut X86Mmu,
-    bus: &mut SystemBus,
-    va: u64,
-    val: u64,
-    rf: u64,
-) -> Result<(), InterruptError> {
-    let bytes = val.to_le_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        let t = mmu
-            .translate(cpu, bus, va.wrapping_add(i as u64), AccessType::Write, rf)
-            .map_err(|_| InterruptError::MemoryFault {
-                addr: va.wrapping_add(i as u64),
-            })?;
-        bus.write_phys_u8(t.phys_addr, b);
-    }
-    Ok(())
-}
-
-/// Deliver an interrupt or exception vector via IVT (Real) or IDT (64-bit Long mode).
-pub fn deliver_interrupt(
+/// Deliver `event` to the guest's handler and return the registers it starts
+/// with. `CS`, `SS` and `CR2` are updated in `cpu`; on an error nothing but
+/// `CR2` and the triple-fault flag has changed.
+pub fn deliver_event(
     cpu: &mut X86SystemState,
     mmu: &mut X86Mmu,
     bus: &mut SystemBus,
     regs: InterruptRegs,
-    vec: u8,
-    error_code: Option<u64>,
-    is_exception: bool,
-) -> Result<InterruptOutcome, InterruptError> {
-    if is_exception {
-        if cpu.exception_depth >= 2 {
+    event: Event,
+) -> Result<InterruptRegs, DeliveryError> {
+    if cpu.mode() != X86Mode::Long64 {
+        return Err(DeliveryError::Unsupported(
+            "an interrupt or exception outside 64-bit mode",
+        ));
+    }
+    let mut event = event;
+    // Each pass delivers a fault met by the one before; two of them make a
+    // double fault and a third ends the loop.
+    loop {
+        if let Some(cr2) = event.exception.cr2 {
+            cpu.cr2 = cr2;
+        }
+        let nested = match enter_handler(cpu, mmu, bus, regs, event) {
+            Ok(entered) => {
+                cpu.halted = false;
+                return Ok(entered);
+            }
+            Err(Abort::Unsupported(what)) => return Err(DeliveryError::Unsupported(what)),
+            Err(Abort::Exception(nested)) => nested,
+        };
+        let first = Severity::of(event);
+        let second = Severity::of(Event::exception(nested));
+        if first == Severity::DoubleFault {
             cpu.triple_faulted = true;
-            return Err(InterruptError::TripleFault);
+            return Err(DeliveryError::TripleFault);
         }
-        cpu.exception_depth += 1;
-    }
-    cpu.halted = false;
-
-    let res = match cpu.mode() {
-        X86Mode::Real => deliver_real(cpu, bus, regs, vec),
-        X86Mode::Long64 => deliver_long64(cpu, mmu, bus, regs, vec, error_code, is_exception),
-        X86Mode::Protected16 | X86Mode::Protected32 | X86Mode::Compatibility => {
-            deliver_prot32(cpu, mmu, bus, regs, vec, error_code, is_exception)
-        }
-    };
-
-    if is_exception {
-        match res {
-            Ok(outcome) => {
-                cpu.exception_depth = 0;
-                Ok(outcome)
+        event = if first.escalates_with(second) {
+            if let Some(cr2) = nested.cr2 {
+                cpu.cr2 = cr2;
             }
-            Err(_) => {
-                if vec == vector::DOUBLE_FAULT {
-                    cpu.triple_faulted = true;
-                    Err(InterruptError::TripleFault)
-                } else {
-                    deliver_interrupt(cpu, mmu, bus, regs, vector::DOUBLE_FAULT, Some(0), true)
-                }
-            }
-        }
-    } else {
-        res
+            Event::exception(Exception::double_fault())
+        } else {
+            Event::exception(nested)
+        };
     }
 }
 
-fn deliver_real(
-    cpu: &mut X86SystemState,
-    bus: &mut SystemBus,
-    regs: InterruptRegs,
-    vec: u8,
-) -> Result<InterruptOutcome, InterruptError> {
-    let ivt_off = u64::from(vec) * 4;
-    if ivt_off + 3 > u64::from(cpu.idtr.limit) {
-        return Err(InterruptError::IdtLimit { vec });
-    }
-    let ip = u64::from(bus.read_phys_u16(cpu.idtr.base + ivt_off));
-    let cs = bus.read_phys_u16(cpu.idtr.base + ivt_off + 2);
-    let mut sp = (regs.rsp as u16).wrapping_sub(2);
-    let ss_base = cpu.ss.base;
-    bus.write_phys_u16(ss_base + u64::from(sp), regs.rflags as u16);
-    sp = sp.wrapping_sub(2);
-    bus.write_phys_u16(ss_base + u64::from(sp), cpu.cs.selector);
-    sp = sp.wrapping_sub(2);
-    bus.write_phys_u16(ss_base + u64::from(sp), regs.rip as u16);
-    cpu.cs = SegmentCache::real_mode_cs(cs);
-    Ok(InterruptOutcome {
-        new_rip: ip,
-        new_rsp: u64::from(sp),
-        new_rflags: regs.rflags & !(rflags::IF | rflags::TF),
-        triple_fault: false,
-    })
+/// The classes of SDM table 6-4.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Severity {
+    Benign,
+    Contributory,
+    PageFault,
+    DoubleFault,
 }
 
-fn deliver_prot32(
+impl Severity {
+    fn of(event: Event) -> Self {
+        if event.source != EventSource::Exception {
+            return Self::Benign;
+        }
+        match event.exception.vector {
+            vector::DIVIDE_ERROR
+            | vector::INVALID_TSS
+            | vector::SEGMENT_NOT_PRESENT
+            | vector::STACK_SEGMENT
+            | vector::GENERAL_PROTECTION => Self::Contributory,
+            vector::PAGE_FAULT => Self::PageFault,
+            vector::DOUBLE_FAULT => Self::DoubleFault,
+            _ => Self::Benign,
+        }
+    }
+
+    /// Whether a fault of class `second`, met while delivering `self`, makes a
+    /// double fault (SDM table 6-5).
+    fn escalates_with(self, second: Self) -> bool {
+        match self {
+            Self::Benign => false,
+            Self::Contributory => second == Self::Contributory,
+            Self::PageFault => second == Self::Contributory || second == Self::PageFault,
+            Self::DoubleFault => true,
+        }
+    }
+}
+
+/// Whether the saved `RIP` is that of the instruction itself, so that the saved
+/// flags have `RF` set (SDM Vol. 3B 17.3.1.1).
+fn is_fault(vector: u8) -> bool {
+    !matches!(
+        vector,
+        vector::DEBUG
+            | vector::BREAKPOINT
+            | vector::OVERFLOW
+            | vector::DOUBLE_FAULT
+            | vector::MACHINE_CHECK
+    )
+}
+
+fn enter_handler(
     cpu: &mut X86SystemState,
     mmu: &mut X86Mmu,
     bus: &mut SystemBus,
     regs: InterruptRegs,
-    vec: u8,
-    error_code: Option<u64>,
-    is_exception: bool,
-) -> Result<InterruptOutcome, InterruptError> {
-    let desc_off = u64::from(vec) * 8;
-    if desc_off + 7 > u64::from(cpu.idtr.limit) {
-        return Err(InterruptError::IdtLimit { vec });
-    }
-    let gate = read_virt_u64(cpu, mmu, bus, cpu.idtr.base + desc_off, regs.rflags)?;
-    let type_attr = ((gate >> 40) & 0xFF) as u8;
-    if (type_attr & 0x80) == 0 {
-        return Err(InterruptError::GateNotPresent { vec });
-    }
-    let target_cs = ((gate >> 16) & 0xFFFF) as u16;
-    let target_eip = (gate & 0xFFFF) | ((gate >> 32) & 0xFFFF_0000);
-    let is_interrupt_gate = (type_attr & 0x0F) == 0x0E;
-    let mut sp = regs.rsp & 0xFFFF_FFFF;
-    let push32 = |sp: &mut u64,
-                  v: u32,
-                  cpu: &X86SystemState,
-                  mmu: &mut X86Mmu,
-                  bus: &mut SystemBus|
-     -> Result<(), InterruptError> {
-        *sp = sp.wrapping_sub(4) & 0xFFFF_FFFF;
-        let bytes = v.to_le_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            let t = mmu
-                .translate(cpu, bus, *sp + i as u64, AccessType::Write, regs.rflags)
-                .map_err(|_| InterruptError::MemoryFault {
-                    addr: *sp + i as u64,
-                })?;
-            bus.write_phys_u8(t.phys_addr, b);
-        }
-        Ok(())
+    event: Event,
+) -> Result<InterruptRegs, Abort> {
+    let vector = event.exception.vector;
+    let ext = u32::from(event.source != EventSource::Software);
+    let gate_error = (u32::from(vector) << 3) | 2;
+    let cpl = cpu.cpl();
+    let mut memory = LinearMemory {
+        cpu,
+        mmu,
+        bus,
+        privilege: Privilege::Implicit,
+        rflags: regs.rflags,
     };
-    push32(&mut sp, regs.rflags as u32, cpu, mmu, bus)?;
-    push32(&mut sp, u32::from(cpu.cs.selector), cpu, mmu, bus)?;
-    push32(&mut sp, regs.rip as u32, cpu, mmu, bus)?;
-    if is_exception && exception_has_error_code(vec) {
-        push32(&mut sp, error_code.unwrap_or(0) as u32, cpu, mmu, bus)?;
-    }
-    cpu.cs.selector = target_cs;
-    let mut new_rflags = regs.rflags & !(rflags::TF | rflags::NT | rflags::RF);
-    if is_interrupt_gate {
-        new_rflags &= !rflags::IF;
-    }
-    Ok(InterruptOutcome {
-        new_rip: target_eip,
-        new_rsp: sp,
-        new_rflags,
-        triple_fault: false,
-    })
-}
 
-fn deliver_long64(
-    cpu: &mut X86SystemState,
-    mmu: &mut X86Mmu,
-    bus: &mut SystemBus,
-    regs: InterruptRegs,
-    vec: u8,
-    error_code: Option<u64>,
-    is_exception: bool,
-) -> Result<InterruptOutcome, InterruptError> {
-    let desc_off = u64::from(vec) * 16;
-    if desc_off + 15 > u64::from(cpu.idtr.limit) {
-        return Err(InterruptError::IdtLimit { vec });
+    let offset = u64::from(vector) * 16;
+    if offset + 15 > u64::from(memory.cpu.idtr.limit) {
+        return Err(Exception::general_protection(gate_error | ext).into());
     }
-    let gate_addr = cpu.idtr.base + desc_off;
-    let lo = read_virt_u64(cpu, mmu, bus, gate_addr, regs.rflags)?;
-    let hi = read_virt_u64(cpu, mmu, bus, gate_addr + 8, regs.rflags)?;
-    let type_attr = ((lo >> 40) & 0xFF) as u8;
-    if (type_attr & 0x80) == 0 {
-        return Err(InterruptError::GateNotPresent { vec });
+    let gate_addr = memory.cpu.idtr.base.wrapping_add(offset);
+    let mut read_table = |linear: u64| {
+        memory
+            .read_u64(linear)
+            .map_err(|fault| Abort::from_access(fault, false, ext))
+    };
+    let low = read_table(gate_addr)?;
+    let high = read_table(gate_addr.wrapping_add(8))?;
+    let interrupt_gate = match (low >> 40) & 0x1F {
+        0x0E => true,
+        0x0F => false,
+        _ => return Err(Exception::general_protection(gate_error | ext).into()),
+    };
+    if event.source == EventSource::Software && ((low >> 45) & 3) < u64::from(cpl) {
+        return Err(Exception::general_protection(gate_error).into());
     }
-    let ist = ((lo >> 32) & 0x07) as u8;
-    let target_cs = ((lo >> 16) & 0xFFFF) as u16;
-    let target_rip = (lo & 0xFFFF) | ((lo >> 32) & 0xFFFF_0000) | (hi << 32);
-    let is_interrupt_gate = (type_attr & 0x0F) == 0x0E;
-    let old_ss = cpu.ss.selector;
-    let old_cs = cpu.cs.selector;
-    let old_cpl = cpu.cpl();
+    if (low >> 47) & 1 == 0 {
+        return Err(Exception::not_present(gate_error | ext).into());
+    }
+    let ist = (low >> 32) & 7;
+    let target = (low & 0xFFFF) | ((low >> 32) & 0xFFFF_0000) | (high << 32);
 
-    let mut sp = if ist >= 1 && cpu.tr.base != 0 {
-        // 64-bit TSS IST1..IST7 live at offset 0x24 + (ist - 1) * 8.
-        let ist_addr = cpu.tr.base + 0x24 + u64::from(ist - 1) * 8;
-        read_virt_u64(cpu, mmu, bus, ist_addr, regs.rflags)?
-    } else if old_cpl != 0 && cpu.tr.base != 0 {
-        // Privilege switch to ring 0: RSP0 lives at TSS offset 0x04.
-        read_virt_u64(cpu, mmu, bus, cpu.tr.base + 0x04, regs.rflags)?
+    let new_cs = memory.code_segment((low >> 16) as u16, CodeEntry::Gate, ext)?;
+    let new_cpl = (new_cs.selector & 3) as u8;
+    let switches_stack = new_cpl != cpl || ist != 0;
+    let stack_top = if switches_stack {
+        // `RSPn` for the new level, or one of the seven `IST` entries.
+        let slot = if ist == 0 {
+            4 + u64::from(new_cpl) * 8
+        } else {
+            28 + ist * 8
+        };
+        let tr = memory.cpu.tr;
+        if slot + 7 > u64::from(tr.limit) {
+            return Err(Exception::invalid_tss(u32::from(tr.selector & !3) | ext).into());
+        }
+        memory
+            .read_u64(tr.base.wrapping_add(slot))
+            .map_err(|fault| Abort::from_access(fault, false, ext))?
     } else {
         regs.rsp
     };
-
-    // Align target stack to 16 bytes before pushing the 5-qword (or 6-qword) frame.
-    sp &= !0x0F;
-    // Update CPL/CS before stack writes so supervisor permissions apply.
-    cpu.cs = SegmentCache::flat_64_code(target_cs, 0);
-    if old_cpl != 0 || ist >= 1 {
-        cpu.ss = SegmentCache::flat_64_data(0, 0);
+    if !is_canonical(target) {
+        return Err(Exception::general_protection(ext).into());
     }
 
-    sp = sp.wrapping_sub(8);
-    write_virt_u64(cpu, mmu, bus, sp, u64::from(old_ss), regs.rflags)?;
-    sp = sp.wrapping_sub(8);
-    write_virt_u64(cpu, mmu, bus, sp, regs.rsp, regs.rflags)?;
-    sp = sp.wrapping_sub(8);
-    write_virt_u64(cpu, mmu, bus, sp, regs.rflags, regs.rflags)?;
-    sp = sp.wrapping_sub(8);
-    write_virt_u64(cpu, mmu, bus, sp, u64::from(old_cs), regs.rflags)?;
-    sp = sp.wrapping_sub(8);
-    write_virt_u64(cpu, mmu, bus, sp, regs.rip, regs.rflags)?;
-    if is_exception && exception_has_error_code(vec) {
-        sp = sp.wrapping_sub(8);
-        write_virt_u64(cpu, mmu, bus, sp, error_code.unwrap_or(0), regs.rflags)?;
+    let mut saved_flags = regs.rflags & !rflags::RF;
+    if event.source == EventSource::Exception && is_fault(vector) {
+        saved_flags |= rflags::RF;
     }
+    let mut frame = Vec::with_capacity(48);
+    for word in event
+        .exception
+        .error_code
+        .map(u64::from)
+        .into_iter()
+        .chain([
+            regs.rip.wrapping_add(u64::from(event.skipped)),
+            u64::from(memory.cpu.cs.selector),
+            saved_flags,
+            regs.rsp,
+            u64::from(memory.cpu.ss.selector),
+        ])
+    {
+        frame.extend_from_slice(&word.to_le_bytes());
+    }
+    let new_rsp = (stack_top & !0xF).wrapping_sub(frame.len() as u64);
+    if new_cpl == 3 {
+        memory.privilege = Privilege::User;
+    }
+    memory
+        .write(new_rsp, &frame, None)
+        .map_err(|fault| Abort::from_access(fault, true, ext))?;
 
-    let mut new_rflags = regs.rflags & !(rflags::TF | rflags::NT | rflags::RF);
-    if is_interrupt_gate {
-        new_rflags &= !rflags::IF;
+    cpu.cs = new_cs;
+    if switches_stack {
+        cpu.ss = SegmentCache::null(u16::from(new_cpl));
     }
-    Ok(InterruptOutcome {
-        new_rip: target_rip,
-        new_rsp: sp,
-        new_rflags,
-        triple_fault: false,
+    let mut new_flags = regs.rflags & !(rflags::TF | rflags::NT | rflags::RF | rflags::VM);
+    if interrupt_gate {
+        new_flags &= !rflags::IF;
+    }
+    Ok(InterruptRegs {
+        rip: target,
+        rsp: new_rsp,
+        rflags: new_flags,
     })
 }
 
-/// Unwind a 64-bit `IRETQ` frame (`RIP, CS, RFLAGS, RSP, SS`).
-pub fn iret_64(
+/// The flags `POPF` or `IRET` leaves when it loads `value` over `old` at `cpl`.
+/// `width` is the operand size in bytes.
+pub(crate) fn loaded_flags(old: u64, value: u64, cpl: u8, width: u8) -> u64 {
+    let mut mask = rflags::ALWAYS_LOADED;
+    if cpl == 0 {
+        mask |= rflags::IOPL_MASK;
+    }
+    if u64::from(cpl) <= (old & rflags::IOPL_MASK) >> 12 {
+        mask |= rflags::IF;
+    }
+    if width == 2 {
+        mask &= 0xFFFF;
+    }
+    (old & !mask & !rflags::RF) | (value & mask) | rflags::RESERVED1
+}
+
+/// Flags that change what later instructions do in a way nothing here models.
+pub(crate) fn unsupported_flags(cpu: &X86SystemState, flags: u64) -> Option<&'static str> {
+    if (flags & rflags::TF) != 0 {
+        Some("RFLAGS.TF (single-step #DB is not raised)")
+    } else if (flags & rflags::AC) != 0 && (cpu.cr0 & cr0::AM) != 0 && cpu.cpl() == 3 {
+        Some("alignment checking in ring 3 (#AC is not raised)")
+    } else {
+        None
+    }
+}
+
+/// `IRET` in 64-bit mode with operands of `width` bytes. Changes nothing when
+/// it faults.
+pub fn iret(
     cpu: &mut X86SystemState,
     mmu: &mut X86Mmu,
     bus: &mut SystemBus,
-    rsp: u64,
-    current_rflags: u64,
-) -> Result<IretOutcome, InterruptError> {
-    let rip = read_virt_u64(cpu, mmu, bus, rsp, current_rflags)?;
-    let cs = read_virt_u64(cpu, mmu, bus, rsp + 8, current_rflags)? as u16;
-    let rf = read_virt_u64(cpu, mmu, bus, rsp + 16, current_rflags)? | rflags::RESERVED1;
-    let new_rsp = read_virt_u64(cpu, mmu, bus, rsp + 24, current_rflags)?;
-    let ss = read_virt_u64(cpu, mmu, bus, rsp + 32, current_rflags)? as u16;
-    cpu.cs = SegmentCache::flat_64_code(cs, (cs & 3) as u8);
-    cpu.ss = SegmentCache::flat_64_data(ss, (ss & 3) as u8);
-    Ok(IretOutcome {
+    regs: InterruptRegs,
+    width: u8,
+) -> Result<InterruptRegs, Abort> {
+    if (regs.rflags & rflags::NT) != 0 {
+        return Err(Exception::general_protection(0).into());
+    }
+    let cpl = cpu.cpl();
+    let mut memory = LinearMemory {
+        cpu,
+        mmu,
+        bus,
+        privilege: Privilege::of_level(cpl),
+        rflags: regs.rflags,
+    };
+    let size = usize::from(width);
+    let mut raw = [0u8; 40];
+    memory
+        .read(regs.rsp, &mut raw[..size * 5], AccessType::Read)
+        .map_err(|fault| Abort::from_access(fault, true, 0))?;
+    let mut words = [0u64; 5];
+    for (word, bytes) in words.iter_mut().zip(raw.chunks(size)) {
+        let mut wide = [0u8; 8];
+        wide[..size].copy_from_slice(bytes);
+        *word = u64::from_le_bytes(wide);
+    }
+    let [rip, cs, flags, rsp, ss] = words;
+
+    memory.privilege = Privilege::Implicit;
+    let new_cs = memory.code_segment(cs as u16, CodeEntry::Return, 0)?;
+    let new_cpl = (new_cs.selector & 3) as u8;
+    let new_ss = memory.stack_segment(ss as u16, new_cpl)?;
+    if !is_canonical(rip) {
+        return Err(Exception::general_protection(0).into());
+    }
+
+    enter_level(cpu, new_cs, new_ss);
+    Ok(InterruptRegs {
         rip,
-        rsp: new_rsp,
-        rflags: rf,
-        cs,
-        ss: Some(ss),
+        rsp,
+        rflags: loaded_flags(regs.rflags, flags, cpl, width),
     })
 }
 
-/// Unwind a 16-bit Real Mode `IRET` frame (`IP, CS, FLAGS`).
-pub fn iret_real(cpu: &mut X86SystemState, bus: &mut SystemBus, sp: u16) -> IretOutcome {
-    let base = cpu.ss.base;
-    let ip = u64::from(bus.read_phys_u16(base + u64::from(sp)));
-    let cs = bus.read_phys_u16(base + u64::from(sp.wrapping_add(2)));
-    let flags = u64::from(bus.read_phys_u16(base + u64::from(sp.wrapping_add(4))));
-    cpu.cs = SegmentCache::real_mode_cs(cs);
-    IretOutcome {
-        rip: ip,
-        rsp: u64::from(sp.wrapping_add(6)),
-        rflags: flags | rflags::RESERVED1,
-        cs,
-        ss: None,
+/// Load `CS` and `SS` for a return, and drop the data segments an outer level
+/// may not use.
+pub(crate) fn enter_level(cpu: &mut X86SystemState, cs: SegmentCache, ss: SegmentCache) {
+    let old_cpl = cpu.cpl();
+    cpu.cs = cs;
+    cpu.ss = ss;
+    let new_cpl = cpu.cpl();
+    if new_cpl > old_cpl {
+        for register in DATA_SEGMENTS {
+            let segment = cpu.segment_mut(register);
+            *segment = after_return_to(*segment, new_cpl);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::x86::regs::cr0;
-
-    fn write_idt64_gate(
-        bus: &mut SystemBus,
-        idt: u64,
-        vec: u8,
-        sel: u16,
-        handler: u64,
-        ist: u8,
-        attr: u8,
-    ) {
-        let lo = (handler & 0xFFFF)
-            | (u64::from(sel) << 16)
-            | (u64::from(ist & 7) << 32)
-            | (u64::from(attr) << 40)
-            | ((handler & 0xFFFF_0000) << 32);
-        let hi = handler >> 32;
-        bus.write_phys_u64(idt + u64::from(vec) * 16, lo);
-        bus.write_phys_u64(idt + u64::from(vec) * 16 + 8, hi);
-    }
 
     #[test]
-    fn long64_interrupt_ist_iretq_and_triple_fault() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x10_0000).unwrap();
-        let mut cpu = X86SystemState::long_mode_flat(0);
-        cpu.cr0 &= !cr0::PG; // Identity map for frame verification.
-        cpu.idtr.base = 0x2000;
-        cpu.idtr.limit = 0x0FFF;
-        cpu.tr.base = 0x3000;
-        // IST1 = 0x9000.
-        bus.write_phys_u64(0x3024, 0x9000);
-        write_idt64_gate(
-            &mut bus,
-            0x2000,
-            vector::PAGE_FAULT,
-            0x10,
-            0xFFFF_8000_0000_1234,
-            1,
-            0x8E,
+    fn popf_and_iret_load_only_what_the_level_may_change() {
+        let all = 0xFFFF_FFFF;
+        let old = rflags::RESERVED1;
+        // Ring 3, IOPL 0: neither IF nor IOPL.
+        let ring3 = loaded_flags(old, all, 3, 8);
+        assert_eq!(ring3 & (rflags::IF | rflags::IOPL_MASK), 0);
+        assert_ne!(ring3 & rflags::AC, 0);
+        // Ring 0: both, but never RF, VM or the virtual interrupt flags.
+        let ring0 = loaded_flags(old, all, 0, 8);
+        assert_eq!(ring0 & rflags::IOPL_MASK, rflags::IOPL_MASK);
+        assert_ne!(ring0 & rflags::IF, 0);
+        assert_eq!(
+            ring0 & (rflags::RF | rflags::VM | rflags::VIF | rflags::VIP),
+            0
         );
-
-        let mut mmu = X86Mmu::new();
-        let out = deliver_interrupt(
-            &mut cpu,
-            &mut mmu,
-            &mut bus,
-            InterruptRegs {
-                rip: 0x4000,
-                rsp: 0x7008,
-                rflags: rflags::IF | rflags::RESERVED1,
-            },
-            vector::PAGE_FAULT,
-            Some(0x02),
-            true,
-        )
-        .unwrap();
-        assert_eq!(out.new_rip, 0xFFFF_8000_0000_1234);
-        assert_eq!(out.new_rflags & rflags::IF, 0);
-        // Error code sits at top of IST stack; IRETQ frame begins at new_rsp + 8.
-        assert_eq!(bus.read_phys_u64(out.new_rsp), 0x02);
-        let ret = iret_64(
-            &mut cpu,
-            &mut mmu,
-            &mut bus,
-            out.new_rsp + 8,
-            out.new_rflags,
-        )
-        .unwrap();
-        assert_eq!(ret.rip, 0x4000);
-        assert_eq!(ret.rsp, 0x7008);
-        assert_ne!(ret.rflags & rflags::IF, 0);
-
-        // Missing double-fault gate escalates to triple fault.
-        let err = deliver_interrupt(
-            &mut cpu,
-            &mut mmu,
-            &mut bus,
-            InterruptRegs {
-                rip: 0x4000,
-                rsp: 0x7000,
-                rflags: rflags::RESERVED1,
-            },
-            vector::GENERAL_PROTECTION,
-            Some(0),
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(err, InterruptError::TripleFault);
-        assert!(cpu.triple_faulted);
-    }
-
-    #[test]
-    fn real_mode_ivt_and_iret_roundtrip() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x10_0000).unwrap();
-        let mut cpu = X86SystemState::reset_real_mode();
-        bus.write_phys_u16(0x21 * 4, 0x1234);
-        bus.write_phys_u16(0x21 * 4 + 2, 0x0200);
-        let mut mmu = X86Mmu::new();
-        let out = deliver_interrupt(
-            &mut cpu,
-            &mut mmu,
-            &mut bus,
-            InterruptRegs {
-                rip: 0x0500,
-                rsp: 0x8000,
-                rflags: rflags::IF | rflags::RESERVED1,
-            },
-            0x21,
-            None,
-            false,
-        )
-        .unwrap();
-        assert_eq!(out.new_rip, 0x1234);
-        assert_eq!(cpu.cs.selector, 0x0200);
-        let ret = iret_real(&mut cpu, &mut bus, out.new_rsp as u16);
-        assert_eq!(ret.rip, 0x0500);
-        assert_eq!(ret.rsp, 0x8000);
+        // A 16-bit load leaves the upper flags alone.
+        assert_eq!(loaded_flags(old, all, 0, 2) & rflags::AC, 0);
     }
 }

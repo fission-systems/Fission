@@ -141,20 +141,6 @@ pub trait OsEnvironment: Send + Sync {
         Ok(HleResult::Continue)
     }
 
-    /// Variant of [`Self::dispatch_userop`] carrying exact byte widths of each
-    /// operand (needed by width-sensitive ops such as x86 `OUT port, val`).
-    /// Defaults to forwarding to [`Self::dispatch_userop`].
-    fn dispatch_userop_sized(
-        &self,
-        emu: &mut Emulator,
-        userop_name: &str,
-        input_vals: &[u64],
-        _input_sizes: &[u32],
-        output_size: u32,
-    ) -> Result<HleResult> {
-        self.dispatch_userop(emu, userop_name, input_vals, output_size)
-    }
-
     /// Capture private OS-layer mutable state for a concolic path snapshot.
     ///
     /// Implementations with private mutable state outside [`Emulator`] must

@@ -262,7 +262,12 @@ pub struct MemoryAccess {
 /// the guest made up is refused as an error instead of being allocated.
 pub const MAX_GUEST_BUFFER: usize = 1 << 30;
 
-/// Optional full-system memory backend intercepting guest RAM accesses.
+/// The memory of a full-system guest (ADR 0043): every guest RAM access goes
+/// through its page tables to its bus instead of to this crate's address space.
+///
+/// Only [`crate::system::SystemRunner`] runs a guest with one attached. It
+/// fetches the code itself and turns a refused access into the guest's
+/// exception.
 pub trait SystemRamAccess: Send + Sync {
     fn read_ram(&self, addr: u64, buf: &mut [u8]) -> Result<()>;
     fn write_ram(&self, addr: u64, data: &[u8]) -> Result<()>;

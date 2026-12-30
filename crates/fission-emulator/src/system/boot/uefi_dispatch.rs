@@ -2069,7 +2069,7 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         let _ = std::fs::remove_dir_all(&dir);
 
         let (mut m, _ids, uefi_env, fw) =
-            crate::system::machine::PcMachine::standard_modern(16 * 1024 * 1024, 2, 128).unwrap();
+            crate::system::machine::PcMachine::standard_modern(16 * 1024 * 1024, 128).unwrap();
         m.cpu.cr0 &= !crate::system::x86::cr0::PG;
         // Dirty `.bss` region before loading so reloc+zero-fill are genuinely tested.
         m.bus.write_phys_u64(0x10_2040, 0xDEAD_BEEF_DEAD_BEEF);

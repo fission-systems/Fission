@@ -43,23 +43,6 @@ impl ArchInfo {
         }
     }
 
-    /// x86-16 (Real / Protected Mode BIOS & boot sector execution)
-    pub fn x86_16_real_mode() -> Self {
-        Self {
-            name: "x86:LE:16:Real Mode",
-            pointer_size: 2,
-            endian: Endianness::Little,
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Negative,
-            trunc_overflow: TruncOverflow::Indefinite,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "IP",
-            sp_reg: "SP",
-            gp_regs: &["AX", "BX", "CX", "DX", "SI", "DI", "BP"],
-            cc: Box::new(Cdecl32Cc),
-        }
-    }
-
     /// x86-32 (cdecl)
     pub fn x86_32() -> Self {
         Self {

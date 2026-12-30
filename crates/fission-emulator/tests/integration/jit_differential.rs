@@ -18,8 +18,7 @@ use fission_emulator::system::devices::Pit8254;
 use fission_emulator::system::jit::{JitSession, JitStats};
 use fission_emulator::system::x86::cr0;
 use fission_emulator::system::{
-    DecodeWidth, ModeSwitcher, PcMachine, SystemBusRamAdapter, SystemEnv, SystemRunStats,
-    SystemRunner,
+    PcMachine, SystemBusRamAdapter, SystemEnv, SystemRunStats, SystemRunner,
 };
 use fission_jit::{GuestBlock, GuestSpaces, JitContext, JitEngine};
 use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
@@ -175,10 +174,6 @@ impl Guest {
         if let Some(jit) = jit {
             runner = runner.with_jit(Arc::clone(jit));
         }
-        self.run_with(&runner, steps)
-    }
-
-    fn run_with(&mut self, runner: &SystemRunner, steps: u64) -> Outcome {
         let result = runner
             .run(&mut self.emu, steps)
             .map(|stats| SystemRunStats {
@@ -802,12 +797,14 @@ fn code_the_host_overwrites_is_not_run_again() {
 // The runner
 // ---------------------------------------------------------------------------
 
-/// The handler records the count of the loop it interrupted, so the hash says
-/// which instruction every interrupt came after.
+/// A guest that can run compiled code has nowhere to take an interrupt, so the
+/// run stops where one is due: after the same instruction either way, for as
+/// many as the timer raises. The test acknowledges each and lets the guest go
+/// on.
 #[test]
-fn interrupts_arrive_at_the_same_instruction() {
+fn an_interrupt_is_due_at_the_same_instruction() {
     #[rustfmt::skip]
-    let running = [
+    let code = [
         0xFB,                   // sti
         NOP,
         0x48, 0xFF, 0xC3,       // loop: inc rbx
@@ -817,32 +814,11 @@ fn interrupts_arrive_at_the_same_instruction() {
         0x48, 0x8D, 0x51, 0x01, // lea rdx, [rcx + 1]
         0xEB, 0xEE,             // jmp loop
     ];
-    // The same loop, asleep until the timer wakes it: hlt; nop for the jump.
-    let mut sleeping = running;
-    sleeping[12..14].copy_from_slice(&[HLT, NOP]);
-    #[rustfmt::skip]
-    let handler = [
-        0x4D, 0x69, 0xC0, 0x1F, 0x00, 0x00, 0x00, // imul r8, r8, 31
-        0x49, 0x01, 0xD0,                         // add r8, rdx
-        0x49, 0x01, 0xD8,                         // add r8, rbx
-        0x49, 0x01, 0xC8,                         // add r8, rcx
-        0x49, 0xFF, 0xC1,                         // inc r9
-        0xB0, 0x20, 0xE6, 0x20,                   // mov al, 0x20; out 0x20, al
-        0x48, 0xCF,                               // iretq
-    ];
-    let cases = [running, sleeping]
-        .into_iter()
-        .flat_map(|code| [70u64, 131, 1000, 3001].map(|period| (code, period)));
     let mut compiled_instructions = 0;
-    for (code, period) in cases {
-        let mut code = code.to_vec();
-        code.resize(0x100, HLT);
-        code.extend(handler);
-        let name = format!("{:02x?}, a timer every {period} cycles", &code[..20]);
-        let stats = compare_guests(&name, 20_000, |guest| {
+    for period in [70u64, 131, 1000, 3001] {
+        let [mut interpreted, mut compiled] = [(); 2].map(|()| {
+            let mut guest = Guest::new();
             guest.load(&code, &[("RBX", 0), ("RCX", 0), ("RDX", 0)]);
-            guest.set("R8", 0);
-            guest.set("R9", 0);
             let mut machine = guest.machine.lock().unwrap();
             // Vector 0x20 for IRQ 0, and nothing else unmasked.
             for (port, value) in [
@@ -859,40 +835,86 @@ fn interrupts_arrive_at_the_same_instruction() {
             ] {
                 machine.bus.write_pio(port, 1, value);
             }
-            // Flat 64-bit code at every selector a default CPU state may hold.
-            let (gdt, idt) = (0x6000, 0x5000);
-            for (index, descriptor) in [
-                0,
-                0x00AF_9B00_0000_FFFF,
-                0x00AF_9B00_0000_FFFF,
-                0x00CF_9300_0000_FFFF,
-                0x00CF_9300_0000_FFFF,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                machine
-                    .bus
-                    .write_phys_u64(gdt + 8 * index as u64, descriptor);
-            }
-            machine.cpu.gdtr.base = gdt;
-            machine.cpu.gdtr.limit = 5 * 8 - 1;
-            let handler = CODE + 0x100;
-            let gate = handler & 0xFFFF | 0x10 << 16 | 0x8E << 40 | (handler >> 16 & 0xFFFF) << 48;
-            machine.bus.write_phys_u64(idt + 0x200, gate);
-            machine.bus.write_phys_u64(idt + 0x208, handler >> 32);
-            machine.cpu.idtr.base = idt;
-            machine.cpu.idtr.limit = 0xFFF;
             let pit = machine.pit;
             let timer = machine.bus.device_mut::<Pit8254>(pit).unwrap();
             timer.set_cycles_per_tick(1);
             machine.bus.write_pio(0x43, 1, 0x34);
             machine.bus.write_pio(0x40, 1, period & 0xFF);
             machine.bus.write_pio(0x40, 1, period >> 8);
+            drop(machine);
+            guest
         });
-        compiled_instructions += stats.instructions.min(1 << 32);
+        let Some(session) = session(1 << 18, 2) else {
+            return;
+        };
+        for interrupt in 0..40 {
+            let expected = interpreted.run(None, 5_000);
+            let actual = compiled.run(Some(&session), 5_000);
+            let name = format!("interrupt {interrupt} of a timer every {period} cycles");
+            assert_same(&name, &expected, &actual);
+            let refused = expected.result.unwrap_err();
+            assert!(refused.contains("interrupts"), "{name}: {refused}");
+            for guest in [&interpreted, &compiled] {
+                let mut machine = guest.machine.lock().unwrap();
+                machine.bus.write_pio(0x20, 1, 0x20);
+            }
+        }
+        compiled_instructions += session.lock().unwrap().stats().instructions;
     }
-    assert!(compiled_instructions >= 1_000, "{compiled_instructions}");
+    assert!(compiled_instructions >= 10_000, "{compiled_instructions}");
+}
+
+/// The p-code of an instruction the runner executes itself knows no exceptions
+/// and no privilege, so a block that contained one would run on past them.
+#[test]
+fn an_instruction_the_runner_executes_is_never_compiled() {
+    // mov eax, 7; xor rdx, rdx; div rsi; dec rsi. `RSI` reaches zero in round
+    // nine, when the block around the division has long been compiled.
+    let code = repeated(&[
+        0xB8, 7, 0, 0, 0, 0x48, 0x31, 0xD2, 0x48, 0xF7, 0xF6, 0x48, 0xFF, 0xCE,
+    ]);
+    let stats = compare("division by zero", &code, &[("RSI", 8), ("R15", 40)], 400);
+    assert!(stats.instructions >= 20, "{stats:?}");
+
+    // SHLX is not in the CPUID the guest sees, and so undefined, although it
+    // lifts to a plain shift. Compiled on first sight, it would run.
+    let Some(session) = session(1 << 16, 1) else {
+        return;
+    };
+    let outcomes = [None, Some(&session)].map(|jit| {
+        let mut guest = Guest::new();
+        // nop; inc rbx; shlx rax, rbx, rcx
+        let code = [NOP, 0x48, 0xFF, 0xC3, 0xC4, 0xE2, 0xF1, 0xF7, 0xC3];
+        guest.load(&code, &[("RAX", 0), ("RBX", 1), ("RCX", 3)]);
+        guest.run(jit, 10)
+    });
+    assert_same("shlx", &outcomes[0], &outcomes[1]);
+    assert_eq!(outcomes[1].pc, CODE + 4);
+    assert_eq!(session.lock().unwrap().stats().instructions, 1);
+}
+
+/// A result worked out here, not by either engine.
+#[test]
+fn a_loop_of_100k_iterations_matches_an_independent_count() {
+    let Some(session) = session(1 << 17, 2) else {
+        return;
+    };
+    let mut guest = Guest::new();
+    // add rax, rbx; xor rax, 3
+    let code = repeated(&[0x48, 0x01, 0xD8, 0x48, 0x83, 0xF0, 3]);
+    guest.load(&code, &[("RAX", 1), ("RBX", 7), ("R15", 100_000)]);
+    let end = CODE + code.len() as u64;
+    let mut expected = 1u64;
+    for _ in 0..100_000 {
+        expected = expected.wrapping_add(7) ^ 3;
+    }
+    // Four instructions a round, and the halt.
+    let outcome = guest.run(Some(&session), 400_001);
+    assert_eq!(guest.get("RAX"), expected);
+    assert_eq!((outcome.pc, outcome.instructions), (end + 1, 400_001));
+    assert_eq!(outcome.result.unwrap().instructions, 400_001);
+    let stats = session.lock().unwrap().stats();
+    assert!(stats.instructions > 399_000, "{stats:?}");
 }
 
 /// The interpreter's own errors come out, at the instruction they happen in.
@@ -945,31 +967,6 @@ fn a_full_slab_starts_over() {
     assert_same("a full slab", &expected, &actual);
     let stats = session.lock().unwrap().stats();
     assert!(stats.flushes >= 1 && stats.instructions >= 100, "{stats:?}");
-}
-
-/// The runner changes the decoder between instructions when the CPU's mode
-/// changes, and here the host changed the mode since the last run.
-#[test]
-fn a_mode_change_between_runs_takes_effect_at_the_same_instruction() {
-    // 64-bit: inc rax; jmp back.   16-bit: dec ax; inc ax; jmp back.
-    let code = [0x48, 0xFF, 0xC0, 0xEB, 0xFB];
-    let Some(session) = session(1 << 18, 2) else {
-        return;
-    };
-    let outcomes = [None, Some(session)].map(|jit| {
-        let mut guest = Guest::new();
-        guest.load(&code, &[("RAX", 0)]);
-        let switcher = ModeSwitcher::new(DecodeWidth::Bits64);
-        let mut runner = SystemRunner::new(Arc::clone(&guest.machine))
-            .with_mode_switcher(Arc::new(Mutex::new(switcher)));
-        if let Some(jit) = jit {
-            runner = runner.with_jit(jit);
-        }
-        guest.run_with(&runner, 40);
-        guest.set("CR0", 0x10);
-        guest.run_with(&runner, 40)
-    });
-    assert_same("mode change", &outcomes[0], &outcomes[1]);
 }
 
 struct InstructionCounter(Arc<Mutex<u64>>);

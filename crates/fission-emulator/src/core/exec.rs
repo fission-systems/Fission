@@ -160,13 +160,7 @@ impl Emulator {
                 self.block_cache.flush_all();
             }
 
-            let table = std::sync::Arc::as_ptr(&details.userops) as usize;
-            if table != self.registered_userops {
-                self.registered_userops = table;
-                for (id, name) in details.userops.iter() {
-                    self.userop_map.entry(*id).or_insert_with(|| name.clone());
-                }
-            }
+            self.register_userops(&details.userops);
             crate::masked_store::expand(
                 &mut pcode_ops,
                 &details.userops,
@@ -239,6 +233,57 @@ impl Emulator {
             flowing_after,
             entry_context,
         })
+    }
+
+    fn register_userops(
+        &mut self,
+        userops: &std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    ) {
+        let table = std::sync::Arc::as_ptr(userops) as usize;
+        if table != self.registered_userops {
+            self.registered_userops = table;
+            for (id, name) in userops.iter() {
+                self.userop_map.entry(*id).or_insert_with(|| name.clone());
+            }
+        }
+    }
+
+    /// Decode and lift the instruction at `pc` from `bytes`, for a caller that
+    /// fetched them itself: a full-system guest's code is behind its own page
+    /// tables.
+    pub(crate) fn lift_fetched_instruction(
+        &mut self,
+        pc: u64,
+        bytes: &[u8],
+    ) -> Result<crate::block::GuestInsn> {
+        let context = self.decode_context_at(pc);
+        let (mut ops, len, details) = self
+            .sleigh
+            .decode_and_lift_with_context_override(bytes, pc, context)
+            .map_err(|error| anyhow::anyhow!("Decode/lift failed at 0x{pc:X}: {error:#}"))?;
+        self.register_userops(&details.userops);
+        crate::masked_store::expand(
+            &mut ops,
+            &details.userops,
+            self.state.unique_space(),
+            self.state.ram_space(),
+        )?;
+        Ok(crate::block::GuestInsn {
+            pc,
+            len: len as u32,
+            ops,
+        })
+    }
+
+    /// Count and report an instruction the caller executes itself, without
+    /// p-code.
+    pub(crate) fn note_direct_instruction(&mut self, pc: u64, len: u32) {
+        self.active_block_revision = None;
+        self.note_guest_instruction(pc, len);
+        self.inst_count = self.inst_count.saturating_add(1);
+        if self.observe.insn {
+            self.notify_insn(pc);
+        }
     }
 
     /// Offer the `#UD` raised at `pc` to the OS (a 32-bit Windows guest
@@ -474,7 +519,10 @@ impl Emulator {
         self.run_prepared_interpreted(&block)
     }
 
-    fn run_prepared_interpreted(&mut self, block: &crate::interp::PreparedBlock) -> Result<bool> {
+    pub(crate) fn run_prepared_interpreted(
+        &mut self,
+        block: &crate::interp::PreparedBlock,
+    ) -> Result<bool> {
         use crate::interp::InterpExit;
         let insns = &block.insns[..];
         if !self.observers.is_empty() && !insns.is_empty() {
@@ -605,6 +653,10 @@ impl Emulator {
     }
 
     pub(super) fn run_inner(&mut self, stop_pc: Option<u64>) -> Result<RunOutcome> {
+        anyhow::ensure!(
+            self.state.system_ram.is_none(),
+            "a full-system guest runs under `system::SystemRunner`"
+        );
         tracing::info!("Sandbox execution started at PC=0x{:X}", self.pc);
         self.halt_requested = false;
         self.memory_fault = None;

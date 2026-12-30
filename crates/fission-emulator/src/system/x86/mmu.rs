@@ -1,16 +1,15 @@
-//! x86 / x86-64 hardware MMU, multi-level page-table walker, and software TLB.
+//! x86-64 paging: the 4-level page-table walker and the software TLB.
 //!
-//! Supports:
-//! - `CR0.PG = 0` identity translation (32-bit + A20 gate masking).
-//! - 32-bit 2-level paging (4 KiB & 4 MiB PSE).
-//! - 32-bit PAE 3-level paging (4 KiB & 2 MiB, NX).
-//! - 64-bit 4-level PML4 paging (4 KiB, 2 MiB, 1 GiB, NX, canonical check).
-//! - 64-bit 5-level PML5 paging (`CR4.LA57`).
-//! - Permission enforcement: `U/S`, `R/W` (with `CR0.WP`), `NX` (`EFER.NXE`), `SMEP`, `SMAP`.
-//! - Accessed (A) and Dirty (D) bit writebacks.
-//! - TLB invalidation via `invlpg`, `flush_tlb(include_global)`, and `flush_pcid`.
-
-use std::collections::HashMap;
+//! - `CR0.PG = 0`: identity translation (32-bit outside long mode).
+//! - Long mode: 4-level PML4 paging with 4 KiB, 2 MiB and 1 GiB pages.
+//! - Permissions: `U/S`, `R/W` with `CR0.WP`, `NX` with `EFER.NXE`, `SMEP`,
+//!   `SMAP` with `RFLAGS.AC`, and the reserved bits of every level.
+//! - Accessed and dirty bits, set only by an access that is allowed.
+//!
+//! Not modelled: 32-bit and PAE paging (an access under them is
+//! [`MemFault::Unsupported`], never an identity mapping), 5-level paging and
+//! `PCID` (not advertised; their `CR4` bits are reserved), protection keys, and
+//! the memory types of `PAT` and the MTRRs, which change no result here.
 
 use crate::system::bus::SystemBus;
 use crate::system::x86::regs::{X86SystemState, cr0, cr4, efer, rflags};
@@ -24,7 +23,15 @@ const PTE_PS: u64 = 1 << 7;
 const PTE_G: u64 = 1 << 8;
 const PTE_NX: u64 = 1 << 63;
 
-const PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+/// Physical address width (`MAXPHYADDR`), as `CPUID` reports it.
+pub const PHYS_ADDR_BITS: u32 = 48;
+/// Linear address width with 4-level paging.
+pub const LINEAR_ADDR_BITS: u32 = 48;
+
+/// The page-frame field of an entry: bits 51 to 12.
+const FRAME_FIELD: u64 = 0x000F_FFFF_FFFF_F000;
+/// The bits of that field above the physical address width, which are reserved.
+const FRAME_RESERVED: u64 = FRAME_FIELD & !((1 << PHYS_ADDR_BITS) - 1);
 
 /// Architectural `#PF` error code bits (Intel SDM Vol. 3A 4.7).
 pub mod pf_err {
@@ -40,6 +47,29 @@ pub enum AccessType {
     Read,
     Write,
     Execute,
+}
+
+/// Whose access it is (Intel SDM Vol. 3A 4.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privilege {
+    /// An access made at CPL 3.
+    User,
+    /// An access an instruction makes below CPL 3.
+    Supervisor,
+    /// The processor's own access to a descriptor table, a TSS or a new stack:
+    /// supervisor whatever the CPL, and never let through SMAP by `RFLAGS.AC`.
+    Implicit,
+}
+
+impl Privilege {
+    /// That of an instruction running at `cpl`.
+    pub fn of_level(cpl: u8) -> Self {
+        if cpl == 3 {
+            Self::User
+        } else {
+            Self::Supervisor
+        }
+    }
 }
 
 /// Successful linear-to-physical translation result.
@@ -62,27 +92,69 @@ pub struct PageWalkFault {
     pub reason: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct TlbKey {
-    vpn: u64,
-    pcid: u16,
+/// Why a linear address could not be accessed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MemFault {
+    /// `#PF`.
+    #[error(transparent)]
+    Page(#[from] PageWalkFault),
+    /// `#SS(0)` for a stack reference, `#GP(0)` for any other.
+    #[error("non-canonical address 0x{linear_addr:X}")]
+    NonCanonical { linear_addr: u64 },
+    /// Not a guest fault: this machine does not model the paging mode.
+    #[error("{0}")]
+    Unsupported(&'static str),
+}
+
+impl MemFault {
+    /// The page fault, when it is one.
+    pub fn page(self) -> Option<PageWalkFault> {
+        match self {
+            Self::Page(fault) => Some(fault),
+            Self::NonCanonical { .. } | Self::Unsupported(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 struct TlbEntry {
+    vpn: u64,
     phys_base: u64,
+    page_size: u64,
     writable: bool,
     user: bool,
     executable: bool,
     global: bool,
+    dirty: bool,
 }
 
-/// Software TLB + multi-level page-table walker.
-#[derive(Default)]
+/// Entries in the direct-mapped TLB.
+const TLB_ENTRIES: usize = 1024;
+
+fn tlb_slot(vpn: u64) -> usize {
+    ((vpn ^ (vpn >> 10)) as usize) & (TLB_ENTRIES - 1)
+}
+
+/// Software TLB + page-table walker. The TLB holds a fixed number of 4 KiB
+/// translations, whatever the guest touches.
 pub struct X86Mmu {
-    tlb: HashMap<TlbKey, TlbEntry>,
+    tlb: Vec<Option<TlbEntry>>,
+    /// Whether a slice of a large page may be cached, so `INVLPG` has to look
+    /// for the others.
+    large_pages: bool,
     pub tlb_hits: u64,
     pub tlb_misses: u64,
+}
+
+impl Default for X86Mmu {
+    fn default() -> Self {
+        Self {
+            tlb: vec![None; TLB_ENTRIES],
+            large_pages: false,
+            tlb_hits: 0,
+            tlb_misses: 0,
+        }
+    }
 }
 
 impl X86Mmu {
@@ -90,25 +162,39 @@ impl X86Mmu {
         Self::default()
     }
 
+    /// `INVLPG`: drop every translation of the page holding `linear_addr`,
+    /// whatever its size and whether or not it is global.
     pub fn invlpg(&mut self, linear_addr: u64) {
         let vpn = linear_addr >> 12;
-        self.tlb.retain(|k, _| k.vpn != vpn);
+        let slot = &mut self.tlb[tlb_slot(vpn)];
+        if slot.is_some_and(|entry| entry.vpn == vpn) {
+            *slot = None;
+        }
+        if self.large_pages {
+            for slot in &mut self.tlb {
+                if slot.is_some_and(|entry| {
+                    let page = !(entry.page_size - 1);
+                    (entry.vpn << 12) & page == linear_addr & page
+                }) {
+                    *slot = None;
+                }
+            }
+        }
     }
 
     /// Flush cached translations; keeps global entries unless `include_global` is set.
     pub fn flush_tlb(&mut self, include_global: bool) {
+        for slot in &mut self.tlb {
+            if include_global || slot.is_some_and(|entry| !entry.global) {
+                *slot = None;
+            }
+        }
         if include_global {
-            self.tlb.clear();
-        } else {
-            self.tlb.retain(|_, v| v.global);
+            self.large_pages = false;
         }
     }
 
-    pub fn flush_pcid(&mut self, pcid: u16) {
-        self.tlb.retain(|k, v| k.pcid != pcid || v.global);
-    }
-
-    /// Translate a linear address to physical address, enforcing access permissions.
+    /// Translate a linear address for an instruction running at the CPL.
     pub fn translate(
         &mut self,
         cpu: &X86SystemState,
@@ -116,19 +202,46 @@ impl X86Mmu {
         linear_addr: u64,
         access: AccessType,
         current_rflags: u64,
-    ) -> Result<Translation, PageWalkFault> {
-        let is_user = cpu.cpl() == 3;
+    ) -> Result<Translation, MemFault> {
+        let privilege = Privilege::of_level(cpu.cpl());
+        self.translate_as(cpu, bus, linear_addr, access, privilege, current_rflags)
+    }
+
+    /// [`Self::translate`] with the privilege given rather than taken from the CPL.
+    pub fn translate_as(
+        &mut self,
+        cpu: &X86SystemState,
+        bus: &mut SystemBus,
+        linear_addr: u64,
+        access: AccessType,
+        privilege: Privilege,
+        current_rflags: u64,
+    ) -> Result<Translation, MemFault> {
+        let mut found =
+            self.translate_untouched(cpu, bus, linear_addr, access, privilege, current_rflags)?;
+        if !cpu.a20_enabled {
+            found.phys_addr &= !(1u64 << 20);
+        }
+        Ok(found)
+    }
+
+    fn translate_untouched(
+        &mut self,
+        cpu: &X86SystemState,
+        bus: &mut SystemBus,
+        linear_addr: u64,
+        access: AccessType,
+        privilege: Privilege,
+        current_rflags: u64,
+    ) -> Result<Translation, MemFault> {
+        let long_mode = (cpu.msrs.efer & efer::LMA) != 0;
+        if long_mode && !is_canonical(linear_addr) {
+            return Err(MemFault::NonCanonical { linear_addr });
+        }
         if (cpu.cr0 & cr0::PG) == 0 {
-            let mut phys = if (cpu.msrs.efer & efer::LMA) != 0 {
-                linear_addr
-            } else {
-                linear_addr & 0xFFFF_FFFF
-            };
-            if !cpu.a20_enabled {
-                phys &= !(1u64 << 20);
-            }
+            let width = if long_mode { PHYS_ADDR_BITS } else { 32 };
             return Ok(Translation {
-                phys_addr: phys,
+                phys_addr: linear_addr & ((1 << width) - 1),
                 page_size: 4096,
                 writable: true,
                 user: true,
@@ -136,536 +249,337 @@ impl X86Mmu {
                 global: false,
             });
         }
+        if !long_mode {
+            return Err(MemFault::Unsupported("32-bit paging"));
+        }
 
-        let pcid = if (cpu.cr4 & cr4::PCIDE) != 0 {
-            (cpu.cr3 & 0x0FFF) as u16
-        } else {
-            0
+        let check = AccessCheck {
+            cpu,
+            linear_addr,
+            access,
+            privilege,
+            access_flag: (current_rflags & rflags::AC) != 0,
         };
-        let key = TlbKey {
-            vpn: linear_addr >> 12,
-            pcid,
-        };
-        if let Some(&entry) = self.tlb.get(&key) {
-            if check_permissions(
-                cpu,
-                linear_addr,
-                access,
-                is_user,
-                current_rflags,
-                entry.writable,
-                entry.user,
-                entry.executable,
-            )
-            .is_ok()
-            {
-                self.tlb_hits += 1;
-                return Ok(Translation {
-                    phys_addr: entry.phys_base | (linear_addr & 0x0FFF),
-                    page_size: 4096,
-                    writable: entry.writable,
-                    user: entry.user,
-                    executable: entry.executable,
-                    global: entry.global,
-                });
-            }
+        let vpn = linear_addr >> 12;
+        // A write through a clean entry walks again, to set the dirty bit.
+        if let Some(entry) = self.tlb[tlb_slot(vpn)]
+            && entry.vpn == vpn
+            && (access != AccessType::Write || entry.dirty)
+            && check
+                .permitted(entry.writable, entry.user, entry.executable)
+                .is_ok()
+        {
+            self.tlb_hits += 1;
+            return Ok(Translation {
+                phys_addr: entry.phys_base | (linear_addr & 0x0FFF),
+                page_size: entry.page_size,
+                writable: entry.writable,
+                user: entry.user,
+                executable: entry.executable,
+                global: entry.global,
+            });
         }
         self.tlb_misses += 1;
 
-        let res = if (cpu.msrs.efer & efer::LMA) != 0 {
-            let levels = if (cpu.cr4 & cr4::LA57) != 0 { 5 } else { 4 };
-            walk_long_mode(
-                cpu,
-                bus,
-                linear_addr,
-                access,
-                is_user,
-                current_rflags,
-                levels,
-            )?
-        } else if (cpu.cr4 & cr4::PAE) != 0 {
-            walk_pae32(cpu, bus, linear_addr, access, is_user, current_rflags)?
-        } else {
-            walk_legacy32(cpu, bus, linear_addr, access, is_user, current_rflags)?
-        };
-
-        // Insert 4 KiB TLB slice.
-        self.tlb.insert(
-            key,
-            TlbEntry {
-                phys_base: res.phys_addr & !0x0FFF,
-                writable: res.writable,
-                user: res.user,
-                executable: res.executable,
-                global: res.global && (cpu.cr4 & cr4::PGE) != 0,
-            },
-        );
-        Ok(res)
+        let walked = walk(&check, bus);
+        self.tlb[tlb_slot(vpn)] = None;
+        let (found, dirty) = walked?;
+        self.large_pages |= found.page_size > 4096;
+        self.tlb[tlb_slot(vpn)] = Some(TlbEntry {
+            vpn,
+            phys_base: found.phys_addr & !0x0FFF,
+            page_size: found.page_size,
+            writable: found.writable,
+            user: found.user,
+            executable: found.executable,
+            global: found.global,
+            dirty,
+        });
+        Ok(found)
     }
 }
 
-fn is_canonical(addr: u64, bits: u32) -> bool {
-    let shift = 64 - bits;
-    (((addr as i64) << shift) >> shift) as u64 == addr
+/// Whether bits 63 to 47 of `addr` are all the same.
+pub fn is_canonical(addr: u64) -> bool {
+    let shift = 64 - LINEAR_ADDR_BITS;
+    (((addr << shift) as i64) >> shift) as u64 == addr
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_permissions(
-    cpu: &X86SystemState,
+/// One access, and what decides whether a page lets it through.
+struct AccessCheck<'a> {
+    cpu: &'a X86SystemState,
     linear_addr: u64,
     access: AccessType,
-    is_user: bool,
-    current_rflags: u64,
-    writable: bool,
-    page_user: bool,
-    executable: bool,
-) -> Result<(), PageWalkFault> {
-    let base_err = pf_err::PRESENT
-        | if access == AccessType::Write {
-            pf_err::WRITE
-        } else {
-            0
-        }
-        | if is_user { pf_err::USER } else { 0 }
-        | if access == AccessType::Execute {
-            pf_err::FETCH
-        } else {
-            0
-        };
-
-    if is_user && !page_user {
-        return Err(PageWalkFault {
-            linear_addr,
-            error_code: base_err,
-            reason: "user access to supervisor page",
-        });
-    }
-    if access == AccessType::Write && !writable && (is_user || (cpu.cr0 & cr0::WP) != 0) {
-        return Err(PageWalkFault {
-            linear_addr,
-            error_code: base_err,
-            reason: "write to read-only page",
-        });
-    }
-    if access == AccessType::Execute && !executable && (cpu.msrs.efer & efer::NXE) != 0 {
-        return Err(PageWalkFault {
-            linear_addr,
-            error_code: base_err,
-            reason: "execute from NX page",
-        });
-    }
-    if !is_user && page_user {
-        if access == AccessType::Execute && (cpu.cr4 & cr4::SMEP) != 0 {
-            return Err(PageWalkFault {
-                linear_addr,
-                error_code: base_err,
-                reason: "SMEP violation",
-            });
-        }
-        if access != AccessType::Execute
-            && (cpu.cr4 & cr4::SMAP) != 0
-            && (current_rflags & rflags::AC) == 0
-        {
-            return Err(PageWalkFault {
-                linear_addr,
-                error_code: base_err,
-                reason: "SMAP violation",
-            });
-        }
-    }
-    Ok(())
+    privilege: Privilege,
+    access_flag: bool,
 }
 
-fn not_present(linear_addr: u64, access: AccessType, is_user: bool) -> PageWalkFault {
-    let error_code = if access == AccessType::Write {
-        pf_err::WRITE
-    } else {
-        0
-    } | if is_user { pf_err::USER } else { 0 }
-        | if access == AccessType::Execute {
-            pf_err::FETCH
-        } else {
-            0
-        };
-    PageWalkFault {
-        linear_addr,
-        error_code,
-        reason: "page not present",
+impl AccessCheck<'_> {
+    /// The error code bits that describe the access rather than the page.
+    fn access_bits(&self) -> u64 {
+        let mut bits = 0;
+        if self.access == AccessType::Write {
+            bits |= pf_err::WRITE;
+        }
+        if self.privilege == Privilege::User {
+            bits |= pf_err::USER;
+        }
+        // The I/D bit is reported only by a processor that can refuse a fetch.
+        let nx = (self.cpu.msrs.efer & efer::NXE) != 0;
+        if self.access == AccessType::Execute && (nx || (self.cpu.cr4 & cr4::SMEP) != 0) {
+            bits |= pf_err::FETCH;
+        }
+        bits
+    }
+
+    fn fault(&self, page_bits: u64, reason: &'static str) -> MemFault {
+        MemFault::Page(PageWalkFault {
+            linear_addr: self.linear_addr,
+            error_code: page_bits | self.access_bits(),
+            reason,
+        })
+    }
+
+    fn permitted(&self, writable: bool, user_page: bool, executable: bool) -> Result<(), MemFault> {
+        let refuse = |reason| Err(self.fault(pf_err::PRESENT, reason));
+        let user = self.privilege == Privilege::User;
+        if user && !user_page {
+            return refuse("user access to supervisor page");
+        }
+        match self.access {
+            AccessType::Write if !writable && (user || (self.cpu.cr0 & cr0::WP) != 0) => {
+                return refuse("write to read-only page");
+            }
+            AccessType::Execute if !executable => return refuse("execute from NX page"),
+            _ => {}
+        }
+        if !user && user_page {
+            if self.access == AccessType::Execute {
+                if (self.cpu.cr4 & cr4::SMEP) != 0 {
+                    return refuse("SMEP violation");
+                }
+            } else if (self.cpu.cr4 & cr4::SMAP) != 0
+                && !(self.access_flag && self.privilege == Privilege::Supervisor)
+            {
+                return refuse("SMAP violation");
+            }
+        }
+        Ok(())
     }
 }
 
-fn walk_legacy32(
-    cpu: &X86SystemState,
-    bus: &mut SystemBus,
-    linear_addr: u64,
-    access: AccessType,
-    is_user: bool,
-    current_rflags: u64,
-) -> Result<Translation, PageWalkFault> {
-    let va = linear_addr & 0xFFFF_FFFF;
-    let pde_addr = (cpu.cr3 & 0xFFFF_F000) + ((va >> 22) * 4);
-    let mut pde = u64::from(bus.read_phys_u32(pde_addr));
-    if (pde & PTE_P) == 0 {
-        return Err(not_present(va, access, is_user));
+/// The bits that must be zero in a present entry at `level` (1 is the page
+/// table), Intel SDM Vol. 3A tables 4-15 to 4-20.
+fn reserved_bits(level: u32, entry: u64, nx_enabled: bool) -> u64 {
+    let mut reserved = FRAME_RESERVED;
+    if !nx_enabled {
+        reserved |= PTE_NX;
     }
-    let pse = (cpu.cr4 & cr4::PSE) != 0;
-    if pse && (pde & PTE_PS) != 0 {
-        let writable = (pde & PTE_W) != 0;
-        let page_user = (pde & PTE_U) != 0;
-        check_permissions(
-            cpu,
-            va,
-            access,
-            is_user,
-            current_rflags,
-            writable,
-            page_user,
-            true,
-        )?;
-        let old = pde;
-        pde |= PTE_A;
-        if access == AccessType::Write {
-            pde |= PTE_D;
-        }
-        if pde != old {
-            bus.write_phys_u32(pde_addr, pde as u32);
-        }
-        let base = (pde & 0xFFC0_0000) | (((pde >> 13) & 0xFF) << 32);
-        return Ok(Translation {
-            phys_addr: base | (va & 0x003F_FFFF),
-            page_size: 4 * 1024 * 1024,
-            writable,
-            user: page_user,
-            executable: true,
-            global: (pde & PTE_G) != 0,
-        });
+    if level == 4 {
+        reserved |= PTE_PS;
+    } else if level > 1 && (entry & PTE_PS) != 0 {
+        // Between the PAT bit (12) and the frame of the large page.
+        reserved |= ((1 << (12 + (level - 1) * 9)) - 1) & !0x1FFF;
     }
-    if (pde & PTE_A) == 0 {
-        pde |= PTE_A;
-        bus.write_phys_u32(pde_addr, pde as u32);
-    }
-    let pt_base = pde & 0xFFFF_F000;
-    let pte_addr = pt_base + (((va >> 12) & 0x3FF) * 4);
-    let mut pte = u64::from(bus.read_phys_u32(pte_addr));
-    if (pte & PTE_P) == 0 {
-        return Err(not_present(va, access, is_user));
-    }
-    let writable = (pde & PTE_W) != 0 && (pte & PTE_W) != 0;
-    let page_user = (pde & PTE_U) != 0 && (pte & PTE_U) != 0;
-    check_permissions(
-        cpu,
-        va,
-        access,
-        is_user,
-        current_rflags,
-        writable,
-        page_user,
-        true,
-    )?;
-    let old = pte;
-    pte |= PTE_A;
-    if access == AccessType::Write {
-        pte |= PTE_D;
-    }
-    if pte != old {
-        bus.write_phys_u32(pte_addr, pte as u32);
-    }
-    Ok(Translation {
-        phys_addr: (pte & 0xFFFF_F000) | (va & 0x0FFF),
-        page_size: 4096,
-        writable,
-        user: page_user,
-        executable: true,
-        global: (pte & PTE_G) != 0,
-    })
+    reserved
 }
 
-fn walk_pae32(
-    cpu: &X86SystemState,
-    bus: &mut SystemBus,
-    linear_addr: u64,
-    access: AccessType,
-    is_user: bool,
-    current_rflags: u64,
-) -> Result<Translation, PageWalkFault> {
-    let va = linear_addr & 0xFFFF_FFFF;
-    let nxe = (cpu.msrs.efer & efer::NXE) != 0;
-    let pdpt_addr = (cpu.cr3 & 0xFFFF_FFE0) + ((va >> 30) * 8);
-    let pdpte = bus.read_phys_u64(pdpt_addr);
-    if (pdpte & PTE_P) == 0 {
-        return Err(not_present(va, access, is_user));
-    }
-    let pd_addr = (pdpte & PHYS_ADDR_MASK) + (((va >> 21) & 0x1FF) * 8);
-    let mut pde = bus.read_phys_u64(pd_addr);
-    if (pde & PTE_P) == 0 {
-        return Err(not_present(va, access, is_user));
-    }
-    let mut writable = (pde & PTE_W) != 0;
-    let mut page_user = (pde & PTE_U) != 0;
-    let mut nx = nxe && (pde & PTE_NX) != 0;
-    if (pde & PTE_PS) != 0 {
-        check_permissions(
-            cpu,
-            va,
-            access,
-            is_user,
-            current_rflags,
-            writable,
-            page_user,
-            !nx,
-        )?;
-        let old = pde;
-        pde |= PTE_A;
-        if access == AccessType::Write {
-            pde |= PTE_D;
-        }
-        if pde != old {
-            bus.write_phys_u64(pd_addr, pde);
-        }
-        return Ok(Translation {
-            phys_addr: (pde & 0x000F_FFFF_FFE0_0000) | (va & 0x001F_FFFF),
-            page_size: 2 * 1024 * 1024,
-            writable,
-            user: page_user,
-            executable: !nx,
-            global: (pde & PTE_G) != 0,
-        });
-    }
-    if (pde & PTE_A) == 0 {
-        pde |= PTE_A;
-        bus.write_phys_u64(pd_addr, pde);
-    }
-    let pte_addr = (pde & PHYS_ADDR_MASK) + (((va >> 12) & 0x1FF) * 8);
-    let mut pte = bus.read_phys_u64(pte_addr);
-    if (pte & PTE_P) == 0 {
-        return Err(not_present(va, access, is_user));
-    }
-    writable &= (pte & PTE_W) != 0;
-    page_user &= (pte & PTE_U) != 0;
-    nx |= nxe && (pte & PTE_NX) != 0;
-    check_permissions(
-        cpu,
-        va,
-        access,
-        is_user,
-        current_rflags,
-        writable,
-        page_user,
-        !nx,
-    )?;
-    let old = pte;
-    pte |= PTE_A;
-    if access == AccessType::Write {
-        pte |= PTE_D;
-    }
-    if pte != old {
-        bus.write_phys_u64(pte_addr, pte);
-    }
-    Ok(Translation {
-        phys_addr: (pte & PHYS_ADDR_MASK) | (va & 0x0FFF),
-        page_size: 4096,
-        writable,
-        user: page_user,
-        executable: !nx,
-        global: (pte & PTE_G) != 0,
-    })
-}
+/// Walk the tables for an access, and set the accessed and dirty bits once it
+/// is known to be allowed. Also returns whether the page is now dirty.
+fn walk(check: &AccessCheck<'_>, bus: &mut SystemBus) -> Result<(Translation, bool), MemFault> {
+    const LEVELS: u32 = 4;
+    let nx_enabled = (check.cpu.msrs.efer & efer::NXE) != 0;
+    let linear_addr = check.linear_addr;
+    let mut table = check.cpu.cr3 & FRAME_FIELD & !FRAME_RESERVED;
+    let (mut writable, mut user, mut executable) = (true, true, true);
+    let mut path = [(0u64, 0u64); LEVELS as usize];
 
-fn walk_long_mode(
-    cpu: &X86SystemState,
-    bus: &mut SystemBus,
-    linear_addr: u64,
-    access: AccessType,
-    is_user: bool,
-    current_rflags: u64,
-    levels: u8,
-) -> Result<Translation, PageWalkFault> {
-    let va_bits = if levels == 5 { 57 } else { 48 };
-    if !is_canonical(linear_addr, va_bits) {
-        return Err(PageWalkFault {
-            linear_addr,
-            error_code: 0,
-            reason: "non-canonical address",
-        });
-    }
-    let nxe = (cpu.msrs.efer & efer::NXE) != 0;
-    let mut table_phys = cpu.cr3 & PHYS_ADDR_MASK;
-    let mut writable = true;
-    let mut page_user = true;
-    let mut nx = false;
-
-    for level in (1..=levels).rev() {
-        let shift = 12 + (level as u32 - 1) * 9;
-        let idx = (linear_addr >> shift) & 0x1FF;
-        let entry_addr = table_phys + idx * 8;
-        let mut entry = bus.read_phys_u64(entry_addr);
+    for level in (1..=LEVELS).rev() {
+        let shift = 12 + (level - 1) * 9;
+        let entry_addr = table + ((linear_addr >> shift) & 0x1FF) * 8;
+        let entry = bus.read_phys_u64(entry_addr);
+        path[(LEVELS - level) as usize] = (entry_addr, entry);
         if (entry & PTE_P) == 0 {
-            return Err(not_present(linear_addr, access, is_user));
+            return Err(check.fault(0, "page not present"));
         }
-        if !nxe && (entry & PTE_NX) != 0 {
-            return Err(PageWalkFault {
-                linear_addr,
-                error_code: pf_err::PRESENT | pf_err::RSVD,
-                reason: "NX bit set while EFER.NXE=0",
-            });
+        if (entry & reserved_bits(level, entry, nx_enabled)) != 0 {
+            return Err(check.fault(
+                pf_err::PRESENT | pf_err::RSVD,
+                "reserved bit set in a paging-structure entry",
+            ));
         }
         writable &= (entry & PTE_W) != 0;
-        page_user &= (entry & PTE_U) != 0;
-        nx |= nxe && (entry & PTE_NX) != 0;
+        user &= (entry & PTE_U) != 0;
+        executable &= (entry & PTE_NX) == 0;
+        if level > 1 && (entry & PTE_PS) == 0 {
+            table = entry & FRAME_FIELD;
+            continue;
+        }
 
-        let is_leaf = level == 1 || ((level == 2 || level == 3) && (entry & PTE_PS) != 0);
-        if is_leaf {
-            check_permissions(
-                cpu,
-                linear_addr,
-                access,
-                is_user,
-                current_rflags,
-                writable,
-                page_user,
-                !nx,
-            )?;
-            let old = entry;
-            entry |= PTE_A;
-            if access == AccessType::Write {
-                entry |= PTE_D;
+        check.permitted(writable, user, executable)?;
+        let leaf = (LEVELS - level) as usize;
+        for (depth, &(addr, old)) in path[..=leaf].iter().enumerate() {
+            let mut new = old | PTE_A;
+            if depth == leaf && check.access == AccessType::Write {
+                new |= PTE_D;
             }
-            if entry != old {
-                bus.write_phys_u64(entry_addr, entry);
+            if new != old {
+                bus.write_phys_u64(addr, new);
             }
-            let page_size = 1u64 << shift;
-            let offset_mask = page_size - 1;
-            let base_mask = PHYS_ADDR_MASK & !offset_mask;
-            return Ok(Translation {
-                phys_addr: (entry & base_mask) | (linear_addr & offset_mask),
-                page_size,
-                writable,
-                user: page_user,
-                executable: !nx,
-                global: (entry & PTE_G) != 0,
-            });
         }
-        if (entry & PTE_A) == 0 {
-            entry |= PTE_A;
-            bus.write_phys_u64(entry_addr, entry);
-        }
-        table_phys = entry & PHYS_ADDR_MASK;
+        let page_size = 1u64 << shift;
+        let offset = page_size - 1;
+        let found = Translation {
+            phys_addr: (entry & FRAME_FIELD & !offset) | (linear_addr & offset),
+            page_size,
+            writable,
+            user,
+            executable,
+            global: (entry & PTE_G) != 0 && (check.cpu.cr4 & cr4::PGE) != 0,
+        };
+        let dirty = check.access == AccessType::Write || (entry & PTE_D) != 0;
+        return Ok((found, dirty));
     }
-    Err(not_present(linear_addr, access, is_user))
+    unreachable!("a level-1 entry always ends the walk")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PML4: u64 = 0x1000;
+    const PDPT: u64 = 0x2000;
+    const PD: u64 = 0x3000;
+    const PT: u64 = 0x4000;
+    const TABLE: u64 = PTE_P | PTE_W | PTE_U;
+
+    fn error_code(result: Result<Translation, MemFault>) -> u64 {
+        result.unwrap_err().page().expect("a page fault").error_code
+    }
+
+    /// `PD[0]` is a page table, `PD[1]` a 2 MiB NX page, `PDPT[1]` a 1 GiB page.
+    fn tables() -> (SystemBus, X86SystemState, X86Mmu) {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0080_0000).unwrap();
+        bus.write_phys_u64(PML4, PDPT | TABLE);
+        bus.write_phys_u64(PDPT, PD | TABLE);
+        bus.write_phys_u64(PDPT + 8, 0x4000_0000 | PTE_P | PTE_W | PTE_PS);
+        bus.write_phys_u64(PD, PT | TABLE);
+        bus.write_phys_u64(PD + 8, 0x0020_0000 | PTE_P | PTE_W | PTE_PS | PTE_NX);
+        (bus, X86SystemState::long_mode_flat(PML4), X86Mmu::new())
+    }
+
     #[test]
     fn long_mode_4k_2m_1g_nx_wp_smep_and_tlb() {
-        let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x0040_0000).unwrap();
-        let pml4 = 0x1000u64;
-        let pdpt = 0x2000u64;
-        let pd = 0x3000u64;
-        let pt = 0x4000u64;
+        let (mut bus, mut cpu, mut mmu) = tables();
+        // PT[0]: 4 KiB read-only user page at phys 0x0005_0000.
+        bus.write_phys_u64(PT, 0x0005_0000 | PTE_P | PTE_U | PTE_G);
 
-        // PML4[0] -> PDPT (R/W/U).
-        bus.write_phys_u64(pml4, pdpt | PTE_P | PTE_W | PTE_U);
-        // PDPT[0] -> PD (R/W/U).
-        bus.write_phys_u64(pdpt, pd | PTE_P | PTE_W | PTE_U);
-        // PDPT[1] -> 1 GiB huge page at phys 0x4000_0000.
-        bus.write_phys_u64(pdpt + 8, 0x4000_0000 | PTE_P | PTE_W | PTE_PS);
-        // PD[0] -> PT (R/W/U).
-        bus.write_phys_u64(pd, pt | PTE_P | PTE_W | PTE_U);
-        // PD[1] -> 2 MiB huge page at phys 0x0020_0000 (NX).
-        bus.write_phys_u64(pd + 8, 0x0020_0000 | PTE_P | PTE_W | PTE_PS | PTE_NX);
-        // PT[0] -> 4 KiB read-only user page at phys 0x0005_0000.
-        bus.write_phys_u64(pt, 0x0005_0000 | PTE_P | PTE_U | PTE_G);
-
-        let mut cpu = X86SystemState::long_mode_flat(pml4);
-        let mut mmu = X86Mmu::new();
-
-        // 4 KiB read succeeds and sets Accessed bit.
         let t = mmu
             .translate(&cpu, &mut bus, 0x0123, AccessType::Read, 0)
             .unwrap();
-        assert_eq!(t.phys_addr, 0x0005_0123);
-        assert_eq!(t.page_size, 4096);
-        assert_ne!(bus.read_phys_u64(pt) & PTE_A, 0);
-
-        // Second read hits TLB.
+        assert_eq!((t.phys_addr, t.page_size), (0x0005_0123, 4096));
+        assert_ne!(bus.read_phys_u64(PT) & PTE_A, 0);
         mmu.translate(&cpu, &mut bus, 0x0456, AccessType::Read, 0)
             .unwrap();
         assert_eq!(mmu.tlb_hits, 1);
 
-        // Supervisor write to read-only page faults when CR0.WP=1.
-        let err = mmu
-            .translate(&cpu, &mut bus, 0x0123, AccessType::Write, 0)
-            .unwrap_err();
-        assert_eq!(err.error_code, pf_err::PRESENT | pf_err::WRITE);
-
+        // Supervisor write to a read-only page faults when CR0.WP=1.
+        let denied = mmu.translate(&cpu, &mut bus, 0x0123, AccessType::Write, 0);
+        assert_eq!(error_code(denied), pf_err::PRESENT | pf_err::WRITE);
         // 2 MiB NX page rejects Execute.
-        let err = mmu
-            .translate(&cpu, &mut bus, 0x0020_0010, AccessType::Execute, 0)
-            .unwrap_err();
-        assert_eq!(err.error_code, pf_err::PRESENT | pf_err::FETCH);
-
+        let denied = mmu.translate(&cpu, &mut bus, 0x0020_0010, AccessType::Execute, 0);
+        assert_eq!(error_code(denied), pf_err::PRESENT | pf_err::FETCH);
         // 1 GiB huge page translates cleanly.
         let t1g = mmu
             .translate(&cpu, &mut bus, 0x4000_1234, AccessType::Write, 0)
             .unwrap();
-        assert_eq!(t1g.phys_addr, 0x4000_1234);
-        assert_eq!(t1g.page_size, 1 << 30);
-
+        assert_eq!((t1g.phys_addr, t1g.page_size), (0x4000_1234, 1 << 30));
         // SMEP blocks supervisor execute from user page.
         cpu.cr4 |= cr4::SMEP;
-        let err = mmu
-            .translate(&cpu, &mut bus, 0x0100, AccessType::Execute, 0)
-            .unwrap_err();
-        assert_eq!(err.error_code, pf_err::PRESENT | pf_err::FETCH);
-
-        // Non-canonical address faults.
-        assert!(
-            mmu.translate(&cpu, &mut bus, 0x0001_0000_0000_0000, AccessType::Read, 0)
-                .is_err()
+        let denied = mmu.translate(&cpu, &mut bus, 0x0100, AccessType::Execute, 0);
+        assert_eq!(error_code(denied), pf_err::PRESENT | pf_err::FETCH);
+        // A non-canonical address is not a page fault.
+        assert_eq!(
+            mmu.translate(&cpu, &mut bus, 1 << 47, AccessType::Read, 0),
+            Err(MemFault::NonCanonical {
+                linear_addr: 1 << 47
+            })
         );
 
-        // Non-global flush keeps global entry; global flush drops it.
+        // A refused access dropped the entry; a non-global flush keeps a global one.
+        mmu.translate(&cpu, &mut bus, 0x0100, AccessType::Read, 0)
+            .unwrap();
+        let hits = mmu.tlb_hits;
         mmu.flush_tlb(false);
         mmu.translate(&cpu, &mut bus, 0x0100, AccessType::Read, 0)
             .unwrap();
-        assert_eq!(mmu.tlb_hits, 2);
+        assert_eq!(mmu.tlb_hits, hits + 1);
         mmu.flush_tlb(true);
         mmu.translate(&cpu, &mut bus, 0x0100, AccessType::Read, 0)
             .unwrap();
-        assert_eq!(mmu.tlb_hits, 2);
+        assert_eq!(mmu.tlb_hits, hits + 1);
     }
 
     #[test]
-    fn legacy32_and_pae32_walks_work() {
+    fn reserved_bits_fault_with_the_bits_of_the_access() {
+        let (mut bus, mut cpu, mut mmu) = tables();
+        let reserved = pf_err::PRESENT | pf_err::RSVD;
+        // A frame above the physical address width.
+        bus.write_phys_u64(PT, 0x5_0000 | 1 << 50 | TABLE);
+        let denied = mmu.translate(&cpu, &mut bus, 0, AccessType::Read, 0);
+        assert_eq!(error_code(denied), reserved);
+        // A 2 MiB page that is not aligned to 2 MiB.
+        bus.write_phys_u64(PD + 8, 0x0020_2000 | TABLE | PTE_PS);
+        let denied = mmu.translate(&cpu, &mut bus, 0x0020_0000, AccessType::Read, 0);
+        assert_eq!(error_code(denied), reserved);
+        // PS in the PML4.
+        bus.write_phys_u64(PML4 + 8, PDPT | TABLE | PTE_PS);
+        let denied = mmu.translate(&cpu, &mut bus, 1 << 39, AccessType::Read, 0);
+        assert_eq!(error_code(denied), reserved);
+        // NX while EFER.NXE is clear, written from ring 3.
+        cpu.msrs.efer &= !efer::NXE;
+        cpu.cs.selector = 0x33;
+        bus.write_phys_u64(PT, 0x5_0000 | PTE_NX | TABLE);
+        let denied = mmu.translate(&cpu, &mut bus, 0, AccessType::Write, 0);
+        assert_eq!(error_code(denied), reserved | pf_err::WRITE | pf_err::USER);
+    }
+
+    #[test]
+    fn a_write_through_a_clean_translation_sets_the_dirty_bit() {
+        let (mut bus, cpu, mut mmu) = tables();
+        bus.write_phys_u64(PT, 0x5_0000 | TABLE);
+        mmu.translate(&cpu, &mut bus, 0, AccessType::Read, 0)
+            .unwrap();
+        assert_eq!(bus.read_phys_u64(PT) & PTE_D, 0);
+        mmu.translate(&cpu, &mut bus, 0, AccessType::Write, 0)
+            .unwrap();
+        assert_ne!(bus.read_phys_u64(PT) & PTE_D, 0);
+    }
+
+    #[test]
+    fn invlpg_drops_every_slice_of_a_large_page() {
+        let (mut bus, cpu, mut mmu) = tables();
+        let read = |mmu: &mut X86Mmu, bus: &mut SystemBus| {
+            mmu.translate(&cpu, bus, 0x0020_1000, AccessType::Read, 0)
+                .unwrap()
+                .phys_addr
+        };
+        assert_eq!(read(&mut mmu, &mut bus), 0x0020_1000);
+        bus.write_phys_u64(PD + 8, 0x0040_0000 | TABLE | PTE_PS);
+        mmu.invlpg(0x0020_0000);
+        assert_eq!(read(&mut mmu, &mut bus), 0x0040_1000);
+    }
+
+    #[test]
+    fn paging_outside_long_mode_is_refused() {
         let mut bus = SystemBus::new();
-        bus.map_ram(0, 0x0050_0000).unwrap();
+        bus.map_ram(0, 0x1000).unwrap();
         let mut cpu = X86SystemState::reset_real_mode();
         cpu.cr0 = cr0::PE | cr0::ET | cr0::PG;
-        cpu.cr3 = 0x1000;
-        cpu.cr4 = cr4::PSE;
-        // 4 MiB PSE entry mapping 0x0040_0000 -> 0x0000_0000.
-        bus.write_phys_u32(0x1004, (PTE_P | PTE_W | PTE_PS) as u32);
-        let mut mmu = X86Mmu::new();
-        let t = mmu
-            .translate(&cpu, &mut bus, 0x0040_1234, AccessType::Write, 0)
-            .unwrap();
-        assert_eq!(t.phys_addr, 0x0000_1234);
-        assert_eq!(t.page_size, 4 * 1024 * 1024);
-
-        // PAE 2 MiB entry (phys base must be 2 MiB-aligned).
-        cpu.cr4 = cr4::PAE;
-        cpu.cr3 = 0x2000;
-        bus.write_phys_u64(0x2000, 0x3000 | PTE_P);
-        bus.write_phys_u64(0x3000, 0x0020_0000 | PTE_P | PTE_W | PTE_PS);
-        mmu.flush_tlb(true);
-        let t = mmu
-            .translate(&cpu, &mut bus, 0x0000_5678, AccessType::Read, 0)
-            .unwrap();
-        assert_eq!(t.phys_addr, 0x0020_5678);
-        assert_eq!(t.page_size, 2 * 1024 * 1024);
+        assert!(matches!(
+            X86Mmu::new().translate(&cpu, &mut bus, 0, AccessType::Read, 0),
+            Err(MemFault::Unsupported(_))
+        ));
     }
 }
