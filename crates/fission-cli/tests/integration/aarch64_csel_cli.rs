@@ -56,6 +56,8 @@ fn a_select_agrees_with_the_machine_code_and_calls_nothing() {
         ]))
         .expect("verify json");
         let ground_truth = &verdict["tiers"]["ground_truth"];
+        // `a64_csel_select.so` is ET_DYN and `verify` maps it at its link-time
+        // addresses (#3172), so page 0 holds the ELF header.
         let (category, checked) = if name == "count_char" {
             ("inconclusive", 253)
         } else {

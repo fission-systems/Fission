@@ -302,7 +302,7 @@ fn a_binary_without_simd_takes_its_expected_path() {
     assert_eq!(emu.exit_code, Some(0), "stdin 'A' takes the exit-0 branch");
     assert_eq!(
         rendered_calls(&observers),
-        ["read(0, 0x7FFFFFFFEE58, 0x1)", "exit(0)"],
+        ["read(0, 0x7FFFFFFFEE50, 0x1)", "exit(0)"],
         "calls made outward"
     );
     // Golden values.

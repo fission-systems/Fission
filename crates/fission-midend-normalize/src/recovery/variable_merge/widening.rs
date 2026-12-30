@@ -555,18 +555,140 @@ fn already_extended(rhs: &PreHirExpr, bits: u32, requirement: Requirement) -> bo
     }
 }
 
+/// Re-express a 32-bit operation tagged signed as the same operation tagged
+/// unsigned and reinterpreted as signed: `(int)(a + b)`. The low bits of these
+/// operations do not depend on the tag, and pruning keeps a cast that changes
+/// the signedness, unlike one to the node's own type.
+fn spell_sign_extension(rhs: &mut PreHirExpr, bits: u32) -> bool {
+    use PreHirBinaryOp as Op;
+    // A narrower result is cut to its signed type where it is printed.
+    if bits != 32 {
+        return false;
+    }
+    let ty = match rhs {
+        PreHirExpr::Binary {
+            op: Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr,
+            ty,
+            ..
+        }
+        | PreHirExpr::Unary { ty, .. }
+        | PreHirExpr::Select { ty, .. } => ty,
+        _ => return false,
+    };
+    if *ty != (NirType::Int { bits, signed: true }) {
+        return false;
+    }
+    *ty = NirType::Int {
+        bits,
+        signed: false,
+    };
+    let inner = std::mem::replace(rhs, PreHirExpr::Const(0, NirType::Unknown));
+    *rhs = PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed: true },
+        expr: Box::new(inner),
+    };
+    true
+}
+
+/// Whether C reads `expr` as a signed value of `bits` bits without a cast. The
+/// `signed` tag of an arithmetic node does not make C compute it signed: C
+/// takes that from the operands, and the printer adds no cast where such a
+/// node is only widened.
+fn c_reads_signed(expr: &PreHirExpr, bits: u32, types: &HashMap<String, NirType>) -> bool {
+    use PreHirBinaryOp as Op;
+    match expr {
+        PreHirExpr::Binary { op, lhs, rhs, .. } => match op {
+            Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor => {
+                c_reads_signed(lhs, bits, types) && c_reads_signed(rhs, bits, types)
+            }
+            Op::Shl => c_reads_signed(lhs, bits, types),
+            // These read their operands in the signedness the node names.
+            Op::Div | Op::Mod | Op::Sar => true,
+            _ => false,
+        },
+        PreHirExpr::Unary { expr, .. } => c_reads_signed(expr, bits, types),
+        PreHirExpr::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => c_reads_signed(then_expr, bits, types) && c_reads_signed(else_expr, bits, types),
+        PreHirExpr::Const(..) => true,
+        // An unsigned operand narrower than `int` is promoted to `int`.
+        other => matches!(source_kind(other, types), Some((width, signed))
+            if if signed { width <= bits } else { width < bits && width < 32 }),
+    }
+}
+
+/// The integer width and signedness `expr` is converted from when it is cast.
+/// A constant carries its value and needs no source view.
+fn source_kind(expr: &PreHirExpr, types: &HashMap<String, NirType>) -> Option<(u32, bool)> {
+    let ty = match expr {
+        PreHirExpr::Const(..) => return None,
+        PreHirExpr::Var(name) => types.get(name)?.clone(),
+        other => expr_type(other),
+    };
+    match ty {
+        NirType::Int { bits, signed } => Some((bits, signed)),
+        _ => None,
+    }
+}
+
+/// `rhs`, converted to the `bits`-wide name's old type and extended from there
+/// as `signed` says.
+///
+/// A widening integer cast names its extension by its destination
+/// (`canonicalize_extension_binding_casts` reads it so), while C extends by the
+/// source. Both readings agree only when a cast that widens has the source's
+/// signedness: a plain `(int)x` over a `uchar` would be read as a sign
+/// extension, and a zero-extending load would print as `(int)(char)x`.
+fn extension_cast(
+    rhs: PreHirExpr,
+    bits: u32,
+    signed: bool,
+    source: Option<(u32, bool)>,
+) -> PreHirExpr {
+    let cast = |signed, expr| PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: Box::new(expr),
+    };
+    match source {
+        Some((source_bits, source_signed)) if source_bits < bits && source_signed != signed => {
+            let widened = cast(source_signed, rhs);
+            // A zero-extended value is not negative at `bits`, so both
+            // extensions of it agree. A sign-extended one is reinterpreted.
+            if source_signed {
+                cast(signed, widened)
+            } else {
+                widened
+            }
+        }
+        _ => cast(signed, rhs),
+    }
+}
+
 /// Make every assignment into a widened name produce the extension its
 /// readers need: `x = rhs` becomes `x = (intN)rhs` or `x = (uintN)rhs`.
+/// `types` are the binding types before the merge renames anything.
 pub(super) fn apply_widening_plan(
-    body: &mut [PreHirStmt],
+    func: &mut super::PreHirFunction,
     plan: &HashMap<String, WidenedName>,
 ) -> bool {
-    let mut changed = plan_extension_casts(body, plan);
-    changed |= plan_read_casts(body, plan);
+    let types = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
+    let mut changed = plan_extension_casts(&mut func.body, plan, &types);
+    changed |= plan_read_casts(&mut func.body, plan);
     changed
 }
 
-fn plan_extension_casts(body: &mut [PreHirStmt], plan: &HashMap<String, WidenedName>) -> bool {
+fn plan_extension_casts(
+    body: &mut [PreHirStmt],
+    plan: &HashMap<String, WidenedName>,
+    types: &HashMap<String, NirType>,
+) -> bool {
     let mut changed = false;
     for stmt in body {
         match stmt {
@@ -581,6 +703,13 @@ fn plan_extension_casts(body: &mut [PreHirStmt], plan: &HashMap<String, WidenedN
                 else {
                     continue;
                 };
+                if requirement == Requirement::Extension(Ext::Sign)
+                    && !c_reads_signed(rhs, bits, types)
+                    && spell_sign_extension(rhs, bits)
+                {
+                    changed = true;
+                    continue;
+                }
                 if already_extended(rhs, bits, requirement) {
                     continue;
                 }
@@ -588,50 +717,66 @@ fn plan_extension_casts(body: &mut [PreHirStmt], plan: &HashMap<String, WidenedN
                     Requirement::Extension(ext) => ext.signed(),
                     Requirement::Normalized | Requirement::None => false,
                 };
+                let source = source_kind(rhs, types);
                 let inner = std::mem::replace(rhs, PreHirExpr::Const(0, NirType::Unknown));
-                *rhs = PreHirExpr::Cast {
-                    ty: NirType::Int { bits, signed },
-                    expr: Box::new(inner),
-                };
+                *rhs = extension_cast(inner, bits, signed, source);
                 changed = true;
             }
             PreHirStmt::Block(inner)
             | PreHirStmt::While { body: inner, .. }
             | PreHirStmt::DoWhile { body: inner, .. } => {
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), plan);
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    plan,
+                    types,
+                );
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init) = init {
-                    changed |= plan_extension_casts(std::slice::from_mut(init.as_mut()), plan);
+                    changed |=
+                        plan_extension_casts(std::slice::from_mut(init.as_mut()), plan, types);
                 }
                 if let Some(update) = update {
-                    changed |= plan_extension_casts(std::slice::from_mut(update.as_mut()), plan);
+                    changed |=
+                        plan_extension_casts(std::slice::from_mut(update.as_mut()), plan, types);
                 }
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    plan,
+                    types,
+                );
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
                     changed |= plan_extension_casts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         plan,
+                        types,
                     );
                 }
-                changed |=
-                    plan_extension_casts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), plan);
+                changed |= plan_extension_casts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                    plan,
+                    types,
+                );
             }
             _ => {}
         }

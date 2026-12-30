@@ -4,7 +4,7 @@ use crate::loader::types::{
     LoaderSymbolKind, SectionInfo, extract_cstring,
 };
 use crate::prelude::*;
-use fission_core::architecture::select_elf_load_spec;
+use fission_core::architecture::select_elf_load_spec_with_compiler;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
@@ -18,10 +18,10 @@ mod plt;
 mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, aarch64_relocation_patches_64, apply_u32_relocation_patches,
-    apply_u64_relocation_patches, arm_relocation_patches_32, loongarch_relocation_patches_32,
-    loongarch_relocation_patches_64, ppc64_function_descriptor_map_64,
-    ppc64_linked_function_descriptor_map_64, riscv_relocation_patches_64,
-    x86_64_relocation_patches_64,
+    apply_u64_relocation_patches, arm_relocation_patches_32, bpf_relocation_patches_64,
+    loongarch_relocation_patches_32, loongarch_relocation_patches_64,
+    ppc64_function_descriptor_map_64, ppc64_linked_function_descriptor_map_64,
+    riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 #[cfg(test)]
 use relocation_patches::{
@@ -85,7 +85,11 @@ const EM_PPC64: u16 = 21;
 const EM_S390: u16 = 22;
 const EM_ARM: u16 = 40;
 const EM_RISCV: u16 = 243;
+const EM_BPF: u16 = 247;
 const EM_LOONGARCH: u16 = 258;
+const R_BPF_64_64: u32 = 1;
+const R_BPF_64_ABS64: u32 = 2;
+const R_BPF_64_ABS32: u32 = 3;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
@@ -253,12 +257,22 @@ impl ElfLoader {
         }
     }
 
+    fn has_go_pclntab(sections: &[SectionInfo]) -> bool {
+        sections.iter().any(|section| {
+            matches!(
+                section.name.as_str(),
+                ".gopclntab" | "__gopclntab" | "gopclntab"
+            )
+        })
+    }
+
     fn resolve_load_spec(
         machine: u16,
         class: u8,
         endian: u8,
         flags: u32,
         image_base: u64,
+        compiler_hint: Option<&str>,
         language: Option<&crate::loader::pipeline::ExplicitLanguage>,
     ) -> Result<(
         fission_core::architecture::ArchitectureDescriptor,
@@ -279,7 +293,50 @@ impl ElfLoader {
                 ),
             ));
         }
-        select_elf_load_spec(machine, class, endian, flags, image_base)
+        select_elf_load_spec_with_compiler(machine, class, endian, flags, compiler_hint, image_base)
             .map_err(|e| err!(loader, "{}", e))
+    }
+}
+
+#[cfg(test)]
+mod golang_cspec_tests {
+    use super::*;
+
+    fn dummy_section(name: &str) -> SectionInfo {
+        SectionInfo {
+            name: name.to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 0x100,
+            file_offset: 0x1000,
+            file_size: 0x100,
+            is_executable: false,
+            is_writable: false,
+            is_readable: true,
+        }
+    }
+
+    #[test]
+    fn elf_with_gopclntab_selects_golang_cspec_and_plain_elf_does_not() {
+        assert!(ElfLoader::has_go_pclntab(&[dummy_section(".gopclntab")]));
+        assert!(ElfLoader::has_go_pclntab(&[dummy_section("__gopclntab")]));
+        assert!(ElfLoader::has_go_pclntab(&[dummy_section("gopclntab")]));
+        assert!(!ElfLoader::has_go_pclntab(&[dummy_section(".text")]));
+
+        let (_, go_x86) = ElfLoader::resolve_load_spec(62, 2, 1, 0, 0x400000, Some("golang"), None)
+            .expect("x86_64 golang spec");
+        assert_eq!(go_x86.pair.compiler_spec_id.as_str(), "golang");
+
+        let (_, go_arm64) =
+            ElfLoader::resolve_load_spec(183, 2, 1, 0, 0x400000, Some("golang"), None)
+                .expect("aarch64 golang spec");
+        assert_eq!(go_arm64.pair.compiler_spec_id.as_str(), "golang");
+
+        // Negative control: without `.gopclntab`, ELF keeps the non-Go spec.
+        let (_, c_x86) =
+            ElfLoader::resolve_load_spec(62, 2, 1, 0, 0x400000, None, None).expect("x86_64 C spec");
+        assert_ne!(c_x86.pair.compiler_spec_id.as_str(), "golang");
+        let (_, c_arm64) = ElfLoader::resolve_load_spec(183, 2, 1, 0, 0x400000, None, None)
+            .expect("aarch64 C spec");
+        assert_ne!(c_arm64.pair.compiler_spec_id.as_str(), "golang");
     }
 }

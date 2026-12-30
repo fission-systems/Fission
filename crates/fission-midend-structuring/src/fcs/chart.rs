@@ -469,36 +469,6 @@ pub fn plan(cfg: &Cfg, config: &Config) -> Outcome {
     finish(&chart, exhausted, label, seed_cand)
 }
 
-/// The plan made last, for a caller that plans one function twice: to look at
-/// the result, then to commit it. It holds one plan and lives as long as that
-/// caller lets it, so nothing passes between functions or threads.
-#[derive(Debug, Default)]
-pub struct LastPlan {
-    last: Option<(Cfg, Config, Outcome)>,
-    planned: usize,
-}
-
-impl LastPlan {
-    /// What [`plan`] gives, without planning when the last graph and
-    /// configuration were the same.
-    pub fn plan(&mut self, cfg: &Cfg, config: &Config) -> Outcome {
-        match &self.last {
-            Some((c, with, outcome)) if c == cfg && with == config => outcome.clone(),
-            _ => {
-                let outcome = plan(cfg, config);
-                self.planned += 1;
-                self.last = Some((cfg.clone(), config.clone(), outcome.clone()));
-                outcome
-            }
-        }
-    }
-
-    /// How many times a plan was made rather than reused.
-    pub fn planned(&self) -> usize {
-        self.planned
-    }
-}
-
 /// The best closed candidate of the chart, against the seed when the family
 /// does not promise optimality over every derivation.
 fn finish(chart: &Chart, exhausted: bool, label: Label, seed_cand: Option<Cand>) -> Outcome {

@@ -235,6 +235,7 @@ impl ElfLoader {
         for function in deferred_labels {
             push_unique_function(out_funcs, existing_addresses, existing_imports, function);
         }
+        drop_kernel_prefix_padding_symbols(out_funcs, existing_addresses);
     }
 
     pub(super) fn parse_symbols_32(
@@ -471,6 +472,7 @@ impl ElfLoader {
                 out_low_bit_mode_starts.push(function.address);
             }
         }
+        drop_kernel_prefix_padding_symbols(out_funcs, existing_addresses);
     }
 }
 
@@ -702,6 +704,58 @@ fn push_unique_function(
 /// sitting at a real function's entry, replace its name.
 fn is_assembler_local_label(name: &str, binding: u8) -> bool {
     binding == STB_LOCAL && name.starts_with(".L")
+}
+
+/// Drop Linux kernel function-prefix padding symbols (`__pfx_<name>`) that
+/// immediately precede `<name>`.
+///
+/// Kernels built with call-depth tracking / FineIBT / kCFI emit a short
+/// `__pfx_<name>` padding slot (typically 16 bytes) right before `<name>`.
+/// It is not a standalone callable body, so listing it as a function fills
+/// `.ko` inventories with entries that fail to decode.
+fn drop_kernel_prefix_padding_symbols(
+    out_funcs: &mut Vec<FunctionInfo>,
+    existing_addresses: &mut HashSet<u64>,
+) {
+    let mut entries: HashMap<String, Vec<u64>> = HashMap::new();
+    for function in out_funcs.iter().filter(|f| !f.is_import) {
+        entries
+            .entry(function.name.clone())
+            .or_default()
+            .push(function.address);
+    }
+    let is_prefix_padding = |function: &FunctionInfo| {
+        if function.is_import {
+            return false;
+        }
+        let Some(base) = function.name.strip_prefix("__pfx_") else {
+            return false;
+        };
+        if base.is_empty() {
+            return false;
+        }
+        let Some(target_addrs) = entries.get(base) else {
+            return false;
+        };
+        target_addrs.iter().any(|&target_addr| {
+            let Some(gap) = target_addr.checked_sub(function.address) else {
+                return false;
+            };
+            if function.size > 0 {
+                function.size <= 32 && gap == function.size
+            } else {
+                (1..=32).contains(&gap)
+            }
+        })
+    };
+    out_funcs.retain(|function| {
+        if is_prefix_padding(function) {
+            existing_addresses.remove(&function.address);
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn is_elf_mapping_symbol(name: &str) -> bool {

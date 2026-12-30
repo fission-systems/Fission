@@ -636,7 +636,19 @@ fn resolve_pdb_sidecar_path(
     info: &crate::loader::types::LoadedBinaryInner,
     binary_path: &Path,
 ) -> Option<PathBuf> {
-    let debug = info.pdb_debug_info.as_ref()?;
+    sidecar_candidates(info, binary_path)
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+/// Where the PDB of the image at `binary_path` is looked for, in order.
+pub(in crate::loader) fn sidecar_candidates(
+    info: &crate::loader::types::LoadedBinaryInner,
+    binary_path: &Path,
+) -> Vec<PathBuf> {
+    let Some(debug) = info.pdb_debug_info.as_ref() else {
+        return Vec::new();
+    };
     let mut candidates = Vec::new();
 
     if let Some(path_hint) = debug.path_hint.as_deref() {
@@ -650,10 +662,8 @@ fn resolve_pdb_sidecar_path(
     candidates.push(binary_path.with_extension("pdb"));
 
     let mut seen = std::collections::HashSet::new();
+    candidates.retain(|path| seen.insert(path.clone()));
     candidates
-        .into_iter()
-        .filter(|path| seen.insert(path.clone()))
-        .find(|path| path.is_file())
 }
 
 /// Extract a safe sibling filename from a PE's CodeView path. PE paths may

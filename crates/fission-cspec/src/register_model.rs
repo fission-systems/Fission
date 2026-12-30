@@ -797,6 +797,18 @@ impl RegisterNamer {
             .is_some_and(|register| register.eq_ignore_ascii_case(name))
     }
 
+    /// Architectural thread-pointer / segment base register names that a body
+    /// may read without assigning (e.g. stack-protector canary loads or TLS).
+    pub fn thread_pointer_base_names(&self) -> &'static [&'static str] {
+        match self.abi {
+            CallingConvention::SystemVAmd64
+            | CallingConvention::WindowsX64
+            | CallingConvention::X86_32 => &["fs_offset", "gs_offset"],
+            CallingConvention::AArch64 => &["tpidr_el0"],
+            _ => &[],
+        }
+    }
+
     /// Returns the hardware register name at the given offset and size, if recognized.
     pub fn hw_name_at(&self, offset: u64, size: u32) -> Option<String> {
         self.hw_name_at_cow(offset, size).map(Cow::into_owned)
@@ -1234,6 +1246,20 @@ impl RegisterNamer {
             // The same ABI slot carries both float (4) and double (8).
             vn.size <= 8
         }
+    }
+
+    /// Returns whether `vn` is a whole-vector view (16..=64-byte power-of-two)
+    /// at the ABI's floating-point return slot. Excludes scalar float/double
+    /// views (<= 8 bytes) and x87 10-byte `ST0`.
+    pub fn is_vector_return_register(&self, vn: &Varnode) -> bool {
+        let Some(offset) = self.float_return_offset else {
+            return false;
+        };
+        is_register_space_id(vn.space_id)
+            && vn.offset == offset
+            && (16..=64).contains(&vn.size)
+            && vn.size.is_power_of_two()
+            && !self.is_float_return_register(vn)
     }
 
     /// Returns whether `vn` belongs to the ABI's primary return carrier.
@@ -2326,5 +2352,35 @@ mod preparation_cache_tests {
                 namer.hw_name(&vn).as_deref()
             );
         }
+    }
+
+    #[test]
+    fn vector_return_register_matches_only_whole_simd_return_slot() {
+        let mut options = crate::NirRenderOptions {
+            calling_convention: CallingConvention::SystemVAmd64,
+            format: "ELF64".to_string(),
+            is_64bit: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::test_maps::sync_preview_cspec(&mut options);
+        let namer = RegisterNamer::from_options(&options);
+        let float_off = namer
+            .float_return_offset
+            .expect("SysV AMD64 has a float return slot");
+        let reg = |offset, size| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        assert!(namer.is_vector_return_register(&reg(float_off, 16)));
+        assert!(namer.is_vector_return_register(&reg(float_off, 32)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 4)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 8)));
+        assert!(!namer.is_vector_return_register(&reg(float_off, 10)));
+        assert!(!namer.is_vector_return_register(&reg(float_off + 0x40, 16)));
+        assert!(!namer.is_vector_return_register(&reg(0, 8)));
     }
 }

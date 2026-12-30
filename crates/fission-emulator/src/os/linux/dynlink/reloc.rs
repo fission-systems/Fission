@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 const R_X86_64_NONE: u32 = 0;
 pub(super) const R_X86_64_64: u32 = 1;
+pub(super) const R_X86_64_COPY: u32 = 5;
 pub(super) const R_X86_64_GLOB_DAT: u32 = 6;
 const R_X86_64_JUMP_SLOT: u32 = 7;
 pub(super) const R_X86_64_RELATIVE: u32 = 8;
@@ -323,18 +324,42 @@ pub fn apply_rela_x86_64(
     Ok(stats)
 }
 
+// Bound the combined staged data, including repeated references to one object.
+fn read_copy_source(
+    state: &MachineState,
+    src: u64,
+    size: u64,
+    remaining: &mut usize,
+) -> Result<Vec<u8>> {
+    let len = usize::try_from(size).context("COPY size overflow")?;
+    *remaining = remaining
+        .checked_sub(len)
+        .context("COPY staging limit exceeded")?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    src.checked_add(size)
+        .context("COPY source range overflow")?;
+    state
+        .read_space_readonly(state.ram_space(), src, len)
+        .with_context(|| format!("read {len} bytes at {src:#x}"))
+}
+
 /// Strict relocation pass for the mini-dynlink pipeline: validates every
 /// dynamic relocation record against the complete symbol scope, rejects
 /// unsupported relocation types/IFUNC and propagates missing required symbols
 /// before the first write. `state` must be a staging copy: a write that fails
-/// midway (an unmapped slot) leaves it partially updated.
-pub(super) fn apply_rela_x86_64_strict(
+/// midway (an unmapped slot) leaves it partially updated. `resolve_copy_source`
+/// supplies the defining dependency object for `R_X86_64_COPY`, excluding the
+/// main executable's own BSS slot.
+pub(super) fn apply_rela_x86_64_strict_with_copy_scope(
     state: &mut MachineState,
     elf_bytes: &[u8],
     load_bias: u64,
     module_name: &str,
     allow_hle_slot: impl Fn(u64) -> bool,
     mut resolve: impl FnMut(&str) -> Option<u64>,
+    resolve_copy_source: impl Fn(&str) -> Option<u64>,
 ) -> Result<RelaApplyStats> {
     let machine = elf64_machine(elf_bytes)?;
     if machine != EM_X86_64 {
@@ -359,8 +384,10 @@ pub(super) fn apply_rela_x86_64_strict(
     let elf = Elf(elf_bytes);
     let mut stats = RelaApplyStats::default();
     let mut writes: Vec<(u64, u64)> = Vec::new();
+    let mut remaining_copy_bytes = 64 * 1024 * 1024usize;
+    let mut copy_writes: Vec<(u64, Vec<u8>)> = Vec::new();
 
-    let inspect_sym = |r_sym: usize| -> Result<(String, Option<u64>, u8, u8)> {
+    let inspect_sym = |r_sym: usize| -> Result<(String, Option<u64>, u64, u8, u8)> {
         let Some(so) = sym_off else {
             anyhow::bail!("module `{module_name}` relocation references symbol without DT_SYMTAB");
         };
@@ -401,6 +428,8 @@ pub(super) fn apply_rela_x86_64_strict(
             .with_context(|| format!("module `{module_name}` truncated symbol shndx"))?;
         let val = super::elf_read::le_u64(sym, 8)
             .with_context(|| format!("module `{module_name}` truncated symbol value"))?;
+        let size = super::elf_read::le_u64(sym, 16)
+            .with_context(|| format!("module `{module_name}` truncated symbol size"))?;
         let defined = if shndx == SHN_UNDEF {
             None
         } else if shndx == SHN_ABS {
@@ -408,7 +437,7 @@ pub(super) fn apply_rela_x86_64_strict(
         } else {
             Some(effective_bias.wrapping_add(val))
         };
-        Ok((name, defined, bind, ty))
+        Ok((name, defined, size, bind, ty))
     };
 
     for &(range_offset, range_size) in &tables.rela_ranges {
@@ -442,13 +471,35 @@ pub(super) fn apply_rela_x86_64_strict(
                     writes.push((slot, (effective_bias as i64).wrapping_add(r_addend) as u64));
                     stats.relative += 1;
                 }
+                R_X86_64_COPY => {
+                    let (name, _, sym_size, bind, _) = inspect_sym(r_sym)?;
+                    let bare = name.split('@').next().unwrap_or(&name);
+                    // For a COPY relocation the defining object lives in a
+                    // dependency rather than at the destination slot itself.
+                    let src = (!bare.is_empty())
+                        .then(|| resolve_copy_source(bare).or_else(|| resolve(bare)))
+                        .flatten()
+                        .filter(|&addr| addr != slot);
+                    let Some(src) = src else {
+                        anyhow::ensure!(
+                            bind == STB_WEAK,
+                            "unresolved required symbol `{bare}` in `{module_name}` R_X86_64_COPY relocation (slot=0x{slot:X})"
+                        );
+                        stats.unresolved += 1;
+                        continue;
+                    };
+                    let copied = read_copy_source(state, src, sym_size, &mut remaining_copy_bytes)
+                        .with_context(|| format!("R_X86_64_COPY `{bare}` in `{module_name}`"))?;
+                    copy_writes.push((slot, copied));
+                    stats.absolute += 1;
+                }
                 R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT | R_X86_64_64 => {
                     if r_type == R_X86_64_64 && r_sym == 0 {
                         writes.push((slot, effective_bias.wrapping_add(r_addend as u64)));
                         stats.absolute += 1;
                         continue;
                     }
-                    let (name, defined_value, bind, _ty) = inspect_sym(r_sym)?;
+                    let (name, defined_value, _sym_size, bind, _ty) = inspect_sym(r_sym)?;
                     let bare = name.split('@').next().unwrap_or(&name);
                     let target = if !bare.is_empty() {
                         resolve(bare).or(defined_value)
@@ -497,10 +548,27 @@ pub(super) fn apply_rela_x86_64_strict(
     // Every record validated above; the caller passes a staging copy of the
     // machine state (it is discarded on error), so write in place rather than
     // cloning the whole address space once per module.
+    commit_relocations(state, module_name, writes, copy_writes)?;
+    Ok(stats)
+}
+
+fn commit_relocations(
+    state: &mut MachineState,
+    module_name: &str,
+    writes: Vec<(u64, u64)>,
+    copy_writes: Vec<(u64, Vec<u8>)>,
+) -> Result<()> {
     for (slot, val) in writes {
         state
             .write_ram_unwatched(slot, &val.to_le_bytes())
             .with_context(|| format!("write relocation slot 0x{slot:X} for `{module_name}`"))?;
     }
-    Ok(stats)
+    for (slot, data) in copy_writes {
+        if !data.is_empty() {
+            state.write_ram_unwatched(slot, &data).with_context(|| {
+                format!("write R_X86_64_COPY slot 0x{slot:X} for `{module_name}`")
+            })?;
+        }
+    }
+    Ok(())
 }

@@ -803,6 +803,21 @@ pub fn select_elf_load_spec(
     flags: u32,
     image_base: u64,
 ) -> ArchitectureSelectionResult {
+    select_elf_load_spec_with_compiler(machine, class, data_encoding, flags, None, image_base)
+}
+
+/// Selects an ELF load specification, preferring `compiler_hint` (such as
+/// `"golang"`) when an opinion declares a matching secondary constraint.
+/// Falls back to `e_flags`-based selection if no matching compiler spec exists,
+/// so `e_flags`-sensitive targets keep their ABI variant.
+pub fn select_elf_load_spec_with_compiler(
+    machine: u16,
+    class: u8,
+    data_encoding: u8,
+    flags: u32,
+    compiler_hint: Option<&str>,
+    image_base: u64,
+) -> ArchitectureSelectionResult {
     let bitness = match class {
         ELFCLASS32 => 32,
         ELFCLASS64 => 64,
@@ -832,24 +847,35 @@ pub fn select_elf_load_spec(
         // record a negative `primary` constraint.
         primary_keys.push(signed_machine.to_string());
     }
-    let secondary = flags.to_string();
     let source_desc = format!(
         "ELF class={class}, data_encoding={data_encoding}, e_machine=0x{machine:04x}, e_flags=0x{flags:08x}"
     );
+    let select = |key: &str, secondary: &str| {
+        select_from_opinion(
+            ELF_LOADER_NAME,
+            key,
+            Some(secondary),
+            ExpectedLanguageFacts::new(bitness, endian),
+            "ELF",
+            image_base,
+            source_desc.clone(),
+        )
+    };
+    if let Some(hint) = compiler_hint
+        && let Some(selection) = primary_keys
+            .iter()
+            .filter_map(|key| select(key, hint).ok())
+            .find(|selection| selection.1.pair.compiler_spec_id.as_str() == hint)
+    {
+        return Ok(selection);
+    }
+    let secondary = flags.to_string();
     let mut primary_result = Err(ArchitectureSelectionError::UnsupportedMachine {
         format: "ELF".to_string(),
         machine: source_desc.clone(),
     });
     for key in &primary_keys {
-        primary_result = select_from_opinion(
-            ELF_LOADER_NAME,
-            key,
-            Some(&secondary),
-            ExpectedLanguageFacts::new(bitness, endian),
-            "ELF",
-            image_base,
-            source_desc.clone(),
-        );
+        primary_result = select(key, &secondary);
         if !matches!(
             primary_result,
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
@@ -2611,5 +2637,38 @@ mod tests {
         assert!(known.contains("propeller2:LE:32:default"));
         assert!(known.contains("S1C33:LE:32:default"));
         assert!(known.contains("tms34020:LE:32:default"));
+    }
+
+    #[test]
+    fn select_elf_load_spec_with_golang_hint_selects_golang_cspec() {
+        let x86_go = select_elf_load_spec_with_compiler(
+            62, // EM_X86_64
+            ELFCLASS64,
+            ELFDATA2LSB,
+            0,
+            Some("golang"),
+            0x400000,
+        )
+        .expect("x86_64 golang load spec");
+        assert_eq!(x86_go.1.pair.compiler_spec_id.as_str(), "golang");
+
+        let arm64_go = select_elf_load_spec_with_compiler(
+            183, // EM_AARCH64
+            ELFCLASS64,
+            ELFDATA2LSB,
+            0,
+            Some("golang"),
+            0x400000,
+        )
+        .expect("aarch64 golang load spec");
+        assert_eq!(arm64_go.1.pair.compiler_spec_id.as_str(), "golang");
+
+        // Negative control: without the hint, ELF keeps the C compiler spec.
+        let x86_c = select_elf_load_spec(62, ELFCLASS64, ELFDATA2LSB, 0, 0x400000)
+            .expect("x86_64 default load spec");
+        assert_ne!(x86_c.1.pair.compiler_spec_id.as_str(), "golang");
+        let arm64_c = select_elf_load_spec(183, ELFCLASS64, ELFDATA2LSB, 0, 0x400000)
+            .expect("aarch64 default load spec");
+        assert_ne!(arm64_c.1.pair.compiler_spec_id.as_str(), "golang");
     }
 }
