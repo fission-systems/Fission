@@ -858,3 +858,33 @@ fn elpm_decodes_with_a_two_byte_program_counter() {
         assert_eq!(load.inputs[1].size, 3, "{bytes:02x?}: RAMPZ:Z");
     }
 }
+
+/// Worked from the manual's flag formulas, one instruction each, so that a
+/// failure names the flag: H for every add, subtract, compare and negate, and
+/// ADIW's V from the pair before the add.
+#[test]
+fn half_carry_and_adiw_overflow() {
+    let mut avr = Avr::new(DEFAULT);
+    for (name, bytes, r16, r17, sreg) in [
+        ("add", [0x01, 0x0f], 0x0f, 0x01, 0x20),
+        ("adc", [0x01, 0x1f], 0x0f, 0x01, 0x20),
+        ("sub", [0x01, 0x1b], 0x10, 0x01, 0x20),
+        ("sbc", [0x01, 0x0b], 0x10, 0x01, 0x20),
+        ("cp", [0x01, 0x17], 0x10, 0x01, 0x20),
+        ("cpc", [0x01, 0x07], 0x10, 0x01, 0x20),
+        ("subi 1", [0x01, 0x50], 0x10, 0x00, 0x20),
+        ("neg", [0x01, 0x95], 0x01, 0x00, 0x35),
+    ] {
+        avr.machine = Machine::default();
+        avr.set_reg(16, r16);
+        avr.set_reg(17, r17);
+        avr.machine.run(&lift(DEFAULT, &bytes));
+        assert_eq!(avr.sreg(), sreg, "{name}");
+    }
+    // adiw r24,1 with 0x7fff: V and N, so S is clear.
+    avr.machine = Machine::default();
+    avr.set_reg(24, 0xff);
+    avr.set_reg(25, 0x7f);
+    avr.machine.run(&lift(DEFAULT, &[0x01, 0x96]));
+    assert_eq!(avr.sreg(), 0x0c, "adiw");
+}
