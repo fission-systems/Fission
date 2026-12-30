@@ -919,7 +919,7 @@ mod tests {
             .unwrap();
         machine
             .bus
-            .write_phys_bytes(0x12_3000, &64u64.to_le_bytes())
+            .write_phys_bytes(0x12_3000, &256u64.to_le_bytes())
             .unwrap();
 
         let shared = Arc::new(Mutex::new(machine));

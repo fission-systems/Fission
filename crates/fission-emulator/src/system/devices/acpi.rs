@@ -105,6 +105,16 @@ pub fn install_acpi_tables(
     fadt[119] = 1; // byte access
     fadt[120..128].copy_from_slice(&u64::from(ACPI_RESET_PORT).to_le_bytes());
     fadt[128] = 0x06; // reset value
+    // X_PM1a_CNT_BLK GAS (ACPI 2.0+ offset 172: System I/O, 16-bit, word access, port 0x604)
+    fadt[172] = 1;
+    fadt[173] = 16;
+    fadt[175] = 2;
+    fadt[176..184].copy_from_slice(&u64::from(ACPI_PM1A_CNT_PORT).to_le_bytes());
+    // X_PM_TMR_BLK GAS (ACPI 2.0+ offset 208: System I/O, 32-bit, dword access, port 0x608)
+    fadt[208] = 1;
+    fadt[209] = 32;
+    fadt[211] = 3;
+    fadt[212..220].copy_from_slice(&u64::from(ACPI_PM_TIMER_PORT).to_le_bytes());
     finalize_table(&mut fadt);
 
     // MADT (APIC table): header + LAPIC entries + IOAPIC + ISA IRQ0->GSI2 ISO.
@@ -299,6 +309,14 @@ mod tests {
         assert_eq!(sum_bytes(&bus, layout.hpet, 56), 0);
         assert_eq!(sum_bytes(&bus, layout.dsdt, 48), 0);
         assert_eq!(bus.read_phys_u64(layout.fadt + 140), layout.dsdt);
+        assert_eq!(
+            bus.read_phys_u64(layout.fadt + 176),
+            u64::from(ACPI_PM1A_CNT_PORT)
+        );
+        assert_eq!(
+            bus.read_phys_u64(layout.fadt + 212),
+            u64::from(ACPI_PM_TIMER_PORT)
+        );
         assert_eq!(bus.read_phys_u64(layout.hpet + 44), 0xFED0_0000);
         let mut s5 = [0u8; 5];
         bus.read_phys_bytes(layout.dsdt + 36, &mut s5).unwrap();

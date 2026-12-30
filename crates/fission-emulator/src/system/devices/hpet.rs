@@ -101,8 +101,19 @@ impl Hpet {
         match offset {
             REG_GEN_CONF => self.gen_conf = value & 0x03,
             REG_GEN_INT_STATUS => {
-                // Write-1-to-clear.
+                // Write-1-to-clear; emit deassert events for cleared timer bits so
+                // level-triggered IRQ lines do not remain latched high.
+                let cleared = self.int_status & value;
                 self.int_status &= !value;
+                for idx in 0..3 {
+                    if (cleared & (1 << idx)) != 0 {
+                        let route = ((self.timers[idx].config >> 9) & 0x1F) as u8;
+                        self.pending_irqs.push(IrqEvent {
+                            line: route,
+                            asserted: false,
+                        });
+                    }
+                }
             }
             REG_MAIN_COUNTER => self.main_counter = value,
             o if (0x100..0x160).contains(&o) => {
@@ -229,9 +240,16 @@ mod tests {
                 asserted: true
             }]
         );
-        // Write-1-to-clear interrupt status.
+        // Write-1-to-clear interrupt status deasserts the IRQ line.
         assert_eq!(hpet.mmio_read(REG_GEN_INT_STATUS, 8), 1);
         hpet.mmio_write(REG_GEN_INT_STATUS, 8, 1);
         assert_eq!(hpet.mmio_read(REG_GEN_INT_STATUS, 8), 0);
+        assert_eq!(
+            hpet.poll_irqs(),
+            vec![IrqEvent {
+                line: 2,
+                asserted: false
+            }]
+        );
     }
 }

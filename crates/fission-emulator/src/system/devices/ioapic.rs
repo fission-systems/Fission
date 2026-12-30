@@ -25,6 +25,7 @@ pub struct IoApic {
     id: u8,
     regsel: u8,
     redir: [u64; NUM_REDIR_ENTRIES],
+    irq_state: u32,
     pending: Vec<IoApicDelivery>,
 }
 
@@ -41,13 +42,22 @@ impl IoApic {
             id,
             regsel: 0,
             redir: [1 << 16; NUM_REDIR_ENTRIES],
+            irq_state: 0,
             pending: Vec::new(),
         }
     }
 
-    /// Trigger GSI `irq` (0..24); returns a delivery if unmasked.
+    /// Update GSI `irq` (0..24); edge-triggered inputs fire only on rising edges.
     pub fn set_irq(&mut self, irq: u8, asserted: bool) {
-        if !asserted || usize::from(irq) >= NUM_REDIR_ENTRIES {
+        if usize::from(irq) >= NUM_REDIR_ENTRIES {
+            return;
+        }
+        let bit = 1u32 << irq;
+        let was_asserted = (self.irq_state & bit) != 0;
+        if asserted {
+            self.irq_state |= bit;
+        } else {
+            self.irq_state &= !bit;
             return;
         }
         let entry = self.redir[usize::from(irq)];
@@ -55,9 +65,12 @@ impl IoApic {
         if (entry & (1 << 16)) != 0 {
             return;
         }
+        let level_triggered = (entry & (1 << 15)) != 0;
+        if !level_triggered && was_asserted {
+            return;
+        }
         let vector = (entry & 0xFF) as u8;
         let delivery_mode = ((entry >> 8) & 0x07) as u8;
-        let level_triggered = (entry & (1 << 15)) != 0;
         let dest = ((entry >> 56) & 0xFF) as u8;
         self.pending.push(IoApicDelivery {
             vector,
@@ -158,9 +171,15 @@ mod tests {
         ioapic.mmio_write(IOWIN, 4, 0x00);
 
         ioapic.set_irq(2, true);
+        // Holding an edge-triggered line high must not duplicate deliveries.
+        ioapic.set_irq(2, true);
         let del = ioapic.drain_deliveries();
         assert_eq!(del.len(), 1);
         assert_eq!(del[0].vector, 0x20);
         assert_eq!(del[0].dest, 0);
+        // Falling then rising edge delivers again.
+        ioapic.set_irq(2, false);
+        ioapic.set_irq(2, true);
+        assert_eq!(ioapic.drain_deliveries().len(), 1);
     }
 }

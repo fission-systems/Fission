@@ -61,6 +61,11 @@ pub enum UefiServiceId {
     BsWaitForEvent = 35,
     BsLocateHandle = 36,
     BsLocateHandleBuffer = 37,
+    BsRaiseTpl = 38,
+    BsRestoreTpl = 39,
+    BsSetWatchdogTimer = 40,
+    RsGetNextVariableName = 41,
+    RsQueryVariableInfo = 42,
 }
 
 impl UefiServiceId {
@@ -111,6 +116,11 @@ impl UefiServiceId {
             35 => Some(Self::BsWaitForEvent),
             36 => Some(Self::BsLocateHandle),
             37 => Some(Self::BsLocateHandleBuffer),
+            38 => Some(Self::BsRaiseTpl),
+            39 => Some(Self::BsRestoreTpl),
+            40 => Some(Self::BsSetWatchdogTimer),
+            41 => Some(Self::RsGetNextVariableName),
+            42 => Some(Self::RsQueryVariableInfo),
             _ => None,
         }
     }
@@ -256,7 +266,9 @@ pub fn install_uefi_dispatch_env(
     bs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     bs[12..16].copy_from_slice(&bs_len.to_le_bytes());
     let bs_entries = [
-        (0x28usize, UefiServiceId::BsAllocatePages),
+        (0x18usize, UefiServiceId::BsRaiseTpl),
+        (0x20, UefiServiceId::BsRestoreTpl),
+        (0x28, UefiServiceId::BsAllocatePages),
         (0x30, UefiServiceId::BsFreePages),
         (0x38, UefiServiceId::BsGetMemoryMap),
         (0x40, UefiServiceId::BsAllocatePool),
@@ -271,6 +283,7 @@ pub fn install_uefi_dispatch_env(
         (0xB0, UefiServiceId::BsLocateHandle),
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF8, UefiServiceId::BsStall),
+        (0x100, UefiServiceId::BsSetWatchdogTimer),
         (0x118, UefiServiceId::BsOpenProtocol),
         (0x120, UefiServiceId::BsCloseProtocol),
         (0x138, UefiServiceId::BsLocateHandleBuffer),
@@ -299,8 +312,14 @@ pub fn install_uefi_dispatch_env(
             .to_le_bytes(),
     );
     rs[0x48..0x50].copy_from_slice(&UefiServiceId::RsGetVariable.trap_addr().to_le_bytes());
+    rs[0x50..0x58].copy_from_slice(
+        &UefiServiceId::RsGetNextVariableName
+            .trap_addr()
+            .to_le_bytes(),
+    );
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
     rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
+    rs[0x70..0x78].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
     rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
     bus.load_phys_bytes(runtime_services, &rs)?;
@@ -360,8 +379,19 @@ pub fn dispatch_uefi_call(
                 2 => EfiAllocateType::Address,
                 _ => return EFI_INVALID_PARAMETER,
             };
+            let mem_type = match rdx {
+                1 => EfiMemoryType::LoaderCode,
+                2 => EfiMemoryType::LoaderData,
+                3 => EfiMemoryType::BootServicesCode,
+                4 => EfiMemoryType::BootServicesData,
+                5 => EfiMemoryType::RuntimeServicesCode,
+                6 => EfiMemoryType::RuntimeServicesData,
+                7 => EfiMemoryType::ConventionalMemory,
+                9 => EfiMemoryType::AcpiReclaimMemory,
+                _ => EfiMemoryType::LoaderData,
+            };
             let requested = bus.read_phys_u64(r9);
-            match fw.allocate_pages(alloc_type, EfiMemoryType::LoaderData, r8, requested) {
+            match fw.allocate_pages(alloc_type, mem_type, r8, requested) {
                 Ok(addr) => {
                     let _ = bus.write_phys_bytes(r9, &addr.to_le_bytes());
                     EFI_SUCCESS
@@ -705,6 +735,25 @@ pub fn dispatch_uefi_call(
                 Err(st) => st,
             }
         }
+        UefiServiceId::BsRaiseTpl => {
+            // Return previous TPL (TPL_APPLICATION = 4) per UEFI 2.70 §7.1.
+            4
+        }
+        UefiServiceId::BsRestoreTpl | UefiServiceId::BsSetWatchdogTimer => EFI_SUCCESS,
+        UefiServiceId::RsGetNextVariableName => crate::system::boot::uefi_services::EFI_NOT_FOUND,
+        UefiServiceId::RsQueryVariableInfo => {
+            // RCX=Attributes, RDX=MaxStorageSize, R8=RemainingStorageSize, R9=MaxVariableSize
+            if rdx != 0 {
+                let _ = bus.write_phys_bytes(rdx, &(64u64 * 1024).to_le_bytes());
+            }
+            if r8 != 0 {
+                let _ = bus.write_phys_bytes(r8, &(64u64 * 1024).to_le_bytes());
+            }
+            if r9 != 0 {
+                let _ = bus.write_phys_bytes(r9, &(16u64 * 1024).to_le_bytes());
+            }
+            EFI_SUCCESS
+        }
     }
 }
 
@@ -887,7 +936,7 @@ mod tests {
 
         let gmm_fn = bus.read_phys_u64(bs + 0x38);
         let rsp = 0x18_0000u64;
-        bus.write_phys_bytes(0x12_3000, &64u64.to_le_bytes())
+        bus.write_phys_bytes(0x12_3000, &256u64.to_le_bytes())
             .unwrap();
         bus.write_phys_bytes(rsp + 0x28, &0x12_3028u64.to_le_bytes())
             .unwrap();
@@ -1587,6 +1636,140 @@ mod tests {
                 0x18_0000,
             ),
             crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE
+        );
+    }
+
+    #[test]
+    fn uefi_tpl_watchdog_nvram_query_and_allocate_pages_mem_type() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        // BootServices table CRC32 remains valid with RaiseTPL/RestoreTPL/SetWatchdogTimer wired.
+        let mut bs = [0u8; 376];
+        bus.read_phys_bytes(env.boot_services, &mut bs).unwrap();
+        let stored_crc = u32::from_le_bytes(bs[16..20].try_into().unwrap());
+        bs[16..20].fill(0);
+        assert_eq!(efi_crc32(&bs), stored_crc);
+
+        let raise_tpl = bus.read_phys_u64(env.boot_services + 0x18);
+        let restore_tpl = bus.read_phys_u64(env.boot_services + 0x20);
+        let set_watchdog = bus.read_phys_u64(env.boot_services + 0x100);
+        let get_next_var = bus.read_phys_u64(env.runtime_services + 0x50);
+        let query_var_info = bus.read_phys_u64(env.runtime_services + 0x70);
+
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(raise_tpl).unwrap(),
+                0x10,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            4
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(restore_tpl).unwrap(),
+                4,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(set_watchdog).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(get_next_var).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(query_var_info).unwrap(),
+                7,
+                0x15_0000,
+                0x15_0008,
+                0x15_0010,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x15_0000), 64 * 1024);
+        assert_eq!(bus.read_phys_u64(0x15_0008), 64 * 1024);
+        assert_eq!(bus.read_phys_u64(0x15_0010), 16 * 1024);
+
+        // AllocatePages preserves caller's EfiMemoryType (6 = RuntimeServicesData).
+        bus.write_phys_u64(0x15_0020, 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsAllocatePages,
+                0,
+                6,
+                2,
+                0x15_0020,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_u64(0x15_0030, 512);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsGetMemoryMap,
+                0x15_0030,
+                0x15_0100,
+                0x15_0038,
+                0x15_0040,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let desc_count = (bus.read_phys_u64(0x15_0030) as usize) / EFI_MEMORY_DESCRIPTOR_SIZE;
+        let saw_rt_data = (0..desc_count)
+            .any(|i| bus.read_phys_u32(0x15_0100 + (i * EFI_MEMORY_DESCRIPTOR_SIZE) as u64) == 6);
+        assert!(
+            saw_rt_data,
+            "GetMemoryMap must report RuntimeServicesData (6)"
         );
     }
 }

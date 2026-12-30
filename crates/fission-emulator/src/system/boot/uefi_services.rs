@@ -178,11 +178,11 @@ impl GopMode {
 pub struct UefiFirmware {
     pub boot_services_active: bool,
     pub map_key: u64,
+    heap_start: u64,
     alloc_cursor: u64,
     alloc_limit: u64,
-    allocated_pages: BTreeMap<u64, u64>, // start_phys -> page_count
+    allocated_pages: BTreeMap<u64, (u64, EfiMemoryType)>, // start_phys -> (page_count, mem_type)
     pool_allocs: BTreeMap<u64, usize>,
-    memory_map: Vec<EfiMemoryDescriptor>,
     gop_addr: u64,
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
@@ -199,22 +199,14 @@ impl UefiFirmware {
     pub fn new(heap_base: u64, heap_size: u64, gop: GopMode, gop_addr: u64) -> Self {
         let base = heap_base.next_multiple_of(EFI_PAGE_SIZE);
         let limit = (heap_base.saturating_add(heap_size)) & !(EFI_PAGE_SIZE - 1);
-        let initial_pages = limit.saturating_sub(base) / EFI_PAGE_SIZE;
-        let memory_map = vec![EfiMemoryDescriptor {
-            mem_type: EfiMemoryType::ConventionalMemory,
-            physical_start: base,
-            virtual_start: base,
-            number_of_pages: initial_pages,
-            attribute: 0x0F, // UC|WC|WT|WB
-        }];
         Self {
             boot_services_active: true,
             map_key: 1,
+            heap_start: base,
             alloc_cursor: base,
             alloc_limit: limit,
             allocated_pages: BTreeMap::new(),
             pool_allocs: BTreeMap::new(),
-            memory_map,
             gop_addr,
             gop,
             protocols: BTreeMap::new(),
@@ -413,7 +405,7 @@ impl UefiFirmware {
     pub fn allocate_pages(
         &mut self,
         alloc_type: EfiAllocateType,
-        _mem_type: EfiMemoryType,
+        mem_type: EfiMemoryType,
         pages: u64,
         requested: u64,
     ) -> Result<u64, u64> {
@@ -459,7 +451,7 @@ impl UefiFirmware {
                 requested
             }
         };
-        self.allocated_pages.insert(addr, pages);
+        self.allocated_pages.insert(addr, (pages, mem_type));
         self.map_key = self.map_key.wrapping_add(1);
         Ok(addr)
     }
@@ -470,12 +462,12 @@ impl UefiFirmware {
             return EFI_UNSUPPORTED;
         }
         match self.allocated_pages.remove(&addr) {
-            Some(count) if count == pages => {
+            Some((count, _)) if count == pages => {
                 self.map_key = self.map_key.wrapping_add(1);
                 EFI_SUCCESS
             }
-            Some(count) => {
-                self.allocated_pages.insert(addr, count);
+            Some((count, ty)) => {
+                self.allocated_pages.insert(addr, (count, ty));
                 EFI_INVALID_PARAMETER
             }
             None => EFI_NOT_FOUND,
@@ -507,6 +499,40 @@ impl UefiFirmware {
         self.free_pages(addr, pages)
     }
 
+    fn build_memory_map(&self) -> Vec<EfiMemoryDescriptor> {
+        let mut out = Vec::new();
+        let mut cursor = self.heap_start;
+        for (&start, &(pages, mem_type)) in &self.allocated_pages {
+            if start > cursor {
+                out.push(EfiMemoryDescriptor {
+                    mem_type: EfiMemoryType::ConventionalMemory,
+                    physical_start: cursor,
+                    virtual_start: cursor,
+                    number_of_pages: (start - cursor) / EFI_PAGE_SIZE,
+                    attribute: 0x0F,
+                });
+            }
+            out.push(EfiMemoryDescriptor {
+                mem_type,
+                physical_start: start,
+                virtual_start: start,
+                number_of_pages: pages,
+                attribute: 0x0F,
+            });
+            cursor = start.saturating_add(pages.saturating_mul(EFI_PAGE_SIZE));
+        }
+        if self.alloc_limit > cursor {
+            out.push(EfiMemoryDescriptor {
+                mem_type: EfiMemoryType::ConventionalMemory,
+                physical_start: cursor,
+                virtual_start: cursor,
+                number_of_pages: (self.alloc_limit - cursor) / EFI_PAGE_SIZE,
+                attribute: 0x0F,
+            });
+        }
+        out
+    }
+
     /// `EFI_BOOT_SERVICES::GetMemoryMap` (returns `(status, required_bytes, map_key)`).
     pub fn get_memory_map(
         &self,
@@ -514,11 +540,12 @@ impl UefiFirmware {
         buf_addr: u64,
         buf_bytes: usize,
     ) -> (u64, usize, u64) {
-        let required = self.memory_map.len() * EFI_MEMORY_DESCRIPTOR_SIZE;
+        let map = self.build_memory_map();
+        let required = map.len() * EFI_MEMORY_DESCRIPTOR_SIZE;
         if buf_bytes < required {
             return (EFI_BUFFER_TOO_SMALL, required, self.map_key);
         }
-        for (i, desc) in self.memory_map.iter().enumerate() {
+        for (i, desc) in map.iter().enumerate() {
             let encoded = desc.encode();
             let dst = buf_addr + (i * EFI_MEMORY_DESCRIPTOR_SIZE) as u64;
             if bus.write_phys_bytes(dst, &encoded).is_err() {
