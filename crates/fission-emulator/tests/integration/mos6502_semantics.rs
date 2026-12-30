@@ -338,6 +338,26 @@ fn w65816_jumps_and_calls_reach_their_targets() {
 }
 
 #[test]
+fn w65816_native_interrupts_push_the_bank_of_the_instruction() {
+    // JSL $010000. There: BRK/COP #$00, then JML $000404. The handler is an RTI.
+    let code = [0x22, 0x00, 0x00, 0x01];
+    for (opcode, vector) in [(0x00, 0xffe6), (0x02, 0xffe4)] {
+        let bank1 = [opcode, 0x00, 0x5c, 0x04, 0x04, 0x00];
+        let data: [(u64, &[u8]); 3] = [
+            (0x1_0000, &bank1),
+            (vector, &[0x00, 0x06]),
+            (0x0600, &[0x40]),
+        ];
+        let mut emu = machine(WDC, &code, &data);
+        emu.write_register_u64("SP", 0x01ff).expect("SP");
+        emu.run_until_pc(0x0404).expect("return to bank 1");
+        assert_eq!(emu.pc, 0x0404, "opcode {opcode:#04x}");
+        // JSL left the SP at $01FC, where the interrupt pushed the bank.
+        assert_eq!(bytes(&mut emu, 0x01fc, 1), [0x01], "opcode {opcode:#04x}");
+    }
+}
+
+#[test]
 fn w65816_php_pushes_m_and_x_as_decoded() {
     for (rep_sep, widths) in [
         (&[0xc2, 0x30][..], 0x00),

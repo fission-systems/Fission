@@ -142,8 +142,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/65816/658xx.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/65816/data/languages/658xx.sinc",
-      "sha256": "3700b47f897d81c24f142206b6d65b38c5d4fe56c387529678961b7d494836a8",
-      "size": 52326
+      "sha256": "6fe6fe0c71bb21e6e7756847e305eb62078e7c85f56b9dd086e05d0ec83e467a",
+      "size": 52446
     },
     {
       "path": "crates/fission-sleigh/specs/languages/65816/658xx_memaccess.sinc",
