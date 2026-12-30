@@ -188,6 +188,10 @@ impl XhciController {
         self.erdp = 0;
         self.ev_index = 0;
         self.ev_cycle = 1;
+        self.hid_ring = 0;
+        self.hid_cycle = 1;
+        self.hid_pending = false;
+        self.hid_reports.clear();
     }
 
     fn post_event(
@@ -233,8 +237,8 @@ impl XhciController {
             return 0;
         }
         self.cmd_pending = false;
-        let mut ptr = self.crcr & !0x3F;
-        let cycle = (self.crcr & 1) as u32;
+        let mut ptr = self.crcr & !0x0F;
+        let mut cycle = (self.crcr & 1) as u32;
         let mut processed = 0usize;
 
         for _ in 0..64 {
@@ -243,6 +247,18 @@ impl XhciController {
                 break;
             }
             let trb_type = (control >> 10) & 0x3F;
+            if trb_type == 6 {
+                // TRB_LINK: follow ring segment pointer and toggle cycle if TC (bit 1) set.
+                let next = bus.read_phys_u64(ptr) & !0x0F;
+                if next == 0 {
+                    break;
+                }
+                ptr = next;
+                if (control & (1 << 1)) != 0 {
+                    cycle ^= 1;
+                }
+                continue;
+            }
             let slot_in = ((control >> 24) & 0xFF) as usize;
 
             let (slot_out, cc) = match trb_type {
@@ -285,7 +301,7 @@ impl XhciController {
             ptr = ptr.wrapping_add(16);
             processed += 1;
         }
-        self.crcr = (ptr & !0x3F) | u64::from(cycle);
+        self.crcr = (ptr & !0x0F) | u64::from(cycle);
         processed
     }
 
@@ -531,5 +547,43 @@ mod tests {
             (TRB_TRANSFER_EVENT << 10) | (1 << 24) | 1
         );
         assert_eq!(xhci.poll_irqs().len(), 1);
+
+        // Reset clears queued HID reports and ring state.
+        xhci.push_hid_key_report(report);
+        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_HCRST));
+        assert_eq!(xhci.process_hid_transfers(&mut bus), 0);
+        assert!(xhci.hid_reports.is_empty());
+        assert_eq!(xhci.hid_ring, 0);
+    }
+
+    #[test]
+    fn xhci_command_ring_preserves_16b_dequeue_ptr_and_follows_link_trb() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut xhci = XhciController::new(14);
+        let ring = 0x1000u64;
+        // TRB[0]: Enable Slot (cycle=1)
+        bus.write_phys_u32(ring + 12, (TRB_ENABLE_SLOT << 10) | 1);
+        // TRB[1]: Link TRB -> ring, Toggle Cycle (bit 1) = 1, cycle = 1
+        bus.write_phys_u64(ring + 16, ring);
+        bus.write_phys_u32(ring + 16 + 12, (6 << 10) | (1 << 1) | 1);
+
+        xhci.mmio_write(OP_CRCR_LO, 8, ring | 1);
+        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
+        xhci.mmio_write(DB_HOST, 4, 0);
+        assert_eq!(xhci.process_command_ring(&mut bus), 1);
+        assert!(xhci.slot_enabled(1));
+        assert!(!xhci.slot_enabled(2));
+
+        // Second doorbell with no new cycle=0 TRB must NOT replay TRB[0].
+        xhci.mmio_write(DB_HOST, 4, 0);
+        assert_eq!(xhci.process_command_ring(&mut bus), 0);
+        assert!(!xhci.slot_enabled(2));
+
+        // Post a new Enable Slot at TRB[0] with flipped cycle=0 -> allocates slot 2!
+        bus.write_phys_u32(ring + 12, TRB_ENABLE_SLOT << 10);
+        xhci.mmio_write(DB_HOST, 4, 0);
+        assert_eq!(xhci.process_command_ring(&mut bus), 1);
+        assert!(xhci.slot_enabled(2));
     }
 }
