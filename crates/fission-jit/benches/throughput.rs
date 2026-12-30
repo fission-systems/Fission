@@ -20,6 +20,8 @@ static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
+// SAFETY: forwards every allocation and deallocation directly to `std::alloc::System`
+// while tracking totals with relaxed atomics.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);

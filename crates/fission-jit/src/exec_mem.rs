@@ -483,6 +483,7 @@ mod tests {
 
         slab.patch_rel32(off0 + 1, off1).unwrap();
         // Verify relative offset: 16 - (1 + 4) = 11.
+        // SAFETY: `off0 == 0` and at least 5 bytes were appended to this live slab.
         let bytes = unsafe { core::slice::from_raw_parts(slab.base_ptr(), 5) };
         assert_eq!(&bytes[1..5], &11i32.to_le_bytes());
 
@@ -492,6 +493,7 @@ mod tests {
         {
             let mut ctx = JitContext::new();
             let mut tlb = SoftTlb::new();
+            // SAFETY: expected to return `UnsupportedHostArch` before executing any code.
             let err = unsafe { slab.call_block(off1, &mut ctx, &mut tlb) }.unwrap_err();
             assert_eq!(err, ExecMemError::UnsupportedHostArch);
         }
@@ -500,6 +502,7 @@ mod tests {
         assert!(!slab.is_executable());
         let mut ctx = JitContext::new();
         let mut tlb = SoftTlb::new();
+        // SAFETY: slab is cleared and non-executable, so `call_block` returns `NotExecutable`.
         let err = unsafe { slab.call_block(0, &mut ctx, &mut tlb) }.unwrap_err();
         assert_eq!(err, ExecMemError::NotExecutable);
     }
