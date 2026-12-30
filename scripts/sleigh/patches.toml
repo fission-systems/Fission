@@ -489,3 +489,28 @@ args = ["6502", "65816", "HuC6280"]
 id = "superh4_fpr_bank_exchange_noop"
 form = "in-place"
 args = ["SuperH4"]
+
+[[patch]]
+id = "tricore_wide_products_and_or_compare"
+form = "in-place"
+args = ["tricore/tricore.sinc"]
+
+[[patch]]
+id = "coldfire_rem_flags_sats"
+form = "in-place"
+args = ["68000/68000.sinc"]
+
+[[patch]]
+id = "sh2_shift_and_mac"
+form = "in-place"
+args = ["SuperH/superh.sinc"]
+
+[[patch]]
+id = "ppc_spe_lanes_and_compares"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "ppc_halfword_multiply"
+form = "in-place"
+args = ["PowerPC/mulhwInstructions.sinc"]

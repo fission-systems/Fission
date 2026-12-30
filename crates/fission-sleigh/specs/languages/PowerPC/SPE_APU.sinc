@@ -112,28 +112,29 @@ define pcodeop SignedFractionalMultiplication;
 # ISA-cmt: Vector Absolute Value
 # evabs rD,rA 010 0000 1000 SPE_APU_Vector_Instructions
 :evabs D,A is OP=4 & D & A & XOP_0_10=0x208 & BITS_11_15=0 {
-    # RT.l = ABS(RA.l);
-    # RT.h = ABS(RA.h);
-
-    temp:8 = zext(A);                   
-    lo:8   = (( temp & (0x00000000FFFFFFFF) ) );     
-    lo     = zext( ((lo:4 + (lo:4 >> 32)) ^ (lo:4 >> 32)) );     
-    hi:8   = (( temp & (0xFFFFFFFF00000000) ) >> 32);     
-    hi     = zext( ((hi:4 + (hi:4 >> 32)) ^ (hi:4 >> 32)) );     
-    D      = (( zext(hi) << 32) | zext(lo)  );         
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	local sign_lo:4 = alo s>> 31;
+	lo = (alo ^ sign_lo) - sign_lo;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	local sign_hi:4 = ahi s>> 31;
+	hi = (ahi ^ sign_hi) - sign_hi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evaddiw RT,RB,UI
 # ISA-cmt: Vector Add Immediate Word
 # evaddiw rD,BU_UIMM,rB 010 0000 0010 SPE_APU_Vector_Instructions
 :evaddiw D,B,BU_UIMM is OP=4 & D & BU_UIMM & B & XOP_0_10=0x202 {
-    # RT.l = RB.l + EXTZ(UI);
-    # RT.h = RB.h + EXTZ(UI);
-
-    tmp:8  = BU_UIMM;
-    lo:8   = (( B & (0x00000000FFFFFFFF) ) ) + (tmp & 0xFFFF);
-    hi:8   = (( B & (0xFFFFFFFF00000000) ) >> 32) + (tmp & 0xFFFF);
-    D      = (( zext(hi) << 32) | zext(lo)  );
+	local uimm:1 = BU_UIMM;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = blo + zext(uimm);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = bhi + zext(uimm);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evaddsmiaaw RT,RA
@@ -221,283 +222,138 @@ define pcodeop VectorAddUnsignedSaturateIntegerToAccumulatorWord2;
 # ISA-cmt: Vector Add Word
 # evaddw rD,rA,rB 010 0000 0000
 :evaddw D,A,B is OP=4 & D & A & B & XOP_0_10=0x200 {
-    # RT.l      = RA.l + RB.l;
-    # RT.h      = RA.h + RB.h;
-
-    lo:8   = (( A & (0x00000000FFFFFFFF) ) ) + (( B & (0x00000000FFFFFFFF) ) );
-    hi:8   = (( A & (0xFFFFFFFF00000000) ) >> 32) + (( B & (0xFFFFFFFF00000000) ) >> 32);
-    D      = (( zext(hi) << 32) | zext(lo)  );
-    ACC    = D;
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo + blo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi + bhi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evand RT,RA,RB
 # ISA-cmt: Vector AND
 # evand rD,rA,rB 010 0001 0001
-:evand D,A,B is OP=4 & D & A & B& XOP_0_10=0x211 {
-    # RT.l  = RA.l & RB.l;
-    # RT.h  = RA.h & RB.h;
-
-    lo:8   = (( A & (0x00000000FFFFFFFF) ) ) & (( B & (0x00000000FFFFFFFF) ) );
-    hi:8   = (( A & (0xFFFFFFFF00000000) ) >> 32) & (( B & (0xFFFFFFFF00000000) ) >> 32);
-    D      = (( zext(hi) << 32) | zext(lo)  );
-    ACC    = D;
+:evand D,A,B is OP=4 & D & A & B & XOP_0_10=0x211 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo & blo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi & bhi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evandc RT,RA,RB
 # ISA-cmt: Vector AND with Complement
 # evandc rD,rA,rB 010 0001 0010
 :evandc D,A,B is OP=4 & D & A & B & XOP_0_10=0x212 {
-    # RT.l  = RA.l & (ONESCOMP(RB.l));
-    # RT.h     = RA.h & (ONESCOMP(RB.h));
-
-    lo:8   = (( A & (0x00000000FFFFFFFF) ) ) & (~ (( B & (0x00000000FFFFFFFF) ) ));
-    hi:8   = (( A & (0xFFFFFFFF00000000) ) >> 32) & (~ (( B & (0xFFFFFFFF00000000) ) >> 32));
-    D      = (( zext(hi) << 32) | zext(lo)  );
-    ACC    = D;
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo & ~blo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi & ~bhi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evcmpeq BF,RA,RB
 # ISA-cmt: Vector Compare Equal
 # evcmpeq crfD,rA,rB 010 0011 0100
-:evcmpeq crfD,A,B is OP=4 & crfD & A & B & XOP_0_10=0x234 & BITS_21_22=0 {
-    # ah    = RA.l
-    # al    = RA.h
-    # bh    = RB.l
-    # bl    = RB.h
-    # if (ah == bh) { 
-    #     ch = 1; 
-    # } else {
-    #    ch = 0;
-    # }
-    # if (al == bl) {
-    #     cl = 1;
-    # } else {
-    #     cl = 0;
-    # }
-    # CR.bsub(4xBF+32:4xBF+35) = ch || cl || (ch | cl) || (ch & cl);
-    
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- if (hi == b_hi) goto <label1>;
-  ch:1 = 0;
- <label1>
-  ch = 1;
- if (lo == b_lo) goto <label2>;
-  cl:1 = 0;
- <label2>
-  ch = 1;
- crfD = (ch | (cl < 1) | ((ch|cl) < 2) | ((ch&cl) < 3));
+:evcmpeq CRFD,A,B is OP=4 & CRFD & A & B & XOP_0_10=0x234 & BITS_21_22=0 {
+	local ah:4 = A(4);
+	local al:4 = A:4;
+	local bh:4 = B(4);
+	local bl:4 = B:4;
+	local ch:1 = ah == bh;
+	local cl:1 = al == bl;
+	CRFD = (ch << 3) | (cl << 2) | ((ch | cl) << 1) | (ch & cl);
 }
 
 # evcmpgts BF,RA,RB
 # ISA-cmt: Vector Compare Greater Than Signed
 # evcmpgts crfD,rA,rB 010 0011 0001
-:evcmpgts crfD,A,B is OP=4 & crfD & A & B & XOP_0_10=0x231 & BITS_21_22=0 {
-    # ah    = RA.l;
-    # al    = RA.h;
-    # bh    = RB.l;
-    # bl    = RB.h;
-    # if (ah > bh) {
-    #    ch = 1;
-    # } else {
-    #    ch = 0;
-    # }
-    # if (al > bl) {
-    #     cl = 1;
-    # } else {
-    #    ch = 0;
-    # }
-    # CR.bsub(4xBF+32:4xBF+35)     = ch || cl || (ch | cl) || (ch & cl);
-
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- if (hi s> b_hi) goto <label1>;
-  ch:1 = 0;
- <label1>
-  ch = 1;
-
- if (lo s> b_lo) goto <label2>;
-  cl:1 = 0;
- <label2>
-  cl = 1;
- crfD = (ch | (cl < 1) | ((ch|cl) < 2) | ((ch&cl) < 3));
+:evcmpgts CRFD,A,B is OP=4 & CRFD & A & B & XOP_0_10=0x231 & BITS_21_22=0 {
+	local ah:4 = A(4);
+	local al:4 = A:4;
+	local bh:4 = B(4);
+	local bl:4 = B:4;
+	local ch:1 = ah s> bh;
+	local cl:1 = al s> bl;
+	CRFD = (ch << 3) | (cl << 2) | ((ch | cl) << 1) | (ch & cl);
 }
 
 # evcmpgtu BF,RA,RB
 # ISA-cmt: Vector Compare Greater Than Unsigned
 # evcmpgtu crfD,rA,rB 010 0011 0000
-:evcmpgtu crfD,A,B is OP=4 & crfD & A & B & XOP_0_10=0x230 & BITS_21_22=0 {
-    # ah    = RA.l;
-    # al    = RA.h;
-    # bh    = RB.l;
-    # bl    = RB.h;
-    # if (ah >u bh) {
-    #    ch = 1;
-    # } else {
-    #    ch = 0;
-    # } 
-    # if (al >u bl) {
-    #     cl = 1;
-    # } else {
-    #     cl = 0;
-    # }
-    # CR.bsub(4xBF+32:4xBF+35) = ch || cl || (ch | cl) || (ch & cl);
-
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- if (hi > b_hi) goto <label1>;
-  ch:1 = 0;
- <label1>
-  ch = 1;
-
- if (lo > b_lo) goto <label2>;
-  cl:1 = 0;
- <label2>
-  cl = 1;
-
- crfD = (ch | (cl < 1) | ((ch|cl) < 2) | ((ch&cl) < 3));
+:evcmpgtu CRFD,A,B is OP=4 & CRFD & A & B & XOP_0_10=0x230 & BITS_21_22=0 {
+	local ah:4 = A(4);
+	local al:4 = A:4;
+	local bh:4 = B(4);
+	local bl:4 = B:4;
+	local ch:1 = ah > bh;
+	local cl:1 = al > bl;
+	CRFD = (ch << 3) | (cl << 2) | ((ch | cl) << 1) | (ch & cl);
 }
 
 # evcmplts BF,RA,RB
 # ISA-cmt: Vector Compare Less Than Signed
 # evcmplts crfD,rA,rB 010 0011 0011
-:evcmplts crfD,A,B is OP=4 & crfD & A & B & XOP_0_10=0x233 & BITS_21_22=0 {
-    # ah    = RA.l;
-    # al    = RA.h;
-    # bh    = RB.l;
-    # bl    = RB.h;
-    # if (ah < bh) {
-    #     ch = 1;
-    # } else {
-    #     ch = 0;
-    # } 
-    # if (al < bl) {
-    #     cl = 1;
-    # } else {
-    #     cl = 0;
-    # }
-    # CR.bsub(4xBF+32:4xBF+35) = ch || ch || (ch | cl) || (ch & cl);
-
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- if (hi s< b_hi) goto <label1>;
-  ch:1 = 0;
- <label1>
-  ch = 1;
-
- if (lo s< b_lo) goto <label2>;
-  cl:1 = 0;
- <label2>
-  cl = 1;
-
- crfD = (ch | (cl < 1) | ((ch|cl) < 2) | ((ch&cl) < 3));
+:evcmplts CRFD,A,B is OP=4 & CRFD & A & B & XOP_0_10=0x233 & BITS_21_22=0 {
+	local ah:4 = A(4);
+	local al:4 = A:4;
+	local bh:4 = B(4);
+	local bl:4 = B:4;
+	local ch:1 = ah s< bh;
+	local cl:1 = al s< bl;
+	CRFD = (ch << 3) | (cl << 2) | ((ch | cl) << 1) | (ch & cl);
 }
 
 # evcmpltu BF,RA,RB
 # ISA-cmt: Vector Compare Less Than Unsigned
 # evcmpltu crfD,rA,rB 010 0011 0010
-:evcmpltu crfD,A,B is OP=4 & crfD & A & B & XOP_0_10=0x232 & BITS_21_22=0 {
-    # ah    = RA.l;
-    # al    = RA.h;
-    # bh    = RB.l;
-    # bl    = RB.h;
-    # if (ah <u bh) {
-    #     ch = 1;
-    # } else {
-    #     ch = 0;
-    # }
-    # if (al <u bl) {
-    #     cl = 1;
-    # } else {
-    #     cl = 0;
-    # }
-    # CR.bsub(4xBF+32:4xBF+35) = ch || cl || (ch | cl) || (ch & cl);
-
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- if (hi < b_hi) goto <label1>;
-  ch:1 = 0;
- <label1>
-  ch = 1;
-
- if (lo < b_lo) goto <label2>;
-  cl:1 = 0;
- <label2>
-  cl = 1;
-
- crfD = (ch | (cl < 1) | ((ch|cl) < 2) | ((ch&cl) < 3));
+:evcmpltu CRFD,A,B is OP=4 & CRFD & A & B & XOP_0_10=0x232 & BITS_21_22=0 {
+	local ah:4 = A(4);
+	local al:4 = A:4;
+	local bh:4 = B(4);
+	local bl:4 = B:4;
+	local ch:1 = ah < bh;
+	local cl:1 = al < bl;
+	CRFD = (ch << 3) | (cl << 2) | ((ch | cl) << 1) | (ch & cl);
 }
 
 # evcntlsw RT,RA
 # ISA-cmt: Vector Count Leading Signed Bits Word
 # evcntlsw rD,rA 010 0000 1110
 define pcodeop VectorCountLeadingSignBitsWord;
-:evcntlsw D,A is OP=4 & D & A & XOP_0_10=0x20E & BITS_11_15=0 { 
-    # TODO definition complicated
-    # n        = 0;
-    # s        = RA.b(n);
-    # do while (n < 32) {
-    #    if (RA.b(n) != s) {
-    #        leave;
-    #    } else {
-    #        n     = n + 1;
-    #    }
-    #    RT.l = n;
-    #    n    = 0;
-    #    s    = RA.b(n+32);
-    #    do while (n < 32) {
-    #        if (RA.b(n+32) != s) {
-    #            leave;
-    #        } 
-    #        n    = n + 1;
-    #    }
-    #    RT.h    = n;
-    # }
-
-    D = VectorCountLeadingSignBitsWord(A); 
+:evcntlsw D,A is OP=4 & D & A & XOP_0_10=0x20E & BITS_11_15=0 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = lzcount(alo ^ (alo s>> 31));
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = lzcount(ahi ^ (ahi s>> 31));
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evcntlzw RT,RA
 # ISA-cmt: Vector Count Leading Zeros Word
 # evcntlzw rD,rA 010 0000 1101
 define pcodeop VectorCountLeadingZerosWord;
-:evcntlzw D,A is OP=4 & D & A & XOP_0_10=0x20D & BITS_11_15=0 { 
-    # TODO definition
-    # n    = 0;
-    # do while (n < 32) {
-    #    if (RA.b(n) = 1) {
-    #        leave;
-    #    } else {
-    #        n    = n + 1;
-    #     }
-    # } 
-    # RT.l     = n;
-    # n        = 0;
-    # do while (n < 32) {
-    #    if (RA.b(n+32) == 1) {
-    #        leave;
-    #    } else {
-    #        n    = n + 1;
-    #    }
-    # }
-    # RT.h    = n;
-
-    D = VectorCountLeadingZerosWord(A); 
+:evcntlzw D,A is OP=4 & D & A & XOP_0_10=0x20D & BITS_11_15=0 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = lzcount(alo);
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = lzcount(ahi);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evdivws RT,RA,RB
@@ -545,18 +401,15 @@ define pcodeop VectorDivideWordUnsigned2;
 # ISA-cmt: Vector Equivalent
 # eveqv rD,rA,rB 010 0001 1001
 :eveqv D,A,B is OP=4 & D & A & B & XOP_0_10=0x219 {
-    # RT.l    = EQUIV(RA.l, RB.l);
-    # RT.h    = EQUIV(RA.h, RB.h);
-
- lo:$(REGISTER_SIZE) = (A & 0x00000000FFFFFFFF);
- hi:$(REGISTER_SIZE) = ((A & 0xFFFFFFFF00000000) >> 32);
- b_lo:$(REGISTER_SIZE) = (B & 0x00000000FFFFFFFF);
- b_hi:$(REGISTER_SIZE) = ((B & 0xFFFFFFFF00000000) >> 32);
-
- lo = lo ^ b_lo; # TODO check
- hi = hi ^ b_hi;
-
- D = ((hi << 32) | lo);
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = ~(alo ^ blo);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ~(ahi ^ bhi);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evextsb RT,RA
@@ -2288,12 +2141,12 @@ define pcodeop VectorMultiplyWordLowUnsignedSaturateIntegerAndAccumulateNegative
 # evmwsmia RT,RA,RB
 # ISA-cmt: Vector Multiply Word Signed, Modulo, Integer to Accumulator
 # evmwsmia rD,rA,rB 100 0111 1001
-:evmwsmia D,A,B is OP=4 & A & B & D & XOP_0_10=0x479 {
-# RT        = RA.h *si RB.h;
-# ACC        = RT;
-
-    D       = (( A & (0xFFFFFFFF00000000) ) >> 32) * (( B & (0xFFFFFFFF00000000) ) >> 32);
-    ACC     = D;
+:evmwsmia D,A,B is OP=4 & D & A & B & XOP_0_10=0x479 {
+	local al:4 = A:4;
+	local bl:4 = B:4;
+	local product:8 = sext(al) * sext(bl);
+	D = product;
+	ACC = D;
 }
 
 # evmwsmiaa RT,RA,RB
@@ -2408,37 +2261,44 @@ define pcodeop VectorMultiplyWordSignedSaturateFractionalAndAccumulateNegative2;
 # evnand RT,RA,RB
 # ISA-cmt: Vector NAND
 # evnand rD,rA,rB 010 0001 1110
-:evnand D,A,B is OP=4 & A & B & D & XOP_0_10=0x21E { 
-# RT.l      = ONESCOMP(RA.l & RB.l);
-# RT.h      = ONESCOMP(RA.h & RB.h);
-
-    lo:$(REGISTER_SIZE)      = ~ ( (( A & (0x00000000FFFFFFFF) ) ) & (( B & (0x00000000FFFFFFFF) ) ) );
-    hi:$(REGISTER_SIZE)      = ~ ( (( A & (0xFFFFFFFF00000000) ) >> 32) & (( B & (0xFFFFFFFF00000000) ) >> 32) );
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evnand D,A,B is OP=4 & D & A & B & XOP_0_10=0x21E {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = ~(alo & blo);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ~(ahi & bhi);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evneg RT,RA
 # ISA-cmt: Vector Negate
 # evneg rD,rA 010 0000 1001
-:evneg D,A is OP=4 & A & D & XOP_0_10=0x209 & BITS_11_15=0 { 
-# RT.l      = NEG(RA.l);
-# RT.h      = NEG(RA.h);
-
-    lo:$(REGISTER_SIZE)      = - (( A & (0x00000000FFFFFFFF) ) );
-    hi:$(REGISTER_SIZE)      = - (( A & (0xFFFFFFFF00000000) ) >> 32);
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evneg D,A is OP=4 & D & A & XOP_0_10=0x209 & BITS_11_15=0 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = -alo;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = -ahi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evnor RT,RA,RB
 # ISA-cmt: Vector NOR
 # evnor rD,rA,rB 010 0001 1000
-:evnor D,A,B is OP=4 & A & B & D & XOP_0_10=0x218 { 
-# RT.l      = ONESCOMP(RA.l | RB.l);
-# RT.h      = ONESCOMP(RA.h | RB.h);
-
-    lo:$(REGISTER_SIZE)      = ~ ( (( A & (0x00000000FFFFFFFF) ) ) | (( B & (0x00000000FFFFFFFF) ) ) );
-    hi:$(REGISTER_SIZE)      = ~ ( (( A & (0xFFFFFFFF00000000) ) >> 32) | (( B & (0xFFFFFFFF00000000) ) >> 32) );
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evnor D,A,B is OP=4 & D & A & B & XOP_0_10=0x218 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = ~(alo | blo);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ~(ahi | bhi);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evnot => evnor
@@ -2458,13 +2318,16 @@ define pcodeop VectorMultiplyWordSignedSaturateFractionalAndAccumulateNegative2;
 # evorc RT,RA,RB
 # ISA-cmt: Vector OR with Complement
 # evorc rD,rA,rB 010 0001 1011
-:evorc D,A,B is OP=4 & A & B & D & XOP_0_10=0x21B { 
-# RT.l      = RA.l | ONESCOMP(RB.l);
-# RT.h      = RA.h | ONESCOMP(RB.h);
-
-    lo:$(REGISTER_SIZE)      = (( A & (0x00000000FFFFFFFF) ) ) | (~ (( B & (0x00000000FFFFFFFF) ) ));
-    hi:$(REGISTER_SIZE)      = (( A & (0xFFFFFFFF00000000) ) >> 32) | (~ (( B & (0xFFFFFFFF00000000) ) >> 32));
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evorc D,A,B is OP=4 & D & A & B & XOP_0_10=0x21B {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo | ~blo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi | ~bhi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 define pcodeop ROTL64;
@@ -2472,43 +2335,46 @@ define pcodeop ROTL64;
 # evrlw RT,RA,RB
 # ISA-cmt: Vector Rotate Left Word
 # evrlw rD,rA,rB 010 0010 1000
-:evrlw D,A,B is OP=4 & A & B & D & XOP_0_10=0x228 { 
-# nh    = RB.bsub(27:31);
-# nl    = RB.bsub(59:63);
-# RT.l  = ROTL(RA.l, nh);
-# RT.h  = ROTL(RA.h, nl);
-
-    nh:$(REGISTER_SIZE)   = ((B & 0x00000000f8000000) >> 27);
-    nl:$(REGISTER_SIZE)   = ((B & 0xf800000000000000) >> 59);
-    lo:8 = ROTL64( (( A & (0x00000000FFFFFFFF) ) ) ,nh);
-    hi:8 = ROTL64( (( A & (0xFFFFFFFF00000000) ) >> 32) ,nl);
-    D    = (( zext(hi) << 32) | zext(lo)  );
+:evrlw D,A,B is OP=4 & D & A & B & XOP_0_10=0x228 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	local n_lo:4 = blo & 0x1f;
+	lo = (alo << n_lo) | (alo >> (32 - n_lo));
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	local n_hi:4 = bhi & 0x1f;
+	hi = (ahi << n_hi) | (ahi >> (32 - n_hi));
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evrlwi RT,RA,UI
 # ISA-cmt: Vector Rotate Left Word Immediate
 # evrlwi rD,rA,EVUIMM 010 0010 1010
-:evrlwi D,A,EVUIMM is OP=4 & A & D & EVUIMM & XOP_0_10=0x22A { 
-# n     = UI;
-# RT.l  = ROTL(RA.l, n);
-# RT.h  = ROTL(RA.h, n);
-
-    n:8  = EVUIMM;
-    lo:8 = ROTL64( (( A & (0x00000000FFFFFFFF) ) ) ,n);
-    hi:8 = ROTL64( (( A & (0xFFFFFFFF00000000) ) >> 32) ,n);
-    D    = (( zext(hi) << 32) | zext(lo)  );
+:evrlwi D,A,EVUIMM is OP=4 & D & A & EVUIMM & XOP_0_10=0x22A {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	local n_lo:4 = EVUIMM;
+	lo = (alo << n_lo) | (alo >> (32 - n_lo));
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	local n_hi:4 = EVUIMM;
+	hi = (ahi << n_hi) | (ahi >> (32 - n_hi));
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evrndw RT,RA
 # ISA-cmt: Vector Round Word
 # evrndw rD,rA 010 0000 1100
-:evrndw D,A is OP=4 & A & D & UIMM & XOP_0_10=0x20C { 
-# RT.l      = (RA.l + 0x00008000) & 0xFFFF0000;
-# RT.h      = (RA.h + 0x00008000) & 0xFFFF0000;
-
-    lo:$(REGISTER_SIZE)      = ((( A & (0x00000000FFFFFFFF) ) ) + 0x00008000) & 0xFFFF0000;
-    hi:$(REGISTER_SIZE)      = ((( A & (0x00FFFFFFFF00000000) ) >> 32) + 0x00008000) & 0xFFFF0000;
-    D       = (( zext(hi) << 32) | zext(lo)  );
+:evrndw D,A is OP=4 & A & D & UIMM & XOP_0_10=0x20C {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = (alo + 0x8000) & 0xffff0000;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = (ahi + 0x8000) & 0xffff0000;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # SPECIAL ** YYY
@@ -2524,46 +2390,39 @@ define pcodeop ROTL64;
 # evslw RT,RA,RB
 # ISA-cmt: Vector Shift Left Word
 # evslw rD,rA,rB 010 0010 0100
-:evslw D,A,B is OP=4 & A & B & D & XOP_0_10=0x224 { 
-# nh        = RB.bsub(26:31);
-# nl        = RB.bsub(58:63);
-# RT.l      = SL(RA.l,nh);
-# RT.h      = SL(RA.h,nl);
-
-    nh:$(REGISTER_SIZE)  = ((B & 0x00000000fc000000) >> 26);
-    nl:$(REGISTER_SIZE)  = ((B & 0xfc00000000000000) >> 58);
-    lo:$(REGISTER_SIZE)  = ((( A & (0x00000000FFFFFFFF) ) ) << nh);
-    hi:$(REGISTER_SIZE)  = ((( A & (0xFFFFFFFF00000000) ) >> 32) << nl);
-    D   = (( zext(hi) << 32) | zext(lo)  );
+:evslw D,A,B is OP=4 & D & A & B & XOP_0_10=0x224 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo << (blo & 0x3f);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi << (bhi & 0x3f);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # c RT,RA,UI
 # ISA-cmt: Vector Shift Left Word Immediate
 # evslwi rD,rA,EVUIMM 010 0010 0110
-:evslwi D,A,EVUIMM is OP=4 & A & D & EVUIMM & XOP_0_10=0x226 { 
-# n     = UI;
-# RT.l  = SL(RA.l, n);
-# RT.h  = SL(RA.h, n);
-
-    n:8  = EVUIMM;
-    lo:8 = (( A & (0x00000000FFFFFFFF) ) ) << n;
-    hi:8 = (( A & (0xFFFFFFFF00000000) ) >> 32) << n;
-    D    = (( zext(hi) << 32) | zext(lo)  );
+:evslwi D,A,EVUIMM is OP=4 & D & A & EVUIMM & XOP_0_10=0x226 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = alo << EVUIMM;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = ahi << EVUIMM;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evsplatfi RT,SI
 # ISA-cmt: Vector Splat Fractional Immediate
 # evsplatfi rD,BU_SIMM 010 0010 1011
 define pcodeop VectorSplatFractionalImmediate;
-:evsplatfi D,BU_SIMM is OP=4 & D & BU_SIMM & XOP_0_10=0x22B  { 
-    # TODO definition
-# RT0:31 = SI || 270
-# RT32:63 = SI || 270
-# The value specified by SI is padded with trailing zeros
-# and placed in both elements of RT. The SI ends up in
-# bit positions RT0:4 and RT32:36.
-
-    D = VectorSplatFractionalImmediate(); 
+:evsplatfi D,BU_SIMM is OP=4 & D & BU_SIMM & XOP_0_10=0x22B {
+	local field:1 = BU_SIMM;
+	local value:4 = zext(field) << 27;
+	D = (zext(value) << 32) | zext(value);
 }
 
 
@@ -2573,67 +2432,64 @@ define pcodeop VectorSplatFractionalImmediate;
 # ISA-cmt: Vector Splat Immediate
 # evsplati rD,BU_SIMM 010 0010 1001
 define pcodeop VectorSplatImmediate;
-:evsplati D,BU_SIMM is OP=4 & D & BU_SIMM & XOP_0_10=0x229  { 
-# RT.l  = EXTS(SI);
-# RT.h  = EXTS(SI);
-
-#   lo:8    = BU_SIMMt; # sign or zext
-#   hi:8    = BU_SIMM;
-#   D        = 64From2_32(hi,lo);
- 
-    D = VectorSplatImmediate();
+:evsplati D,BU_SIMM is OP=4 & D & BU_SIMM & XOP_0_10=0x229 {
+	local field:1 = BU_SIMM;
+	field = (field << 3) s>> 3;
+	local value:4 = sext(field);
+	D = (zext(value) << 32) | zext(value);
 }
 
 # evsrwis RT,RA,UI
 # ISA-cmt: Vector Shift Right Word Immediate Signed
 # evsrwis rD,rA,EVUIMM 010 0010 0011
 define pcodeop VectorShiftRightWordImmediateSigned;
-:evsrwis D,A,EVUIMM is OP=4 & A & D & EVUIMM & XOP_0_10=0x223 { 
-   # TODO definition
-# n = UI
-# RT0:31 = EXTS((RA)0:31-n)
-# RT32:63 = EXTS((RA)32:63-n)
-# Both high and low elements of RA are shifted right by
-# the 5-bit UI value. Bits in the most significant positions
-# vacated by the shift are filled with a copy of the sign bit.
-
-    D    = VectorShiftRightWordImmediateSigned(A); 
+:evsrwis D,A,EVUIMM is OP=4 & D & A & EVUIMM & XOP_0_10=0x223 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = alo s>> EVUIMM;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = ahi s>> EVUIMM;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evsrwiu RT,RA,UI
 # ISA-cmt: Vector Shift Right Word Immediate Unsigned
 # evsrwiu rD,rA,EVUIMM 010 0010 0010
 define pcodeop VectorShiftRightWordImmediateUnsigned;
-:evsrwiu D,A,EVUIMM is OP=4 & A & D & EVUIMM & XOP_0_10=0x222 { 
-    # TODO definition
-# n = UI
-# RT0:31 = EXTZ((RA)0:31-n)
-# RT32:63 = EXTZ((RA)32:63-n)
-# Both high and low elements of RA are shifted right by
-# the 5-bit UI value; zeros are shifted into the most significant
-# position.
-    D    = VectorShiftRightWordImmediateUnsigned(A); 
+:evsrwiu D,A,EVUIMM is OP=4 & D & A & EVUIMM & XOP_0_10=0x222 {
+	local alo:4 = A:4;
+	local lo:4 = 0;
+	lo = alo >> EVUIMM;
+	local ahi:4 = A(4);
+	local hi:4 = 0;
+	hi = ahi >> EVUIMM;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 @if REGISTER_SIZE=="8"
-:evsrws S,A,B        is OP=4 & S & A & B & XOP_0_10=545
-{
-	local low:4 = A[0,32];
-	local high:4 = A[32,32];
-	local low_shift:1 = B[0,5];
-	local high_shift:1 = B[32,5];
-	S[0,32] = low s>> zext(low_shift);
-	S[32,32] = high s>> zext(high_shift);
+:evsrws D,A,B is OP=4 & D & A & B & XOP_0_10=545 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo s>> (blo & 0x3f);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi s>> (bhi & 0x3f);
+	D = (zext(hi) << 32) | zext(lo);
 }
 
-:evsrwu S,A,B        is OP=4 & S & A & B & XOP_0_10=544
-{
-	local low:4 = A[0,32];
-	local high:4 = A[32,32];
-	local low_shift:1 = B[0,5];
-	local high_shift:1 = B[32,5];
-	S[0,32] = low >> zext(low_shift);
-	S[32,32] = high >> zext(high_shift);
+:evsrwu D,A,B is OP=4 & D & A & B & XOP_0_10=544 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo >> (blo & 0x3f);
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi >> (bhi & 0x3f);
+	D = (zext(hi) << 32) | zext(lo);
 }
 @endif
 
@@ -2931,27 +2787,30 @@ define pcodeop VectorSubtractUnsignedSaturateIntegerToAccumulatorWord2;
 # evsubfw RT,RA,RB
 # ISA-cmt: Vector Subtract from Word
 # evsubfw rD,rA,rB 010 0000 0100
-:evsubfw D,A,B is OP=4 & A & B & D & XOP_0_10=0x204 { 
-# RT.l    = RB.l - RA.l;
-# RT.h    = RB.h - RA.h;
-
-    lo:$(REGISTER_SIZE)  = (( B & (0x00000000FFFFFFFF) ) ) - (( A & (0x00000000FFFFFFFF) ) );
-    hi:$(REGISTER_SIZE)  = (( B & (0xFFFFFFFF00000000) ) >> 32) - (( A & (0xFFFFFFFF00000000) ) >> 32);
-    D   = (( zext(hi) << 32) | zext(lo)  );
-    ACC = D;
+:evsubfw D,A,B is OP=4 & D & A & B & XOP_0_10=0x204 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = blo - alo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = bhi - ahi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evsubifw RT,UI,RB
 # ISA-cmt: Vector Subtract Immediate from Word
 # evsubifw rD,UIMM,rB 010 0000 0110
-:evsubifw D,BITS_16_20,B is OP=4 & D & BITS_16_20 & B & XOP_0_10=0x206  { 
-# RT.l    = RB.l - EXTZ(UI);
-# RT.h    = RB.h - EXTZ(UI);
-
-    tmp:8 = BITS_16_20*1;
-    lo:$(REGISTER_SIZE)    = (( B & (0x0000000000000000) ) >> 32) - tmp;
-    hi:$(REGISTER_SIZE)    = (( B & (0xFFFFFFFF00000000) ) >> 32) - tmp;
-    D      = (( zext(hi) << 32) | zext(lo)  );
+:evsubifw D,BITS_16_20,B is OP=4 & D & BITS_16_20 & B & XOP_0_10=0x206 {
+	local uimm:4 = BITS_16_20;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = blo - uimm;
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = bhi - uimm;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # evsubiw => evsubifw
@@ -2961,12 +2820,42 @@ define pcodeop VectorSubtractUnsignedSaturateIntegerToAccumulatorWord2;
 # evxor RT,RA,RB
 # ISA-cmt: Vector XOR
 # evxor rD,rA,rB 010 0001 0110
-:evxor vrD_64_0,vrA_64_0,vrB_64_0        is OP=4 & vrD_64_0 & vrA_64_0 & vrB_64_0 & XOP_0_10=534
-{
-    vrD_64_0 = vrA_64_0 ^ vrB_64_0;
+:evxor D,A,B is OP=4 & D & A & B & XOP_0_10=0x216 {
+	local alo:4 = A:4;
+	local blo:4 = B:4;
+	local lo:4 = 0;
+	lo = alo ^ blo;
+	local ahi:4 = A(4);
+	local bhi:4 = B(4);
+	local hi:4 = 0;
+	hi = ahi ^ bhi;
+	D = (zext(hi) << 32) | zext(lo);
 }
 
 # TODO evmwlssianw RT,RA,RB
 # TODO complicated
 
 
+
+# Fission: word lanes (apply_ppc_spe_lanes_and_compares.py)
+
+# Bit Reversed Increment over the 16 bits e500 implements. The languages that
+# include ppc_isa.sinc have its brinc.
+@ifdef E500
+macro reverse16(value) {
+	value = ((value & 0xff00) >> 8) | ((value & 0x00ff) << 8);
+	value = ((value & 0xf0f0) >> 4) | ((value & 0x0f0f) << 4);
+	value = ((value & 0xcccc) >> 2) | ((value & 0x3333) << 2);
+	value = ((value & 0xaaaa) >> 1) | ((value & 0x5555) << 1);
+}
+
+:brinc D,A,B is OP=4 & XOP_0_10=527 & D & A & B {
+	local a:2 = A:2;
+	local mask:2 = B:2;
+	local value:2 = a | ~mask;
+	reverse16(value);
+	value = value + 1;
+	reverse16(value);
+	D = (A & 0xffffffffffff0000) | zext(value & mask);
+}
+@endif

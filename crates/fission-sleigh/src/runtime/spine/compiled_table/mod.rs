@@ -455,6 +455,8 @@ pub(super) fn decode_instruction_length(
     bytes: &[u8],
     inst_next_address: u64,
     inst_next_byte_offset: usize,
+    context_register: ContextWords,
+    context_known_mask: ContextWords,
 ) -> Result<u32> {
     let remaining = match bytes.get(inst_next_byte_offset..) {
         Some(b) if !b.is_empty() => b,
@@ -464,8 +466,8 @@ pub(super) fn decode_instruction_length(
     };
     let ctx = CompiledInstructionContext::parse(remaining, inst_next_address)?;
     let mut ctx = ctx;
-    ctx.context_register = compiled.default_context;
-    ctx.context_known_mask = compiled.default_context_known_mask;
+    ctx.context_register = context_register;
+    ctx.context_known_mask = context_known_mask;
     let strategy = RuntimeDecodeStrategy::for_table();
     let selection = select_primary_constructor(compiled, &ctx, inst_next_address, false)?;
     if !selection.constructor.runtime_ready {

@@ -86,11 +86,9 @@
    <negative>
 
    # float the integer portion of register B, 2's complement negate
-   tmpB = int2float( -( B:4 ) );
+   tmpB = int2float( B:4 );
    setFPRF( tmpB );
 
-   # negate the float
-   tmpB = f-( tmpB );
    setFPRF( tmpB );
  
    <done>
@@ -129,7 +127,8 @@ define pcodeop ConvertFloatingPointFromUnsignedFraction;
 #define pcodeop ConvertFloatingPointFromUnsignedInteger;
 :efscfui D,B is OP=4 & D & B & XOP_0_10=0x2D0 & BITS_16_20=0
 {
-   tmp:4 = int2float( B:4 );
+   wide:8 = zext(B:4);
+   tmp:4 = int2float( wide );
    setFPRF( tmp );
 
    # assign to lower word of D
