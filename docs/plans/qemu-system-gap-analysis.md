@@ -103,7 +103,7 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
-- **#3298–#3359 (all merged to `main`):**
+- **#3298–#3363 (all merged to `main`):**
   - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
   - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
   - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
@@ -144,5 +144,6 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3351 (`c4d3f436d`):** Preserved full 32-bit x2APIC `MSR 0x830` (`ICR`) destination IDs instead of shifting `icr_hi >> 24`.
   - **#3354 (`04bec155c`):** Bounded `RsSetVariable` (`<= 1 MiB`), `BlockIoWriteBlocks` (512-byte aligned, `<= 16 MiB`), and `block_write` sector range before allocating.
   - **#3356 (`5b2eecc81`):** Tracked active `XCR0.AVX` in `CPUID.0DH:00H:EBX` (`576` vs `832`) via `CpuidProfile::xcr0` and `SystemEnv`.
-  - **#3359 (`5ed0604e4`):** Prechecked ATA LBA/sector bounds (`range_in_bounds`) before read buffer allocation and write `SR_DRQ` entry (`fission-jit` **26/26**, `fission-emulator --features jit --lib system::` **104/104**).
+  - **#3359 (`5ed0604e4`):** Prechecked ATA LBA/sector bounds (`range_in_bounds`) before read buffer allocation and write `SR_DRQ` entry.
+  - **#3363 (`733e24645`):** Stopped `XRSTOR`/`XRSTOR64`/`XRSTORS` from overwriting `XCR0` with buffer header `xstate_bv` and switched `[addr + 512]` to `checked_add(512)` (`fission-jit` **26/26**, `fission-emulator --features jit --lib system::` **104/104**).
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).
