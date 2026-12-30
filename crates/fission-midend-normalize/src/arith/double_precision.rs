@@ -9,6 +9,14 @@ pub fn apply_double_precision_reconstruction_pass(func: &mut PreHirFunction) -> 
         changed = true;
     }
 
+    // Phase 3 first changes an expression only where `match_recombine` accepts
+    // it, and every node a rewrite builds comes after that first change. With
+    // no such node, tracking definitions (quadratic in their number) cannot
+    // change the body.
+    if !has_recombine_candidate(&func.body) {
+        return changed;
+    }
+
     // Phase 2: Build definition map of single-assignment variables
     let mut def_counts = HashMap::default();
     count_defs_recursive(&func.body, &mut def_counts);
@@ -143,6 +151,107 @@ fn count_defs_recursive(stmts: &[PreHirStmt], counts: &mut HashMap<String, usize
 }
 
 // ── Expression Rewriting ──────────────────────────────────────────────────
+
+/// Whether any expression `rewrite_recombine_exprs` visits is one it could
+/// rewrite.
+fn has_recombine_candidate(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().any(stmt_has_recombine_candidate)
+}
+
+fn stmt_has_recombine_candidate(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            let in_lhs = match lhs {
+                PreHirLValue::Var(_) => false,
+                PreHirLValue::Deref { ptr, .. } => expr_has_recombine_candidate(ptr),
+                PreHirLValue::Index { base, index, .. } => {
+                    expr_has_recombine_candidate(base) || expr_has_recombine_candidate(index)
+                }
+                PreHirLValue::FieldAccess { base, .. } => expr_has_recombine_candidate(base),
+            };
+            in_lhs || expr_has_recombine_candidate(rhs)
+        }
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
+        | PreHirStmt::VaStart { va_list: expr, .. } => expr_has_recombine_candidate(expr),
+        PreHirStmt::Block(body) => has_recombine_candidate(body),
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+            expr_has_recombine_candidate(cond) || has_recombine_candidate(body)
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref().is_some_and(stmt_has_recombine_candidate)
+                || cond.as_ref().is_some_and(expr_has_recombine_candidate)
+                || update.as_deref().is_some_and(stmt_has_recombine_candidate)
+                || has_recombine_candidate(body)
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            expr_has_recombine_candidate(expr)
+                || cases.iter().any(|case| has_recombine_candidate(&case.body))
+                || has_recombine_candidate(default)
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_has_recombine_candidate(cond)
+                || has_recombine_candidate(then_body)
+                || has_recombine_candidate(else_body)
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
+fn expr_has_recombine_candidate(expr: &PreHirExpr) -> bool {
+    if match_recombine(expr).is_some() {
+        return true;
+    }
+    match expr {
+        PreHirExpr::Cast { expr: inner, .. }
+        | PreHirExpr::Unary { expr: inner, .. }
+        | PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. } => expr_has_recombine_candidate(inner),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_has_recombine_candidate(lhs) || expr_has_recombine_candidate(rhs)
+        }
+        PreHirExpr::Call { args, .. } => args.iter().any(expr_has_recombine_candidate),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_has_recombine_candidate(cond)
+                || expr_has_recombine_candidate(then_expr)
+                || expr_has_recombine_candidate(else_expr)
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            expr_has_recombine_candidate(base) || expr_has_recombine_candidate(index)
+        }
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(_, _) => false,
+    }
+}
 
 fn rewrite_recombine_exprs(
     stmts: &mut [PreHirStmt],
@@ -1716,5 +1825,62 @@ mod tests {
         };
 
         assert!(!apply_double_precision_reconstruction_pass(&mut func));
+    }
+
+    /// The pass skips definition tracking when no expression can be rewritten.
+    /// A candidate inside a loop inside a switch case must still be found.
+    #[test]
+    fn a_recombine_nested_in_a_case_and_a_loop_is_rewritten() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let assign = |dst: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(dst.to_string()),
+            rhs,
+        };
+        let and = |lhs: &str, rhs: &str| PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(var(lhs)),
+            rhs: Box::new(var(rhs)),
+            ty: u32_ty(),
+        };
+        let recombine = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(var("hi")),
+                rhs: Box::new(PreHirExpr::Const(32, u32_ty())),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(var("lo")),
+            ty: u64_ty,
+        };
+        let loop_body = vec![
+            assign("lo", and("a_lo", "b_lo")),
+            assign("hi", and("a_hi", "b_hi")),
+            assign("res", recombine),
+        ];
+        let mut func = PreHirFunction {
+            name: "dp_nested_recombine".to_string(),
+            body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
+                expr: var("selector"),
+                cases: vec![PreHirSwitchCase {
+                    values: vec![0],
+                    body: vec![PreHirStmt::While {
+                        origin: Default::default(),
+                        cond: var("again"),
+                        body: loop_body.into(),
+                    }]
+                    .into(),
+                }],
+                default: Vec::new().into(),
+            }],
+            ..Default::default()
+        };
+
+        assert!(apply_double_precision_reconstruction_pass(&mut func));
     }
 }
