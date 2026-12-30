@@ -3096,6 +3096,79 @@ pub(super) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
     Some(NirType::Int { bits, signed })
 }
 
+/// Byte size of the C or C++ type `name`, through the typedefs and layouts of
+/// `context`: 0 for `void`, `None` for a name neither they nor the language
+/// explain. `long` is as wide as a pointer, as on every ABI but Windows'.
+pub(super) fn surface_type_byte_size(
+    name: &str,
+    pointer_size: u32,
+    context: &PreviewTypeContext,
+) -> Option<u32> {
+    let mut name = name;
+    // A longer chain of typedefs than this is a cycle.
+    for _ in 0..16 {
+        let spaced = name.replace('*', " * ").replace('&', " & ");
+        let words = spaced
+            .split_whitespace()
+            .filter(|word| {
+                !matches!(
+                    *word,
+                    "const" | "volatile" | "restrict" | "struct" | "union" | "class" | "enum"
+                )
+            })
+            .collect::<Vec<_>>();
+        if matches!(words.last(), Some(&("*" | "&"))) || name.contains("(*") {
+            return Some(pointer_size);
+        }
+        if let Some(size) = scalar_byte_size(&words, pointer_size) {
+            return Some(size);
+        }
+        let bare = words.join(" ");
+        if let Some(layout) = context.struct_types.get(&bare) {
+            return (layout.size > 0).then_some(layout.size);
+        }
+        if context.pointer_type_aliases.contains_key(&bare)
+            || context.function_type_aliases.contains_key(&bare)
+        {
+            return Some(pointer_size);
+        }
+        name = context.typedef_aliases.get(&bare)?;
+    }
+    None
+}
+
+fn scalar_byte_size(words: &[&str], pointer_size: u32) -> Option<u32> {
+    let has = |word: &str| words.contains(&word);
+    let is_integer = !words.is_empty()
+        && words.iter().all(|word| {
+            matches!(
+                *word,
+                "signed" | "unsigned" | "char" | "short" | "int" | "long"
+            )
+        });
+    if is_integer {
+        // In any order: DWARF says `long unsigned int`.
+        return Some(match words.iter().filter(|word| **word == "long").count() {
+            0 if has("char") => 1,
+            0 if has("short") => 2,
+            0 => 4,
+            1 => pointer_size,
+            _ => 8,
+        });
+    }
+    let name = words.join(" ").to_ascii_lowercase();
+    let size = match name.as_str() {
+        "void" => 0,
+        "bool" | "_bool" => 1,
+        "size_t" | "ssize_t" | "intptr_t" | "uintptr_t" | "ptrdiff_t" => pointer_size,
+        _ => match surface_scalar_type(&name).or_else(|| surface_integer_return_type(&name))? {
+            NirType::Int { bits, .. } | NirType::Float { bits } => bits / 8,
+            _ => return None,
+        },
+    };
+    Some(size)
+}
+
 fn elide_surface_return_casts(stmts: &mut [HirStmt], return_bits: u32) {
     for stmt in stmts {
         match stmt {
@@ -3821,5 +3894,77 @@ mod declared_order_tests {
         assert_eq!(declared_param_in_integer_slot(&hints, false, 0), 0);
         assert_eq!(declared_param_in_integer_slot(&hints, false, 1), 2);
         assert_eq!(declared_param_in_integer_slot(&hints, true, 1), 1);
+    }
+}
+
+#[cfg(test)]
+mod surface_type_byte_size_tests {
+    use super::*;
+
+    fn size_on(pointer_size: u32, name: &str) -> Option<u32> {
+        let layout = |name: &str, size| {
+            let hint = NirStructTypeHint {
+                size,
+                ..Default::default()
+            };
+            (name.to_string(), hint)
+        };
+        let alias = |(name, target): (&str, &str)| (name.to_string(), target.to_string());
+        let context = PreviewTypeContext {
+            struct_types: [layout("Pair", 16), layout("Opaque", 0)]
+                .into_iter()
+                .collect(),
+            typedef_aliases: [
+                ("id_t", "long unsigned int"),
+                ("handle_t", "const id_t"),
+                ("pair_t", "struct Pair"),
+                ("name_t", "char *"),
+                ("loop_t", "loop_t"),
+            ]
+            .map(alias)
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        surface_type_byte_size(name, pointer_size, &context)
+    }
+
+    #[test]
+    fn a_c_type_has_the_size_the_abi_gives_it() {
+        for (name, size) in [
+            ("void", 0),
+            ("_Bool", 1),
+            ("unsigned char", 1),
+            ("short unsigned int", 2),
+            ("const int", 4),
+            ("DWORD", 4),
+            ("float", 4),
+            ("double", 8),
+            ("int64_t", 8),
+            ("long long unsigned int", 8),
+            ("long unsigned int", 8),
+            ("size_t", 8),
+            ("handle_t", 8),
+            ("struct Pair", 16),
+            ("pair_t", 16),
+            ("const Pair *", 8),
+            ("Pair * const", 8),
+            ("Pair &", 8),
+            ("int (*)(int)", 8),
+            ("name_t", 8),
+        ] {
+            assert_eq!(size_on(8, name), Some(size), "{name}");
+        }
+        for name in ["long", "handle_t", "size_t", "char *"] {
+            assert_eq!(size_on(4, name), Some(4), "{name}");
+        }
+    }
+
+    /// Rust spells a slice pointer, two registers wide, with a leading star.
+    #[test]
+    fn a_type_nothing_describes_has_no_size() {
+        for name in ["", "Widget", "Opaque", "loop_t", "*const [u8]", "&str"] {
+            assert_eq!(size_on(8, name), None, "{name}");
+        }
     }
 }

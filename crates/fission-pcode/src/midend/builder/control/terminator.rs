@@ -6,6 +6,7 @@ mod dispatch;
 mod predicate_matching;
 mod return_lowering;
 mod return_values;
+mod second_return_half;
 mod switch_recovery;
 mod tail_calls;
 
