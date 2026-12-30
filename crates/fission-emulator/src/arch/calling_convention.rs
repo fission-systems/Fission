@@ -56,6 +56,14 @@ pub trait CallingConvention: Send + Sync {
         0
     }
 
+    /// Whether a caller passes arguments where [`Self::arg_regs`] and
+    /// [`Self::stack_arg_offset`] say. `false` for a virtual machine whose
+    /// parameters live in the callee's frame (JVM locals, Dalvik input
+    /// registers): writing them elsewhere would run the method on zeros.
+    fn takes_call_arguments(&self) -> bool {
+        true
+    }
+
     /// The register pair that carries a return value twice the register width,
     /// as `[low word, high word]`, for the target's byte order.
     ///

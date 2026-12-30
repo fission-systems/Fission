@@ -123,3 +123,63 @@ fn sparc64_stack_arguments_sit_past_the_bias_and_window_save_area() {
     // The machine code's own caller lays the arguments out; it must agree.
     assert_eq!(call(SPARC64_STACK_ARGS, "_start", &[]), expected);
 }
+
+/// Run `fission_cli call` on raw bytecode loaded at 0x1000.
+fn call_raw(language: &str, code: &[u8], args: &[&str]) -> std::process::Output {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "fission-call-raw-{}-{}.bin",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&path, code).expect("write code");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fission_cli"));
+    command
+        .args(["--language", language, "--base", "0x1000", "call"])
+        .arg(&path)
+        .args(["--addr", "0x1000", "--json"])
+        .env("FISSION_BENCHMARK_NO_CACHE", "1")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for arg in args {
+        command.args(["--arg", arg]);
+    }
+    let output = command.output().expect("run fission_cli");
+    let _ = std::fs::remove_file(&path);
+    output
+}
+
+/// Lua 5.4 `ADD r2,r0,r1; RETURN1`: nothing answers the VM's arithmetic
+/// userop, so there is no result to report. It was reported as `returned` with
+/// a value computed from the zero the harness puts in its place.
+#[test]
+fn call_refuses_a_result_computed_after_an_unanswered_userop() {
+    let code = [
+        0x22, 0x01, 0x00, 0x01, 0x2e, 0x00, 0x01, 0x00, 0x48, 0x01, 0x00, 0x00,
+    ];
+    let output = call_raw("Lua:LE:32:5.4", &code, &["1", "2"]);
+    assert!(!output.status.success(), "{output:?}");
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(report.contains("does not answer"), "{report}");
+    assert!(!report.contains("return_value"), "{report}");
+}
+
+/// JVM parameters are locals, which `--arg` does not reach: `iload_0; iload_1;
+/// iadd; ireturn` returned 0 for `--arg 3 --arg 4`. Without arguments the
+/// method still runs.
+#[test]
+fn call_refuses_arguments_a_virtual_machine_would_not_see() {
+    let language = "JVM:BE:32:default";
+    let output = call_raw(language, &[0x1a, 0x1b, 0x60, 0xac], &["3", "4"]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not modeled"), "{stderr}");
+    // iconst_2; iconst_3; iadd; ireturn
+    let output = call_raw(language, &[0x05, 0x06, 0x60, 0xac], &[]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"return_value\": \"0x5\""), "{stdout}");
+}
