@@ -1,6 +1,6 @@
 # Fission Compiler — COMP-08 Instruction Templates
 
-**Status:** Implemented, 2026-12-30; the FreshBench sample sweeps are still to run (see Results). Approved by the owner, 2026-12-29; amendments 1-7 at the end, found while planning, approved 2026-12-30.
+**Status:** Implemented, 2026-12-30 (see Results). Approved by the owner, 2026-12-29; amendments 1-7 at the end, found while planning, approved 2026-12-30.
 **Related:** [COMP-07](2026-12-29-fission-compiler-comp07.md) (the search encoder this builds on; this document changes one of its rules), [COMP-06](2026-12-27-fission-compiler-comp06.md), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent
@@ -289,6 +289,11 @@ assembled 25,151 printed instructions to the same words. CI splits the proof
 over two `ubuntu-24.04` runners: in run 52691149595 each half passed in 255 s of
 tests (about 7 minutes a job, with the build), the tables were what generation
 writes, and `llvm-mc` 18.1.3 agreed.
+
+Decompiler output is unchanged: the FreshBench m2-go (208 rows) and m2-c (1,448
+rows) sample sweeps gave identical output on every row at the merge base
+`79bebebcb` and at `10e9559c5`. The encoder sweep over every language is no
+worse in any language than before the templates.
 
 ## Limits
 
