@@ -249,13 +249,16 @@ impl Fat32Volume {
             let attr = ent[11];
             if attr == 0x0F {
                 // Long File Name (LFN) fragment (UTF-16LE split across 3 sub-slices).
+                if (ent[0] & 0x40) != 0 {
+                    lfn_parts.clear();
+                }
                 let seq = ent[0] & 0x3F;
                 let mut units = Vec::with_capacity(13);
-                for range in [1..11, 14..26, 28..32] {
+                'lfn: for range in [1..11, 14..26, 28..32] {
                     for ch in ent[range].chunks_exact(2) {
                         let u = u16::from_le_bytes([ch[0], ch[1]]);
                         if u == 0x0000 || u == 0xFFFF {
-                            break;
+                            break 'lfn;
                         }
                         units.push(u);
                     }
@@ -719,5 +722,49 @@ mod tests {
         let mut m = shared.lock().unwrap();
         assert_eq!(m.bus.read_phys_u64(0x13_0200), 0xE2100); // SFS ptr
         assert_eq!(m.bus.read_phys_u64(0x13_0208), 0xE2140); // root file ptr
+    }
+
+    #[test]
+    fn lfn_stops_at_null_terminator_across_sub_slices() {
+        let mut disk = vec![0u8; 8 * SECTOR_SIZE];
+        let bpb = &mut disk[0..SECTOR_SIZE];
+        bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+        bpb[13] = 1;
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes());
+        bpb[16] = 1;
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes());
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+        let fat = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+        fat[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes()); // cluster 2
+        fat[12..16].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes()); // cluster 3
+
+        let sec = |c: usize| (2 + (c - 2)) * SECTOR_SIZE;
+        // LFN for "bcd" ending inside slice 1..11, with non-0xFFFF garbage in slice 14..26.
+        let lfn = &mut disk[sec(2)..sec(2) + 32];
+        lfn[0] = 0x41;
+        lfn[11] = 0x0F;
+        for (i, u) in [b'b' as u16, b'c' as u16, b'd' as u16, 0u16, 0xFFFF]
+            .into_iter()
+            .enumerate()
+        {
+            lfn[1 + i * 2..3 + i * 2].copy_from_slice(&u.to_le_bytes());
+        }
+        // Trailing garbage after NUL in slice 14..26 (must NOT be appended).
+        lfn[14..16].copy_from_slice(&(b'X' as u16).to_le_bytes());
+        write_dir_entry(
+            &mut disk[sec(2) + 32..sec(2) + 64],
+            b"NO_MATCH   ",
+            0x20,
+            3,
+            5,
+        );
+        disk[sec(3)..sec(3) + 5].copy_from_slice(b"HELLO");
+
+        let mem = MemoryDisk::from_bytes(disk);
+        let vol = Fat32Volume::mount(&mem, 0).unwrap();
+        assert_eq!(vol.read_path(&mem, "bcd").unwrap(), b"HELLO");
+        assert!(vol.read_path(&mem, "bcdX").is_err());
     }
 }
