@@ -174,7 +174,8 @@ impl OsEnvironment for SystemEnv {
                 let sfmask = m.cpu.msrs.sfmask;
                 let star_cs = ((m.cpu.msrs.star >> 32) & 0xFFFF) as u16;
                 m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(star_cs & !3, 0);
-                m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((star_cs + 8) & !3, 0);
+                m.cpu.ss =
+                    crate::system::x86::SegmentCache::flat_64_data(star_cs.wrapping_add(8) & !3, 0);
                 (lstar, sfmask)
             };
             let masked = (live_rf & !sfmask) | rflags::RESERVED1;
@@ -431,8 +432,10 @@ impl OsEnvironment for SystemEnv {
                     let is_lm = (m.cpu.msrs.efer & crate::system::x86::efer::LMA) != 0;
                     if is_lm {
                         m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(cs_sel & !3, 0);
-                        m.cpu.ss =
-                            crate::system::x86::SegmentCache::flat_64_data((cs_sel + 8) & !3, 0);
+                        m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data(
+                            cs_sel.wrapping_add(8) & !3,
+                            0,
+                        );
                     } else {
                         m.cpu.cs = crate::system::x86::SegmentCache {
                             selector: cs_sel & !3,
@@ -441,7 +444,7 @@ impl OsEnvironment for SystemEnv {
                             access: 0xC09A,
                         };
                         m.cpu.ss = crate::system::x86::SegmentCache {
-                            selector: (cs_sel + 8) & !3,
+                            selector: cs_sel.wrapping_add(8) & !3,
                             base: 0,
                             limit: 0xFFFF_FFFF,
                             access: 0xC092,
@@ -468,17 +471,23 @@ impl OsEnvironment for SystemEnv {
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 let cs_sel = (m.cpu.msrs.sysenter_cs & 0xFFFF) as u16;
                 if (m.cpu.msrs.efer & crate::system::x86::efer::LMA) != 0 {
-                    m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code((cs_sel + 32) | 3, 3);
-                    m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((cs_sel + 40) | 3, 3);
+                    m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(
+                        cs_sel.wrapping_add(32) | 3,
+                        3,
+                    );
+                    m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data(
+                        cs_sel.wrapping_add(40) | 3,
+                        3,
+                    );
                 } else {
                     m.cpu.cs = crate::system::x86::SegmentCache {
-                        selector: (cs_sel + 16) | 3,
+                        selector: cs_sel.wrapping_add(16) | 3,
                         base: 0,
                         limit: 0xFFFF_FFFF,
                         access: 0xC0FA,
                     };
                     m.cpu.ss = crate::system::x86::SegmentCache {
-                        selector: (cs_sel + 24) | 3,
+                        selector: cs_sel.wrapping_add(24) | 3,
                         base: 0,
                         limit: 0xFFFF_FFFF,
                         access: 0xC0F2,
@@ -492,9 +501,14 @@ impl OsEnvironment for SystemEnv {
                 unpack_live_rflags(emu, restored);
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 let star_sysret = ((m.cpu.msrs.star >> 48) & 0xFFFF) as u16;
-                m.cpu.cs =
-                    crate::system::x86::SegmentCache::flat_64_code((star_sysret + 16) | 3, 3);
-                m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((star_sysret + 8) | 3, 3);
+                m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(
+                    star_sysret.wrapping_add(16) | 3,
+                    3,
+                );
+                m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data(
+                    star_sysret.wrapping_add(8) | 3,
+                    3,
+                );
                 Ok(HleResult::Continue)
             }
             "GlobalDescriptorTableRegister" => {
@@ -922,5 +936,38 @@ mod tests {
         let m = shared.lock().unwrap();
         assert_eq!(m.cpu.cs.selector, (0x08 + 32) | 3);
         assert_eq!(m.cpu.ss.selector, (0x08 + 40) | 3);
+    }
+
+    #[test]
+    fn x64_syscall_sysret_wrap_selector_near_u16_max_without_panic() {
+        let (mut emu, shared) = run_x64_kernel_snippet(&[0x90]);
+        {
+            let mut m = shared.lock().unwrap();
+            m.cpu.msrs.lstar = 0x40_0000;
+            m.cpu.msrs.star = 0xFFF8_FFF8_0000_0000;
+            m.cpu.msrs.sysenter_cs = 0xFFF8;
+            m.cpu.msrs.sysenter_eip = 0x40_0100;
+            m.cpu.msrs.sysenter_esp = 0x50_0000;
+        }
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        assert!(matches!(
+            env.dispatch_hle(&mut emu, "syscall").unwrap(),
+            HleResult::JumpTo(0x40_0000)
+        ));
+        assert_eq!(shared.lock().unwrap().cpu.ss.selector, 0);
+        let _ = env
+            .dispatch_userop_sized(&mut emu, "sysret", &[], &[], 0)
+            .unwrap();
+        assert_eq!(shared.lock().unwrap().cpu.cs.selector, 0x000B);
+        assert_eq!(shared.lock().unwrap().cpu.ss.selector, 0x0003);
+        let _ = env
+            .dispatch_userop_sized(&mut emu, "sysenter", &[], &[], 0)
+            .unwrap();
+        assert_eq!(shared.lock().unwrap().cpu.ss.selector, 0);
+        let _ = env
+            .dispatch_userop_sized(&mut emu, "sysexit", &[], &[], 0)
+            .unwrap();
+        assert_eq!(shared.lock().unwrap().cpu.cs.selector, 0x001B);
+        assert_eq!(shared.lock().unwrap().cpu.ss.selector, 0x0023);
     }
 }
