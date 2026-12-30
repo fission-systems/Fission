@@ -264,18 +264,58 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
         HirLValue::FieldAccess {
             base, field_name, ..
         } => {
-            let mut inner = print_expr_prec(base, 110, depth + 1);
-            // A cast the printer elided (the variable is already declared
-            // with that type) leaves a bare name, which needs no parentheses.
-            if matches!(base.as_ref(), HirExpr::Cast { .. })
-                && !crate::render::globals::is_c_identifier(&inner)
-            {
-                inner = format!("({inner})");
-            }
+            let inner = print_member_base(base, depth + 1);
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
             let op = if is_ptr { "->" } else { "." };
             format!("{inner}{op}{field_name}")
         }
+    }
+}
+
+/// The object of `.` or `->`, which bind tighter than a cast.
+fn print_member_base(base: &HirExpr, depth: usize) -> String {
+    match base {
+        // Also when the sum was converted back to a pointer, which binds like
+        // a cast.
+        HirExpr::Binary { .. } => format!("({})", print_expr_prec(base, 0, depth)),
+        HirExpr::Cast { .. } => {
+            let text = print_expr_prec(base, 110, depth);
+            if crate::render::globals::is_c_identifier(&text) {
+                text
+            } else {
+                format!("({text})")
+            }
+        }
+        _ => print_expr_prec(base, 110, depth),
+    }
+}
+
+/// Whether `expr` prints as a pointer using only what the node itself says.
+///
+/// The ctx-free printer has no declarations to consult, so this sees less than
+/// [`PrintCtx::operand_prints_as_pointer`] -- but `&global` and a cast to a
+/// pointer type are unambiguous without one, and those are what reach a bitop
+/// or a subtraction in practice.
+fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => true,
+        HirExpr::Cast { ty, .. } => matches!(ty, NirType::Ptr(_)),
+        HirExpr::Load { ty, .. } | HirExpr::Index { elem_ty: ty, .. } => {
+            matches!(ty, NirType::Ptr(_))
+        }
+        HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => expr_prints_as_pointer_ctx_free(lhs) || expr_prints_as_pointer_ctx_free(rhs),
+        HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } => expr_prints_as_pointer_ctx_free(lhs) && !expr_prints_as_pointer_ctx_free(rhs),
+        _ => false,
     }
 }
 
@@ -331,12 +371,13 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     _ => 32,
                 };
                 let lhs_is_signed = matches!(ty, NirType::Int { signed: true, .. });
-                let lhs_str = print_expr_prec(lhs, prec, depth + 1);
                 let rhs_str = print_expr_prec(rhs, prec + 1, depth + 1);
-                let lhs_out = if lhs_is_signed {
-                    lhs_str
+                let lhs_out = if node_pointer(lhs).is_some() {
+                    format!("(long long){}", print_expr_prec(lhs, 110, depth + 1))
+                } else if lhs_is_signed {
+                    print_expr_prec(lhs, prec, depth + 1)
                 } else {
-                    format!("(int{bits}_t){lhs_str}")
+                    format!("(int{bits}_t){}", print_expr_prec(lhs, prec, depth + 1))
                 };
                 (format!("{lhs_out} >> {rhs_str}"), prec)
             } else {
@@ -351,30 +392,89 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 };
                 let [lhs_cast, rhs_cast] =
                     operand_casts(*op, ty, [(lhs, &lhs_ty), (rhs, &operand_ty(rhs))]);
-                let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
-                {
-                    Some(cast) => {
-                        format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
-                    }
-                    None => print_expr_prec(operand, parent_prec, depth + 1),
+                // What each side is wrapped in is decided before it is printed,
+                // once: printing an operand again doubles the work at every
+                // level of a chain.
+                let additive = matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub);
+                // An integer node counts bytes: step a pointer whose elements
+                // are wider through `uint8_t *`, and convert the result back.
+                let wide = |operand: &HirExpr| {
+                    node_pointer(operand)
+                        .filter(|pointer| !pointer.byte)
+                        .filter(|_| additive && matches!(ty, NirType::Int { .. }))
                 };
-                let mut lhs_str = print_operand(lhs, lhs_cast, prec);
-                let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
+                let (stepped, lhs_steps) = if let Some(pointer) = wide(lhs) {
+                    (Some(pointer), true)
+                } else if *op == HirBinaryOp::Add
+                    && !expr_prints_as_pointer_ctx_free(lhs)
+                    && let Some(pointer) = wide(rhs)
+                {
+                    (Some(pointer), false)
+                } else {
+                    (None, false)
+                };
+                let rhs_steps = stepped.is_some() && !lhs_steps;
+                // A signed operator reads a pointer as a signed integer, with
+                // nothing unsigned on top.
+                let signed_read = matches!(
+                    op,
+                    HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
+                ) || matches!(op, HirBinaryOp::Div | HirBinaryOp::Mod)
+                    && matches!(ty, NirType::Int { signed: true, .. });
+                let print_operand = |operand: &HirExpr,
+                                     replaced: Option<&str>,
+                                     cast: Option<&str>,
+                                     parent_prec,
+                                     integer: bool| {
+                    if let Some(prefix) = replaced {
+                        return format!("{prefix}{}", print_expr_prec(operand, 110, depth + 1));
+                    }
+                    let text = match cast {
+                        Some(cast) => {
+                            format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
+                        }
+                        None => print_expr_prec(operand, parent_prec, depth + 1),
+                    };
+                    if integer {
+                        format!("(unsigned long long){text}")
+                    } else {
+                        text
+                    }
+                };
+                let signed = |operand: &HirExpr| {
+                    (signed_read && node_pointer(operand).is_some()).then_some("(long long)")
+                };
+                let lhs_replaced = if lhs_steps {
+                    Some("(uint8_t *)")
+                } else {
+                    signed(lhs)
+                };
+                // A second pointer the predicate below does not see is read as
+                // an integer too.
+                let second_pointer = lhs_steps
+                    && node_pointer(rhs).is_some()
+                    && !expr_prints_as_pointer_ctx_free(rhs);
+                let rhs_replaced = if rhs_steps {
+                    Some("(uint8_t *)")
+                } else if second_pointer {
+                    Some("(unsigned long long)")
+                } else {
+                    signed(rhs)
+                };
                 // Same rule the ctx-aware path applies: a pointer cannot be an
                 // operand of `* / % & | ^ << >>`, and cannot sit on the right
                 // of `-` or opposite another pointer under `+`.
-                if expr_prints_as_pointer_ctx_free(rhs)
+                let rhs_integer = expr_prints_as_pointer_ctx_free(rhs)
                     && (rejects_pointer_operands(*op)
                         || matches!(*op, HirBinaryOp::Sub)
                         || (matches!(*op, HirBinaryOp::Add)
-                            && expr_prints_as_pointer_ctx_free(lhs)))
-                {
-                    rhs_str = format!("(unsigned long long){rhs_str}");
-                }
-                if rejects_pointer_operands(*op) && expr_prints_as_pointer_ctx_free(lhs) {
-                    lhs_str = format!("(unsigned long long){lhs_str}");
-                }
-                if matches!(*op, HirBinaryOp::Add | HirBinaryOp::Sub) {
+                            && expr_prints_as_pointer_ctx_free(lhs)));
+                let lhs_integer =
+                    rejects_pointer_operands(*op) && expr_prints_as_pointer_ctx_free(lhs);
+                let mut lhs_str = print_operand(lhs, lhs_replaced, lhs_cast, prec, lhs_integer);
+                let mut rhs_str =
+                    print_operand(rhs, rhs_replaced, rhs_cast, rhs_parent_prec, rhs_integer);
+                if additive {
                     lhs_str = as_byte_address(lhs, lhs_str);
                     rhs_str = as_byte_address(rhs, rhs_str);
                 }
@@ -400,10 +500,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                         (rendered, precedence)
                     }
                 } else {
-                    (
-                        format!("{lhs_str} {} {rhs_str}", print_binary_op(*op)),
-                        prec,
-                    )
+                    let text = format!("{lhs_str} {} {rhs_str}", print_binary_op(*op));
+                    match stepped {
+                        Some(pointer) => (format!("({})({text})", pointer.name), 110),
+                        None => (text, prec),
+                    }
                 }
             }
         }
@@ -504,14 +605,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         HirExpr::FieldAccess {
             base, field_name, ..
         } => {
-            let mut inner = print_expr_prec(base, 110, depth + 1);
-            // A cast the printer elided (the variable is already declared
-            // with that type) leaves a bare name, which needs no parentheses.
-            if matches!(base.as_ref(), HirExpr::Cast { .. })
-                && !crate::render::globals::is_c_identifier(&inner)
-            {
-                inner = format!("({inner})");
-            }
+            let inner = print_member_base(base, depth + 1);
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
             let op = if is_ptr { "->" } else { "." };
             (format!("{inner}{op}{field_name}"), 110)
