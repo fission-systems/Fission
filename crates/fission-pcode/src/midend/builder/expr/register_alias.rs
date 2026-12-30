@@ -1208,6 +1208,9 @@ impl<'a> PreviewBuilder<'a> {
                 if is_register_space_id(output.space_id)
                     && self.register_param_aliases.contains_key(&output.offset)
                     && self.varnode_aliases_value(input, vn)
+                    // A copy its instruction can skip (`movne r12, r0`) leaves
+                    // the alias holding another value on the other path.
+                    && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
                 {
                     candidate_sites.push((block_idx, op_idx));
                 }
