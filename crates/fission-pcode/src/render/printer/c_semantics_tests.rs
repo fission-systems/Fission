@@ -182,7 +182,7 @@ fn an_element_read_through_a_void_pointer_names_its_type() {
     ];
     assert_eq!(
         printed(&locals, assign("v", element)),
-        "v = ((unsigned int *)(p))[i];"
+        "v = ((uint *)(p))[i];"
     );
 }
 
