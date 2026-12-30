@@ -1,0 +1,426 @@
+//! Cleanroom UEFI 2.70 BootServices, RuntimeServices, ConOut, and GOP stub.
+//!
+//! Provides the core runtime contract invoked by unmodified EFI loaders
+//! (Windows `bootmgfw.efi` / `winload.efi`, Linux `CONFIG_EFI_STUB`):
+//! - `AllocatePages` / `FreePages` (4 KiB page allocator with map-key tracking)
+//! - `AllocatePool` / `FreePool`
+//! - `GetMemoryMap` (`EFI_MEMORY_DESCRIPTOR`, 48 bytes, version 1)
+//! - `LocateProtocol` (resolves `EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID`)
+//! - `ExitBootServices` (enforces exact `map_key` match per UEFI 2.70 §7.4)
+//! - `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL::OutputString` (UTF-16 → UTF-8 capture)
+//! - `EFI_RUNTIME_SERVICES::{GetVariable, SetVariable}` (in-memory NVRAM store)
+
+use std::collections::BTreeMap;
+
+use crate::system::bus::{BusError, SystemBus};
+
+/// `EFI_SUCCESS`
+pub const EFI_SUCCESS: u64 = 0;
+/// `EFI_INVALID_PARAMETER` (`EFIERR(2)`)
+pub const EFI_INVALID_PARAMETER: u64 = 0x8000_0000_0000_0002;
+/// `EFI_UNSUPPORTED` (`EFIERR(3)`)
+pub const EFI_UNSUPPORTED: u64 = 0x8000_0000_0000_0003;
+/// `EFI_BUFFER_TOO_SMALL` (`EFIERR(5)`)
+pub const EFI_BUFFER_TOO_SMALL: u64 = 0x8000_0000_0000_0005;
+/// `EFI_OUT_OF_RESOURCES` (`EFIERR(9)`)
+pub const EFI_OUT_OF_RESOURCES: u64 = 0x8000_0000_0000_0009;
+/// `EFI_NOT_FOUND` (`EFIERR(14)`)
+pub const EFI_NOT_FOUND: u64 = 0x8000_0000_0000_000E;
+
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID` (`9042A9DE-23DC-4A38-96FB-7ADED080516A`).
+pub const EFI_GOP_GUID: [u8; 16] = [
+    0xDE, 0xA9, 0x42, 0x90, 0xDC, 0x23, 0x38, 0x4A, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A,
+];
+
+/// `EFI_MEMORY_DESCRIPTOR` size (UEFI 2.70 §7.2: 40B struct padded to 48B).
+pub const EFI_MEMORY_DESCRIPTOR_SIZE: usize = 48;
+pub const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
+pub const EFI_PAGE_SIZE: u64 = 4096;
+
+/// `EFI_MEMORY_TYPE` values used in memory maps.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EfiMemoryType {
+    LoaderCode = 1,
+    LoaderData = 2,
+    BootServicesCode = 3,
+    BootServicesData = 4,
+    RuntimeServicesCode = 5,
+    RuntimeServicesData = 6,
+    ConventionalMemory = 7,
+    AcpiReclaimMemory = 9,
+}
+
+/// `EFI_ALLOCATE_TYPE` modes for `AllocatePages`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EfiAllocateType {
+    AnyPages = 0,
+    MaxAddress = 1,
+    Address = 2,
+}
+
+/// Single UEFI memory map descriptor (`EFI_MEMORY_DESCRIPTOR`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EfiMemoryDescriptor {
+    pub mem_type: EfiMemoryType,
+    pub physical_start: u64,
+    pub virtual_start: u64,
+    pub number_of_pages: u64,
+    pub attribute: u64,
+}
+
+impl EfiMemoryDescriptor {
+    pub fn encode(&self) -> [u8; EFI_MEMORY_DESCRIPTOR_SIZE] {
+        let mut out = [0u8; EFI_MEMORY_DESCRIPTOR_SIZE];
+        out[0..4].copy_from_slice(&(self.mem_type as u32).to_le_bytes());
+        out[8..16].copy_from_slice(&self.physical_start.to_le_bytes());
+        out[16..24].copy_from_slice(&self.virtual_start.to_le_bytes());
+        out[24..32].copy_from_slice(&self.number_of_pages.to_le_bytes());
+        out[32..40].copy_from_slice(&self.attribute.to_le_bytes());
+        out
+    }
+}
+
+/// Linear 32-bpp BGRA Graphics Output Protocol (GOP) framebuffer configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GopMode {
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub pixels_per_scan_line: u32,
+}
+
+impl GopMode {
+    pub fn default_1024x768(fb_base: u64) -> Self {
+        Self {
+            frame_buffer_base: fb_base,
+            frame_buffer_size: 1024 * 768 * 4,
+            width: 1024,
+            height: 768,
+            pixels_per_scan_line: 1024,
+        }
+    }
+
+    /// Install `EFI_GRAPHICS_OUTPUT_PROTOCOL`, `Mode`, and `ModeInfo` in guest RAM.
+    pub fn install(&self, bus: &mut SystemBus, base_phys: u64) -> Result<u64, BusError> {
+        let gop_addr = base_phys;
+        let mode_addr = base_phys + 0x40;
+        let info_addr = base_phys + 0x80;
+
+        // EFI_GRAPHICS_OUTPUT_MODE_INFORMATION (36 bytes).
+        let mut info = [0u8; 36];
+        info[0..4].copy_from_slice(&0u32.to_le_bytes()); // Version
+        info[4..8].copy_from_slice(&self.width.to_le_bytes());
+        info[8..12].copy_from_slice(&self.height.to_le_bytes());
+        info[12..16].copy_from_slice(&1u32.to_le_bytes()); // PixelBlueGreenRedReserved8BitPerColor
+        info[32..36].copy_from_slice(&self.pixels_per_scan_line.to_le_bytes());
+        bus.load_phys_bytes(info_addr, &info)?;
+
+        // EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE (40 bytes).
+        let mut mode = [0u8; 40];
+        mode[0..4].copy_from_slice(&1u32.to_le_bytes()); // MaxMode
+        mode[4..8].copy_from_slice(&0u32.to_le_bytes()); // Mode
+        mode[8..16].copy_from_slice(&info_addr.to_le_bytes());
+        mode[16..24].copy_from_slice(&(info.len() as u64).to_le_bytes());
+        mode[24..32].copy_from_slice(&self.frame_buffer_base.to_le_bytes());
+        mode[32..40].copy_from_slice(&self.frame_buffer_size.to_le_bytes());
+        bus.load_phys_bytes(mode_addr, &mode)?;
+
+        // EFI_GRAPHICS_OUTPUT_PROTOCOL (32 bytes, Mode pointer at offset +24).
+        let mut gop = [0u8; 32];
+        gop[24..32].copy_from_slice(&mode_addr.to_le_bytes());
+        bus.load_phys_bytes(gop_addr, &gop)?;
+
+        Ok(gop_addr)
+    }
+}
+
+/// Cleanroom UEFI runtime state backing BootServices / RuntimeServices / ConOut / GOP.
+pub struct UefiFirmware {
+    pub boot_services_active: bool,
+    pub map_key: u64,
+    alloc_cursor: u64,
+    alloc_limit: u64,
+    allocated_pages: BTreeMap<u64, u64>, // start_phys -> page_count
+    pool_allocs: BTreeMap<u64, usize>,
+    memory_map: Vec<EfiMemoryDescriptor>,
+    gop_addr: u64,
+    pub gop: GopMode,
+    nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
+    console: String,
+}
+
+impl UefiFirmware {
+    pub fn new(heap_base: u64, heap_size: u64, gop: GopMode, gop_addr: u64) -> Self {
+        let base = heap_base.next_multiple_of(EFI_PAGE_SIZE);
+        let limit = (heap_base.saturating_add(heap_size)) & !(EFI_PAGE_SIZE - 1);
+        let initial_pages = limit.saturating_sub(base) / EFI_PAGE_SIZE;
+        let memory_map = vec![EfiMemoryDescriptor {
+            mem_type: EfiMemoryType::ConventionalMemory,
+            physical_start: base,
+            virtual_start: base,
+            number_of_pages: initial_pages,
+            attribute: 0x0F, // UC|WC|WT|WB
+        }];
+        Self {
+            boot_services_active: true,
+            map_key: 1,
+            alloc_cursor: base,
+            alloc_limit: limit,
+            allocated_pages: BTreeMap::new(),
+            pool_allocs: BTreeMap::new(),
+            memory_map,
+            gop_addr,
+            gop,
+            nvram: BTreeMap::new(),
+            console: String::new(),
+        }
+    }
+
+    pub fn console_output(&self) -> &str {
+        &self.console
+    }
+
+    /// `EFI_BOOT_SERVICES::AllocatePages`.
+    pub fn allocate_pages(
+        &mut self,
+        alloc_type: EfiAllocateType,
+        _mem_type: EfiMemoryType,
+        pages: u64,
+        requested: u64,
+    ) -> Result<u64, u64> {
+        if !self.boot_services_active || pages == 0 {
+            return Err(EFI_INVALID_PARAMETER);
+        }
+        let bytes = pages
+            .checked_mul(EFI_PAGE_SIZE)
+            .ok_or(EFI_OUT_OF_RESOURCES)?;
+        let addr = match alloc_type {
+            EfiAllocateType::AnyPages => {
+                let start = self.alloc_cursor;
+                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
+                if end > self.alloc_limit {
+                    return Err(EFI_OUT_OF_RESOURCES);
+                }
+                self.alloc_cursor = end;
+                start
+            }
+            EfiAllocateType::MaxAddress => {
+                let start = self.alloc_cursor;
+                let end = start.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
+                if end > self.alloc_limit || end.saturating_sub(1) > requested {
+                    return Err(EFI_OUT_OF_RESOURCES);
+                }
+                self.alloc_cursor = end;
+                start
+            }
+            EfiAllocateType::Address => {
+                if !requested.is_multiple_of(EFI_PAGE_SIZE) {
+                    return Err(EFI_INVALID_PARAMETER);
+                }
+                let end = requested.checked_add(bytes).ok_or(EFI_OUT_OF_RESOURCES)?;
+                if end > self.alloc_limit {
+                    return Err(EFI_OUT_OF_RESOURCES);
+                }
+                if self.allocated_pages.contains_key(&requested) {
+                    return Err(EFI_OUT_OF_RESOURCES);
+                }
+                if end > self.alloc_cursor {
+                    self.alloc_cursor = end;
+                }
+                requested
+            }
+        };
+        self.allocated_pages.insert(addr, pages);
+        self.map_key = self.map_key.wrapping_add(1);
+        Ok(addr)
+    }
+
+    /// `EFI_BOOT_SERVICES::FreePages`.
+    pub fn free_pages(&mut self, addr: u64, pages: u64) -> u64 {
+        if !self.boot_services_active {
+            return EFI_UNSUPPORTED;
+        }
+        match self.allocated_pages.remove(&addr) {
+            Some(count) if count == pages => {
+                self.map_key = self.map_key.wrapping_add(1);
+                EFI_SUCCESS
+            }
+            Some(count) => {
+                self.allocated_pages.insert(addr, count);
+                EFI_INVALID_PARAMETER
+            }
+            None => EFI_NOT_FOUND,
+        }
+    }
+
+    /// `EFI_BOOT_SERVICES::AllocatePool`.
+    pub fn allocate_pool(&mut self, size: usize) -> Result<u64, u64> {
+        if size == 0 {
+            return Err(EFI_INVALID_PARAMETER);
+        }
+        let pages = (size as u64).div_ceil(EFI_PAGE_SIZE);
+        let addr = self.allocate_pages(
+            EfiAllocateType::AnyPages,
+            EfiMemoryType::BootServicesData,
+            pages,
+            0,
+        )?;
+        self.pool_allocs.insert(addr, size);
+        Ok(addr)
+    }
+
+    /// `EFI_BOOT_SERVICES::FreePool`.
+    pub fn free_pool(&mut self, addr: u64) -> u64 {
+        let Some(size) = self.pool_allocs.remove(&addr) else {
+            return EFI_INVALID_PARAMETER;
+        };
+        let pages = (size as u64).div_ceil(EFI_PAGE_SIZE);
+        self.free_pages(addr, pages)
+    }
+
+    /// `EFI_BOOT_SERVICES::GetMemoryMap` (returns `(status, required_bytes, map_key)`).
+    pub fn get_memory_map(
+        &self,
+        bus: &mut SystemBus,
+        buf_addr: u64,
+        buf_bytes: usize,
+    ) -> (u64, usize, u64) {
+        let required = self.memory_map.len() * EFI_MEMORY_DESCRIPTOR_SIZE;
+        if buf_bytes < required {
+            return (EFI_BUFFER_TOO_SMALL, required, self.map_key);
+        }
+        for (i, desc) in self.memory_map.iter().enumerate() {
+            let encoded = desc.encode();
+            let dst = buf_addr + (i * EFI_MEMORY_DESCRIPTOR_SIZE) as u64;
+            if bus.write_phys_bytes(dst, &encoded).is_err() {
+                return (EFI_INVALID_PARAMETER, required, self.map_key);
+            }
+        }
+        (EFI_SUCCESS, required, self.map_key)
+    }
+
+    /// `EFI_BOOT_SERVICES::LocateProtocol`.
+    pub fn locate_protocol(&self, guid: &[u8; 16]) -> Result<u64, u64> {
+        if *guid == EFI_GOP_GUID {
+            Ok(self.gop_addr)
+        } else {
+            Err(EFI_NOT_FOUND)
+        }
+    }
+
+    /// `EFI_BOOT_SERVICES::ExitBootServices` (requires exact current `map_key`).
+    pub fn exit_boot_services(&mut self, map_key: u64) -> u64 {
+        if !self.boot_services_active || map_key != self.map_key {
+            return EFI_INVALID_PARAMETER;
+        }
+        self.boot_services_active = false;
+        EFI_SUCCESS
+    }
+
+    /// `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL::OutputString` (reads null-terminated UTF-16LE).
+    pub fn output_string_utf16(&mut self, bus: &SystemBus, guest_str: u64) -> u64 {
+        let mut units = Vec::new();
+        for i in 0..512u64 {
+            let mut raw = [0u8; 2];
+            if bus.read_phys_bytes(guest_str + i * 2, &mut raw).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            let ch = u16::from_le_bytes(raw);
+            if ch == 0 {
+                break;
+            }
+            units.push(ch);
+        }
+        self.console.push_str(&String::from_utf16_lossy(&units));
+        EFI_SUCCESS
+    }
+
+    /// `EFI_RUNTIME_SERVICES::SetVariable`.
+    pub fn set_variable(&mut self, vendor_guid: [u8; 16], name: &str, data: Vec<u8>) -> u64 {
+        if data.is_empty() {
+            self.nvram.remove(&(vendor_guid, name.to_string()));
+        } else {
+            self.nvram.insert((vendor_guid, name.to_string()), data);
+        }
+        EFI_SUCCESS
+    }
+
+    /// `EFI_RUNTIME_SERVICES::GetVariable`.
+    pub fn get_variable(&self, vendor_guid: [u8; 16], name: &str) -> Result<&[u8], u64> {
+        self.nvram
+            .get(&(vendor_guid, name.to_string()))
+            .map(Vec::as_slice)
+            .ok_or(EFI_NOT_FOUND)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uefi_boot_services_gop_conout_exit_and_nvram() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let gop_addr = gop.install(&mut bus, 0x10_0000).unwrap();
+        let mut fw = UefiFirmware::new(0x20_0000, 0x10_0000, gop, gop_addr);
+
+        // LocateProtocol resolves GOP and framebuffer descriptor matches 1024x768x32.
+        assert_eq!(fw.locate_protocol(&EFI_GOP_GUID), Ok(gop_addr));
+        let mode_ptr = bus.read_phys_u64(gop_addr + 24);
+        assert_eq!(bus.read_phys_u64(mode_ptr + 24), 0xE000_0000);
+        assert_eq!(bus.read_phys_u64(mode_ptr + 32), 1024 * 768 * 4);
+
+        // AllocatePages / FreePages / AllocatePool / FreePool update map_key.
+        let k0 = fw.map_key;
+        let p = fw
+            .allocate_pages(EfiAllocateType::AnyPages, EfiMemoryType::LoaderData, 4, 0)
+            .unwrap();
+        assert_eq!(p, 0x20_0000);
+        assert!(fw.map_key > k0);
+        let pool = fw.allocate_pool(100).unwrap();
+        assert_eq!(fw.free_pool(pool), EFI_SUCCESS);
+        assert_eq!(fw.free_pages(p, 4), EFI_SUCCESS);
+
+        // GetMemoryMap enforces buffer size and returns current map_key.
+        let (st, need, key) = fw.get_memory_map(&mut bus, 0x11_0000, 8);
+        assert_eq!(st, EFI_BUFFER_TOO_SMALL);
+        assert_eq!(need, EFI_MEMORY_DESCRIPTOR_SIZE);
+        let (st2, _, key2) = fw.get_memory_map(&mut bus, 0x11_0000, need);
+        assert_eq!(st2, EFI_SUCCESS);
+        assert_eq!(key, key2);
+        assert_eq!(
+            bus.read_phys_u32(0x11_0000),
+            EfiMemoryType::ConventionalMemory as u32
+        );
+
+        // ConOut UTF-16LE string capture.
+        let msg: Vec<u8> = "Windows Boot\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bus.write_phys_bytes(0x12_0000, &msg).unwrap();
+        assert_eq!(fw.output_string_utf16(&bus, 0x12_0000), EFI_SUCCESS);
+        assert_eq!(fw.console_output(), "Windows Boot");
+
+        // ExitBootServices rejects stale key and accepts exact current key.
+        assert_eq!(fw.exit_boot_services(key2 - 1), EFI_INVALID_PARAMETER);
+        assert!(fw.boot_services_active);
+        assert_eq!(fw.exit_boot_services(key2), EFI_SUCCESS);
+        assert!(!fw.boot_services_active);
+
+        // RuntimeServices NVRAM works even after ExitBootServices.
+        assert_eq!(
+            fw.set_variable(EFI_GOP_GUID, "BootOrder", vec![1, 0]),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            fw.get_variable(EFI_GOP_GUID, "BootOrder"),
+            Ok(&[1u8, 0][..])
+        );
+    }
+}

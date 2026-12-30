@@ -2,6 +2,7 @@
 
 pub mod linux_bzimage;
 pub mod multiboot;
+pub mod uefi_services;
 pub mod uefi_stub;
 
 pub use linux_bzimage::{
@@ -10,6 +11,11 @@ pub use linux_bzimage::{
 pub use multiboot::{
     MULTIBOOT1_BOOTLOADER_MAGIC, MULTIBOOT1_HEADER_MAGIC, MultibootError, MultibootHeader,
     MultibootPlan, load_multiboot1,
+};
+pub use uefi_services::{
+    EFI_BUFFER_TOO_SMALL, EFI_GOP_GUID, EFI_INVALID_PARAMETER, EFI_MEMORY_DESCRIPTOR_SIZE,
+    EFI_MEMORY_DESCRIPTOR_VERSION, EFI_NOT_FOUND, EFI_OUT_OF_RESOURCES, EFI_SUCCESS,
+    EFI_UNSUPPORTED, EfiAllocateType, EfiMemoryDescriptor, EfiMemoryType, GopMode, UefiFirmware,
 };
 pub use uefi_stub::{
     ACPI_20_TABLE_GUID, EFI_BOOT_SERVICES_SIG, EFI_RUNTIME_SERVICES_SIG, EFI_SYSTEM_TABLE_SIG,
