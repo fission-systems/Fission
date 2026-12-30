@@ -9,22 +9,27 @@
 //!
 //! A block below the first is dropped by this, so it must do nothing but
 //! compare: what it computes may not be read by anything that stays
-//! ([`Original::is_read_after`]). [`check_view`](super::check_view::check_view)
+//! ([`Readers::is_droppable`]). [`check_view`](super::check_view::check_view)
 //! follows single values through the original blocks and compares where they
 //! leave.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use fission_midend_core::ir::{NirType, StmtOrigin};
 use fission_midend_prehir::util::expr_type;
 use fission_midend_prehir::{
     PreHirBinaryOp as Op, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::cfg::{Cfg, Term};
 use super::emit::CaseTable;
 use super::view::{EdgeReturns, HostTables, HostTerm};
-use crate::guarded_tail_pure::{count_var_reads_expr, replace_var_in_expr, stmt_reads_var};
+use crate::guarded_tail_pure::{
+    count_var_reads_expr, for_each_expr_var_name, for_each_stmt_read_name, lvalue_var_names,
+    replace_var_in_expr, stmt_reads_var,
+};
 use crate::switch::only_computes;
 
 /// The function as the host lowered it, before the view rewrites anything.
@@ -39,23 +44,10 @@ pub struct Original<'a> {
     pub widths: &'a Widths,
 }
 
-/// The bits of the names compared with a constant that has no type.
+/// How many bits the host declares the variables to have. Nothing else says how
+/// wide a name is: a constant it is compared with, a cast of it or a sum may be
+/// of a part of it.
 pub type Widths = HashMap<String, u32>;
-
-/// Every name in `expr` compared with a constant that has no type.
-pub(super) fn compared_untyped<'e>(expr: &'e PreHirExpr, out: &mut Vec<&'e str>) {
-    match expr {
-        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => {
-            compared_untyped(expr, out);
-        }
-        PreHirExpr::Binary { lhs, rhs, .. } => match (&**lhs, &**rhs) {
-            (PreHirExpr::Var(name), PreHirExpr::Const(_, NirType::Unknown))
-            | (PreHirExpr::Const(_, NirType::Unknown), PreHirExpr::Var(name)) => out.push(name),
-            _ => [lhs, rhs].iter().for_each(|e| compared_untyped(e, out)),
-        },
-        _ => {}
-    }
-}
 
 fn term_reads(term: Option<&HostTerm>, name: &str) -> bool {
     match term {
@@ -66,6 +58,9 @@ fn term_reads(term: Option<&HostTerm>, name: &str) -> bool {
             .as_ref()
             .is_some_and(|value| count_var_reads_expr(value, name) > 0),
         Some(HostTerm::Leave(stmt)) => stmt_reads_var(stmt, name),
+        Some(HostTerm::Open {
+            target, otherwise, ..
+        }) => count_var_reads_expr(target, name) > 0 || stmt_reads_var(otherwise, name),
         None => false,
     }
 }
@@ -86,6 +81,7 @@ impl<'a> Original<'a> {
     /// The names of `names` that nothing in block `b` settles: `None` when the
     /// block reads one before writing it.
     fn unwritten_after(&self, b: usize, mut names: Vec<&'a str>) -> Option<Vec<&'a str>> {
+        walked();
         for stmt in &self.tables.bodies[b] {
             if names.iter().any(|name| stmt_reads_var(stmt, name)) {
                 return None;
@@ -103,46 +99,32 @@ impl<'a> Original<'a> {
     }
 
     /// Whether some way out of block `b` reads one of `names` before writing it.
+    /// A block is followed once for each name, so this ends on a cycle too.
     pub(super) fn is_read_after(&self, b: usize, names: Vec<&'a str>) -> bool {
-        let mut asked = vec![Vec::new(); self.cfg.n()];
-        let mut ways = self.cfg.term(b).targets().into_iter();
-        ways.any(|to| self.is_read_along((b, to), &names, &mut asked))
-    }
-
-    /// The same for the edge `(from, to)`. `asked` has the names each block was
-    /// followed for.
-    fn is_read_along(
-        &self,
-        (from, to): (usize, usize),
-        names: &[&'a str],
-        asked: &mut [Vec<&'a str>],
-    ) -> bool {
-        // A `return` of its own belongs to the edge, not to the block.
-        if let Some(leaf) = self.own.get(&(from, to)) {
-            return names.iter().any(|name| term_reads(Some(leaf), name));
+        // The names each block walked was followed for.
+        let mut asked: HashMap<usize, Vec<&str>> = HashMap::new();
+        let mut work = vec![(b, names)];
+        while let Some((from, names)) = work.pop() {
+            for to in self.cfg.term(from).targets() {
+                // A `return` of its own belongs to the edge, not to the block.
+                if let Some(leaf) = self.own.get(&(from, to)) {
+                    if names.iter().any(|name| term_reads(Some(leaf), name)) {
+                        return true;
+                    }
+                    continue;
+                }
+                let known = asked.entry(to).or_default();
+                let new = |name: &&&str| !known.contains(name);
+                let fresh: Vec<&str> = names.iter().filter(new).copied().collect();
+                known.extend(&fresh);
+                match self.unwritten_after(to, fresh) {
+                    None => return true,
+                    Some(left) if left.is_empty() => {}
+                    Some(left) => work.push((to, left)),
+                }
+            }
         }
-        let new = |name: &&&str| !asked[to].contains(name);
-        let fresh: Vec<&str> = names.iter().filter(new).copied().collect();
-        if fresh.is_empty() {
-            return false;
-        }
-        asked[to].extend(&fresh);
-        let Some(left) = self.unwritten_after(to, fresh) else {
-            return true;
-        };
-        let mut ways = self.cfg.term(to).targets().into_iter();
-        ways.any(|next| self.is_read_along((to, next), &left, asked))
-    }
-
-    /// Whether leaving out the statements of block `b` changes nothing.
-    pub(super) fn is_droppable(&self, b: usize) -> bool {
-        let body = &self.tables.bodies[b];
-        let names: Option<Vec<&str>> = body.iter().map(|s| Some(computed(s)?.0)).collect();
-        match names {
-            Some(names) if names.is_empty() => true,
-            Some(names) => self.computes_only[b] && !self.is_read_after(b, names),
-            None => false,
-        }
+        false
     }
 
     /// Where the edge `(from, to)` goes: into the block, or out of the function
@@ -152,6 +134,300 @@ impl<'a> Original<'a> {
             block: to,
             leaf: self.own.get(&(from, to)),
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many blocks the walks for reads have gone into, forward and back.
+    static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count a block that a walk for reads goes into, for the test that bounds it.
+fn walked() {
+    #[cfg(test)]
+    WALKED.set(WALKED.get() + 1);
+}
+
+/// The names that `stmt` reads, if it is of a kind whose reads are listed here:
+/// at least those of which [`stmt_reads_var`] says so.
+fn names_read<'a>(stmt: &'a PreHirStmt, visit: &mut impl FnMut(&'a str)) -> Option<()> {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_var_names(lhs).into_iter().for_each(&mut *visit);
+            for_each_expr_var_name(rhs, visit);
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            for_each_expr_var_name(expr, visit);
+        }
+        PreHirStmt::Return(None, _) => {}
+        _ => return None,
+    }
+    Some(())
+}
+
+/// [`names_read`] of a statement that leaves the function, which may be a
+/// block of them.
+fn names_read_on_leaving<'a>(stmt: &'a PreHirStmt, visit: &mut impl FnMut(&'a str)) -> Option<()> {
+    match stmt {
+        PreHirStmt::Block(list) => list.iter().try_for_each(|stmt| names_read(stmt, visit)),
+        stmt => names_read(stmt, visit),
+    }
+}
+
+/// The same for a terminator and [`term_reads`].
+fn names_read_by<'a>(term: &'a HostTerm, visit: &mut impl FnMut(&'a str)) -> Option<()> {
+    match term {
+        HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) | HostTerm::Ret(Some(expr), _) => {
+            for_each_expr_var_name(expr, visit);
+        }
+        HostTerm::Ret(None, _) => {}
+        HostTerm::Leave(stmt) => names_read_on_leaving(stmt, visit)?,
+        HostTerm::Open {
+            target, otherwise, ..
+        } => {
+            for_each_expr_var_name(target, visit);
+            names_read_on_leaving(otherwise, visit)?;
+        }
+    }
+    Some(())
+}
+
+/// Whether what a block computes is read elsewhere, asked for many blocks: the
+/// checker's answer, by [`Original::is_read_after`]. The View has its own
+/// ([`ReadAfter`]).
+pub(super) struct Readers<'a> {
+    from: Original<'a>,
+    /// Every name that some block reads before it writes it, or that a `return`
+    /// of an edge reads. No other name is read after any block. `None` when
+    /// some statement's reads are not listed. Found when the first block with
+    /// names is asked about.
+    read: OnceCell<Option<HashSet<&'a str>>>,
+}
+
+impl<'a> Readers<'a> {
+    pub(super) fn new(from: Original<'a>) -> Readers<'a> {
+        let read = OnceCell::new();
+        Readers { from, read }
+    }
+
+    fn names(from: Original<'a>) -> Option<HashSet<&'a str>> {
+        let mut read = HashSet::new();
+        for leaf in from.own.values() {
+            names_read_by(leaf, &mut |name| {
+                read.insert(name);
+            })?;
+        }
+        for (body, term) in from.tables.bodies.iter().zip(&from.tables.terms) {
+            let mut written = HashSet::new();
+            for stmt in body {
+                names_read(stmt, &mut |name| {
+                    if !written.contains(name) {
+                        read.insert(name);
+                    }
+                })?;
+                if let PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } = stmt
+                {
+                    written.insert(name.as_str());
+                }
+            }
+            if let Some(term) = term {
+                names_read_by(term, &mut |name| {
+                    if !written.contains(name) {
+                        read.insert(name);
+                    }
+                })?;
+            }
+        }
+        Some(read)
+    }
+
+    /// Whether leaving out the statements of block `b` changes nothing.
+    pub(super) fn is_droppable(&self, b: usize) -> bool {
+        let body = &self.from.tables.bodies[b];
+        let names: Option<Vec<&str>> = body.iter().map(|s| Some(computed(s)?.0)).collect();
+        let Some(mut names) = names else {
+            return false;
+        };
+        if names.is_empty() {
+            return true;
+        }
+        if let Some(read) = self.read.get_or_init(|| Readers::names(self.from)) {
+            names.retain(|name| read.contains(name));
+        }
+        self.from.computes_only[b] && !self.from.is_read_after(b, names)
+    }
+}
+
+/// Whether a name is read after a block, as the View asks it for the blocks it
+/// would drop.
+///
+/// [`Original::is_read_after`] walks forward from the block until every name is
+/// written again. A name that nothing writes again takes it over all that the
+/// block can reach, and in a loop that is the loop, once for each block asked
+/// about. This walks back from the places that read a name, only as far as a
+/// question needs, and goes on from there at the next one: a block is looked at
+/// once for each name, however many are asked about.
+struct ReadAfter<'a> {
+    from: Original<'a>,
+    /// Found when the first name is asked for.
+    places: OnceCell<Places<'a>>,
+    /// The walk for each name asked for.
+    walks: RefCell<FxHashMap<&'a str, Walk>>,
+}
+
+/// The walk back for one name.
+#[derive(Default)]
+struct Walk {
+    /// The blocks after which the name is still read, of those found so far.
+    found: FxHashSet<usize>,
+    /// Those of them whose predecessors are yet to be looked at, nearest first.
+    open: VecDeque<usize>,
+}
+
+impl Walk {
+    fn add(&mut self, blocks: impl Iterator<Item = usize>) {
+        for b in blocks {
+            if self.found.insert(b) {
+                self.open.push_back(b);
+            }
+        }
+    }
+}
+
+/// Where the names of a function are read and written.
+struct Places<'a> {
+    /// The blocks that read a name before they write it.
+    reading: FxHashMap<&'a str, Vec<usize>>,
+    /// The blocks with a way out whose own `return` reads a name.
+    returning: FxHashMap<&'a str, Vec<usize>>,
+    /// The names each block assigns.
+    written: Vec<FxHashSet<&'a str>>,
+}
+
+/// Add `b` to a list that blocks are added to in ascending order.
+fn push_new(list: &mut Vec<usize>, b: usize) {
+    if list.last() != Some(&b) {
+        list.push(b);
+    }
+}
+
+/// Every name [`term_reads`] says `term` reads.
+fn term_read_names<'a>(term: &'a HostTerm, visit: &mut impl FnMut(&'a str)) {
+    match term {
+        HostTerm::Cond(expr, _) | HostTerm::Switch(expr, _) | HostTerm::Ret(Some(expr), _) => {
+            for_each_expr_var_name(expr, visit);
+        }
+        HostTerm::Ret(None, _) => {}
+        HostTerm::Leave(stmt) => for_each_stmt_read_name(stmt, visit),
+        HostTerm::Open {
+            target, otherwise, ..
+        } => {
+            for_each_expr_var_name(target, visit);
+            for_each_stmt_read_name(otherwise, visit);
+        }
+    }
+}
+
+impl<'a> Places<'a> {
+    fn of(from: Original<'a>) -> Places<'a> {
+        let mut reading: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        let mut returning: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (&(p, _), leaf) in from.own {
+            term_read_names(leaf, &mut |name| {
+                push_new(returning.entry(name).or_default(), p);
+            });
+        }
+        let blocks = from.tables.bodies.iter().zip(&from.tables.terms);
+        let mut written = Vec::with_capacity(from.cfg.n());
+        for (b, (body, term)) in blocks.enumerate() {
+            let mut assigned = FxHashSet::default();
+            for stmt in body {
+                for_each_stmt_read_name(stmt, &mut |name| {
+                    if !assigned.contains(name) {
+                        push_new(reading.entry(name).or_default(), b);
+                    }
+                });
+                if let PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } = stmt
+                {
+                    assigned.insert(name.as_str());
+                }
+            }
+            if let Some(term) = term {
+                term_read_names(term, &mut |name| {
+                    if !assigned.contains(name) {
+                        push_new(reading.entry(name).or_default(), b);
+                    }
+                });
+            }
+            written.push(assigned);
+        }
+        Places {
+            reading,
+            returning,
+            written,
+        }
+    }
+}
+
+impl<'a> ReadAfter<'a> {
+    fn new(from: Original<'a>) -> ReadAfter<'a> {
+        ReadAfter {
+            from,
+            places: OnceCell::new(),
+            walks: RefCell::default(),
+        }
+    }
+
+    /// Whether some way out of block `b` reads `name` before writing it.
+    fn is_read_after(&self, b: usize, name: &'a str) -> bool {
+        let places = self.places.get_or_init(|| Places::of(self.from));
+        let mut walks = self.walks.borrow_mut();
+        let walk = walks.entry(name).or_insert_with(|| {
+            let mut walk = Walk::default();
+            let reading = places.reading.get(name).into_iter().flatten();
+            walk.add(reading.flat_map(|&b| self.entering(b)));
+            let returning = places.returning.get(name).into_iter().flatten();
+            walk.add(returning.copied());
+            walk
+        });
+        while !walk.found.contains(&b) {
+            let Some(p) = walk.open.pop_front() else {
+                return false;
+            };
+            walked();
+            // Read after `p` is read from the start of `p` too, unless `p`
+            // writes the name; one that reads it first was added at the start.
+            if !places.written[p].contains(name) {
+                walk.add(self.entering(p));
+            }
+        }
+        true
+    }
+
+    /// The blocks with an edge that enters `b`: one with a `return` of its own
+    /// does not.
+    fn entering(&self, b: usize) -> impl Iterator<Item = usize> {
+        let Original { cfg, own, .. } = self.from;
+        let preds = cfg.pred(b).iter().copied();
+        preds.filter(move |&p| !own.contains_key(&(p, b)))
+    }
+
+    /// Whether leaving out the statements of block `b` changes nothing: what
+    /// [`Readers::is_droppable`] answers for the checker.
+    fn is_droppable(&self, b: usize) -> bool {
+        let body = &self.from.tables.bodies[b];
+        let names: Option<Vec<&str>> = body.iter().map(|s| Some(computed(s)?.0)).collect();
+        names.is_some_and(|names| {
+            let is_read = |name| self.is_read_after(b, name);
+            names.is_empty() || self.from.computes_only[b] && !names.into_iter().any(is_read)
+        })
     }
 }
 
@@ -196,6 +472,22 @@ impl Values {
         Values { max, ranges }
     }
 
+    /// All values in `ranges`, which may overlap and come in any order.
+    fn union(bits: u32, mut ranges: Vec<(u64, u64)>) -> Values {
+        ranges.sort_unstable();
+        let mut joined: Vec<(u64, u64)> = Vec::new();
+        for (low, high) in ranges {
+            match joined.last_mut() {
+                Some((_, end)) if low <= end.saturating_add(1) => *end = high.max(*end),
+                _ => joined.push((low, high)),
+            }
+        }
+        Values {
+            max: Values::all(bits).max,
+            ranges: joined,
+        }
+    }
+
     fn complement(&self) -> Values {
         let mut ranges = Vec::new();
         let mut next = Some(0);
@@ -213,16 +505,31 @@ impl Values {
     }
 
     fn and(&self, other: &Values) -> Values {
-        let pairs = (self.ranges.iter()).flat_map(|a| other.ranges.iter().map(move |b| (a, b)));
-        let common = pairs.map(|(a, b)| (a.0.max(b.0), a.1.min(b.1)));
+        let (few, many) = match self.ranges.len() <= other.ranges.len() {
+            true => (&self.ranges, &other.ranges),
+            false => (&other.ranges, &self.ranges),
+        };
+        let mut ranges = Vec::new();
+        for &(low, high) in few {
+            let first = many.partition_point(|&(_, end)| end < low);
+            let met = many[first..]
+                .iter()
+                .take_while(|&&(start, _)| start <= high);
+            ranges.extend(met.map(|&(start, end)| (start.max(low), end.min(high))));
+        }
         Values {
             max: self.max,
-            ranges: common.filter(|(low, high)| low <= high).collect(),
+            ranges,
         }
     }
 
     fn or(&self, other: &Values) -> Values {
         self.complement().and(&other.complement()).complement()
+    }
+
+    fn contains(&self, value: u64) -> bool {
+        let at = self.ranges.partition_point(|&(_, high)| high < value);
+        self.ranges.get(at).is_some_and(|&(low, _)| low <= value)
     }
 
     fn is_empty(&self) -> bool {
@@ -281,10 +588,12 @@ fn bare(base: &PreHirExpr) -> &PreHirExpr {
     }
 }
 
-/// `expr` as `base + offset`, `bits` wide.
+/// `expr` as `base + offset`, `bits` wide. A sum of fewer bits goes round
+/// before that, so it is a base.
 fn affine(expr: &PreHirExpr, bits: u32) -> (PreHirExpr, u64) {
     let expr = normal(expr, bits);
-    if let PreHirExpr::Binary { op, lhs, rhs, .. } = &expr
+    if let PreHirExpr::Binary { op, lhs, rhs, ty } = &expr
+        && int_bits(ty).is_none_or(|own| own >= bits)
         && let PreHirExpr::Const(value, _) = **rhs
     {
         let offset = match op {
@@ -299,7 +608,7 @@ fn affine(expr: &PreHirExpr, bits: u32) -> (PreHirExpr, u64) {
 }
 
 /// `cond` holds exactly when the `bits`-wide value `base` is in `holds`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Test {
     base: PreHirExpr,
     bits: u32,
@@ -409,6 +718,46 @@ fn bits_compared(ty: &NirType, tested: &PreHirExpr, widths: &Widths) -> Option<u
     }
 }
 
+/// Whether every variable that `expr` widens, cuts or adds to has the low `bits`
+/// that are looked at. Under a cast to so many bits it need not: that is a value
+/// of its own.
+fn holds_the_bits(expr: &PreHirExpr, bits: u32, widths: &Widths) -> bool {
+    match expr {
+        PreHirExpr::Var(name) => widths.get(name).is_some_and(|&own| own >= bits),
+        PreHirExpr::Cast { ty, expr } => {
+            let is_own = matches!(**expr, PreHirExpr::Var(_)) && int_bits(ty) == Some(bits);
+            is_own || holds_the_bits(expr, bits, widths)
+        }
+        PreHirExpr::Binary {
+            op: Op::Add | Op::Sub,
+            lhs,
+            rhs,
+            ..
+        } if matches!(**rhs, PreHirExpr::Const(..)) => holds_the_bits(lhs, bits, widths),
+        _ => true,
+    }
+}
+
+/// `base`, the low `bits` of which are tested, spelled so that it has no more.
+/// `None` when its width is not known.
+fn spelled(base: PreHirExpr, bits: u32, widths: &Widths) -> Option<PreHirExpr> {
+    let own = match &base {
+        PreHirExpr::Var(name) => widths.get(name).copied(),
+        _ => int_bits(&expr_type(&base)),
+    };
+    match own? {
+        own if own == bits => Some(base),
+        own if own > bits && matches!(base, PreHirExpr::Var(_)) => Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits,
+                signed: false,
+            },
+            expr: Box::new(base),
+        }),
+        _ => None,
+    }
+}
+
 /// A comparison of a value with a constant.
 fn comparison(op: Op, sides: (&PreHirExpr, &PreHirExpr), widths: &Widths) -> Option<Test> {
     let (lhs, rhs) = sides;
@@ -421,10 +770,16 @@ fn comparison(op: Op, sides: (&PreHirExpr, &PreHirExpr), widths: &Widths) -> Opt
         });
     }
     let bits = bits_compared(ty, tested, widths).filter(|bits| (1..=64).contains(bits))?;
-    if int_bits(&expr_type(tested)).is_some_and(|b| b != bits) {
+    // A variable compared as it stands is compared whole.
+    let own = match tested {
+        PreHirExpr::Var(name) => Some(*widths.get(name)?),
+        _ => int_bits(&expr_type(tested)),
+    };
+    if own.is_some_and(|own| own != bits) || !holds_the_bits(tested, bits, widths) {
         return None;
     }
     let (base, offset) = affine(tested, bits);
+    let base = spelled(base, bits, widths)?;
     let holds = moved_down(&satisfying(op, value as u64, bits)?, bits, offset);
     Some(Test { base, bits, holds })
 }
@@ -451,11 +806,40 @@ fn test_of(cond: &PreHirExpr, widths: &Widths) -> Option<Test> {
 
 // ---- what a block tests, in terms of what was there when it began ----------
 
+/// Whether the variable `name` holds all of `value`, and no more, once that is
+/// assigned: it is declared as wide, or `value` is the answer of a test.
+fn is_kept(name: &str, value: &PreHirExpr, widths: &Widths) -> bool {
+    let bits = match value {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            ..
+        } => return true,
+        PreHirExpr::Binary { op, .. } if !matches!(op, Op::Add | Op::Sub | Op::And | Op::Or) => {
+            return matches!(expr_type(value), NirType::Bool) || is_comparison(*op);
+        }
+        PreHirExpr::Var(from) => widths.get(from).copied(),
+        _ => int_bits(&expr_type(value)),
+    };
+    bits.is_some() && bits == widths.get(name).copied()
+}
+
+fn is_comparison(op: Op) -> bool {
+    let orders = matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge);
+    let signed = matches!(op, Op::SLt | Op::SLe | Op::SGt | Op::SGe);
+    orders || signed || matches!(op, Op::Eq | Op::Ne | Op::LogicalAnd | Op::LogicalOr)
+}
+
 /// `expr`, read at the end of `body`, in terms of the names at its start.
-fn before(expr: &PreHirExpr, body: &[PreHirStmt]) -> Option<PreHirExpr> {
+fn before(expr: &PreHirExpr, body: &[PreHirStmt], widths: &Widths) -> Option<PreHirExpr> {
     let mut expr = expr.clone();
     for stmt in body.iter().rev() {
         let (name, value) = computed(stmt)?;
+        if count_var_reads_expr(&expr, name) == 0 {
+            continue;
+        }
+        if !is_kept(name, value, widths) {
+            return None;
+        }
         replace_var_in_expr(&mut expr, name, value);
     }
     Some(expr)
@@ -463,7 +847,7 @@ fn before(expr: &PreHirExpr, body: &[PreHirStmt]) -> Option<PreHirExpr> {
 
 /// A condition that is a variable of its own, as the comparison `body` gave it,
 /// if that still means the same at the end.
-fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt]) -> PreHirExpr {
+fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt], widths: &Widths) -> PreHirExpr {
     let mut test = cond;
     while let PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } = test {
         test = expr;
@@ -479,7 +863,8 @@ fn unfolded(cond: &PreHirExpr, body: &[PreHirStmt]) -> PreHirExpr {
             continue;
         }
         let mut later = body[at + 1..].iter().filter_map(computed);
-        if later.any(|(other, _)| count_var_reads_expr(value, other) > 0) {
+        let is_changed = later.any(|(other, _)| count_var_reads_expr(value, other) > 0);
+        if is_changed || !is_kept(name, value, widths) {
             break;
         }
         let mut cond = cond.clone();
@@ -520,14 +905,16 @@ fn copied(expr: &PreHirExpr, bits: u32) -> Option<Source<'_>> {
 /// was copy: comparisons of `x` and of a copy of `x` test one value.
 struct Copies<'a> {
     bits: u32,
+    widths: &'a Widths,
     source: HashMap<&'a str, Source<'a>>,
 }
 
 impl<'a> Copies<'a> {
     /// The copies that agree in the low `bits`.
-    fn at_the_end_of(body: &'a [PreHirStmt], bits: u32) -> Copies<'a> {
+    fn at_the_end_of(body: &'a [PreHirStmt], bits: u32, widths: &'a Widths) -> Copies<'a> {
         let mut copies = Copies {
             bits,
+            widths,
             source: HashMap::new(),
         };
         for stmt in body {
@@ -543,7 +930,10 @@ impl<'a> Copies<'a> {
     fn assign(&mut self, name: &'a str, value: &'a PreHirExpr) {
         self.source.remove(name);
         self.source.retain(|_, from| from.name != name);
-        let Some(from) = copied(value, self.bits).filter(|from| from.name != name) else {
+        let is_kept = self.is_declared(name, |own| own >= self.bits)
+            && holds_the_bits(value, self.bits, self.widths);
+        let Some(from) = copied(value, self.bits).filter(|from| is_kept && from.name != name)
+        else {
             return;
         };
         let first = self.source.get(from.name).copied().unwrap_or(Source {
@@ -552,6 +942,10 @@ impl<'a> Copies<'a> {
         });
         let is_cast = first.is_cast || from.is_cast;
         self.source.insert(name, Source { is_cast, ..first });
+    }
+
+    fn is_declared(&self, name: &str, is: impl Fn(u32) -> bool) -> bool {
+        self.widths.get(name).is_some_and(|&bits| is(bits))
     }
 
     /// `base` by the first name that had its value.
@@ -565,10 +959,12 @@ impl<'a> Copies<'a> {
         let var = PreHirExpr::Var(from.name.to_string());
         let ty = match spelled {
             PreHirExpr::Cast { ty, .. } => ty.clone(),
-            _ if from.is_cast => NirType::Int {
-                bits: self.bits,
-                signed: false,
-            },
+            _ if from.is_cast || !self.is_declared(from.name, |own| own == self.bits) => {
+                NirType::Int {
+                    bits: self.bits,
+                    signed: false,
+                }
+            }
             _ => return var,
         };
         PreHirExpr::Cast {
@@ -598,25 +994,96 @@ pub struct Dispatch<'a> {
     pub default: Option<usize>,
 }
 
-struct Tree<'a> {
+/// The most work a tree may be and still become a `switch`: the sum of the
+/// depths of its blocks, the first one's being 1.
+///
+/// The check of a `switch` takes single values down the comparisons it stands
+/// for, some for each of them, so this sum is what it walks. Without a bound a
+/// long chain costs it the square of its length. This much is 361 comparisons
+/// in a row, or a balanced tree with 4,096 ways out. A larger tree stays as
+/// comparisons.
+const MOST_WORK: usize = 65_536;
+
+/// What growing a tree asks of a block, kept for the trees of other blocks.
+struct Blocks<'a> {
+    from: Original<'a>,
+    read_after: ReadAfter<'a>,
+    is_droppable: Vec<OnceCell<bool>>,
+    /// What each block tests, in terms of the names at its start.
+    tests: Vec<OnceCell<Option<Test>>>,
+    /// No tree prints more labels ([`Tree::label_limit`]).
+    most_labels: u128,
+}
+
+impl<'a> Blocks<'a> {
+    fn new(from: Original<'a>) -> Blocks<'a> {
+        let n = from.cfg.n();
+        let labels = |b: usize| match (from.cfg.term(b), &from.tables.cases[b]) {
+            (_, Some(table)) => table.values.len(),
+            (Term::Cond(..), None) => 2,
+            _ => 0,
+        };
+        Blocks {
+            from,
+            read_after: ReadAfter::new(from),
+            is_droppable: vec![OnceCell::new(); n],
+            tests: (0..n).map(|_| OnceCell::new()).collect(),
+            most_labels: (0..n).map(labels).sum::<usize>() as u128,
+        }
+    }
+
+    fn is_droppable(&self, b: usize) -> bool {
+        *self.is_droppable[b].get_or_init(|| self.read_after.is_droppable(b))
+    }
+
+    fn test(&self, b: usize) -> Option<&Test> {
+        let test = || match &self.from.tables.terms[b] {
+            Some(HostTerm::Cond(cond, _)) => {
+                let cond = before(cond, &self.from.tables.bodies[b], self.from.widths)?;
+                test_of(&cond, self.from.widths)
+            }
+            _ => None,
+        };
+        self.tests[b].get_or_init(test).as_ref()
+    }
+}
+
+/// The exits of a tree that go one way.
+struct Group<'a> {
+    way: Way<'a>,
+    /// How many values, each exit's counted by itself.
+    len: u128,
+    ranges: Vec<(u64, u64)>,
+}
+
+struct Tree<'t, 'a> {
+    blocks: &'t Blocks<'a>,
     from: Original<'a>,
     copies: Copies<'a>,
     base: PreHirExpr,
     bits: u32,
     folded: Vec<usize>,
-    exits: Vec<((usize, usize), Values)>,
+    /// In the order they were found.
+    groups: Vec<Group<'a>>,
+    /// Which of `groups` go to a block.
+    groups_to: HashMap<usize, Vec<usize>>,
+    /// How many values go by all exits, and by those of the largest group.
+    sent_out: u128,
+    largest: u128,
     comparisons: usize,
     listed: usize,
+    /// The sum of the depths of the dispatching block and those folded.
+    work: usize,
 }
 
-impl<'a> Tree<'a> {
+impl<'a> Tree<'_, 'a> {
     /// The values that leave folded block `b` by each of its edges, or `None`
     /// when it tests something else, or an edge is never taken.
     fn sent(&mut self, b: usize, reach: &Values) -> Option<Vec<(usize, Values)>> {
         let body = &self.from.tables.bodies[b];
         let sent = match (self.from.cfg.term(b), &self.from.tables.terms[b]) {
-            (Term::Cond(t, f), Some(HostTerm::Cond(cond, _))) => {
-                let mut test = test_of(&before(cond, body)?, self.from.widths)?;
+            (Term::Cond(t, f), Some(HostTerm::Cond(..))) => {
+                let mut test = self.blocks.test(b)?.clone();
                 test.base = self.copies.resolve(test.base);
                 if !test.agrees_on((&mut self.base, self.bits)) {
                     return None;
@@ -624,7 +1091,7 @@ impl<'a> Tree<'a> {
                 split(reach, &test.holds, (t, f))
             }
             (Term::Switch(_), Some(HostTerm::Switch(selector, _))) => {
-                self.sent_by_table(b, &before(selector, body)?, reach)?
+                self.sent_by_table(b, &before(selector, body, self.from.widths)?, reach)?
             }
             _ => return None,
         };
@@ -647,6 +1114,67 @@ impl<'a> Tree<'a> {
         (*bare(&self.copies.resolve(base)) == *bare(&self.base)).then_some(offset)
     }
 
+    /// What `selector` is when the compared value is `value`, which is extended
+    /// this way where it has no type that says how.
+    fn index_at(&self, selector: &PreHirExpr, value: u64, extends_sign: bool) -> Option<u64> {
+        let extended = |value: u64, bits: u32, signed: bool| match signed {
+            true => (((value << (64 - bits)) as i64) >> (64 - bits)) as u64,
+            false => value & Values::all(bits).max,
+        };
+        let ty = expr_type(selector);
+        let typed = |value| match &ty {
+            NirType::Int { bits, signed } if (1..=64).contains(bits) => {
+                Some(extended(value, *bits, *signed))
+            }
+            _ => None,
+        };
+        if int_bits(&ty).is_none_or(|bits| bits == self.bits) {
+            let (base, offset) = affine(selector, self.bits);
+            // A variable as it stands is all of the value, or a copy of it made
+            // wider.
+            let is_whole = match selector {
+                PreHirExpr::Var(name) => {
+                    let first = self.copies.source.get(name.as_str());
+                    let is_all = |name| self.copies.is_declared(name, |own| own == self.bits);
+                    is_all(name) || first.is_some_and(|from| is_all(from.name))
+                }
+                _ => true,
+            };
+            let base = self.copies.resolve(base);
+            if offset == 0 && is_whole && *bare(&base) == *bare(&self.base) {
+                return typed(value).or(Some(extended(value, self.bits, extends_sign)));
+            }
+        }
+        match selector {
+            PreHirExpr::Cast { expr, .. } => typed(self.index_at(expr, value, extends_sign)?),
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                let PreHirExpr::Const(by, _) = **rhs else {
+                    return None;
+                };
+                let lhs = self.index_at(lhs, value, extends_sign)?;
+                match op {
+                    Op::Add => typed(lhs.wrapping_add(by as u64)),
+                    Op::Sub => typed(lhs.wrapping_sub(by as u64)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a table asked for `selector` finds `listed` at `value`. The
+    /// `offset` between them is counted round in the bits compared, and a wider
+    /// `selector` goes round elsewhere.
+    fn is_asked_for(&self, selector: &PreHirExpr, listed: u64, value: u64) -> bool {
+        let bits = int_bits(&expr_type(selector)).unwrap_or(self.bits);
+        let is_same = |index: u64| (index ^ listed) & Values::all(bits).max == 0;
+        let ways = [true, false];
+        bits == self.bits && int_bits(&expr_type(selector)).is_some()
+            || ways
+                .iter()
+                .all(|&way| self.index_at(selector, value, way).is_some_and(is_same))
+    }
+
     fn sent_by_table(
         &self,
         b: usize,
@@ -654,18 +1182,26 @@ impl<'a> Tree<'a> {
         reach: &Values,
     ) -> Option<Vec<(usize, Values)>> {
         let offset = self.table_offset(selector)?;
+        if !holds_the_bits(selector, self.bits, self.from.widths) {
+            return None;
+        }
         let table = self.from.tables.cases[b].as_ref()?;
-        let mut left = reach.clone();
-        let mut sent = Vec::new();
-        let listed = table.targets().into_iter();
-        for target in listed.filter(|&t| Some(t) != table.default) {
-            let listed = table.values.iter().filter(|(_, to)| *to == target);
-            let set = listed.fold(Values::none(self.bits), |set, (value, _)| {
-                let one = (*value as u64).wrapping_sub(offset);
-                set.or(&Values::round(self.bits, one, 1))
-            });
-            left = left.and(&set.complement());
-            sent.push((target, set.and(reach)));
+        let mut listed: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
+        for &(value, target) in table.values.iter() {
+            if Some(target) != table.default {
+                let one = Values::round(self.bits, (value as u64).wrapping_sub(offset), 1);
+                let at = one.ranges[0].0;
+                if reach.contains(at) && !self.is_asked_for(selector, value as u64, at) {
+                    return None;
+                }
+                listed.entry(target).or_default().extend(one.ranges);
+            }
+        }
+        let all = Values::union(self.bits, listed.values().flatten().copied().collect());
+        let left = reach.and(&all.complement());
+        let mut sent = Vec::with_capacity(listed.len() + 1);
+        for (target, ranges) in listed {
+            sent.push((target, Values::union(self.bits, ranges).and(reach)));
         }
         match table.default {
             Some(default) => sent.push((default, left)),
@@ -675,19 +1211,32 @@ impl<'a> Tree<'a> {
         Some(sent)
     }
 
-    /// Whether block `b` can go into the tree when entered from `parent`.
+    /// Whether block `b` can go into the tree when entered from `parent`. Block
+    /// 0 has one more way in than its predecessors: the function starts there.
+    /// With landing pads, which are entered from calls, nothing is folded: what
+    /// the folded blocks compute may be read there.
     fn may_fold(&self, parent: usize, b: usize) -> bool {
         let from = &self.from;
-        *from.cfg.pred(b) == [parent]
+        from.cfg.entries().len() == 1
+            && b != 0
+            && *from.cfg.pred(b) == [parent]
             && !from.own.contains_key(&(parent, b))
             && from.cfg.term(b).is_decision()
-            && from.is_droppable(b)
+            && self.blocks.is_droppable(b)
     }
 
-    /// Follow `sent`, what leaves block `b`, down into the blocks that compare
-    /// the same value.
-    fn grow(&mut self, b: usize, sent: Vec<(usize, Values)>) {
-        for (to, set) in sent {
+    /// Follow `sent`, what leaves block `root`, down into the blocks that
+    /// compare the same value: all below one edge before the next edge. `None`
+    /// as soon as more labels are certain than any tree prints. A tree that is
+    /// too much work is followed to its end, so that `folded` has all of it.
+    fn grow(&mut self, root: usize, sent: Vec<(usize, Values)>) -> Option<()> {
+        // The edges out of `b`, to what is `depth` deep.
+        let edges = |b: usize, depth: usize, sent: Vec<(usize, Values)>| {
+            let last_first = sent.into_iter().rev();
+            last_first.map(move |(to, set)| (b, depth, to, set))
+        };
+        let mut open: Vec<_> = edges(root, 2, sent).collect();
+        while let Some((b, depth, to, set)) = open.pop() {
             match self.may_fold(b, to).then(|| self.sent(to, &set)).flatten() {
                 Some(further) => {
                     self.folded.push(to);
@@ -695,24 +1244,54 @@ impl<'a> Tree<'a> {
                         Some(table) => self.listed += table.values.len(),
                         None => self.comparisons += 1,
                     }
-                    self.grow(to, further);
+                    self.work += depth;
+                    open.extend(edges(to, depth + 1, further));
                 }
-                None => self.exits.push(((b, to), set)),
+                None => self.leave((b, to), set),
+            }
+            // All groups but one are listed, and a group only grows. Two
+            // targets of a table may have a value in common.
+            if self.listed == 0
+                && !self.is_too_much_work()
+                && self.sent_out - self.largest > self.blocks.most_labels
+            {
+                return None;
             }
         }
+        Some(())
+    }
+
+    fn is_too_much_work(&self) -> bool {
+        self.work > MOST_WORK
+    }
+
+    /// The values in `set` leave the tree by `edge`.
+    fn leave(&mut self, edge: (usize, usize), set: Values) {
+        let way = self.from.way(edge);
+        let known = self.groups_to.entry(way.block).or_default();
+        let same = known.iter().find(|&&i| self.groups[i].way == way);
+        let at = same.copied().unwrap_or_else(|| {
+            known.push(self.groups.len());
+            self.groups.push(Group {
+                way,
+                len: 0,
+                ranges: Vec::new(),
+            });
+            self.groups.len() - 1
+        });
+        let len = set.len();
+        let group = &mut self.groups[at];
+        group.ranges.extend(set.ranges);
+        group.len += len;
+        self.sent_out += len;
+        self.largest = self.largest.max(group.len);
     }
 
     /// The exits by where they go, in the order they were found.
-    fn grouped(&self) -> Vec<(Way<'a>, Values)> {
-        let mut groups: Vec<(Way, Values)> = Vec::new();
-        for (edge, set) in &self.exits {
-            let way = self.from.way(*edge);
-            match groups.iter_mut().find(|(w, _)| *w == way) {
-                Some((_, all)) => *all = all.or(set),
-                None => groups.push((way, set.clone())),
-            }
-        }
-        groups
+    fn grouped(&mut self) -> Vec<(Way<'a>, Values)> {
+        let groups = std::mem::take(&mut self.groups).into_iter();
+        let set = |group: Group<'a>| (group.way, Values::union(self.bits, group.ranges));
+        groups.map(set).collect()
     }
 
     /// The most labels worth printing: about as many as were compared with, so
@@ -744,37 +1323,45 @@ fn is_worth_a_switch(tree: &Tree, others: &[&(Way, Values)]) -> bool {
 }
 
 /// The tree of comparisons that starts at `b`.
-fn grown<'a>(from: Original<'a>, b: usize, cond: &PreHirExpr) -> Option<Tree<'a>> {
+fn grown<'t, 'a>(blocks: &'t Blocks<'a>, b: usize) -> Option<Tree<'t, 'a>> {
+    let from = blocks.from;
+    let Some(HostTerm::Cond(cond, _)) = &from.tables.terms[b] else {
+        return None;
+    };
     let Term::Cond(t, f) = from.cfg.term(b) else {
         return None;
     };
     let body = &from.tables.bodies[b];
-    let test = test_of(&unfolded(cond, body), from.widths)?;
+    let test = test_of(&unfolded(cond, body, from.widths), from.widths)?;
     let sent = split(&Values::all(test.bits), &test.holds, (t, f));
     if !only_computes(&test.base) || sent.iter().any(|(_, set)| set.is_empty()) {
         return None;
     }
-    let copies = Copies::at_the_end_of(body, test.bits);
+    let copies = Copies::at_the_end_of(body, test.bits, from.widths);
     let mut tree = Tree {
+        blocks,
         from,
         base: copies.resolve(test.base),
         copies,
         bits: test.bits,
         folded: Vec::new(),
-        exits: Vec::new(),
+        groups: Vec::new(),
+        groups_to: HashMap::new(),
+        sent_out: 0,
+        largest: 0,
         comparisons: 1,
         listed: 0,
+        work: 1,
     };
-    tree.grow(b, sent);
+    tree.grow(b, sent)?;
     Some(tree)
 }
 
-/// The `switch` the comparisons from block `b` on make.
-fn compared<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
-    let Some(HostTerm::Cond(cond, origin)) = &from.tables.terms[b] else {
+/// The `switch` the comparisons in `tree`, which starts at block `b`, make.
+fn compared<'a>(mut tree: Tree<'_, 'a>, b: usize) -> Option<Dispatch<'a>> {
+    let Some(HostTerm::Cond(_, origin)) = &tree.from.tables.terms[b] else {
         return None;
     };
-    let tree = grown(from, b, cond)?;
     let groups = tree.grouped();
     let default = (0..groups.len()).max_by_key(|&i| (groups[i].1.len(), std::cmp::Reverse(i)))?;
     let others: Vec<_> = (0..groups.len()).filter(|&i| i != default).collect();
@@ -804,24 +1391,18 @@ fn tabulated<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
         return None;
     };
     let table: &CaseTable = from.tables.cases[b].as_ref()?;
-    let mut choices: Vec<Choice> = Vec::new();
-    let mut default = None;
-    for target in table.targets() {
-        let way = from.way((b, target));
-        let at = choices.iter().position(|c| c.way == way);
-        let at = at.unwrap_or_else(|| {
-            choices.push(Choice {
-                way,
-                values: Vec::new(),
-            });
-            choices.len() - 1
-        });
-        let listed = table.values.iter().filter(|(_, to)| *to == target);
-        choices[at].values.extend(listed.map(|(value, _)| value));
-        if table.default == Some(target) {
-            default = Some(at);
-        }
+    let mut listed: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
+    listed.extend(table.default.map(|target| (target, Vec::new())));
+    for &(value, target) in &table.values {
+        listed.entry(target).or_default().push(value);
     }
+    let default = table.default;
+    let default = default.and_then(|target| listed.keys().position(|&t| t == target));
+    let choice = |(target, values)| Choice {
+        way: from.way((b, target)),
+        values,
+    };
+    let choices = listed.into_iter().map(choice).collect();
     Some(Dispatch {
         folded: Vec::new(),
         selector: selector.clone(),
@@ -832,15 +1413,27 @@ fn tabulated<'a>(from: Original<'a>, b: usize) -> Option<Dispatch<'a>> {
 }
 
 /// Every block that dispatches, by block, in the order `order` first reaches
-/// them. A block folded into one dispatch starts none of its own.
+/// them. A block folded into one dispatch starts none of its own, and neither
+/// does a comparison in a tree that is too much work ([`MOST_WORK`]): part of it
+/// would be a `switch`, and trying each part is work again.
 pub fn find<'a>(from: Original<'a>, order: &[usize]) -> Vec<(usize, Dispatch<'a>)> {
     let mut found: Vec<(usize, Dispatch)> = Vec::new();
+    let blocks = Blocks::new(from);
+    let mut is_folded = vec![false; from.cfg.n()];
+    let mut stays = vec![false; from.cfg.n()];
     for &b in order {
-        if found.iter().any(|(_, d)| d.folded.contains(&b)) {
+        if is_folded[b] {
             continue;
         }
-        let dispatch = compared(from, b).or_else(|| tabulated(from, b));
-        found.extend(dispatch.map(|d| (b, d)));
+        let mut tree = (!stays[b]).then(|| grown(&blocks, b)).flatten();
+        if let Some(large) = tree.take_if(|tree| tree.is_too_much_work()) {
+            large.folded.iter().for_each(|&b| stays[b] = true);
+        }
+        let dispatch = tree.and_then(|tree| compared(tree, b));
+        if let Some(dispatch) = dispatch.or_else(|| tabulated(from, b)) {
+            dispatch.folded.iter().for_each(|&b| is_folded[b] = true);
+            found.push((b, dispatch));
+        }
     }
     found
 }
@@ -858,6 +1451,10 @@ mod tests {
 
     fn x() -> PreHirExpr {
         PreHirExpr::Var("x".into())
+    }
+
+    fn declared() -> Widths {
+        Widths::from([("x".to_string(), 32)])
     }
 
     fn compare(op: Op, value: i64) -> PreHirExpr {
@@ -900,8 +1497,7 @@ mod tests {
         ];
         for (op, machine) in ops {
             for constant in edges {
-                let test =
-                    test_of(&compare(op, i64::from(constant as i32)), &Widths::new()).unwrap();
+                let test = test_of(&compare(op, i64::from(constant as i32)), &declared()).unwrap();
                 for value in edges
                     .iter()
                     .flat_map(|e| [e.wrapping_sub(1), *e, e.wrapping_add(1)])
@@ -930,7 +1526,7 @@ mod tests {
             rhs: Box::new(PreHirExpr::Const(3, u32_ty())),
             ty: NirType::Bool,
         };
-        let test = test_of(&shifted, &Widths::new()).unwrap();
+        let test = test_of(&shifted, &declared()).unwrap();
         assert_eq!(test.base, x());
         assert_eq!(test.holds.ranges, [(5, 8)]);
         let outside = PreHirExpr::Unary {
@@ -938,7 +1534,7 @@ mod tests {
             expr: Box::new(shifted),
             ty: NirType::Bool,
         };
-        let outside = test_of(&outside, &Widths::new());
+        let outside = test_of(&outside, &declared());
         assert_eq!(
             outside.unwrap().holds.ranges,
             [(0, 4), (9, u64::from(u32::MAX))]
@@ -996,7 +1592,9 @@ mod tests {
             rhs,
             origin: StmtOrigin::NONE,
         };
-        let copied = |body: &[PreHirStmt], name| Copies::at_the_end_of(body, 32).resolve(var(name));
+        let widths = ["a", "b", "x"].map(|name| (name.to_string(), 32)).into();
+        let copied =
+            |body: &[PreHirStmt], name| Copies::at_the_end_of(body, 32, &widths).resolve(var(name));
         let mut body = vec![assign("a", var("x")), assign("b", var("a"))];
         assert_eq!(copied(&body, "b"), var("x"));
         body.push(assign("a", PreHirExpr::Const(1, u32_ty())));
@@ -1017,9 +1615,6 @@ mod tests {
         assert!(test_of(&test, &Widths::new()).is_none());
         let widths = Widths::from([("x".to_string(), 32)]);
         assert_eq!(test_of(&test, &widths).unwrap().bits, 32);
-        let mut names = Vec::new();
-        compared_untyped(&test, &mut names);
-        assert_eq!(names, ["x"]);
     }
 
     #[test]
@@ -1030,5 +1625,402 @@ mod tests {
         assert_eq!(moved_down(&all, 64, 7), all);
         let signed = satisfying(Op::SLt, 0, 64).unwrap();
         assert_eq!(signed.ranges, [(1 << 63, u64::MAX)]);
+    }
+
+    /// Sets of small values against a list of them.
+    #[test]
+    fn sets_hold_what_a_list_of_their_values_does() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005);
+            state = state.wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        for _ in 0..2_000 {
+            let mut some = || {
+                let count = below(6);
+                let ranges = (0..count).map(|_| {
+                    let low = below(32);
+                    (low, (low + below(6)).min(31))
+                });
+                Values::union(5, ranges.collect())
+            };
+            let (a, b) = (some(), some());
+            let has = |set: &Values, v: u64| set.iter().any(|x| x == v);
+            let (both, all) = (a.and(&b), a.ranges.iter().chain(&b.ranges).copied());
+            let either = Values::union(5, all.collect());
+            assert_eq!(either, a.or(&b));
+            for v in 0..32 {
+                assert_eq!(has(&both, v), has(&a, v) && has(&b, v), "{v}: {a:?} {b:?}");
+                assert_eq!(
+                    has(&either, v),
+                    has(&a, v) || has(&b, v),
+                    "{v}: {a:?} {b:?}"
+                );
+            }
+            assert!(both.ranges.is_sorted_by(|x, y| x.1 < y.0), "{both:?}");
+        }
+    }
+
+    /// Every name in it, whichever of the kinds listed the statement is.
+    #[test]
+    fn what_may_be_read_elsewhere_is_what_a_block_has_not_written() {
+        let var = |name: &str| PreHirExpr::Var(name.into());
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let end = |name: &str| HostTerm::Ret(Some(var(name)), StmtOrigin::NONE);
+        let left = PreHirStmt::Block(std::rc::Rc::new(vec![
+            PreHirStmt::Expr(var("called"), StmtOrigin::NONE),
+            PreHirStmt::Return(Some(var("left")), StmtOrigin::NONE),
+        ]));
+        let cfg = Cfg::new(vec![Term::Cond(1, 2), Term::Ret, Term::Ret]).unwrap();
+        let mut tables = HostTables {
+            bodies: vec![
+                vec![assign("a", var("x")), assign("b", var("a"))],
+                vec![assign("c", var("c"))],
+                vec![],
+            ],
+            terms: vec![
+                Some(HostTerm::Cond(var("b"), StmtOrigin::NONE)),
+                Some(end("c")),
+                Some(HostTerm::Leave(left)),
+            ],
+            cases: vec![None; 3],
+            empty: vec![false, false, true],
+        };
+        let own = EdgeReturns::from([((0, 2), end("own"))]);
+        let names = |tables: &HostTables| {
+            let from = Original {
+                cfg: &cfg,
+                tables,
+                own: &own,
+                computes_only: &[true; 3],
+                widths: &Widths::new(),
+            };
+            let read = Readers::names(from)?;
+            let mut read: Vec<String> = read.into_iter().map(String::from).collect();
+            read.sort_unstable();
+            Some(read)
+        };
+        let want = ["c", "called", "left", "own", "x"].map(String::from);
+        assert_eq!(names(&tables), Some(want.to_vec()));
+        // Its reads are not listed, so nothing is said.
+        tables.bodies[1].push(PreHirStmt::Label("l".into()));
+        assert_eq!(names(&tables), None);
+    }
+
+    /// Graphs of up to eight blocks, loops and self edges included, with every
+    /// kind of statement that may read a name, against the forward walk.
+    #[test]
+    fn the_view_drops_what_the_forward_walk_says_is_not_read() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005);
+            state = state.wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+        let var = |i: usize| PreHirExpr::Var(NAMES[i].into());
+        let assign = |i: usize, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(NAMES[i].into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let none = StmtOrigin::NONE;
+        let (mut graphs, mut kept, mut dropped) = (0, 0, 0);
+        while graphs < 3_000 {
+            let n = 1 + below(8);
+            let terms: Vec<Term> = (0..n)
+                .map(|_| match below(5) {
+                    0 => Term::Ret,
+                    1 => Term::Br(below(n)),
+                    2 => Term::switch([below(n), below(n), below(n)]),
+                    _ => Term::Cond(below(n), below(n)),
+                })
+                .collect();
+            let Ok(cfg) = Cfg::whole(terms, vec![0]) else {
+                continue;
+            };
+            graphs += 1;
+            // Mostly assignments, so that there are blocks to drop.
+            let statement = |below: &mut dyn FnMut(usize) -> usize| -> PreHirStmt {
+                let (x, y) = (var(below(4)), var(below(4)));
+                let inner = std::rc::Rc::new(vec![PreHirStmt::Expr(x.clone(), none)]);
+                match below(16) {
+                    0 => PreHirStmt::Expr(y, none),
+                    1 => PreHirStmt::Assign {
+                        lhs: PreHirLValue::Deref {
+                            ptr: Box::new(x),
+                            ty: u32_ty(),
+                        },
+                        rhs: y,
+                        origin: none,
+                    },
+                    2 => PreHirStmt::If {
+                        cond: y,
+                        then_body: inner,
+                        else_body: Default::default(),
+                        origin: none,
+                    },
+                    3 => PreHirStmt::If {
+                        cond: PreHirExpr::Const(1, NirType::Bool),
+                        then_body: vec![assign(below(4), y)].into(),
+                        else_body: inner,
+                        origin: none,
+                    },
+                    4 => PreHirStmt::Block(inner),
+                    5 => PreHirStmt::DoWhile {
+                        body: Default::default(),
+                        cond: y,
+                        origin: none,
+                    },
+                    6 => PreHirStmt::Return(Some(y), none),
+                    7 => PreHirStmt::Label("l".into()),
+                    8 => assign(below(4), PreHirExpr::Const(1, u32_ty())),
+                    _ => assign(below(4), y),
+                }
+            };
+            let bodies: Vec<Vec<PreHirStmt>> = (0..n)
+                .map(|_| (0..below(4)).map(|_| statement(&mut below)).collect())
+                .collect();
+            let terms: Vec<Option<HostTerm>> = (0..n)
+                .map(|b| {
+                    let x = var(below(4));
+                    match cfg.term(b) {
+                        Term::Br(_) => None,
+                        Term::Cond(..) => Some(HostTerm::Cond(x, none)),
+                        Term::Switch(_) => Some(HostTerm::Switch(x, none)),
+                        Term::Ret => Some(match below(3) {
+                            0 => HostTerm::Ret(None, none),
+                            1 => HostTerm::Ret(Some(x), none),
+                            _ => HostTerm::Leave(PreHirStmt::Block(
+                                vec![PreHirStmt::Expr(x, none), PreHirStmt::Return(None, none)]
+                                    .into(),
+                            )),
+                        }),
+                    }
+                })
+                .collect();
+            let mut own = EdgeReturns::new();
+            for b in 0..n {
+                for to in cfg.term(b).targets() {
+                    if below(5) == 0 {
+                        let value = (below(2) == 0).then(|| var(below(4)));
+                        own.insert((b, to), HostTerm::Ret(value, none));
+                    }
+                }
+            }
+            let computes_only: Vec<bool> = (0..n).map(|_| below(8) != 0).collect();
+            let tables = HostTables {
+                empty: bodies.iter().map(Vec::is_empty).collect(),
+                bodies,
+                terms,
+                cases: vec![None; n],
+            };
+            let from = Original {
+                cfg: &cfg,
+                tables: &tables,
+                own: &own,
+                computes_only: &computes_only,
+                widths: &Widths::new(),
+            };
+            let (view, checker) = (ReadAfter::new(from), Readers::new(from));
+            for b in 0..n {
+                for name in NAMES {
+                    let walked = from.is_read_after(b, vec![name]);
+                    assert_eq!(
+                        view.is_read_after(b, name),
+                        walked,
+                        "{name} after {b}: {cfg:?} {:?} {:?} {own:?}",
+                        tables.bodies,
+                        tables.terms
+                    );
+                }
+                let is_droppable = view.is_droppable(b);
+                assert_eq!(is_droppable, checker.is_droppable(b), "block {b}: {cfg:?}");
+                if !tables.bodies[b].is_empty() {
+                    match is_droppable {
+                        true => dropped += 1,
+                        false => kept += 1,
+                    }
+                }
+            }
+        }
+        // Both answers are common, so that each has been compared.
+        assert!(dropped > 500 && kept > 500, "{dropped} {kept}");
+    }
+
+    /// A loop of comparisons of `x`, each of which computes a value of its own
+    /// that nothing reads and a flag that the first block reads, and an `if` of
+    /// copies, as a loop's back edge has one. Walking forward from each block
+    /// goes round the loop once for each.
+    #[test]
+    fn a_loop_is_not_walked_once_for_each_block_asked_about() {
+        let count = 300;
+        let next = |b: usize| Term::Cond(count, (b + 1) % count);
+        let cfg = Cfg::whole((0..count).map(next).chain([Term::Ret]).collect(), vec![0]);
+        let cfg = cfg.expect("admitted");
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let one = || PreHirExpr::Const(1, u32_ty());
+        let mut bodies: Vec<Vec<PreHirStmt>> = (0..count)
+            .map(|b| vec![assign(&format!("t{b}"), one()), assign("flag", one())])
+            .collect();
+        let copy = PreHirStmt::If {
+            cond: x(),
+            then_body: vec![assign("copy", x())].into(),
+            else_body: Default::default(),
+            origin: StmtOrigin::NONE,
+        };
+        bodies[0] = vec![assign("seen", PreHirExpr::Var("flag".into())), copy];
+        bodies.push(Vec::new());
+        let asks = |b: usize| HostTerm::Cond(compare(Op::Eq, b as i64), StmtOrigin::NONE);
+        let end = HostTerm::Ret(None, StmtOrigin::NONE);
+        let tables = HostTables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
+            bodies,
+            terms: (0..count).map(asks).chain([end]).map(Some).collect(),
+            cases: vec![None; count + 1],
+        };
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; count + 1],
+            widths: &declared(),
+        };
+        WALKED.set(0);
+        let order: Vec<usize> = (0..=count).collect();
+        let found = find(from, &order);
+        // Every block was asked about. All but the first and the one before it,
+        // whose flag the first reads, are in one `switch`.
+        assert_eq!(found[0].1.folded.len(), count - 2);
+        assert!(WALKED.get() <= 4 * count, "{} blocks walked", WALKED.get());
+    }
+
+    /// A loop in which each block computes a value that the next one reads, so
+    /// that each answer is next door, and that the head reads as well. Following
+    /// each name all the way back from the head goes round the loop for each.
+    #[test]
+    fn a_value_read_next_door_is_not_followed_round_the_loop() {
+        let count = 300;
+        let next = |b: usize| Term::Cond(count, (b + 1) % count);
+        let cfg = Cfg::whole((0..count).map(next).chain([Term::Ret]).collect(), vec![0]);
+        let cfg = cfg.expect("admitted");
+        let assign = |name: String, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let value = |b: usize| format!("t{b}");
+        let read = |b: usize| assign("seen".into(), PreHirExpr::Var(value(b)));
+        let mut bodies: Vec<Vec<PreHirStmt>> = (0..count)
+            .map(|b| {
+                let one = PreHirExpr::Const(1, u32_ty());
+                vec![read((b + count - 1) % count), assign(value(b), one)]
+            })
+            .collect();
+        bodies[0].splice(0..0, (0..count).map(read));
+        bodies.push(Vec::new());
+        let tables = HostTables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
+            bodies,
+            terms: vec![None; count + 1],
+            cases: vec![None; count + 1],
+        };
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; count + 1],
+            widths: &declared(),
+        };
+        WALKED.set(0);
+        let view = ReadAfter::new(from);
+        assert!((0..count).all(|b| !view.is_droppable(b)));
+        assert!(WALKED.get() <= count, "{} blocks walked", WALKED.get());
+    }
+
+    /// Many blocks write one name, each going on to the next or leaving for a
+    /// long run of blocks that do not write it, at the end of which it is read.
+    /// Walking back anew for each writer goes up the run once for each.
+    #[test]
+    fn the_walk_for_a_name_is_kept_between_questions() {
+        let (writers, run) = (300, 300);
+        let writer = |b: usize| match b + 1 < writers {
+            true => Term::Cond(b + 1, writers),
+            false => Term::Br(writers),
+        };
+        let long = (writers..writers + run).map(|b| Term::Br(b + 1));
+        let terms = (0..writers).map(writer).chain(long).chain([Term::Ret]);
+        let cfg = Cfg::whole(terms.collect(), vec![0]).expect("admitted");
+        let assign = |name: &str, rhs| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.into()),
+            rhs,
+            origin: StmtOrigin::NONE,
+        };
+        let one = PreHirExpr::Const(1, u32_ty());
+        let mut bodies = vec![vec![assign("v", one)]; writers];
+        bodies.resize(writers + run, Vec::new());
+        bodies.push(vec![assign("seen", PreHirExpr::Var("v".into()))]);
+        let n = bodies.len();
+        let tables = HostTables {
+            empty: bodies.iter().map(Vec::is_empty).collect(),
+            bodies,
+            terms: vec![None; n],
+            cases: vec![None; n],
+        };
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &EdgeReturns::new(),
+            computes_only: &vec![true; n],
+            widths: &declared(),
+        };
+        WALKED.set(0);
+        let view = ReadAfter::new(from);
+        assert!((0..writers).all(|b| !view.is_droppable(b)));
+        assert!(
+            WALKED.get() <= writers + run,
+            "{} blocks walked",
+            WALKED.get()
+        );
+    }
+
+    /// A walk that recursed per block would not fit the thread.
+    #[test]
+    fn a_name_is_followed_down_a_long_function() {
+        let walk = || {
+            let count = 100_000;
+            let next = (1..=count).map(Term::Br);
+            let cfg = Cfg::new(next.chain([Term::Ret]).collect()).unwrap();
+            let last = PreHirExpr::Var("last".into());
+            let mut terms = vec![None; count];
+            terms.push(Some(HostTerm::Ret(Some(last), StmtOrigin::NONE)));
+            let n = cfg.n();
+            let tables = HostTables {
+                bodies: vec![Vec::new(); n],
+                terms,
+                cases: vec![None; n],
+                empty: vec![true; n],
+            };
+            let from = Original {
+                cfg: &cfg,
+                tables: &tables,
+                own: &EdgeReturns::new(),
+                computes_only: &vec![true; n],
+                widths: &Widths::new(),
+            };
+            assert!(from.is_read_after(0, vec!["last"]));
+            assert!(!from.is_read_after(0, vec!["nowhere"]));
+        };
+        let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(walk);
+        thread.expect("a thread").join().expect("no panic");
     }
 }

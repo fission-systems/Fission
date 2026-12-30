@@ -31,8 +31,6 @@ riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fclass.s r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
-riscv64 fclass.d r0 fission F "Classify Instruction": rd gets a 10-bit mask with one bit set; Fission leaves rd unchanged
 
 # loongarch64
 loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state
@@ -120,9 +118,6 @@ ppc64 vsbox refused unsupported 6.11.1: AES
 ppc64 divdeo flags2 qemu 3.3.9.1: OV is set when the quotient does not fit in 64 signed bits
 
 # mips64
-mips64 dsllv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
-mips64 dsrlv r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
-mips64 dsrav r0 fission DSLLV/DSRLV/DSRAV: the shift amount is the low-order 6 bits of rs
 mips64 ins.top r2 fission INS: the 32-bit result is sign-extended
 mips64 wsbh r0 fission WSBH: the 32-bit result is sign-extended
 mips64 nmadd.s f0 fission NMADD.fmt/NMSUB.fmt: fd = -((fs * ft) +- fr)

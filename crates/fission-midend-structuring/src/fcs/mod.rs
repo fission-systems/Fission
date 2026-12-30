@@ -3,7 +3,9 @@
 //! An experiment, not a default driver: nothing here runs unless
 //! `FISSION_FCS=1` is set, and then only as one more candidate in
 //! `try_alternative_structurings` (owner decision, 2026-12-19: standalone;
-//! 2026-12-19, later: an opt-in, default-off hook so `verify` can judge it). The specification is
+//! 2026-12-19, later: an opt-in, default-off hook so `verify` can judge it), or
+//! `FISSION_FCS=only`, which makes it the only structurer
+//! (`docs/proposals/2026-12-25-fcs-linear-planner.md`, step 10). The specification is
 //! `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`; section numbers in the
 //! module docs refer to it. No quality, speed or novelty claim is made.
 //!
@@ -14,8 +16,8 @@
 //! - [`oracle`]: exhaustive enumeration, independent of the chart (§5.2);
 //! - [`chart`]: Exact, Restricted and Bounded region charts (§5);
 //! - `bound`: what a full chart must spend, known before it is filled;
-//! - [`planner`]: one pass over the dominator tree, for loop-free graphs of any
-//!   size; only tests call it;
+//! - [`planner`]: one pass over the dominator tree, for any graph with one entry,
+//!   loops and irreducible cycles included; what [`host`] plans with;
 //! - [`seed`]: the certificate with every edge a `goto`, for any graph;
 //! - [`emit`]: certificate to statements over opaque host-lowered pieces (§7);
 //! - [`check`]: the independent local checker (§7);
@@ -49,7 +51,7 @@ use std::slice::from_ref;
 
 pub use cert::{After, Arm, Cost, Edge, Exit, LoopForm, Region};
 pub use cfg::{Cfg, Decline, Term};
-pub use chart::{Config, Family, Label, LastPlan, Mode, Outcome, Plan, plan};
+pub use chart::{Config, Family, Label, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
 pub use emit::{Case, CaseTable, LoopTest, Stmt, Tables, materialize};
 pub use oracle::{OracleResult, oracle};

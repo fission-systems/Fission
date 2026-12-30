@@ -170,7 +170,6 @@ cargo-flamegraph.trace/
 /scripts/benchmark/
 /scripts/corpus/*
 !/scripts/corpus/build_real_programs.sh
-/scripts/gdt_extract_signatures.py
 /scripts/check_no_fission_analysis_dependency.sh
 /scripts/check_signatures_canonical_data.sh
 # benchmark/ is local-only scratch, never committed (ADR 0032).
@@ -178,8 +177,9 @@ cargo-flamegraph.trace/
 # vendor/ — local read-only reference corpus, never committed. No trailing slash,
 # so a local symlink in its place is ignored too.
 /vendor
-# Packer inputs (`.gdt`, JSON and other sources only the packers open) stay
-# untracked; the packed output is committed under `crates/` (ADR 0022).
+# Packer inputs (`.gdt`, JSON and other sources only the Rust packers in
+# `fission-signatures` open) stay untracked; the packed output is committed
+# under `crates/` (ADR 0022).
 /utils/source/
 
 # Scratch and temp files

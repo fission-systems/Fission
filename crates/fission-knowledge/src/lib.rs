@@ -268,7 +268,9 @@ pub struct BinaryTargetFacts<'a> {
     /// and/or the GNU ABI tag note, not assumed from the format alone.
     pub os: Option<&'a str>,
     /// Positive source-language detection; `None` means no language-specific
-    /// marker was found. Any non-C marker defers FKB application.
+    /// marker was found and uses the C consumer language. Known markers map
+    /// to the canonical FKB applicability names (`c`, `cpp`, `rust`, `go`);
+    /// unknown markers defer FKB application.
     pub language: Option<&'a str>,
 }
 
@@ -278,12 +280,31 @@ pub struct BinaryTargetFacts<'a> {
 /// bare-metal and other ELF images, so it needs further evidence. A
 /// `.note.ABI-tag` section decides when there is one: it must carry a GNU ABI
 /// tag whose OS is Linux (0), so FreeBSD, OpenBSD, standalone/embedded and
-/// unknown ABI tags fail closed. Shared libraries carry no such note; without
-/// one, a glibc symbol version (`GLIBC_…`) is accepted instead.
+/// unknown ABI tags fail closed. Shared libraries and musl images carry no
+/// such note; without one, a glibc symbol version (`GLIBC_…`) or a musl
+/// program interpreter (`PT_INTERP` naming `ld-musl-<arch>.so.1`) is accepted
+/// instead.
+///
+/// A static musl image has no interpreter, ABI note or glibc versions. When
+/// the loader finds positive musl-only symbol or data markers, call
+/// [`elf_linux_os_with_evidence`]; the ELF header alone, including OSABI SYSV
+/// and a static link, is never Linux evidence.
 pub fn elf_linux_os<'a>(
     data: &[u8],
     note_abi_tag: Option<&[u8]>,
     symbol_versions: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    elf_linux_os_with_evidence(data, note_abi_tag, symbol_versions, false)
+}
+
+/// Like [`elf_linux_os`], with an additional positive musl-only marker found
+/// by the loader (a musl start symbol or allocated-data marker) for an image
+/// whose ELF header has no other Linux evidence.
+pub fn elf_linux_os_with_evidence<'a>(
+    data: &[u8],
+    note_abi_tag: Option<&[u8]>,
+    symbol_versions: impl IntoIterator<Item = &'a str>,
+    musl_marker: bool,
 ) -> Option<&'static str> {
     if data.len() < 16 || &data[..4] != b"\x7fELF" {
         return None;
@@ -297,22 +318,139 @@ pub fn elf_linux_os<'a>(
         3 => Some("linux"),
         0 => match note_abi_tag {
             Some(note) => note_contains_gnu_linux_abi(note, little),
-            None => symbol_versions
-                .into_iter()
-                .any(|version| version.starts_with("GLIBC_")),
+            None => {
+                symbol_versions
+                    .into_iter()
+                    .any(|version| version.starts_with("GLIBC_"))
+                    || elf_has_musl_interpreter(data)
+                    || musl_marker
+            }
         }
         .then_some("linux"),
         _ => None,
     }
 }
 
-fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
-    let bytes: [u8; 4] = note.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+/// Whether `path` is a musl dynamic loader path such as
+/// `/lib/ld-musl-x86_64.so.1`. Trailing NUL bytes are ignored.
+pub fn is_musl_loader_path(path: &[u8]) -> bool {
+    let mut end = path.len();
+    while end > 0 && path[end - 1] == 0 {
+        end -= 1;
+    }
+    let path = &path[..end];
+    if !path.starts_with(b"/") {
+        return false;
+    }
+    let Some(name) = path.rsplit(|&byte| byte == b'/').next() else {
+        return false;
+    };
+    let Some(token) = name.strip_prefix(b"ld-musl-") else {
+        return false;
+    };
+    let Some(token) = token.strip_suffix(b".so.1") else {
+        return false;
+    };
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn read_elf_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
+    let bytes: [u8; 2] = data.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+    Some(if little {
+        u16::from_le_bytes(bytes)
+    } else {
+        u16::from_be_bytes(bytes)
+    })
+}
+
+fn read_elf_u32(data: &[u8], offset: usize, little: bool) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
     Some(if little {
         u32::from_le_bytes(bytes)
     } else {
         u32::from_be_bytes(bytes)
     })
+}
+
+fn read_elf_u64(data: &[u8], offset: usize, little: bool) -> Option<u64> {
+    let bytes: [u8; 8] = data.get(offset..offset.checked_add(8)?)?.try_into().ok()?;
+    Some(if little {
+        u64::from_le_bytes(bytes)
+    } else {
+        u64::from_be_bytes(bytes)
+    })
+}
+
+/// Recover the `PT_INTERP` program interpreter bytes from an ELF image, if
+/// well formed and present.
+fn elf_interpreter(data: &[u8]) -> Option<&[u8]> {
+    if data.len() < 16 || &data[..4] != b"\x7fELF" {
+        return None;
+    }
+    let little = match data[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let class = data[4];
+    let (phoff, phentsize, phnum, entry_size) = match class {
+        2 => (
+            read_elf_u64(data, 32, little)?,
+            read_elf_u16(data, 54, little)?,
+            read_elf_u16(data, 56, little)?,
+            56usize,
+        ),
+        1 => (
+            u64::from(read_elf_u32(data, 28, little)?),
+            read_elf_u16(data, 42, little)?,
+            read_elf_u16(data, 44, little)?,
+            32usize,
+        ),
+        _ => return None,
+    };
+    if phoff == 0 || phnum == 0 {
+        return None;
+    }
+    let phentsize = usize::from(phentsize);
+    if phentsize < entry_size {
+        return None;
+    }
+    let phoff = usize::try_from(phoff).ok()?;
+    for index in 0..usize::from(phnum) {
+        let offset = phoff.checked_add(index.checked_mul(phentsize)?)?;
+        let entry = data.get(offset..offset.checked_add(entry_size)?)?;
+        if read_elf_u32(entry, 0, little)? != 3 {
+            continue;
+        }
+        let (p_offset, p_filesz) = match class {
+            2 => (
+                read_elf_u64(entry, 8, little)?,
+                read_elf_u64(entry, 32, little)?,
+            ),
+            _ => (
+                u64::from(read_elf_u32(entry, 4, little)?),
+                u64::from(read_elf_u32(entry, 16, little)?),
+            ),
+        };
+        let start = usize::try_from(p_offset).ok()?;
+        let size = usize::try_from(p_filesz).ok()?;
+        if size == 0 || size > 4096 {
+            return None;
+        }
+        return data.get(start..start.checked_add(size)?);
+    }
+    None
+}
+
+fn elf_has_musl_interpreter(data: &[u8]) -> bool {
+    elf_interpreter(data).is_some_and(is_musl_loader_path)
+}
+
+fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
+    read_elf_u32(note, offset, little)
 }
 
 fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
@@ -359,13 +497,31 @@ fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
     false
 }
 
+/// Map a detected source-language marker to the canonical FKB applicability
+/// language name. A missing marker means C; unrecognised markers fail closed.
+fn canonical_language(language: Option<&str>) -> Option<&'static str> {
+    let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some("c");
+    };
+    match language.to_ascii_lowercase().as_str() {
+        "c" => Some("c"),
+        "c++" | "cpp" | "cpp_rtti" => Some("cpp"),
+        "rust" | "rust_vtable" => Some("rust"),
+        "go" | "golang" => Some("go"),
+        _ => None,
+    }
+}
+
 /// Build a fail-closed FKB ConsumerContext from loaded binary facts.
 ///
-/// FKB serves two targets: C on Linux x86-64 ELF, for which `fission-data`
-/// publishes knowledge, and C or C++ on Windows x86-64 PE, for images that
-/// users build from their own libraries (`fpk3 names`). Unknown OS, ABI or
-/// language evidence and other formats and architectures return `None` so
-/// callers defer knowledge application instead of guessing a target.
+/// FKB serves Linux x86-64 and AArch64 ELF and Windows x86-64 PE targets.
+/// Linux C knowledge is published by `fission-data`; images for the other
+/// targets come from libraries that users build themselves (`fpk3 names`).
+/// The detected language maps to a canonical applicability name (`c`, `cpp`,
+/// `rust`, `go`), and the resolver applies only records whose applicability
+/// covers it. Unknown OS, ABI or language evidence and other formats and
+/// architectures return `None` so callers defer knowledge application instead
+/// of guessing a target.
 pub fn consumer_context_from_binary_facts(
     facts: &BinaryTargetFacts<'_>,
 ) -> Option<ConsumerContext> {
@@ -400,34 +556,30 @@ pub fn consumer_context_from_binary_facts(
         "BE" | "BIG" => "big",
         _ => return None,
     };
-    if bitness != 64
-        || endianness != "little"
-        || !(processor.starts_with("x86") || processor == "amd64")
-    {
+    if bitness != 64 || endianness != "little" {
         return None;
     }
-    let language = facts
-        .language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    let language = match language.as_deref() {
-        None | Some("c") => "c",
-        // C++ is served on Windows only, where the knowledge is byte-identified
-        // names; the published Linux knowledge is verified for C.
-        Some("c++" | "cpp" | "cpp_rtti") if windows => "cpp",
-        Some(_) => return None,
+    let architecture = match processor.as_str() {
+        processor if processor.starts_with("x86") || matches!(processor, "amd64" | "x64") => {
+            "x86_64"
+        }
+        "aarch64" | "arm64" => "aarch64",
+        _ => return None,
     };
+    let language = canonical_language(facts.language)?;
     let abi = facts.abi?.trim().to_ascii_lowercase();
-    let (os, binary_format, data_model, abi_ref) = match (windows, abi.as_str()) {
-        (false, "gcc" | "clang" | "sysv" | "sysv-amd64") => {
+    let (os, binary_format, data_model, abi_ref) = match (windows, architecture, abi.as_str()) {
+        (false, "x86_64", "gcc" | "clang" | "sysv" | "sysv-amd64") => {
             ("linux", "elf", "LP64", "abi:sysv-amd64")
         }
-        (true, "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
+        (false, "aarch64", "default" | "gcc" | "clang" | "aapcs64") => {
+            ("linux", "elf", "LP64", "abi:aapcs64")
+        }
+        (true, "x86_64", "windows" | "msvc") => ("windows", "pe", "LLP64", "abi:ms-x64"),
         _ => return None,
     };
     let target = TargetContext {
-        architecture: "x86_64".to_owned(),
+        architecture: architecture.to_owned(),
         os: os.to_owned(),
         binary_format: binary_format.to_owned(),
         endianness: "little".to_owned(),

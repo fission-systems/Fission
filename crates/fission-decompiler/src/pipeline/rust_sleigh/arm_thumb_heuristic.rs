@@ -93,6 +93,15 @@ pub(crate) fn record_direct_call_targets(
     }
 }
 
+/// Drop what was recorded for one binary. A process that decompiles many
+/// calls this when it is done with one; the registry is otherwise kept for the
+/// life of the process.
+pub fn forget_thumb_call_targets(binary_hash: &str) {
+    if let Ok(mut registry) = THUMB_CALL_TARGETS.lock() {
+        registry.remove(binary_hash);
+    }
+}
+
 fn known_direct_call_target_mode(binary_hash: &str, decode_entry_address: u64) -> Option<bool> {
     THUMB_CALL_TARGETS
         .lock()
@@ -191,6 +200,21 @@ pub(crate) fn should_prefer_thumb_decode(
 mod tests {
     use super::*;
 
+    fn blx(target: u64) -> DecodedInstruction {
+        DecodedInstruction {
+            address: 0x1000,
+            bytes: vec![],
+            length: 4,
+            mnemonic: "blx".to_string(),
+            operands_text: format!("{target:#x}"),
+            flow_kind: fission_sleigh::runtime::DecodedFlowKind::Call,
+            direct_target: Some(target),
+            references: vec![],
+            pending_context_commits: vec![],
+            deferred_call_prefix: false,
+        }
+    }
+
     #[test]
     fn unaligned_address_is_always_thumb() {
         assert!(should_prefer_thumb_decode(
@@ -255,19 +279,19 @@ mod tests {
         // An ARM-mode caller doing `blx 0x8000250` -- BLX always flips mode,
         // so the target must be recorded as Thumb even though neither the
         // alignment fact nor the prologue bytes say so.
-        let instructions = vec![DecodedInstruction {
-            address: 0x1000,
-            bytes: vec![],
-            length: 4,
-            mnemonic: "blx".to_string(),
-            operands_text: "0x8000250".to_string(),
-            flow_kind: fission_sleigh::runtime::DecodedFlowKind::Call,
-            direct_target: Some(0x8000250),
-            references: vec![],
-            pending_context_commits: vec![],
-            deferred_call_prefix: false,
-        }];
+        let instructions = vec![blx(0x8000250)];
         record_direct_call_targets(hash, /* caller_was_thumb */ false, &instructions);
         assert!(should_prefer_thumb_decode(0x8000250, &bytes, 0, hash));
+    }
+
+    #[test]
+    fn forgotten_thumb_targets_are_gone() {
+        let (gone, kept) = ("test-bin-forgotten", "test-bin-kept");
+        for hash in [gone, kept] {
+            record_direct_call_targets(hash, /* caller_was_thumb */ false, &[blx(0x8000250)]);
+        }
+        forget_thumb_call_targets(gone);
+        assert_eq!(known_direct_call_target_mode(gone, 0x8000250), None);
+        assert_eq!(known_direct_call_target_mode(kept, 0x8000250), Some(true));
     }
 }

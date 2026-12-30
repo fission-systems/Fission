@@ -155,6 +155,7 @@ pub(super) fn call_result_definition_varnodes(
 /// read the integer call instead (`return x0`).
 fn call_result_read_as_float(
     pcode: &PcodeFunction,
+    userop_classes: &std::collections::HashMap<u32, fission_pcode_ir::UseropClass>,
     block_idx: usize,
     op_idx: usize,
     float_views: &[Varnode],
@@ -183,7 +184,7 @@ fn call_result_read_as_float(
             if op.inputs.iter().any(|input| overlaps(input, float_views)) {
                 return true;
             }
-            if op.opcode.is_call()
+            if fission_pcode_ir::clobbers_call_registers(op, userop_classes)
                 || op.inputs.iter().any(|input| overlaps(input, primary))
                 || op
                     .output
@@ -201,6 +202,80 @@ fn call_result_read_as_float(
     false
 }
 
+struct DefinitionIndex<'a> {
+    defs: HashMap<VarnodeKey, DefSite<'a>>,
+    def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>>,
+    block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
+}
+
+fn index_definitions<'a>(
+    pcode: &'a PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> DefinitionIndex<'a> {
+    let mut defs = HashMap::default();
+    let mut def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>> = HashMap::default();
+    let mut block_defs = Vec::with_capacity(pcode.blocks.len());
+    // SLEIGH models a call as a transfer, not a definition: `Call` carries
+    // the target and declares no output. Which register holds the result
+    // is a fact of the calling convention, and until it is stated here a
+    // read of that register after the call resolves to the last definition
+    // *before* it.
+    //
+    // At `-O0` that is wrong in one specific, very common way. Arguments
+    // are staged through the return register (`lea RAX, [..]; mov RSI,
+    // RAX`), so the definition standing when the call returns is an
+    // argument. Measured before this: `stat("/run/initctl", &s) < 0`
+    // lowered to `if (__buf < 0)` and `unlink(p) < 0` to `if (__name <
+    // 0)`, while an argument-less `getpid() < 0` was right -- there being
+    // no earlier definition to find.
+    let (primary_result_registers, float_result_registers) =
+        call_result_definition_varnodes(pcode, options);
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let mut block_def_map: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            let mut record = |vn: &Varnode| {
+                let key = VarnodeKey::from(vn);
+                let site = DefSite {
+                    block_idx,
+                    op_idx,
+                    _marker: std::marker::PhantomData,
+                };
+                block_def_map.entry(key.clone()).or_default().push(op_idx);
+                def_sites.entry(key.clone()).or_default().push(site);
+                defs.insert(key, site);
+            };
+            if let Some(output) = &op.output {
+                record(output);
+                continue;
+            }
+            let call = matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                && !op_is_lifted_return(block, op_idx);
+            if !call && !op_is_supervisor_call(options, op) {
+                continue;
+            }
+            primary_result_registers.iter().for_each(&mut record);
+            if call
+                && call_result_read_as_float(
+                    pcode,
+                    &options.userop_classes,
+                    block_idx,
+                    op_idx,
+                    &float_result_registers,
+                    &primary_result_registers,
+                )
+            {
+                float_result_registers.iter().for_each(record);
+            }
+        }
+        block_defs.push(block_def_map);
+    }
+    DefinitionIndex {
+        defs,
+        def_sites,
+        block_defs,
+    }
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(crate) fn new(
         pcode: &'a PcodeFunction,
@@ -216,96 +291,12 @@ impl<'a> PreviewBuilder<'a> {
         binary: Option<&'a LoadedBinary>,
         type_context: Option<&'a PreviewTypeContext>,
     ) -> Self {
-        let mut defs = HashMap::default();
-        let mut def_sites: HashMap<VarnodeKey, Vec<DefSite<'a>>> = HashMap::default();
-        let mut block_defs = Vec::with_capacity(pcode.blocks.len());
-        let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
-        for block in &pcode.blocks {
-            for op in &block.ops {
-                for input in &op.inputs {
-                    if input.is_constant {
-                        continue;
-                    }
-                    *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
-                }
-            }
-        }
-        // SLEIGH models a call as a transfer, not a definition: `Call` carries
-        // the target and declares no output. Which register holds the result
-        // is a fact of the calling convention, and until it is stated here a
-        // read of that register after the call resolves to the last definition
-        // *before* it.
-        //
-        // At `-O0` that is wrong in one specific, very common way. Arguments
-        // are staged through the return register (`lea RAX, [..]; mov RSI,
-        // RAX`), so the definition standing when the call returns is an
-        // argument. Measured before this: `stat("/run/initctl", &s) < 0`
-        // lowered to `if (__buf < 0)` and `unlink(p) < 0` to `if (__name <
-        // 0)`, while an argument-less `getpid() < 0` was right -- there being
-        // no earlier definition to find.
-        let (primary_result_registers, float_result_registers) =
-            call_result_definition_varnodes(pcode, options);
-        for (block_idx, block) in pcode.blocks.iter().enumerate() {
-            let mut block_def_map: HashMap<VarnodeKey, Vec<usize>> = HashMap::default();
-            for (op_idx, op) in block.ops.iter().enumerate() {
-                let record =
-                    |key: VarnodeKey,
-                     block_def_map: &mut HashMap<VarnodeKey, Vec<usize>>,
-                     def_sites: &mut HashMap<VarnodeKey, Vec<DefSite<'a>>>,
-                     defs: &mut HashMap<VarnodeKey, DefSite<'a>>| {
-                        let site = DefSite {
-                            block_idx,
-                            op_idx,
-                            _marker: std::marker::PhantomData,
-                        };
-                        block_def_map.entry(key.clone()).or_default().push(op_idx);
-                        def_sites.entry(key.clone()).or_default().push(site);
-                        defs.insert(key, site);
-                    };
-                if let Some(output) = &op.output {
-                    record(
-                        VarnodeKey::from(output),
-                        &mut block_def_map,
-                        &mut def_sites,
-                        &mut defs,
-                    );
-                } else if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                    && !op_is_lifted_return(block, op_idx)
-                {
-                    let float_result = call_result_read_as_float(
-                        pcode,
-                        block_idx,
-                        op_idx,
-                        &float_result_registers,
-                        &primary_result_registers,
-                    );
-                    let registers = primary_result_registers.iter().chain(
-                        float_result
-                            .then_some(float_result_registers.iter())
-                            .into_iter()
-                            .flatten(),
-                    );
-                    for vn in registers {
-                        record(
-                            VarnodeKey::from(vn),
-                            &mut block_def_map,
-                            &mut def_sites,
-                            &mut defs,
-                        );
-                    }
-                } else if op_is_supervisor_call(options, op) {
-                    for vn in &primary_result_registers {
-                        record(
-                            VarnodeKey::from(vn),
-                            &mut block_def_map,
-                            &mut def_sites,
-                            &mut defs,
-                        );
-                    }
-                }
-            }
-            block_defs.push(block_def_map);
-        }
+        let DefinitionIndex {
+            defs,
+            def_sites,
+            block_defs,
+        } = index_definitions(pcode, options);
+        let use_counts = count_varnode_uses(pcode);
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
         let target_key_to_index: HashMap<u64, usize> = block_target_keys
@@ -355,15 +346,7 @@ impl<'a> PreviewBuilder<'a> {
             &irreducible_edges,
         );
 
-        // Remove irreducible edges from downstream structuring passes.
-        for &(src, dst) in &irreducible_edges {
-            if let Some(succs) = successors.get_mut(src) {
-                succs.retain(|&s| s != dst);
-            }
-            if let Some(preds) = predecessors.get_mut(dst) {
-                preds.retain(|&p| p != src);
-            }
-        }
+        prune_irreducible_edges(&mut successors, &mut predecessors, &irreducible_edges);
         // Downstream structuring uses the pruned CFG. Keep cached CFG facts
         // aligned with this final successor/predecessor topology.
         let cfg_facts =
@@ -453,6 +436,7 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             current_function_name: None,
             operand_metatypes: HashMap::default(),
+            refined_operand_metatype_names: HashSet::default(),
             defs,
             def_sites,
             use_counts,
@@ -474,7 +458,7 @@ impl<'a> PreviewBuilder<'a> {
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
             composed_reads: super::ssa_composed_reads::ComposedReads::default(),
-            join_web: super::join_web::JoinWebState::default(),
+            join_web: super::join_web::JoinWebState::new(super::stale_reads::is_enabled()),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -506,6 +490,7 @@ impl<'a> PreviewBuilder<'a> {
             sized_global_index: std::sync::OnceLock::new(),
             global_name_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
+            register_origins: HashMap::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
@@ -530,47 +515,32 @@ impl<'a> PreviewBuilder<'a> {
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
-            stack_frame_size,
             stack_frame_backing: None,
-            entry_frame_pointer_established,
-            rbp_frame_bias,
-            rsp_prologue_delta_table,
-            rsp_frame_coordinate_table,
-            block_stack_pointer_deltas: block_stack_pointer_table.deltas,
-            stack_pointer_walk_gated,
-            stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
-            frame_pointer_holds_frame,
-            linear_exit_cache: BuilderCacheMap::default(),
-            linear_body_cache: BuilderCacheMap::default(),
-            active_linear_body_keys: BuilderCacheSet::default(),
-            active_conditional_tail_keys: BuilderCacheSet::default(),
+            frame: super::state::FrameLayoutState {
+                stack_frame_size,
+                entry_frame_pointer_established,
+                rbp_frame_bias,
+                rsp_prologue_delta_table,
+                rsp_frame_coordinate_table,
+                block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+                stack_pointer_walk_gated,
+                stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+                frame_pointer_holds_frame,
+            },
+            structuring: super::state::StructuringState::default(),
+            dispatch: super::state::DispatchState::default(),
             jump_targets_cache: None,
-            branchind_jump_table_exprs: HashMap::default(),
             string_literal_addresses: HashMap::default(),
             global_entry_read_names: HashSet::default(),
-            branchind_bound_probes: HashSet::default(),
-            branchind_jump_table_targets: HashMap::default(),
-            dispatch_entry_constants: None,
-            active_trace_id: None,
-            last_trace_id: None,
-            next_trace_id: 1,
-            lowering_site_depth: 0,
-            placement_site: None,
+            lowering: super::state::LoweringContext::default(),
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),
             current_stack_home_ptr: None,
-            active_switch_targets: HashSet::default(),
             telemetry: super::telemetry::BuilderTelemetry::default(),
-            structuring_start: None,
-            fas_virtual_edges: Vec::new(),
             lowered_block_stmts_cache: Default::default(),
             partial_gpr_live_binding_cache: Default::default(),
-            follow_blocks: Vec::new(),
-            failed_loop_subgraphs: HashSet::default(),
             lower_varnode_cache: Default::default(),
-            structured_body: None,
-            block_layout: Default::default(),
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),
@@ -595,11 +565,8 @@ impl<'a> PreviewBuilder<'a> {
             structuring_total_work_units: std::rc::Rc::new(std::cell::Cell::new(0)),
             resource_usage: std::rc::Rc::default(),
             active_loop_heads: Vec::new(),
-            varnode_redirect_depth: 0,
-            varnode_lowering_work: 0,
             phi_operand_values: Default::default(),
             explicit_def_sites: None,
-            diamond_select_depth: 0,
         };
         let mut b = b;
         // Before any isolated builder is forked from this one: each fork
@@ -608,4 +575,30 @@ impl<'a> PreviewBuilder<'a> {
         b.prepare_instruction_loops();
         b
     }
+}
+
+fn prune_irreducible_edges(
+    successors: &mut [Vec<usize>],
+    predecessors: &mut [Vec<usize>],
+    irreducible_edges: &HashSet<(usize, usize)>,
+) {
+    // Remove irreducible edges from downstream structuring passes.
+    for &(src, dst) in irreducible_edges {
+        if let Some(succs) = successors.get_mut(src) {
+            succs.retain(|&s| s != dst);
+        }
+        if let Some(preds) = predecessors.get_mut(dst) {
+            preds.retain(|&p| p != src);
+        }
+    }
+}
+
+/// How many p-code operands read each non-constant varnode.
+fn count_varnode_uses(pcode: &PcodeFunction) -> HashMap<VarnodeKey, usize> {
+    let mut use_counts: HashMap<VarnodeKey, usize> = HashMap::default();
+    let ops = pcode.blocks.iter().flat_map(|block| &block.ops);
+    for input in ops.flat_map(|op| &op.inputs).filter(|i| !i.is_constant) {
+        *use_counts.entry(VarnodeKey::from(input)).or_insert(0) += 1;
+    }
+    use_counts
 }

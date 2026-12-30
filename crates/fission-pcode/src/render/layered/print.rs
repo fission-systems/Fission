@@ -144,7 +144,7 @@ pub(super) struct UnitDeclarations {
     pub(super) members: AggregateMembers,
     pub(super) include_stdio: bool,
     /// Names the unit declares as functions or objects.
-    ordinary: HashSet<String>,
+    pub(super) ordinary: HashSet<String>,
 }
 
 /// The declarations `printable` prints with. The caller holds the variant scope
@@ -159,7 +159,6 @@ pub(super) fn unit_declarations(
 ) -> UnitDeclarations {
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
-    let type_names = collect_undefined_surface_types(printable, options, type_context);
     let mut called_externs = collect_called_externs(printable);
     declare_internal_sentinels_as_printed(&mut called_externs, profile);
     let calls_stdio = called_externs
@@ -172,6 +171,7 @@ pub(super) fn unit_declarations(
     let include_stdio = function_uses_file_surface(printable) || calls_stdio;
     // Names this output declares as functions or objects are not types here.
     let ordinary = ordinary_names(printable, decls.keys().chain(called_externs.keys()));
+    let type_names = collect_undefined_surface_types(printable, options, type_context, &ordinary);
 
     let mut blocks = Vec::new();
     let abi = TargetCLayout::from_options(options);
@@ -251,6 +251,10 @@ pub(crate) fn render_prepared_print(
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
+    let global_decl_text = decls
+        .iter()
+        .map(|(name, ty)| (name.clone(), print_global_decl_type(ty, options)))
+        .collect();
     let unit = unit_declarations(
         &printable,
         decls,
@@ -259,6 +263,7 @@ pub(crate) fn render_prepared_print(
         type_context,
         profile,
     );
+    strip_clashing_surface_types(&mut printable, &unit.ordinary);
     let declarations: String = unit.blocks.iter().map(UnitDecl::text).collect();
     let (code, mut mappings) = super::super::printer::print_hir_function_with_address_spelling(
         &printable,
@@ -266,6 +271,8 @@ pub(crate) fn render_prepared_print(
         Some(&address_spelling),
         profile,
         definitions,
+        super::super::printer::CTarget::from_options(options),
+        global_decl_text,
     );
     // The type names C does not define, wherever the text above or the
     // function itself uses them (#2765). They go first: the aggregate members

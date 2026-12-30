@@ -145,7 +145,7 @@ runs:
         echo "llvm-as=$DIR/bin/llvm-as" >> "$GITHUB_OUTPUT"
         echo "opt=$DIR/bin/opt" >> "$GITHUB_OUTPUT"
     - name: Save the packages
-      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      if: steps.cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.dir }}/debs
