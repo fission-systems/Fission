@@ -664,11 +664,14 @@ fn convert_int(value: PreHirExpr, from: &NirType, to: &NirType) -> Option<PreHir
 
 /// For `dst = rhs`, `rhs` being the right-hand side after substitution: the
 /// expression over the alias root with `dst`'s exact value and type, composing
-/// the conversion of every step. `rhs` is either the alias root variable
-/// (`n`, the variable it read before substitution, may itself carry a view) or
-/// a cast to an integer type (a cast-copy: the assignment then converts again
-/// from the cast's type to `dst`'s). `None` when `dst` needs no spelling out
-/// or an operand is not an integer.
+/// the conversion of every step. `rhs` is the alias root variable (`n`, the
+/// variable it read before substitution, may itself carry a view), a cast to
+/// an integer type (a cast-copy: the assignment then converts again from the
+/// cast's type to `dst`'s), or a computed expression, converted from its own
+/// type. A root without a binding is a global, whose declaration this pass
+/// does not see: a cast to `dst`'s type is the assignment's conversion
+/// whatever that declaration is. `None` when `dst` needs no spelling out or an
+/// operand is not an integer.
 fn alias_explicit_value(
     dst: &str,
     n: Option<&str>,
@@ -684,7 +687,20 @@ fn alias_explicit_value(
         .map(|(value, ty)| (value.clone(), ty.clone()));
     let (base, base_ty) = match (inherited, rhs) {
         (Some(base), _) => base,
-        (None, PreHirExpr::Var(root)) => (rhs.clone(), types.get(root.as_str())?.clone()),
+        (None, PreHirExpr::Var(root)) => match types.get(root.as_str()) {
+            Some(root_ty) => (rhs.clone(), root_ty.clone()),
+            None => {
+                let dst_ty = types.get(dst)?;
+                if !matches!(dst_ty, NirType::Int { .. }) {
+                    return None;
+                }
+                let value = PreHirExpr::Cast {
+                    ty: dst_ty.clone(),
+                    expr: Box::new(rhs.clone()),
+                };
+                return Some((value, dst_ty.clone()));
+            }
+        },
         (
             None,
             PreHirExpr::Cast {
@@ -692,7 +708,7 @@ fn alias_explicit_value(
                 ..
             },
         ) => (rhs.clone(), cast_ty.clone()),
-        _ => return None,
+        (None, _) => (rhs.clone(), expr_type(rhs)),
     };
     let dst_ty = types.get(dst)?;
     let value = convert_int(base, &base_ty, dst_ty)?;
@@ -930,6 +946,9 @@ fn run(
                 // Single-read expression folding: the one consumer must be in
                 // this same run, which the substitution below enforces because
                 // the map is dropped at every boundary.
+                if let Some(view) = explicit {
+                    views.insert(dst.clone(), view);
+                }
                 map.insert(dst.clone(), rhs.clone());
                 folded.insert(dst.clone());
             }
@@ -1330,6 +1349,69 @@ mod tests {
         );
         assert_eq!(r.matches("Cast").count(), 1, "{r}");
         assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+    }
+
+    /// Run `xVar1:int = rhs; out:long = (long)xVar1` through the fold and the
+    /// late canonicalizer; return the surviving statement.
+    fn fold_then_sign_extend(rhs: PreHirExpr) -> String {
+        let mut xvar = temp("xVar1");
+        xvar.ty = int_ty(32, true);
+        let mut narrow = local("narrow");
+        narrow.ty = int_ty(32, false);
+        let mut out = local("out");
+        out.ty = int_ty(64, true);
+        let extended = PreHirExpr::Cast {
+            ty: int_ty(64, true),
+            expr: Box::new(var("xVar1")),
+        };
+        let mut f = func(
+            vec![xvar, narrow, out],
+            vec![set("xVar1", rhs), set("out", extended)],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut f);
+        assert_eq!(f.body.len(), 1, "{}", render(&f));
+        render(&f)
+    }
+
+    /// `xVar1:int = narrow:uint ^ 5; (long)xVar1` sign-extends. Folding the
+    /// unsigned expression in must not leave `(long)(narrow ^ 5)`, which C
+    /// zero-extends.
+    #[test]
+    fn a_folded_unsigned_expression_keeps_its_sign_extension() {
+        let r = fold_then_sign_extend(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Xor,
+            lhs: Box::new(var("narrow")),
+            rhs: Box::new(PreHirExpr::Const(5, int_ty(32, false))),
+            ty: int_ty(32, false),
+        });
+        assert!(
+            r.contains("Cast { ty: Int { bits: 32, signed: true }, expr: Binary"),
+            "{r}"
+        );
+    }
+
+    /// Negative control: a signed expression says its own extension.
+    #[test]
+    fn a_folded_signed_expression_gets_no_second_cast() {
+        let r = fold_then_sign_extend(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Xor,
+            lhs: Box::new(var("narrow")),
+            rhs: Box::new(PreHirExpr::Const(5, int_ty(32, false))),
+            ty: int_ty(32, true),
+        });
+        assert_eq!(r.matches("Cast").count(), 1, "{r}");
+    }
+
+    /// `xVar1:int = G0; (long)xVar1`, `G0` a global: no binding says how it is
+    /// declared, so the read keeps the type the copy converted it to.
+    #[test]
+    fn a_folded_global_read_keeps_its_sign_extension() {
+        let r = fold_then_sign_extend(var("G0"));
+        assert!(
+            r.contains("Cast { ty: Int { bits: 32, signed: true }, expr: Var(\"G0\") }"),
+            "{r}"
+        );
     }
 
     /// Same-width and non-cast uses get no view: the bare source replaces the
