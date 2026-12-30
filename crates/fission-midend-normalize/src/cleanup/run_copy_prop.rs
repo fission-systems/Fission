@@ -426,35 +426,91 @@ fn int_type(ty: &NirType) -> Option<IntType> {
     }
 }
 
+/// Wider than every integer type and signed, so it holds any integer exactly:
+/// the type of an operand nothing is known about, and of a cast to something
+/// other than an integer, which reads its operand's value.
+const EXACT_INTEGER: IntType = (u32::MAX, true);
+
+/// What a chain of C integer conversions computes from its first operand: the
+/// low `kept` bits, sign- or zero-extended to `extended` bits, zero above. Two
+/// chains over the same operand have the same value for every input exactly
+/// when these are equal.
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct ConversionChain {
+    kept: u32,
+    extended: u32,
+    sign_extended: bool,
+}
+
+impl ConversionChain {
+    fn of(first: IntType, conversions: impl IntoIterator<Item = IntType>) -> Self {
+        let (mut width, mut signed) = first;
+        let mut chain = Self {
+            kept: width,
+            extended: width,
+            sign_extended: false,
+        };
+        for (bits, to_signed) in conversions {
+            if bits > width {
+                // The new bits copy the top bit, which is zero unless the
+                // extension so far reaches it with the sign.
+                let top_is_sign =
+                    chain.extended == width && (chain.kept == width || chain.sign_extended);
+                if signed && top_is_sign {
+                    chain.sign_extended = true;
+                    chain.extended = bits;
+                }
+            } else {
+                chain.kept = chain.kept.min(bits);
+                chain.extended = chain.extended.min(bits);
+                chain.sign_extended &= chain.extended > chain.kept;
+            }
+            (width, signed) = (bits, to_signed);
+        }
+        chain
+    }
+}
+
+/// The type `root`'s innermost integer conversion starts from, and the integer
+/// casts written over it, innermost first.
+fn conversions_within(root: &PreHirExpr) -> (IntType, Vec<IntType>) {
+    let mut casts = Vec::new();
+    let mut base = root;
+    while let PreHirExpr::Cast { ty, expr } = base
+        && let Some(ty) = int_type(ty)
+    {
+        casts.push(ty);
+        base = expr;
+    }
+    // A conversion from something else (a float) is not one of the chain: the
+    // chain then starts at its result.
+    let first = int_type(&expr_type(base)).or_else(|| casts.pop());
+    casts.reverse();
+    (first.unwrap_or(EXACT_INTEGER), casts)
+}
+
 /// `root` after `conversions`, applied in order, as the operand of a cast to
-/// `outer`. A conversion is left out when C computes the same value without
-/// it: the one above keeps no more bits than it has, or it represents every
-/// value of what is below it.
+/// `outer`, without the conversions that do not change the value `outer` gets.
 fn operand_after_conversions(
     root: &PreHirExpr,
     conversions: &[IntType],
     outer: &NirType,
 ) -> PreHirExpr {
+    let (first, within) = conversions_within(root);
+    let outer = int_type(outer).unwrap_or(EXACT_INTEGER);
+    let value_of = |steps: &[IntType]| {
+        let chain = within.iter().chain(steps).copied().chain([outer]);
+        ConversionChain::of(first, chain)
+    };
+    let value = value_of(conversions);
     let mut steps = conversions.to_vec();
-    let mut i = 0;
-    while i < steps.len() {
-        let (bits, signed) = steps[i];
-        let above = steps.get(i + 1).copied().or_else(|| int_type(outer));
-        let below = match i {
-            0 => int_type(&expr_type(root)),
-            _ => Some(steps[i - 1]),
-        };
-        let idle = above.is_some_and(|(above_bits, _)| above_bits <= bits)
-            || below.is_some_and(|(below_bits, below_signed)| {
-                (below_bits, below_signed) == (bits, signed)
-                    || (below_bits < bits && (signed || !below_signed))
-            });
-        if idle {
-            steps.remove(i);
-            i = i.saturating_sub(1);
-        } else {
-            i += 1;
-        }
+    // Leaving one out can make another idle, so start over after each.
+    while let Some(shorter) = (0..steps.len()).find_map(|i| {
+        let mut shorter = steps.clone();
+        shorter.remove(i);
+        (value_of(&shorter) == value).then_some(shorter)
+    }) {
+        steps = shorter;
     }
     steps
         .into_iter()
@@ -1757,10 +1813,10 @@ mod tests {
     }
 
     /// The same for an expression folded into its one read, directly, through a
-    /// second alias, and under a cast-copy.
+    /// second alias, and under one or two casts.
     #[test]
     fn folding_an_expression_preserves_the_canonicalized_value_without_idle_casts() {
-        for steps in [&[0][..], &[0, 0], &[1], &[0, 1], &[1, 0]] {
+        for steps in [&[0][..], &[0, 0], &[1], &[2], &[0, 1], &[1, 0]] {
             let slots = 2 + steps.iter().map(|layers| 1 + layers).sum::<usize>();
             assert_no_mismatch(
                 alias_shape_mismatches(steps, false, true),
