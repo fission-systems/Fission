@@ -391,12 +391,18 @@ impl OsEnvironment for SystemEnv {
                     let m = self.machine.lock().expect("PcMachine lock poisoned");
                     let mut p = m.cpuid;
                     p.osxsave = (m.cpu.cr4 & crate::system::x86::cr4::OSXSAVE) != 0;
+                    p.xcr0 = m.cpu.xcr0;
                     p
                 };
                 if let Ok(cr4_reg) = emu.read_register_u64("CR4")
                     && (cr4_reg & crate::system::x86::cr4::OSXSAVE) != 0
                 {
                     profile.osxsave = true;
+                }
+                if let Ok(xcr0_reg) = emu.read_register_u64("XCR0")
+                    && (xcr0_reg & 1) != 0
+                {
+                    profile.xcr0 = xcr0_reg;
                 }
                 let res = query_cpuid(&profile, leaf, subleaf);
                 let Some(ptr) = emu.scratch_bytes(16) else {
