@@ -32,7 +32,7 @@ impl<'a> PreviewBuilder<'a> {
         if !self.x86_32_stack_call_args_enabled() {
             return self.x86_64_store_is_pushed_call_argument(block, op_idx);
         }
-        if self.stack_pointer_walk_gated {
+        if self.frame.stack_pointer_walk_gated {
             return self.x86_32_store_is_recovered_call_arg_unwalked(block, op_idx);
         }
         if op.opcode != PcodeOpcode::Store {
@@ -86,8 +86,8 @@ impl<'a> PreviewBuilder<'a> {
         // [wide]` read `local_4` back as the 3 and printed `wide(3)`. Until
         // those two keys are kept apart, such a function still drops the
         // pushes that reach the call, as before.
-        self.entry_frame_pointer_established
-            && self.frame_pointer_holds_frame
+        self.frame.entry_frame_pointer_established
+            && self.frame.frame_pointer_holds_frame
             && (self.x86_32_stack_push_store(op) && self.x86_32_push_reaches_call(block, op_idx)
                 || self.x86_32_store_feeds_call_argument_area(block, op_idx))
     }

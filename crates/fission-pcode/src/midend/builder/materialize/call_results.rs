@@ -17,18 +17,12 @@ impl<'a> PreviewBuilder<'a> {
         if op.inputs.len() < 3 || !op.inputs[2].is_constant {
             return false;
         }
-        let Some((next_idx, next_call)) =
-            block
-                .ops
-                .iter()
-                .enumerate()
-                .skip(op_idx + 1)
-                .find(|(_, candidate)| {
-                    matches!(
-                        candidate.opcode,
-                        PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                    )
-                })
+        let Some((next_idx, next_call)) = block
+            .ops
+            .iter()
+            .enumerate()
+            .skip(op_idx + 1)
+            .find(|(_, candidate)| self.clobbers_call_registers(candidate))
         else {
             return false;
         };

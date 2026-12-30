@@ -693,3 +693,27 @@ fn restoring_a_checkpoint_in_another_isa_mode_flushes_kept_translations() {
         "an unchanged mode flushed everything"
     );
 }
+
+#[test]
+fn signal_exit_sets_exit_reason_signal_and_report_field() {
+    let mut emu = fixture_emulator();
+    emu.raise_signal(6);
+    emu.metrics.exit_reason = None;
+    let outcome = emu.run_until_pc(0).expect("run");
+    assert_eq!(outcome, RunOutcome::ProcessExited);
+    assert_eq!(emu.exit_signal, Some(6));
+    assert_eq!(emu.metrics.exit_reason.as_deref(), Some("signal"));
+
+    let report = crate::metrics::SandboxMetricsReport::from_run(
+        "probe",
+        "ELF64",
+        true,
+        emu.pc,
+        emu.metrics.clone(),
+        None,
+    )
+    .with_exit_signal(emu.exit_signal);
+    let json = serde_json::to_value(&report).expect("serialize");
+    assert_eq!(json["exit_signal"], 6);
+    assert_eq!(json["metrics"]["exit_reason"], "signal");
+}

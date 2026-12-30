@@ -2042,3 +2042,118 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
          {refused_by_the_count} targets that use the name more than once"
     );
 }
+
+#[test]
+fn presentation_preserves_protected_landing_pad_after_return() {
+    let mut func = HirFunction {
+        name: "catcher".into(),
+        return_type: int_ty(32, true),
+        body: vec![
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "thrower".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Const(1, int_ty(32, true))),
+                Default::default(),
+            ),
+            HirStmt::Label("block_landing_pad".into()),
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__cxa_begin_catch".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Const(100, int_ty(32, true))),
+                Default::default(),
+            ),
+        ],
+        protected_labels: vec!["block_landing_pad".into()],
+        ..Default::default()
+    };
+
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+
+    assert!(
+        func.body
+            .iter()
+            .any(|s| matches!(s, HirStmt::Label(l) if l == "block_landing_pad")),
+        "protected landing-pad label must survive presentation: {:?}",
+        func.body
+    );
+    assert!(
+        func.body.iter().any(|s| matches!(
+            s,
+            HirStmt::Expr(HirExpr::Call { target, .. }, _) if target == "__cxa_begin_catch"
+        )),
+        "landing-pad handler body must survive presentation: {:?}",
+        func.body
+    );
+}
+
+#[test]
+fn presentation_report_records_convergence_and_metrics() {
+    let mut func = HirFunction {
+        name: "identity".into(),
+        params: vec![param("param_1")],
+        locals: vec![],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int_ty(32, true),
+                expr: Box::new(HirExpr::Var("param_1".into())),
+            }),
+            Default::default(),
+        )],
+        return_type: int_ty(32, true),
+        ..Default::default()
+    };
+
+    let report = apply_hir_presentation_with_globals_reported(&mut func, &HashSet::new());
+
+    assert!(!report.rolled_back);
+    assert!(report.violation_codes.is_empty());
+    assert_eq!(
+        report.termination,
+        fission_midend_core::ir::FixpointTermination::Converged
+    );
+    assert_eq!(report.rounds, 1);
+    assert_eq!(report.metrics.before.stmts, 1);
+    assert_eq!(report.metrics.after.stmts, 1);
+    assert_eq!(report.metrics.before.casts, 1);
+    assert_eq!(report.metrics.after.casts, 0);
+    assert_eq!(report.metrics.candidate, None);
+    assert_eq!(report.metrics.effect_candidate, None);
+}
+
+#[test]
+fn presentation_report_records_firewall_rollback_and_sorted_violation_codes() {
+    let mut func = HirFunction {
+        name: "dangling".into(),
+        params: vec![],
+        locals: vec![],
+        body: vec![HirStmt::Goto("L_missing".into())],
+        return_type: int_ty(32, true),
+        ..Default::default()
+    };
+    let original = func.clone();
+
+    let report = apply_hir_presentation_with_globals_reported(&mut func, &HashSet::new());
+
+    assert!(report.rolled_back);
+    assert_eq!(report.renames, Vec::new());
+    assert_eq!(report.violation_codes, vec!["dangling_goto"]);
+    assert_eq!(report.metrics.before.gotos, 1);
+    assert_eq!(report.metrics.after, report.metrics.before);
+    assert!(report.metrics.candidate.is_some());
+    assert!(report.metrics.effect_candidate.is_some());
+    assert_eq!(func, original);
+}

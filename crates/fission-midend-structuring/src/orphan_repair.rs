@@ -169,7 +169,7 @@ pub fn try_repair_orphan_gotos(
         for label in orphans {
             let block_idx = find_block_index_by_label(host, &label)?;
             let fragment = emit_orphan_target_block(host, block_idx).ok()?;
-            body.extend(fragment);
+            append_orphan_fragment(&mut body, fragment);
             repaired_any = true;
         }
 
@@ -186,5 +186,57 @@ pub fn try_repair_orphan_gotos(
         None
     } else {
         Some(body)
+    }
+}
+
+fn append_orphan_fragment(body: &mut Vec<PreHirStmt>, fragment: Vec<PreHirStmt>) {
+    // Never let a falling-through body (or an earlier appended
+    // fragment) run straight into a label emitted only for an orphan
+    // goto.
+    if !tail_always_transfers(body) {
+        body.push(PreHirStmt::Return(None, Default::default()));
+    }
+    body.extend(fragment);
+}
+
+fn tail_always_transfers(stmts: &[PreHirStmt]) -> bool {
+    let after_last_label = stmts
+        .iter()
+        .rposition(|stmt| matches!(stmt, PreHirStmt::Label(_)))
+        .map_or(stmts, |idx| &stmts[idx + 1..]);
+    after_last_label.iter().any(|stmt| match stmt {
+        PreHirStmt::Goto(_) => true,
+        other => crate::guarded_tail::stmt_always_terminates(other),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_midend_prehir::PreHirExpr;
+
+    #[test]
+    fn tail_always_transfers_distinguishes_fallthrough_from_transfer() {
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: Default::default(),
+                target: "out_of_mem".to_string(),
+                args: Vec::new(),
+                ty: fission_midend_core::ir::NirType::Unknown,
+            },
+            Default::default(),
+        );
+        assert!(!tail_always_transfers(&[call.clone()]));
+        assert!(tail_always_transfers(&[PreHirStmt::Goto("lbl".into())]));
+        assert!(tail_always_transfers(&[PreHirStmt::Return(
+            None,
+            Default::default()
+        )]));
+        // A label after an earlier return is reachable and falls through.
+        assert!(!tail_always_transfers(&[
+            PreHirStmt::Return(None, Default::default()),
+            PreHirStmt::Label("b".into()),
+            call,
+        ]));
     }
 }

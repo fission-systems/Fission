@@ -9,13 +9,13 @@ use crate::PcodeBasicBlock;
 use crate::midend::builder::join_web::{
     JoinWebDecline, JoinWebPlacement, JoinWebRepairFailure, JoinWebSeed, unassigned_temp_reads,
 };
-use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::builder::materialize::test_support::{in_forced_fcs_run, test_options};
 use crate::midend::support::LoweringSite;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
 const LR: u64 = 0x58;
 
-fn reg(offset: u64) -> Varnode {
+pub(super) fn reg(offset: u64) -> Varnode {
     Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
         offset,
@@ -180,7 +180,7 @@ fn join_block(index: u32, start: u64) -> PcodeBasicBlock {
     )
 }
 
-fn options() -> MlilPreviewOptions {
+pub(super) fn options() -> MlilPreviewOptions {
     let mut options = test_options();
     options.calling_convention = CallingConvention::Arm32;
     options.is_64bit = false;
@@ -306,7 +306,7 @@ fn movw_movt_then_join(base: u64, lo: i64, hi: i64) -> Vec<PcodeOp> {
     ops
 }
 
-fn two_nested_movw_movt_arms() -> PcodeFunction {
+pub(super) fn two_nested_movw_movt_arms() -> PcodeFunction {
     nested_arms(
         movw_movt_then_join(0x3000, 0x4530, 6),
         movw_movt_then_join(0x4000, 0x1111, 7),
@@ -1275,43 +1275,69 @@ fn a_conditional_copy_snapshot_that_reads_a_web_register_declines_the_rebuild() 
 #[test]
 fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
     use crate::midend::builder::join_web::LAST_GUARD_STAGE;
-    use crate::midend::builder::{record_register_origin, take_register_origins};
 
     let pcode = branch_block_reading_a_web_through_a_flag();
     let options = options();
 
     for (name, expected) in [("independent_condition", true), ("lr", false)] {
-        let previous_origins = take_register_origins();
         let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
         let mut checkpoint = None;
         first
-            .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint)
+            .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint, &mut None)
             .expect("first pass");
         let seed = first.join_web.repair.take().expect("repairable web");
         let checkpoint = checkpoint.expect("prelude checkpoint");
-        take_register_origins();
-        for (name, &(offset, size)) in &checkpoint.origins {
-            record_register_origin(name, offset, size);
-        }
         let mut fresh = checkpoint.builder;
         fresh.join_web.seed = Some(std::rc::Rc::new(seed));
         // Branch 7 has no operation touching lr. With no recorded origin
         // for the hardware name, only reader_names can reject this condition.
-        assert!(!crate::midend::builder::snapshot_register_origins().contains_key("lr"));
+        assert!(!fresh.register_origins.contains_key("lr"));
         fresh.insert_test_conditional_edge(7, var(name));
         let _ = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
         let accepted = fresh.prepare_join_web_emission();
         let stage = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
-        take_register_origins();
-        for (name, (offset, size)) in previous_origins {
-            record_register_origin(&name, offset, size);
-        }
         assert_eq!(accepted, expected, "snapshot {name}: {stage:?}");
         assert_eq!(
             stage.as_deref(),
             if expected { None } else { Some("prepare#6") }
         );
     }
+}
+
+#[test]
+fn register_origins_isolate_observed_and_rejected_forks_and_merge_accepted_ones() {
+    use fission_midend_structuring::StructuringHost;
+
+    let pcode = branch_block_reading_a_web_through_a_flag();
+    let options = options();
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    builder.record_register_origin("parent", 0x10, 8);
+
+    // Discarded observation never mutates parent.
+    let _ = builder.lower_observed(|obs| {
+        obs.record_register_origin("observed", 0x20, 4);
+        Ok(())
+    });
+    assert!(!builder.register_origins.contains_key("observed"));
+
+    // Declined isolated fork never mutates parent.
+    let _ = builder.lower_isolated(|iso| {
+        iso.record_register_origin("declined", 0x30, 4);
+        Ok::<Option<()>, MlilPreviewError>(None)
+    });
+    assert!(!builder.register_origins.contains_key("declined"));
+
+    // Accepted isolated fork merges new origins while preserving parent entries.
+    let accepted = builder
+        .lower_isolated(|iso| {
+            iso.record_register_origin("parent", 0x99, 1);
+            iso.record_register_origin("accepted", 0x40, 8);
+            Ok(Some(()))
+        })
+        .expect("isolated ok");
+    assert_eq!(accepted, Some(()));
+    assert_eq!(builder.register_origins.get("parent"), Some(&(0x10, 8)));
+    assert_eq!(builder.register_origins.get("accepted"), Some(&(0x40, 8)));
 }
 
 #[test]
@@ -1459,13 +1485,13 @@ fn an_isolated_structuring_fork_cannot_hide_a_violation_or_its_web_reads() {
 fn a_cached_dispatch_expression_used_away_from_its_block_declines_in_release_too() {
     let (mut fresh, _seed) = rebuilt_builder(&reevaluated_across_a_later_write());
     fresh.join_web.aborted.set(None);
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 3,
         op_idx: 0,
     });
     fresh.guard_cached_expr_at_own_block(3);
     assert_eq!(fresh.join_web.aborted.get(), None, "own block is fine");
-    fresh.placement_site = Some(LoweringSite {
+    fresh.lowering.placement_site = Some(LoweringSite {
         block_idx: 4,
         op_idx: 0,
     });
@@ -1527,7 +1553,7 @@ fn a_web_read_placed_at_an_unknown_site_declines_the_rebuild() {
         block_idx: 3,
         op_idx: 1,
     });
-    fresh.placement_site = None;
+    fresh.lowering.placement_site = None;
     fresh.join_web.pin = None;
     fresh.note_join_web_read_result(&reg(LR), &Ok(PreHirExpr::Var(name)));
     assert_eq!(fresh.join_web.placements.len(), 1);
@@ -1953,6 +1979,205 @@ fn must_assigned_follows_do_while_for_switch_break_and_continue() {
         do_while(vec![when_c(vec![PreHirStmt::Continue]), set("m")]),
         read("m")
     ]));
+}
+
+/// `switch (c) { case 1: first; case 2: second; default: default } m`.
+fn switch_then_read_m(
+    [first, second, default]: [Vec<PreHirStmt>; 3],
+) -> crate::midend::PreHirFunction {
+    use std::rc::Rc;
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    let case = |value, body| PreHirSwitchCase {
+        values: vec![value],
+        body: Rc::new(body),
+    };
+    let switch = PreHirStmt::Switch {
+        expr: var("c"),
+        cases: vec![case(1, first), case(2, second)],
+        default: Rc::new(default),
+        origin: Default::default(),
+    };
+    function.body = vec![switch, read("m")];
+    function
+}
+
+/// In an FCS run what follows a `switch` is reached by the arms that break or
+/// run off their end, and by no other way: with a `default`, some arm always
+/// runs.
+#[test]
+fn a_switch_is_left_only_the_ways_its_arms_leave_it() {
+    use crate::midend::builder::join_web::reads_before_assignment_past;
+    let names = vec!["m".to_string()];
+    let unassigned_after =
+        |arms| reads_before_assignment_past(&switch_then_read_m(arms), &names, &[], true);
+    let sets = || vec![set("m")];
+    let breaks = || vec![set("m"), PreHirStmt::Break];
+    let returns = || vec![PreHirStmt::Return(None, Default::default())];
+    let breaks_early = || vec![branch_on_c(vec![PreHirStmt::Break], vec![]), set("m")];
+
+    assert!(
+        !unassigned_after([sets(), sets(), sets()]),
+        "every arm sets"
+    );
+    assert!(!unassigned_after([breaks(), sets(), breaks()]));
+    assert!(
+        !unassigned_after([returns(), sets(), sets()]),
+        "an arm that returns does not come here"
+    );
+    assert!(
+        unassigned_after([sets(), sets(), vec![]]),
+        "no `default`: a value without a case comes here directly"
+    );
+    assert!(
+        unassigned_after([vec![], sets(), sets()]),
+        "a case that runs off its end leaves the switch, not for the next one"
+    );
+    assert!(
+        unassigned_after([sets(), sets(), vec![read("c")]]),
+        "a `default` that runs off its end"
+    );
+    assert!(unassigned_after([breaks_early(), sets(), sets()]));
+    assert!(unassigned_after([sets(), sets(), breaks_early()]));
+}
+
+/// A default run also goes from a `switch` straight to the statement after it,
+/// `default` or not, so what only the arms assign is not assigned there.
+/// Default output is decided with that edge.
+#[test]
+fn a_default_run_goes_from_a_switch_straight_past_its_arms() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    let names = vec!["m".to_string()];
+    let sets = || vec![set("m")];
+    let returns = || vec![PreHirStmt::Return(None, Default::default())];
+    for arms in [[sets(), sets(), sets()], [returns(), sets(), sets()]] {
+        assert!(reads_before_assignment(&switch_then_read_m(arms), &names));
+    }
+}
+
+/// `for (; cond;) body`, without its test when `cond` is `None`.
+fn for_testing(cond: Option<PreHirExpr>, body: Vec<PreHirStmt>) -> PreHirStmt {
+    PreHirStmt::For {
+        init: None,
+        cond,
+        update: None,
+        body: std::rc::Rc::new(body),
+        origin: Default::default(),
+    }
+}
+
+/// `while`, `do .. while` and `for` loops around `body` that test `value`.
+fn loops_testing(value: i64, body: Vec<PreHirStmt>) -> [PreHirStmt; 3] {
+    let cond = || PreHirExpr::Const(value, NirType::Bool);
+    [
+        PreHirStmt::While {
+            cond: cond(),
+            body: std::rc::Rc::new(body.clone()),
+            origin: Default::default(),
+        },
+        PreHirStmt::DoWhile {
+            body: std::rc::Rc::new(body.clone()),
+            cond: cond(),
+            origin: Default::default(),
+        },
+        for_testing(Some(cond()), body),
+    ]
+}
+
+/// `while (1)`, `do .. while (1)`, `for (;;)` and `for (; 1;)` around `body`.
+fn endless_loops(body: Vec<PreHirStmt>) -> [PreHirStmt; 4] {
+    let [pre_tested, post_tested, counted] = loops_testing(1, body.clone());
+    [pre_tested, post_tested, for_testing(None, body), counted]
+}
+
+/// `first; m`.
+fn then_read_m(first: PreHirStmt) -> crate::midend::PreHirFunction {
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    function.body = vec![first, read("m")];
+    function
+}
+
+/// In an FCS run a loop whose test is never false is left only by a `break` or
+/// a jump: what every way to a `break` assigns is assigned after the loop.
+#[test]
+fn an_endless_loop_is_left_only_by_its_breaks_in_an_fcs_run() {
+    use crate::midend::builder::join_web::reads_before_assignment_past;
+    let names = vec!["m".to_string()];
+    let unassigned_after =
+        |stmt| reads_before_assignment_past(&then_read_m(stmt), &names, &[], true);
+    let when_c = |stmt| branch_on_c(vec![stmt], vec![]);
+
+    for stmt in endless_loops(vec![set("m"), PreHirStmt::Break]) {
+        assert!(!unassigned_after(stmt), "assigned before the only `break`");
+    }
+    for stmt in endless_loops(assigns_m_then_breaks()) {
+        assert!(
+            !unassigned_after(stmt),
+            "`continue` does not leave the loop"
+        );
+    }
+    for stmt in endless_loops(vec![when_c(PreHirStmt::Break), set("m")]) {
+        assert!(unassigned_after(stmt), "a `break` before the assignment");
+    }
+    for stmt in endless_loops(vec![set("x")]) {
+        assert!(
+            !unassigned_after(stmt),
+            "nothing comes past a loop without a `break`"
+        );
+    }
+    for stmt in loops_testing(0, vec![set("x")]) {
+        assert!(
+            unassigned_after(stmt),
+            "a test that is false leaves the loop"
+        );
+    }
+    let tested = PreHirStmt::While {
+        cond: var("c"),
+        body: std::rc::Rc::new(vec![set("m"), PreHirStmt::Break]),
+        origin: Default::default(),
+    };
+    assert!(
+        unassigned_after(tested),
+        "a test that may be false passes over the loop"
+    );
+}
+
+/// `if (c) continue; m = ..; break;`, the body of a loop that is left with `m`
+/// assigned. Its `continue` reaches the test without `m`, in all four forms.
+fn assigns_m_then_breaks() -> Vec<PreHirStmt> {
+    vec![
+        branch_on_c(vec![PreHirStmt::Continue], vec![]),
+        set("m"),
+        PreHirStmt::Break,
+    ]
+}
+
+/// A default run also passes over a loop whose test is never false: default
+/// output is decided with that edge.
+#[test]
+fn a_default_run_goes_past_an_endless_loop() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    let names = vec!["m".to_string()];
+    for stmt in endless_loops(assigns_m_then_breaks()) {
+        assert!(reads_before_assignment(&then_read_m(stmt), &names));
+    }
+}
+
+/// Being an FCS run is what selects those edges, for a `switch` as for a loop.
+#[test]
+fn an_fcs_run_follows_the_edges_the_statements_take() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    if !in_forced_fcs_run(concat!(
+        module_path!(),
+        "::an_fcs_run_follows_the_edges_the_statements_take"
+    )) {
+        return;
+    }
+    let names = vec!["m".to_string()];
+    let arms = [vec![set("m")], vec![set("m")], vec![set("m")]];
+    assert!(!reads_before_assignment(&switch_then_read_m(arms), &names));
+    for stmt in endless_loops(assigns_m_then_breaks()) {
+        assert!(!reads_before_assignment(&then_read_m(stmt), &names));
+    }
 }
 
 #[test]

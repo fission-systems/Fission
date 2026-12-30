@@ -12,11 +12,32 @@ use fission_midend_prehir::ir::PreHirStmt;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
+pub type MetatypeNameSet = std::collections::HashSet<String, rustc_hash::FxBuildHasher>;
+
 thread_local! {
     pub static GLOBAL_SYMBOL_CONTEXT: RefCell<Option<GlobalSymbolContext>> = RefCell::new(None);
     pub static PROTECTED_LSDA_LABELS: RefCell<HashSet<String>> =
         RefCell::new(HashSet::new());
     static CALLS_CHANGE_STORAGE: Cell<bool> = const { Cell::new(false) };
+    static ENTRY_READS_IN_LOOPS: Cell<bool> = const { Cell::new(false) };
+    static OPERAND_METATYPE_NAMES: RefCell<MetatypeNameSet> =
+        RefCell::new(MetatypeNameSet::default());
+}
+
+/// Borrow the operand-metatype binding names installed for the current normalize
+/// call without cloning.
+pub(crate) fn with_operand_metatype_names<R>(f: impl FnOnce(&MetatypeNameSet) -> R) -> R {
+    OPERAND_METATYPE_NAMES.with(|slot| {
+        let borrowed = slot.borrow();
+        f(&borrowed)
+    })
+}
+
+/// Whether entry-parameter promotion also reads loop conditions, loop headers
+/// and the bodies it otherwise passes over. False unless the installed context
+/// sets [`NormalizeContext::entry_reads_in_loops`].
+pub(crate) fn entry_reads_in_loops() -> bool {
+    ENTRY_READS_IN_LOOPS.get()
 }
 
 /// Global symbol facts used by constant-pointer recovery.
@@ -68,6 +89,27 @@ pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
         .collect()
 }
 
+/// Runs `run` as for a function whose only file-scope storage is `g`, or that
+/// has none, with [`NormalizeContext::calls_change_storage`] as given.
+#[cfg(test)]
+pub(crate) fn with_storage_context<T>(
+    g_is_global: bool,
+    calls_change_storage: bool,
+    run: impl FnOnce() -> T,
+) -> T {
+    let storage_names = g_is_global.then(|| "g".to_string());
+    let context = NormalizeContext {
+        global_symbols: Some(GlobalSymbolContext {
+            storage_names: storage_names.into_iter().collect(),
+            ..Default::default()
+        }),
+        calls_change_storage,
+        ..Default::default()
+    };
+    let _guard = NormalizeContextGuard::install(&context);
+    run()
+}
+
 /// The other-width spellings of this function's string literals; empty when
 /// no context is installed. See
 /// [`GlobalSymbolContext::string_literal_alternates`].
@@ -90,6 +132,18 @@ pub struct NormalizeContext {
     /// can put two tests of one global into one nest. The default path does
     /// not set it, so its output does not depend on this.
     pub calls_change_storage: bool,
+    /// Entry-parameter promotion counts a register read in a loop, a `switch`
+    /// or a loop's condition or header like any other. Set for a body nested by
+    /// FCS, which may hold a function's only read of an argument there. The
+    /// other drivers' bodies keep the narrower walk, so default output does not
+    /// depend on this; widening it for them changes what they print and is a
+    /// change of its own.
+    pub entry_reads_in_loops: bool,
+    /// Binding names whose types were refined from p-code operand metatypes
+    /// during lowering. Passed explicitly from Builder to Normalize (BA-02)
+    /// so `type_flow` seeds them at `EvidenceStrength::Semantic` without a
+    /// cross-crate thread-local channel.
+    pub operand_metatype_names: MetatypeNameSet,
 }
 
 impl NormalizeContext {
@@ -101,6 +155,8 @@ impl NormalizeContext {
             global_symbols: Some(global_symbols),
             protected_lsda_labels: protected_lsda_labels.into_iter().collect(),
             calls_change_storage: false,
+            entry_reads_in_loops: false,
+            operand_metatype_names: MetatypeNameSet::default(),
         }
     }
 }
@@ -112,6 +168,8 @@ pub struct NormalizeContextGuard {
     previous_global: Option<GlobalSymbolContext>,
     previous_protected: HashSet<String>,
     previous_calls_change_storage: bool,
+    previous_entry_reads_in_loops: bool,
+    previous_operand_metatypes: MetatypeNameSet,
     active: bool,
 }
 
@@ -129,10 +187,20 @@ impl NormalizeContextGuard {
         });
         let previous_calls_change_storage =
             CALLS_CHANGE_STORAGE.replace(context.calls_change_storage);
+        let previous_entry_reads_in_loops =
+            ENTRY_READS_IN_LOOPS.replace(context.entry_reads_in_loops);
+        let previous_operand_metatypes = OPERAND_METATYPE_NAMES.with(|slot| {
+            std::mem::replace(
+                &mut *slot.borrow_mut(),
+                context.operand_metatype_names.clone(),
+            )
+        });
         Self {
             previous_global,
             previous_protected,
             previous_calls_change_storage,
+            previous_entry_reads_in_loops,
+            previous_operand_metatypes,
             active: true,
         }
     }
@@ -152,6 +220,10 @@ impl NormalizeContextGuard {
             *slot.borrow_mut() = std::mem::take(&mut self.previous_protected);
         });
         CALLS_CHANGE_STORAGE.set(self.previous_calls_change_storage);
+        ENTRY_READS_IN_LOOPS.set(self.previous_entry_reads_in_loops);
+        OPERAND_METATYPE_NAMES.with(|slot| {
+            *slot.borrow_mut() = std::mem::take(&mut self.previous_operand_metatypes);
+        });
         self.active = false;
     }
 }
@@ -229,5 +301,26 @@ mod tests {
         PROTECTED_LSDA_LABELS.with(|slot| {
             *slot.borrow_mut() = previous_protected;
         });
+    }
+
+    #[test]
+    fn restores_operand_metatype_names_on_scope_exit_and_unwind() {
+        let mut outer = NormalizeContext::default();
+        outer.operand_metatype_names.insert("outer_var".to_string());
+        let _outer_guard = NormalizeContextGuard::install(&outer);
+        assert!(with_operand_metatype_names(|set| set.contains("outer_var")));
+
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            let mut inner = NormalizeContext::default();
+            inner.operand_metatype_names.insert("inner_var".to_string());
+            let _inner_guard = NormalizeContextGuard::install(&inner);
+            assert!(with_operand_metatype_names(|set| set.contains("inner_var")));
+            assert!(with_operand_metatype_names(|set| !set.contains("outer_var")));
+            panic!("synthetic unwind");
+        }));
+        assert!(unwind.is_err());
+
+        assert!(with_operand_metatype_names(|set| set.contains("outer_var")));
+        assert!(with_operand_metatype_names(|set| !set.contains("inner_var")));
     }
 }

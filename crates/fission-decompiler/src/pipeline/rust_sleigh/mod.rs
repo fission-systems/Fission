@@ -8,6 +8,7 @@ mod evidence;
 mod incomplete;
 mod language_support;
 
+pub use arm_thumb_heuristic::forget_thumb_call_targets;
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;
 pub use incomplete::{IncompleteLift, IncompleteLiftCause};
@@ -48,13 +49,14 @@ mod pipeline;
 mod probe;
 mod render_finish;
 
-pub(crate) use decode::language_userops;
+pub(crate) use decode::{language_userops, set_userops};
 pub(crate) use pipeline::format_cancellation_error;
 pub use pipeline::{
     LiftedFunction, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,
     lift_function_pcode,
 };
 pub(crate) use render_finish::apply_spec_overrides;
+pub use render_finish::return_thunk_targets;
 pub use render_finish::{
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
