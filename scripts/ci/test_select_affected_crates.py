@@ -39,6 +39,7 @@ def matrix(**inputs):
     values = {"parallel_lanes": True, "partitions": 1, "partition_by_package": False,
               "crates": "fission-pcode",
               "run_interactive_runtime_tests": False, "run_script_emulator_tests": False,
+              "run_emulator_jit_tests": False,
               "run_emulator_softfloat_check": False, "run_cli_alt_feature_checks": False,
               "run_sentry_tests": False, **inputs,
               "text_format": lambda template, *args: template.format(*args)}
@@ -204,7 +205,7 @@ class RootFileSelectionTests(unittest.TestCase):
     def test_macos_tests_run_on_push_only_for_their_packages(self):
         workflow_text = workflow("ci.yml")
         tested = re.search(r'\n  test-macos:\n.*?crates: "([^"]+)"', workflow_text, re.S)[1].split(",")
-        self.assertEqual(len(tested), 4)
+        self.assertEqual(len(tested), 5)
         self.assertFalse(skipped_flags({tested[0]})["run_macos_test"])
         self.assertTrue(skipped_flags({"fission-dynamic", "fission-cli"})["run_macos_test"])
         gate = next(g for g in GATES if g.flag == "run_macos_test")
@@ -348,7 +349,7 @@ class AffectedPackagesTests(unittest.TestCase):
     def test_the_extras_lane_runs_exactly_when_it_has_a_step(self):
         conditions = re.findall(r"if: \$\{\{ (inputs\.[^}]+?) && matrix\.lane != 'core' \}\}",
                                 workflow("reusable-run-tests.yml"))
-        self.assertEqual(len(conditions), 6, conditions)
+        self.assertEqual(len(conditions), 7, conditions)
         for partitions in (1, 2, 3):
             self.assertNotIn({"lane": "extras"}, matrix(partitions=partitions))
             for condition in conditions:
@@ -361,14 +362,14 @@ class AffectedPackagesTests(unittest.TestCase):
         suites = dict(re.findall(r"if: \$\{\{ inputs\.(run_\w+) && matrix\.lane != 'core' \}\}\n"
                                  r"        shell: bash\n"
                                  r"        run: bash scripts/ci/feature_suite\.sh (\w+)", text))
-        self.assertEqual(len(suites), 5, suites)
+        self.assertEqual(len(suites), 6, suites)
         script = (REPO / "scripts/ci/feature_suite.sh").read_text(encoding="utf-8")
         cases = dict(re.findall(r"^  (\w+)\)\n(.*?);;", script, re.M | re.S))
         install = re.search(r"- name: Install cargo-nextest\n(?:        #.*\n)*        if: (.*)\n", text)[1]
         heavy = workflow("ci-heavy.yml").split("\n  test-linux-full:\n", 1)[1].split("\n\n  ", 1)[0]
         nextest = {flag for flag, suite in suites.items() if "cargo nextest" in cases[suite]}
         self.assertEqual(nextest, {"run_interactive_runtime_tests", "run_script_emulator_tests",
-                                   "run_sentry_tests"})
+                                   "run_emulator_jit_tests", "run_sentry_tests"})
         for flag in nextest:
             self.assertIn(f"inputs.{flag} ", install, flag)
             self.assertIn(f"{flag}: true", heavy, flag)

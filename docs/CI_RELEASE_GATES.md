@@ -30,7 +30,7 @@ Each test suite runs once per change:
 |---|---|
 | nextest and doctests of the selected packages | the core jobs; doctests follow nextest in the same job, on what it built. A job that divides the tests (`K/2`) runs all the doctests in part 1; one that divides the packages runs its own packages' doctests |
 | `fission-dynamic` with `interactive_runtime`, `fission-script` with `emulator` | the core jobs when `fission-cli` is selected, because its default features turn both on; otherwise their own steps in the extras job |
-| emulator softfloat check, alternate CLI feature checks | the extras job, when the owner is selected |
+| `fission-emulator` with `jit`, emulator softfloat check, alternate CLI feature checks | the extras job, when the owner is selected |
 | Sentry telemetry tests | the extras job when their inputs change (`SENTRY` in `scripts/ci/change_plan.py`); Heavy runs them nightly |
 | Linux debugger job (`test-linux-debugger`) | only when the change selects the debugger and the core jobs do not build all of `fission-cli`, `fission-debug-native` and `fission-dynamic`, for example a change to only `crates/fission-dynamic/tests/` |
 

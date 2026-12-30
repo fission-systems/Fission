@@ -28,7 +28,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 6] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -38,6 +38,11 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
         "run_script_emulator_tests",
         "script_emulator",
         "Test optional features (script emulator)",
+    ),
+    (
+        "run_emulator_jit_tests",
+        "emulator_jit",
+        "Test optional features (emulator JIT)",
     ),
     (
         "run_emulator_softfloat_check",

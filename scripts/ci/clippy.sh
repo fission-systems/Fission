@@ -68,3 +68,8 @@ if lints_package fission-cli; then
   echo "+ ${cmd[*]}" >&2
   "${cmd[@]}"
 fi
+if lints_package fission-emulator; then
+  cmd=(cargo clippy -p fission-emulator --features jit --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity)
+  echo "+ ${cmd[*]}" >&2
+  "${cmd[@]}"
+fi
