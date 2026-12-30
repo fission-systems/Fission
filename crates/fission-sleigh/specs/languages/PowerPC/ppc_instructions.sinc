@@ -1675,7 +1675,7 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	local r:8 = fused_multiply_add(fA, fC, fB);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1695,7 +1695,7 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	local r:8 = fused_multiply_add(fA, fC, fB);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1717,7 +1717,7 @@
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	local r:8 = float2float(tmp2);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1738,7 +1738,7 @@
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_add(fA, fC, fB);
 	local r:8 = float2float(tmp2);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1759,7 +1759,7 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	local r:8 = fused_multiply_sub(fA, fC, fB);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1779,7 +1779,7 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	local r:8 = fused_multiply_sub(fA, fC, fB);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1801,7 +1801,7 @@
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	local r:8 = float2float(tmp2);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1822,7 +1822,7 @@
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_sub(fA, fC, fB);
 	local r:8 = float2float(tmp2);
-	fD = r ^ (zext(!nan(r)) << 63);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);

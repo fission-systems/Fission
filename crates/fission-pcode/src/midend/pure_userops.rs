@@ -35,6 +35,23 @@ const M68K_ROUNDS_TOWARD_ZERO: u64 = 0x10;
 /// that division undefined, so to C the value is `new`.
 const M68K_DIVISION_RESULT: &str = "division_result";
 
+/// The negation inside a fused `-(a * b + c)` or `c - a * b`: it leaves a NaN's
+/// sign alone, which C does not say of its `-` either way.
+fn negates(name: &str) -> bool {
+    name == "negate_unless_nan"
+}
+
+/// SPARC's 32-bit divides: the low word of this quotient. The instruction
+/// gives the nearest word to a quotient that does not fit in one, which is a
+/// division C leaves undefined.
+fn divides(name: &str) -> Option<PcodeOpcode> {
+    match name {
+        "saturating_divide" => Some(PcodeOpcode::IntDiv),
+        "signed_saturating_divide" => Some(PcodeOpcode::IntSDiv),
+        _ => None,
+    }
+}
+
 /// Whether the user operation `name` only computes a value from its operands
 /// (and, for a vector configuration, from the hart's fixed vector length).
 /// It touches no memory, status or register but its output, and transfers no
@@ -47,6 +64,8 @@ fn computes_only_a_value(name: &str) -> bool {
         || matches!(name, "fused_multiply_add" | "fused_multiply_sub")
         || converts_format(name)
         || matches!(name, M68K_ROUND_TO_INTEGER | M68K_DIVISION_RESULT)
+        || negates(name)
+        || divides(name).is_some()
         || ExtendedOp::from_name(name).is_some()
 }
 
@@ -61,8 +80,10 @@ pub(super) fn writes_only_memory(name: &str) -> bool {
 enum Rewrite {
     /// `a * b` combined with `c` by this opcode, then converted if `narrows`.
     MultiplyAdd { combine: PcodeOpcode, narrows: bool },
-    /// A [`PcodeOpcode::FloatFloat2Float`] of the operand.
-    Convert,
+    /// This float operation of the one operand.
+    Unary(PcodeOpcode),
+    /// The low part of this quotient of the two operands.
+    Divide(PcodeOpcode),
     /// A [`PcodeOpcode::Copy`] of the last operand.
     LastOperand,
     /// The same operation as a [`PcodeOpcode::ValueUserOp`]; a register takes
@@ -85,10 +106,18 @@ impl Rewrite {
         if !computes_only_a_value(name) {
             return None;
         }
+        if let (Some(opcode), 3) = (divides(name), op.inputs.len()) {
+            return Some(Self::Divide(opcode));
+        }
         let combine = match name {
             "fused_multiply_add" if op.inputs.len() == 4 => PcodeOpcode::FloatAdd,
             "fused_multiply_sub" if op.inputs.len() == 4 => PcodeOpcode::FloatSub,
-            _ if converts_format(name) && op.inputs.len() == 2 => return Some(Self::Convert),
+            _ if converts_format(name) && op.inputs.len() == 2 => {
+                return Some(Self::Unary(PcodeOpcode::FloatFloat2Float));
+            }
+            _ if negates(name) && op.inputs.len() == 2 => {
+                return Some(Self::Unary(PcodeOpcode::FloatNeg));
+            }
             M68K_DIVISION_RESULT if op.inputs.len() == 4 => return Some(Self::LastOperand),
             _ => {
                 return Some(Self::Value {
@@ -108,7 +137,8 @@ impl Rewrite {
         match self {
             Self::MultiplyAdd { narrows: true, .. } => 2,
             Self::MultiplyAdd { .. } => 1,
-            Self::Convert | Self::LastOperand => 0,
+            Self::Unary(_) | Self::LastOperand => 0,
+            Self::Divide(_) => 1,
             Self::Value {
                 through_temporary,
                 keeps,
@@ -124,9 +154,16 @@ impl Rewrite {
         mut temporary: impl FnMut(u32) -> Varnode,
     ) -> Vec<(PcodeOpcode, Varnode, Vec<Varnode>)> {
         let (combine, narrows) = match self {
-            Self::Convert => {
-                let operand = vec![op.inputs[1].clone()];
-                return vec![(PcodeOpcode::FloatFloat2Float, out.clone(), operand)];
+            Self::Unary(opcode) => {
+                return vec![(opcode, out.clone(), vec![op.inputs[1].clone()])];
+            }
+            Self::Divide(opcode) => {
+                let quotient = temporary(op.inputs[1].size);
+                let low = vec![quotient.clone(), Varnode::constant(0, 4)];
+                return vec![
+                    (opcode, quotient, op.inputs[1..].to_vec()),
+                    (PcodeOpcode::SubPiece, out.clone(), low),
+                ];
             }
             Self::MultiplyAdd { combine, narrows } => (combine, narrows),
             Self::LastOperand => {
@@ -479,21 +516,44 @@ mod tests {
     }
 
     #[test]
-    fn a_single_format_load_or_store_is_a_conversion() {
-        for name in [
-            "ppc_double_from_single",
-            "ppc_single_from_double",
-            "m68k_memory_from_extended",
-            "m68k_extended_from_memory",
+    fn a_userop_c_has_an_operator_for_is_that_operation() {
+        for (name, opcode) in [
+            ("ppc_double_from_single", PcodeOpcode::FloatFloat2Float),
+            ("ppc_single_from_double", PcodeOpcode::FloatFloat2Float),
+            ("m68k_memory_from_extended", PcodeOpcode::FloatFloat2Float),
+            ("m68k_extended_from_memory", PcodeOpcode::FloatFloat2Float),
+            ("negate_unless_nan", PcodeOpcode::FloatNeg),
         ] {
             let (mut func, userops) = function(name, double(24));
             func.blocks[0].ops[1].inputs.truncate(2);
-            let plain = with_plain_pure_userops(&func, &userops).expect("a conversion");
+            let plain = with_plain_pure_userops(&func, &userops).expect("a float operation");
             let ops = &plain.blocks[0].ops;
-            assert_eq!(ops[1].opcode, PcodeOpcode::FloatFloat2Float);
+            assert_eq!(ops[1].opcode, opcode, "{name}");
             assert_eq!(ops[1].inputs, [double(0)]);
             assert_eq!(ops[1].output, Some(double(24)));
             assert_eq!(ops.len(), 4);
+        }
+    }
+
+    #[test]
+    fn a_saturating_divide_is_the_low_word_of_the_quotient() {
+        for (name, opcode) in [
+            ("saturating_divide", PcodeOpcode::IntDiv),
+            ("signed_saturating_divide", PcodeOpcode::IntSDiv),
+        ] {
+            let mut word = double(24);
+            word.size = 4;
+            let (mut func, userops) = function(name, word.clone());
+            func.blocks[0].ops[1].inputs.truncate(3);
+            let plain = with_plain_pure_userops(&func, &userops).expect("a divide");
+            let ops = &plain.blocks[0].ops;
+            let quotient = ops[1].output.clone().expect("the quotient");
+            assert_eq!((ops[1].opcode, quotient.size), (opcode, 8), "{name}");
+            assert_eq!(ops[1].inputs, [double(0), double(8)]);
+            assert_eq!(ops[2].opcode, PcodeOpcode::SubPiece);
+            assert_eq!(ops[2].inputs, [quotient, Varnode::constant(0, 4)]);
+            assert_eq!(ops[2].output, Some(word));
+            assert_eq!(ops.len(), 5);
         }
     }
 

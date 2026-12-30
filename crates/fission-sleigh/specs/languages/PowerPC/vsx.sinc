@@ -1180,7 +1180,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_add(a_0, b_0, t_0);
-	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
+	local r_0:8 = negate_unless_nan(x_0);
 	XT[64,64] = r_0;
 }
 
@@ -1241,7 +1241,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_add(a_0, t_0, b_0);
-	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
+	local r_0:8 = negate_unless_nan(x_0);
 	XT[64,64] = r_0;
 }
 
@@ -1315,7 +1315,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_sub(a_0, b_0, t_0);
-	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
+	local r_0:8 = negate_unless_nan(x_0);
 	XT[64,64] = r_0;
 }
 
@@ -1348,7 +1348,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_sub(a_0, t_0, b_0);
-	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
+	local r_0:8 = negate_unless_nan(x_0);
 	XT[64,64] = r_0;
 }
 
@@ -2384,7 +2384,7 @@ define pcodeop vsx300_80;
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_add(a_0, b_0, t_0);
 	local y_0:8 = float2float(x_0);
-	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
+	local r_0:8 = negate_unless_nan(y_0);
 	XT[64,64] = r_0;
 }
 
@@ -2395,7 +2395,7 @@ define pcodeop vsx300_80;
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_add(a_0, t_0, b_0);
 	local y_0:8 = float2float(x_0);
-	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
+	local r_0:8 = negate_unless_nan(y_0);
 	XT[64,64] = r_0;
 }
 
@@ -2406,7 +2406,7 @@ define pcodeop vsx300_80;
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_sub(a_0, b_0, t_0);
 	local y_0:8 = float2float(x_0);
-	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
+	local r_0:8 = negate_unless_nan(y_0);
 	XT[64,64] = r_0;
 }
 
@@ -2417,7 +2417,7 @@ define pcodeop vsx300_80;
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_sub(a_0, t_0, b_0);
 	local y_0:8 = float2float(x_0);
-	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
+	local r_0:8 = negate_unless_nan(y_0);
 	XT[64,64] = r_0;
 }
 

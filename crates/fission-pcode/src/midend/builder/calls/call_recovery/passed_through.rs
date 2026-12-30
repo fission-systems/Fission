@@ -14,6 +14,11 @@ impl<'a> PreviewBuilder<'a> {
     /// floating-point ones and skip no register to align an argument: a
     /// 32-bit convention leaves a register unused before a 64-bit argument,
     /// and PowerPC64 and MIPS leave one unused for a floating-point one.
+    ///
+    /// The topmost loaded slot is all the evidence there is for the empty
+    /// ones, so a register the compiler used for something else must not be
+    /// it: every register below would become an argument the call does not
+    /// have, and a parameter the caller does not have.
     pub(super) fn fill_passed_through_slots(
         &mut self,
         (block, call_idx): (&crate::pcode::PcodeBasicBlock, usize),
@@ -39,8 +44,21 @@ impl<'a> PreviewBuilder<'a> {
                 constant_val: 0,
             }
         };
+        // A cleared temporary is no argument wherever it sits: next to the
+        // last one it would extend the list by a zero.
+        for slot in 0..recovered.len() {
+            if recovered[slot].is_some()
+                && self.clears_a_stack_copy(block, call_idx, &register(slot))
+            {
+                recovered[slot] = None;
+            }
+        }
         let Some(top) = (1..recovered.len()).rev().find(|&slot| {
-            recovered[slot].is_some() && loaded_for_the_call(block, call_idx, &register(slot))
+            recovered[slot].as_ref().is_some_and(|value| {
+                loaded_for_the_call(block, call_idx, &register(slot))
+                    && !(self.reads_memory_into_temporaries_first()
+                        && is_loaded_from_memory(block, call_idx, &register(slot), value))
+            })
         }) else {
             return;
         };
@@ -65,6 +83,99 @@ impl<'a> PreviewBuilder<'a> {
             recovered[slot] = Some(PreHirExpr::Var(name));
         }
     }
+
+    /// Whether a load says too little about the register it fills. A read
+    /// made only for its effect (`(void)*reg` of a volatile register) lands
+    /// in the compiler's first free temporary, and here that is an argument
+    /// register: GCC takes `a5` first on RISC-V, LLVM `a0` upwards on both.
+    /// `lw a5, 0(a0); call f` is then `f()` as well as `f(a, ..., e, *a)`.
+    /// x86-64 has `eax` for it. AArch64 has the same doubt and keeps the
+    /// reading it has had.
+    fn reads_memory_into_temporaries_first(&self) -> bool {
+        matches!(
+            self.options.calling_convention,
+            CallingConvention::LoongArch64 | CallingConvention::RiscV64
+        )
+    }
+
+    /// Whether `register` holds the zero that clears the temporary of a copy
+    /// from memory to the stack: `ld a5, 0(s2); sd a5, 40(sp); li a5, 0`. GCC
+    /// ends the stack protector's prologue this way on every architecture,
+    /// in one piece, to leave no copy of the canary in a register.
+    fn clears_a_stack_copy(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        register: &Varnode,
+    ) -> bool {
+        let ops = &block.ops[..call_idx.min(block.ops.len())];
+        let Some(clear) = last_write(ops, register) else {
+            return false;
+        };
+        let value = defining_op(ops, clear);
+        let is_zero = |read: &Varnode| read.is_constant && read.constant_val == 0;
+        if value.opcode != PcodeOpcode::Copy || !value.inputs.iter().all(is_zero) {
+            return false;
+        }
+        let (_, before) = instruction_at(ops, clear);
+        let Some(previous) = before.len().checked_sub(1) else {
+            return false;
+        };
+        let (store, before) = instruction_at(before, previous);
+        let is_frame_register = |read: &Varnode| {
+            self.is_stack_pointer_operand(read)
+                || (self.frame.frame_pointer_holds_frame && self.is_frame_pointer_operand(read))
+        };
+        let reads = |wanted: &dyn Fn(&Varnode) -> bool| {
+            store
+                .iter()
+                .flat_map(|op| &op.inputs)
+                .any(|read| wanted(read))
+        };
+        store.iter().any(|op| op.opcode == PcodeOpcode::Store)
+            && reads(&|read| overlaps(read, register))
+            && reads(&is_frame_register)
+            && last_write(before, register)
+                .is_some_and(|at| defining_op(before, at).opcode == PcodeOpcode::Load)
+    }
+}
+
+/// Whether the value of the block's last write of `register` comes from a
+/// memory read that `value` does not see through (a global offset table entry
+/// reads as the address in it).
+fn is_loaded_from_memory(
+    block: &crate::pcode::PcodeBasicBlock,
+    call_idx: usize,
+    register: &Varnode,
+    value: &PreHirExpr,
+) -> bool {
+    fn is_known(value: &PreHirExpr) -> bool {
+        match value {
+            PreHirExpr::Const(..) | PreHirExpr::AddressOfGlobal(_) => true,
+            PreHirExpr::Cast { expr, .. } => is_known(expr),
+            _ => false,
+        }
+    }
+    let ops = &block.ops[..call_idx.min(block.ops.len())];
+    !is_known(value)
+        && last_write(ops, register)
+            .is_some_and(|at| defining_op(ops, at).opcode == PcodeOpcode::Load)
+}
+
+fn last_write(ops: &[PcodeOp], register: &Varnode) -> Option<usize> {
+    ops.iter().rposition(|op| {
+        op.output
+            .as_ref()
+            .is_some_and(|output| overlaps(output, register))
+    })
+}
+
+/// The operations of the instruction `ops[at]` belongs to, and those before.
+fn instruction_at(ops: &[PcodeOp], at: usize) -> (&[PcodeOp], &[PcodeOp]) {
+    let same = |op: &&PcodeOp| op.address == ops[at].address;
+    let start = at - ops[..at].iter().rev().take_while(same).count();
+    let end = at + ops[at..].iter().take_while(same).count();
+    (&ops[start..end], &ops[..start])
 }
 
 fn overlaps(a: &Varnode, b: &Varnode) -> bool {
@@ -89,11 +200,7 @@ fn loaded_for_the_call(
     register: &Varnode,
 ) -> bool {
     let ops = &block.ops[..call_idx.min(block.ops.len())];
-    let Some(at) = ops.iter().rposition(|op| {
-        op.output
-            .as_ref()
-            .is_some_and(|output| overlaps(output, register))
-    }) else {
+    let Some(at) = last_write(ops, register) else {
         return false;
     };
     // A write's own instruction reads it back to set flags.
@@ -106,7 +213,9 @@ fn loaded_for_the_call(
     is_argument_definition(ops, at)
 }
 
-fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
+/// The operation that computed what `ops[at]` writes, past copies and
+/// extensions.
+fn defining_op(ops: &[PcodeOp], at: usize) -> &PcodeOp {
     let mut def = &ops[at];
     for before in (0..at).rev() {
         if !matches!(
@@ -126,11 +235,15 @@ fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
             def = &ops[before];
         }
     }
+    def
+}
+
+fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
     // A copy, a load or address arithmetic puts an argument there. A user
     // operation's result, or what a multiply or divide leaves behind, may sit
     // in the register for no call at all.
     matches!(
-        def.opcode,
+        defining_op(ops, at).opcode,
         PcodeOpcode::Copy
             | PcodeOpcode::IntZExt
             | PcodeOpcode::IntSExt
@@ -174,18 +287,37 @@ mod tests {
         calling_convention: CallingConvention,
         writes: Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>,
     ) -> String {
-        let mut ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)> = writes
+        let instructions = writes
             .into_iter()
-            .map(|(opcode, output, inputs)| (opcode, Some(output), inputs))
+            .map(|(opcode, output, inputs)| vec![(opcode, Some(output), inputs)])
             .collect();
-        ops.push((PcodeOpcode::Call, None, vec![Varnode::constant(0x9000, 8)]));
-        ops.push((PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]));
-        let ops = (0u32..)
-            .zip(ops)
-            .map(|(seq, (opcode, output, inputs))| PcodeOp {
-                seq_num: seq,
+        render_call_after(calling_convention, instructions)
+    }
+
+    type Instruction = Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>;
+
+    fn render_call_after(
+        calling_convention: CallingConvention,
+        mut instructions: Vec<Instruction>,
+    ) -> String {
+        instructions.push(vec![(
+            PcodeOpcode::Call,
+            None,
+            vec![Varnode::constant(0x9000, 8)],
+        )]);
+        instructions.push(vec![(
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 8)],
+        )]);
+        let ops = (0u64..)
+            .zip(instructions)
+            .flat_map(|(index, ops)| ops.into_iter().map(move |op| (0x1000 + index * 4, op)))
+            .zip(0u32..)
+            .map(|((address, (opcode, output, inputs)), seq_num)| PcodeOp {
+                seq_num,
                 opcode,
-                address: 0x1000 + u64::from(seq) * 4,
+                address,
                 output,
                 inputs,
                 asm_mnemonic: None,
@@ -240,6 +372,108 @@ mod tests {
         // `li a1, 7; call f` with `a0` as it arrived.
         let code = render_call_under(CallingConvention::RiscV64, vec![load(0x2058, 7)]);
         assert!(code.contains("(param_1, 7)"), "{code}");
+    }
+
+    const A0: u64 = 0x2050;
+    const A1: u64 = 0x2058;
+    const A2: u64 = 0x2060;
+    const A5: u64 = 0x2078;
+
+    /// `li register, value`
+    fn load_immediate(register_offset: u64, value: i64) -> Instruction {
+        let (opcode, output, inputs) = load(register_offset, value);
+        vec![(opcode, Some(output), inputs)]
+    }
+
+    /// `ld register, 0(base)`
+    fn load_from(register_offset: u64, base: u64) -> Instruction {
+        vec![(
+            PcodeOpcode::Load,
+            Some(register(register_offset)),
+            vec![Varnode::constant(3, 8), register(base)],
+        )]
+    }
+
+    /// `sd register, 40(base)`
+    fn store_at(register_offset: u64, base: u64) -> Instruction {
+        let address = Varnode {
+            space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+            ..register(0x100)
+        };
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(address.clone()),
+                vec![register(base), Varnode::constant(40, 8)],
+            ),
+            (
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 8), address, register(register_offset)],
+            ),
+        ]
+    }
+
+    /// `ld a5, 0(s2); sd a5, 40(sp); li a5, 0`: the stack protector clears
+    /// the register the canary went through, on whichever architecture.
+    #[test]
+    fn a_cleared_canary_temporary_passes_nothing_on() {
+        // A callee-saved register, the stack pointer and an argument register.
+        for (convention, saved, stack_pointer, temporary) in [
+            (CallingConvention::RiscV64, 0x2090, 0x2010, A5),
+            (CallingConvention::AArch64, 0x4098, 0x8, 0x4018),
+        ] {
+            let canary = |then: Vec<Instruction>| {
+                let mut instructions = vec![
+                    load_from(temporary, saved),
+                    store_at(temporary, stack_pointer),
+                    load_immediate(temporary, 0),
+                ];
+                instructions.extend(then);
+                render_call_after(convention, instructions)
+            };
+            let code = canary(vec![]);
+            assert!(!code.contains("param_"), "{convention:?}: {code}");
+            assert!(code.contains("9000()"), "{convention:?}: {code}");
+        }
+    }
+
+    /// The arguments below the cleared temporary are still found, and it does
+    /// not join them.
+    #[test]
+    fn arguments_loaded_after_a_cleared_canary_temporary_are_kept() {
+        let code = render_call_after(
+            CallingConvention::RiscV64,
+            vec![
+                load_from(A2 + 8, 0x2090),
+                store_at(A2 + 8, 0x2010),
+                load_immediate(A2 + 8, 0),
+                load_immediate(A2, 9),
+                load_immediate(A1, 7),
+            ],
+        );
+        assert!(code.contains("(param_1, 7, 9)"), "{code}");
+    }
+
+    /// A zero that is not left behind by a copy to the stack is an argument.
+    #[test]
+    fn a_zero_loaded_for_the_call_is_an_argument() {
+        let code = render_call_after(CallingConvention::RiscV64, vec![load_immediate(A2, 0)]);
+        assert!(code.contains("(param_1, param_2, 0)"), "{code}");
+    }
+
+    /// `lw a5, 0(a0); call f` is a read for its effect, then `f()`.
+    #[test]
+    fn riscv64_takes_no_arguments_from_a_loaded_value_alone() {
+        let code = render_call_after(CallingConvention::RiscV64, vec![load_from(A5, A0)]);
+        assert!(!code.contains("param_2"), "{code}");
+        assert!(code.contains("9000()"), "{code}");
+        // Next to a slot something else proves, it is the next argument.
+        let code = render_call_after(
+            CallingConvention::RiscV64,
+            vec![load_immediate(A1, 7), load_from(A2, A0)],
+        );
+        assert!(code.contains("(ptr, 7, *ptr)"), "{code}");
     }
 
     #[test]

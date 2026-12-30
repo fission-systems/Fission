@@ -27,6 +27,18 @@ for scalar integer arguments. 32-bit conventions (even-pair alignment), and
 PowerPC64 and MIPS (a floating-point argument consumes an integer slot), do
 not and stay excluded.
 
+The topmost loaded slot is the only evidence for the empty ones below it, so
+two registers a compiler used for something else are not it:
+
+- A register cleared right after it carried a value from memory to the stack
+  (`ld a5, 0(s2); sd a5, 40(sp); li a5, 0`) is the stack protector's canary
+  temporary, which GCC emits as one piece on every architecture. It passes
+  nothing, and is dropped from the arguments as well.
+- On RV64 and LA64 the first temporary a compiler picks is an argument
+  register (`a5` for GCC on RISC-V, `a0` upwards for LLVM), so a value read
+  from memory in the topmost slot may be a read for its effect. Alone it
+  proves no argument; the call then stays as it was without this change.
+
 ISA-agnostic check (ADR 0009): the condition names calling conventions because
 the property is a property of the convention; no new rule is added.
 
@@ -34,12 +46,16 @@ the property is a property of the convention; no new rule is added.
 
 - Existing owner extended; no new pass, helper, dependency or telemetry.
 - Known limit: a 2*XLEN-aligned variadic argument skips a register on RV64.
-- Not covered: a call whose every argument passes through with no load.
+- Not covered: a call whose every argument passes through with no load, and on
+  RV64 and LA64 one whose topmost argument is read from memory.
 
 ## 5. Validation Matrix
 
 - `passed_through::tests::riscv64_passes_an_untouched_first_register_on`
-  fails without the change.
+  fails without the change; `a_cleared_canary_temporary_passes_nothing_on`,
+  `arguments_loaded_after_a_cleared_canary_temporary_are_kept` and
+  `riscv64_takes_no_arguments_from_a_loaded_value_alone` fail without the two
+  exclusions.
 - `cargo nextest run -p fission-pcode -p fission-dir`.
 - Before and after `decomp` of the synthetic RV64 program.
 - FreshBench: not measured, no M2 corpus frozen yet.

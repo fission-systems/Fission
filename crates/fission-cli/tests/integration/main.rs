@@ -26,6 +26,7 @@ mod cli_wiring_tests;
 mod contract_data_schemas_cli;
 mod contract_unmapped_address_cli;
 mod contract_v1_cli;
+mod corner_case_operators_cli;
 mod crypto_search_cli;
 mod debug_capabilities_cli;
 mod debug_oneshot_cli;

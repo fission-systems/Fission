@@ -489,3 +489,13 @@ args = ["6502", "65816", "HuC6280"]
 id = "superh4_fpr_bank_exchange_noop"
 form = "in-place"
 args = ["SuperH4"]
+
+[[patch]]
+id = "ppc_fused_negation_userop"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "sparc_saturating_divide"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]

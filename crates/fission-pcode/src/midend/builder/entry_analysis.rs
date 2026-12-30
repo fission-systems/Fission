@@ -525,26 +525,231 @@ fn is_frame_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
 /// some write copies the stack pointer into it, and every other write is a
 /// reload of the saved value. A callee-saved register (PowerPC `r31`) holds
 /// any value in a function that does not set it up this way.
-fn frame_pointer_is_stack_pointer_copy(pcode: &PcodeFunction, namer: &RegisterNamer) -> bool {
-    let mut copied = false;
-    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
-        if !op
-            .output
-            .as_ref()
-            .is_some_and(|out| is_frame_pointer(namer, out))
-        {
-            continue;
-        }
-        if op
-            .identity_copy_input()
-            .is_some_and(|input| is_stack_pointer(namer, &op.inputs[input]))
-        {
-            copied = true;
-        } else if op.opcode != PcodeOpcode::Load {
-            return false;
+///
+/// The copy stands for the stack pointer only while the stack pointer stays.
+/// `alloca` moves it down past the copy, the two then name different
+/// addresses, and one frame cannot describe both.
+///
+/// The frame's slots become separate variables, so they must be what the
+/// function reads and writes, when it reads and writes them: see
+/// [`frame_accesses_overlap`] and [`branch_tests_a_rewritten_slot`].
+fn frame_pointer_is_stack_pointer_copy(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
+) -> bool {
+    let mut copies = Vec::new();
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            if !op
+                .output
+                .as_ref()
+                .is_some_and(|out| is_frame_pointer(namer, out))
+            {
+                continue;
+            }
+            if op
+                .identity_copy_input()
+                .is_some_and(|input| is_stack_pointer(namer, &op.inputs[input]))
+            {
+                copies.push((block_idx, op_idx));
+            } else if op.opcode != PcodeOpcode::Load {
+                return false;
+            }
         }
     }
-    copied
+    !copies.is_empty()
+        && !copies
+            .into_iter()
+            .any(|copy| stack_grows_after(pcode, namer, copy))
+        && !frame_accesses_overlap(pcode, namer)
+        && !pcode
+            .blocks
+            .iter()
+            .any(|block| branch_tests_a_rewritten_slot(block, options, namer))
+}
+
+/// Whether two accesses at constant offsets from the frame pointer share some
+/// of their bytes and not all. `stw r9,32(r31); stw r10,36(r31);
+/// ld r3,32(r31)` returns a structure of two words: with a variable for each
+/// slot the load reads the first word alone, while loads and stores through
+/// the pointer say what happens.
+fn frame_accesses_overlap(pcode: &PcodeFunction, namer: &RegisterNamer) -> bool {
+    let ranges: std::collections::BTreeSet<_> = pcode
+        .blocks
+        .iter()
+        .flat_map(|block| (1..=block.ops.len()).map(|end| &block.ops[..end]))
+        .filter_map(|ops| frame_access(ops, namer))
+        .collect();
+    let starts = ranges.iter().skip(1).map(|&(start, _)| start);
+    let ends = ranges.iter().map(|&(_, end)| end);
+    ends.zip(starts).any(|(end, next)| next < end)
+}
+
+/// Whether the branch of `block` tests what a frame slot held before the block
+/// wrote the slot. `lwz r9,8(r31); addi r10,r9,-1; stw r10,8(r31); cmpwi r9,0`
+/// is `while (n--)`: the condition is printed at the branch, after the store,
+/// where the slot's variable already has its new value. A load through the
+/// pointer keeps a statement of its own, ahead of the store.
+fn branch_tests_a_rewritten_slot(
+    block: &crate::pcode::PcodeBasicBlock,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
+) -> bool {
+    let is_branch =
+        |op: &PcodeOp| matches!(op.opcode, PcodeOpcode::CBranch | PcodeOpcode::BranchInd);
+    let Some(branch) = block.ops.iter().rposition(is_branch) else {
+        return false;
+    };
+    let tested = usize::from(block.ops[branch].opcode == PcodeOpcode::CBranch);
+    let mut wanted: Vec<&Varnode> = block.ops[branch].inputs.get(tested).into_iter().collect();
+    // The slots written between the operation the walk is at and the branch.
+    let mut written: Vec<(i64, i64)> = Vec::new();
+    for (at, op) in block.ops[..branch].iter().enumerate().rev() {
+        let accessed = frame_access(&block.ops[..=at], namer);
+        match op.opcode {
+            PcodeOpcode::Store => written.extend(accessed),
+            // It may write any slot whose address it can reach.
+            PcodeOpcode::Call | PcodeOpcode::CallInd => {
+                wanted.retain(|read| is_callee_saved_register(options, namer, read));
+                written.push((i64::MIN, i64::MAX));
+            }
+            _ => {}
+        }
+        let Some(output) = op
+            .output
+            .as_ref()
+            .filter(|output| wanted.iter().any(|read| shares_bytes(output, read)))
+        else {
+            continue;
+        };
+        if let Some((start, end)) = accessed
+            && written.iter().any(|&(from, to)| from < end && start < to)
+        {
+            return true;
+        }
+        wanted.retain(|read| !shares_bytes(output, read) || read.size > output.size);
+        wanted.extend(op.inputs.iter().filter(|input| !input.is_constant));
+    }
+    false
+}
+
+/// Whether two varnodes name some of the same bytes.
+fn shares_bytes(a: &Varnode, b: &Varnode) -> bool {
+    a.space_id == b.space_id
+        && PreviewBuilder::varnode_ranges_overlap(a.offset, a.size, b.offset, b.size)
+}
+
+/// The bytes the last of `ops` loads or stores, as a range of offsets from the
+/// frame pointer, when its address is a constant away from it.
+fn frame_access(ops: &[PcodeOp], namer: &RegisterNamer) -> Option<(i64, i64)> {
+    let op = ops.last()?;
+    let accessed = match op.opcode {
+        PcodeOpcode::Load => op.output.as_ref(),
+        PcodeOpcode::Store => op.inputs.get(2),
+        _ => None,
+    }?;
+    let start = frame_pointer_offset(ops, op.inputs.get(1)?, namer)?;
+    Some((start, start.saturating_add(i64::from(accessed.size))))
+}
+
+/// The constant `pointer`, which the last of `ops` accesses, lies from the
+/// frame pointer: it is that register, or the same instruction adds a
+/// constant to it.
+fn frame_pointer_offset(ops: &[PcodeOp], pointer: &Varnode, namer: &RegisterNamer) -> Option<i64> {
+    if is_frame_pointer(namer, pointer) {
+        return Some(0);
+    }
+    let (access, before) = ops.split_last()?;
+    let sum = before
+        .iter()
+        .rev()
+        .take_while(|op| op.address == access.address)
+        .find(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| VarnodeKey::from(output) == VarnodeKey::from(pointer))
+        })?;
+    match (sum.opcode, sum.inputs.as_slice()) {
+        (PcodeOpcode::IntAdd, [base, offset] | [offset, base])
+            if is_frame_pointer(namer, base) && offset.is_constant =>
+        {
+            signed_const_displacement(offset)
+        }
+        _ => None,
+    }
+}
+
+/// Whether some path from the operation at `(block, op)` moves the stack
+/// pointer down.
+fn stack_grows_after(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    (block_idx, op_idx): (usize, usize),
+) -> bool {
+    let grows_from = |block: &crate::pcode::PcodeBasicBlock, start: usize| {
+        (start..block.ops.len()).any(|at| {
+            block.ops[at]
+                .output
+                .as_ref()
+                .is_some_and(|out| is_stack_pointer(namer, out))
+                && may_grow_stack(&block.ops[..=at], namer)
+        })
+    };
+    let start = &pcode.blocks[block_idx];
+    if grows_from(start, op_idx + 1) {
+        return true;
+    }
+    let mut seen = vec![false; pcode.blocks.len()];
+    let mut work: Vec<usize> = start.successors.iter().map(|&next| next as usize).collect();
+    while let Some(next) = work.pop() {
+        let Some(block) = pcode.blocks.get(next) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[next], true) {
+            continue;
+        }
+        if grows_from(block, 0) {
+            return true;
+        }
+        work.extend(block.successors.iter().map(|&next| next as usize));
+    }
+    false
+}
+
+/// Whether the last of `ops`, which writes the stack pointer, may move it
+/// down. An epilogue does not: it adds a constant to the stack or frame
+/// pointer, copies the frame pointer back or loads the caller's value. Any
+/// other value counts as growth.
+fn may_grow_stack(ops: &[PcodeOp], namer: &RegisterNamer) -> bool {
+    let is_frame = |vn: &Varnode| is_stack_pointer(namer, vn) || is_frame_pointer(namer, vn);
+    let mut end = ops.len();
+    while let Some((op, before)) = ops[..end].split_last() {
+        if op.opcode == PcodeOpcode::Load {
+            return false;
+        }
+        if let (PcodeOpcode::IntAdd, [base, amount]) = (op.opcode, op.inputs.as_slice()) {
+            let raises = signed_const_displacement(amount).is_some_and(|amount| amount >= 0);
+            return !(is_frame(base) && raises);
+        }
+        let Some(source) = op.identity_copy_input().map(|input| &op.inputs[input]) else {
+            return true;
+        };
+        if is_frame_pointer(namer, source) {
+            return false;
+        }
+        let definition = before.iter().rposition(|earlier| {
+            earlier
+                .output
+                .as_ref()
+                .is_some_and(|output| VarnodeKey::from(output) == VarnodeKey::from(source))
+        });
+        let Some(definition) = definition else {
+            return true;
+        };
+        end = definition + 1;
+    }
+    true
 }
 
 /// Whether the x86 frame pointer holds this function's frame wherever it is
@@ -589,7 +794,7 @@ pub(super) fn frame_pointer_holds_frame_with_namer(
         options.calling_convention,
         CallingConvention::PowerPc32 | CallingConvention::PowerPc64
     ) {
-        return frame_pointer_is_stack_pointer_copy(pcode, namer);
+        return frame_pointer_is_stack_pointer_copy(pcode, options, namer);
     }
     let loongarch = matches!(
         options.calling_convention,
@@ -3713,6 +3918,248 @@ mod tests {
         assert!(holds(vec![set_up.clone(), restore.clone()]));
         assert!(!holds(vec![pointer.clone(), restore.clone()]));
         assert!(!holds(vec![set_up, pointer, restore]));
+    }
+
+    /// `stdux r9,r1,r10` after `mr r31,r1` is an `alloca`: `r31` keeps the
+    /// frame from before it. The frame the prologue makes before the copy and
+    /// the one an epilogue drops leave the two registers one address.
+    #[test]
+    fn powerpc_r31_does_not_describe_a_stack_that_grows_after_the_copy() {
+        let r1 = reg(0x8, 8);
+        let r31 = reg(0xf8, 8);
+        let r10 = reg(0x50, 8);
+        let r11 = reg(0x58, 8);
+        // The updating forms compute the address first and copy it last.
+        let step = |address: u64, base: &Varnode, amount: Varnode| {
+            at_address(
+                address,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntAdd,
+                        Some(tmp(0x100, 8)),
+                        vec![base.clone(), amount],
+                    ),
+                    op(1, PcodeOpcode::Copy, Some(r1.clone()), vec![tmp(0x100, 8)]),
+                ],
+            )
+        };
+        let copy = |address: u64, to: &Varnode, from: &Varnode| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(to.clone()),
+                    vec![from.clone()],
+                )],
+            )
+        };
+        let load = |address: u64, to: &Varnode| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Load,
+                    Some(to.clone()),
+                    vec![imm(3, 8), r1.clone()],
+                )],
+            )
+        };
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::PowerPc64,
+            is_64bit: true,
+            is_big_endian: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        // The prologue probes a large frame page by page before it copies.
+        let holds = |body: Vec<Vec<PcodeOp>>, epilogue: Vec<Vec<PcodeOp>>| {
+            let prologue = vec![
+                step(0x1000, &r1, imm(-4096, 8)),
+                step(0x1004, &r1, imm(-64, 8)),
+                copy(0x1008, &r31, &r1),
+            ]
+            .concat();
+            frame_pointer_holds_frame(
+                &function(
+                    vec![prologue, body.concat(), epilogue.concat()],
+                    &[vec![1], vec![1, 2], vec![]],
+                ),
+                &options,
+            )
+        };
+        let epilogues = [
+            vec![step(0x1200, &r31, imm(64, 8))],
+            vec![step(0x1200, &r1, imm(64, 8))],
+            vec![copy(0x1200, &r1, &r31), step(0x1204, &r1, imm(64, 8))],
+            vec![load(0x1200, &r1)],
+            vec![load(0x1200, &r11), copy(0x1204, &r1, &r11)],
+        ];
+        for epilogue in epilogues {
+            assert!(holds(vec![], epilogue.clone()), "{epilogue:?}");
+            for growth in [
+                step(0x1100, &r1, r10.clone()),
+                step(0x1100, &r1, imm(-4096, 8)),
+                copy(0x1100, &r1, &r10),
+            ] {
+                assert!(
+                    !holds(vec![growth.clone()], epilogue.clone()),
+                    "{growth:?} {epilogue:?}"
+                );
+            }
+        }
+    }
+
+    /// `stw r9,32(r31); stw r10,36(r31); ld r3,32(r31)`: no variable per slot
+    /// can tell what the load reads. Slots read as they were written can be.
+    #[test]
+    fn powerpc_r31_does_not_describe_slots_that_overlap() {
+        let r1 = reg(0x8, 8);
+        let r31 = reg(0xf8, 8);
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::PowerPc64,
+            is_64bit: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let access = |address: u64, offset: i64, op_at: &dyn Fn(Varnode) -> PcodeOp| {
+            // The specs add the offset on either side.
+            let sum = if offset % 8 == 0 {
+                vec![r31.clone(), imm(offset, 8)]
+            } else {
+                vec![imm(offset, 8), r31.clone()]
+            };
+            let pointer = tmp(0x100, 8);
+            let add = op(0, PcodeOpcode::IntAdd, Some(pointer.clone()), sum);
+            at_address(address, vec![add, op_at(pointer)])
+        };
+        let store = |address: u64, offset: i64, size: u32| {
+            access(address, offset, &|pointer| {
+                let value = reg(0x48, size);
+                op(1, PcodeOpcode::Store, None, vec![imm(3, 8), pointer, value])
+            })
+        };
+        let load = |address: u64, offset: i64, size: u32| {
+            access(address, offset, &|pointer| {
+                let value = Some(reg(0x18, size));
+                op(1, PcodeOpcode::Load, value, vec![imm(3, 8), pointer])
+            })
+        };
+        let holds = |body: Vec<Vec<PcodeOp>>| {
+            let copy = op(0, PcodeOpcode::Copy, Some(r31.clone()), vec![r1.clone()]);
+            let blocks = vec![at_address(0x1000, vec![copy]), body.concat()];
+            frame_pointer_holds_frame(&function(blocks, &[vec![1], vec![]]), &options)
+        };
+        let words = || vec![store(0x1100, 32, 4), store(0x1104, 36, 4)];
+        let then = |mut body: Vec<Vec<PcodeOp>>, last: Vec<PcodeOp>| {
+            body.push(last);
+            body
+        };
+        assert!(holds(then(words(), load(0x1108, 36, 4))));
+        assert!(holds(then(words(), load(0x1108, 40, 8))));
+        assert!(!holds(then(words(), load(0x1108, 32, 8))));
+        // One half of what was stored whole.
+        assert!(!holds(vec![store(0x1100, 32, 8), load(0x1104, 36, 4)]));
+    }
+
+    /// `while (n--)` tests what `n` was before the store: `lwz r9,32(r31);
+    /// addi r10,r9,-1; stw r10,32(r31); cmpwi r9,0; bne`. Printed at the
+    /// branch, a variable for the slot is the new value. `while (--n)` loads
+    /// the slot again, and a store elsewhere leaves it alone.
+    #[test]
+    fn powerpc_r31_does_not_describe_a_slot_tested_after_it_is_rewritten() {
+        let r1 = reg(0x8, 8);
+        let r31 = reg(0xf8, 8);
+        let r9 = reg(0x48, 8);
+        // The compare reads the low half of the register the load extends into.
+        let r9_low = reg(0x48, 4);
+        let r10_low = reg(0x50, 4);
+        let cr0 = reg(0x900, 1);
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::PowerPc64,
+            is_64bit: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let address_of = |offset: i64| {
+            let sum = vec![r31.clone(), imm(offset, 8)];
+            op(0, PcodeOpcode::IntAdd, Some(tmp(0x100, 8)), sum)
+        };
+        let load = |address: u64, offset: i64| {
+            let value = Some(tmp(0x200, 4));
+            let pointer = vec![imm(3, 8), tmp(0x100, 8)];
+            at_address(
+                address,
+                vec![
+                    address_of(offset),
+                    op(1, PcodeOpcode::Load, value, pointer),
+                    op(
+                        2,
+                        PcodeOpcode::IntZExt,
+                        Some(r9.clone()),
+                        vec![tmp(0x200, 4)],
+                    ),
+                ],
+            )
+        };
+        let step = |address: u64| {
+            let sum = vec![r9_low.clone(), imm(-1, 4)];
+            let add = op(0, PcodeOpcode::IntAdd, Some(r10_low.clone()), sum);
+            at_address(address, vec![add])
+        };
+        let store = |address: u64, offset: i64| {
+            let value = vec![imm(3, 8), tmp(0x100, 8), r10_low.clone()];
+            let store = op(1, PcodeOpcode::Store, None, value);
+            at_address(address, vec![address_of(offset), store])
+        };
+        let test_and_branch = |address: u64| {
+            let zero = vec![r9_low.clone(), imm(0, 4)];
+            let target = vec![imm(0x1100, 8), cr0.clone()];
+            at_address(
+                address,
+                vec![
+                    op(0, PcodeOpcode::IntNotEqual, Some(cr0.clone()), zero),
+                    op(1, PcodeOpcode::CBranch, None, target),
+                ],
+            )
+        };
+        let holds = |body: Vec<Vec<PcodeOp>>| {
+            let copy = op(0, PcodeOpcode::Copy, Some(r31.clone()), vec![r1.clone()]);
+            let blocks = vec![at_address(0x1000, vec![copy]), body.concat(), vec![]];
+            let edges = [vec![1], vec![1, 2], vec![]];
+            frame_pointer_holds_frame(&function(blocks, &edges), &options)
+        };
+        let post_decrement =
+            |stored: i64| vec![load(0x1100, 32), step(0x1104), store(0x1108, stored)];
+        let then = |mut body: Vec<Vec<PcodeOp>>, last: Vec<Vec<PcodeOp>>| {
+            body.extend(last);
+            body
+        };
+        assert!(!holds(then(
+            post_decrement(32),
+            vec![test_and_branch(0x110c)]
+        )));
+        assert!(holds(then(
+            post_decrement(40),
+            vec![test_and_branch(0x110c)]
+        )));
+        assert!(holds(then(
+            post_decrement(32),
+            vec![load(0x110c, 32), test_and_branch(0x1110)]
+        )));
+        // The callee may write the slot, and r9 is not the value from before it.
+        let call = at_address(
+            0x110c,
+            vec![op(0, PcodeOpcode::Call, None, vec![imm(0x9000, 8)])],
+        );
+        assert!(holds(then(
+            post_decrement(32),
+            vec![call, test_and_branch(0x1110)]
+        )));
     }
 
     #[test]
