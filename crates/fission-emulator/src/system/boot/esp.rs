@@ -1,0 +1,504 @@
+//! Cleanroom GPT (UEFI 2.70 §5.3) partition table parser and read-only FAT32
+//! EFI System Partition (ESP) file reader for locating `\EFI\BOOT\BOOTX64.EFI`
+//! and `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI` directly from disk images.
+
+use crate::system::boot::uefi_dispatch::{LoadedPeImage, load_pe32_plus_image};
+use crate::system::boot::uefi_stub::UefiError;
+use crate::system::bus::SystemBus;
+use crate::system::devices::BlockBackend;
+use crate::system::devices::ata::SECTOR_SIZE;
+
+/// `"EFI PART"` signature at LBA 1.
+pub const GPT_SIGNATURE: u64 = 0x5452_4150_2049_4645;
+
+/// EFI System Partition Type GUID (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`).
+pub const EFI_SYSTEM_PARTITION_GUID: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+];
+
+const FAT32_EOC: u32 = 0x0FFF_FFF8;
+const FAT32_MASK: u32 = 0x0FFF_FFFF;
+
+/// Errors raised while parsing GPT or FAT32 ESP images.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EspError {
+    #[error("disk read failed: {0}")]
+    Io(&'static str),
+    #[error("invalid GPT signature 0x{0:016X}")]
+    BadGptSignature(u64),
+    #[error("no EFI System Partition found")]
+    NoEspPartition,
+    #[error("invalid FAT32 BPB: {0}")]
+    BadFat32(&'static str),
+    #[error("file not found on ESP: {0}")]
+    FileNotFound(String),
+    #[error("FAT32 cluster chain corrupted or exceeded limit")]
+    BadClusterChain,
+    #[error(transparent)]
+    Pe(#[from] UefiError),
+}
+
+/// Parsed GPT partition entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GptPartition {
+    pub type_guid: [u8; 16],
+    pub unique_guid: [u8; 16],
+    pub first_lba: u64,
+    pub last_lba: u64,
+    pub attributes: u64,
+    pub name: String,
+}
+
+impl GptPartition {
+    pub fn is_esp(&self) -> bool {
+        self.type_guid == EFI_SYSTEM_PARTITION_GUID
+    }
+}
+
+/// Parse all non-empty GPT partition entries from `disk` (LBA 1 header).
+pub fn parse_gpt(disk: &dyn BlockBackend) -> Result<Vec<GptPartition>, EspError> {
+    let mut hdr = [0u8; SECTOR_SIZE];
+    disk.read_sectors(1, &mut hdr).map_err(EspError::Io)?;
+    let sig = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
+    if sig != GPT_SIGNATURE {
+        return Err(EspError::BadGptSignature(sig));
+    }
+    let entry_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
+    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
+    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
+    if entry_size < 128 || num_entries > 4096 {
+        return Err(EspError::BadFat32("invalid GPT entry geometry"));
+    }
+
+    let total_bytes = num_entries.saturating_mul(entry_size);
+    let sectors = total_bytes.div_ceil(SECTOR_SIZE);
+    let mut table = vec![0u8; sectors * SECTOR_SIZE];
+    disk.read_sectors(entry_lba, &mut table)
+        .map_err(EspError::Io)?;
+
+    let mut out = Vec::new();
+    for i in 0..num_entries {
+        let base = i * entry_size;
+        let e = &table[base..base + 128];
+        let mut type_guid = [0u8; 16];
+        type_guid.copy_from_slice(&e[0..16]);
+        if type_guid == [0u8; 16] {
+            continue;
+        }
+        let mut unique_guid = [0u8; 16];
+        unique_guid.copy_from_slice(&e[16..32]);
+        let first_lba = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let last_lba = u64::from_le_bytes(e[40..48].try_into().unwrap());
+        let attributes = u64::from_le_bytes(e[48..56].try_into().unwrap());
+        let mut name_units = Vec::new();
+        for chunk in e[56..128].chunks_exact(2) {
+            let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if u == 0 {
+                break;
+            }
+            name_units.push(u);
+        }
+        out.push(GptPartition {
+            type_guid,
+            unique_guid,
+            first_lba,
+            last_lba,
+            attributes,
+            name: String::from_utf16_lossy(&name_units),
+        });
+    }
+    Ok(out)
+}
+
+/// Find the first GPT EFI System Partition on `disk`.
+pub fn find_esp(disk: &dyn BlockBackend) -> Result<GptPartition, EspError> {
+    parse_gpt(disk)?
+        .into_iter()
+        .find(GptPartition::is_esp)
+        .ok_or(EspError::NoEspPartition)
+}
+
+/// Read-only FAT32 filesystem view over a partition starting at `part_lba`.
+#[derive(Clone, Copy, Debug)]
+pub struct Fat32Volume {
+    part_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    reserved_sectors: u32,
+    num_fats: u32,
+    fat_size_sectors: u32,
+    root_cluster: u32,
+}
+
+impl Fat32Volume {
+    /// Parse a FAT32 BPB at `part_lba`.
+    pub fn mount(disk: &dyn BlockBackend, part_lba: u64) -> Result<Self, EspError> {
+        let mut bpb = [0u8; SECTOR_SIZE];
+        disk.read_sectors(part_lba, &mut bpb)
+            .map_err(EspError::Io)?;
+        if bpb[510] != 0x55 || bpb[511] != 0xAA {
+            return Err(EspError::BadFat32("missing 0x55AA boot signature"));
+        }
+        let bytes_per_sector = u32::from(u16::from_le_bytes([bpb[11], bpb[12]]));
+        let sectors_per_cluster = u32::from(bpb[13]);
+        let reserved_sectors = u32::from(u16::from_le_bytes([bpb[14], bpb[15]]));
+        let num_fats = u32::from(bpb[16]);
+        let fat_size_sectors = u32::from_le_bytes(bpb[36..40].try_into().unwrap());
+        let root_cluster = u32::from_le_bytes(bpb[44..48].try_into().unwrap());
+        if bytes_per_sector != SECTOR_SIZE as u32
+            || sectors_per_cluster == 0
+            || num_fats == 0
+            || fat_size_sectors == 0
+            || root_cluster < 2
+        {
+            return Err(EspError::BadFat32("unsupported BPB geometry"));
+        }
+        Ok(Self {
+            part_lba,
+            bytes_per_sector,
+            sectors_per_cluster,
+            reserved_sectors,
+            num_fats,
+            fat_size_sectors,
+            root_cluster,
+        })
+    }
+
+    fn fat_start_lba(&self) -> u64 {
+        self.part_lba + u64::from(self.reserved_sectors)
+    }
+
+    fn data_start_lba(&self) -> u64 {
+        self.fat_start_lba() + u64::from(self.num_fats) * u64::from(self.fat_size_sectors)
+    }
+
+    fn cluster_lba(&self, cluster: u32) -> u64 {
+        self.data_start_lba() + u64::from(cluster - 2) * u64::from(self.sectors_per_cluster)
+    }
+
+    fn cluster_bytes(&self) -> usize {
+        (self.bytes_per_sector * self.sectors_per_cluster) as usize
+    }
+
+    fn next_cluster(&self, disk: &dyn BlockBackend, cluster: u32) -> Result<Option<u32>, EspError> {
+        let byte_off = u64::from(cluster) * 4;
+        let sector = self.fat_start_lba() + byte_off / u64::from(self.bytes_per_sector);
+        let in_sec = (byte_off % u64::from(self.bytes_per_sector)) as usize;
+        let mut buf = [0u8; SECTOR_SIZE];
+        disk.read_sectors(sector, &mut buf).map_err(EspError::Io)?;
+        let val = u32::from_le_bytes(buf[in_sec..in_sec + 4].try_into().unwrap()) & FAT32_MASK;
+        if val >= FAT32_EOC {
+            Ok(None)
+        } else if val < 2 {
+            Err(EspError::BadClusterChain)
+        } else {
+            Ok(Some(val))
+        }
+    }
+
+    fn read_chain(
+        &self,
+        disk: &dyn BlockBackend,
+        start_cluster: u32,
+        max_bytes: Option<usize>,
+    ) -> Result<Vec<u8>, EspError> {
+        let mut out = Vec::new();
+        let mut cur = start_cluster;
+        let mut tmp = vec![0u8; self.cluster_bytes()];
+        for _ in 0..65_536 {
+            disk.read_sectors(self.cluster_lba(cur), &mut tmp)
+                .map_err(EspError::Io)?;
+            out.extend_from_slice(&tmp);
+            if let Some(limit) = max_bytes
+                && out.len() >= limit
+            {
+                out.truncate(limit);
+                return Ok(out);
+            }
+            match self.next_cluster(disk, cur)? {
+                Some(next) => cur = next,
+                None => {
+                    if let Some(limit) = max_bytes {
+                        out.truncate(limit);
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+        Err(EspError::BadClusterChain)
+    }
+
+    fn find_entry(
+        &self,
+        disk: &dyn BlockBackend,
+        dir_cluster: u32,
+        target: &str,
+    ) -> Result<Option<(u32, u32, bool)>, EspError> {
+        let data = self.read_chain(disk, dir_cluster, None)?;
+        let want_upper = target.to_ascii_uppercase();
+        let mut lfn_parts: Vec<(u8, String)> = Vec::new();
+
+        for ent in data.chunks_exact(32) {
+            if ent[0] == 0x00 {
+                break;
+            }
+            if ent[0] == 0xE5 {
+                lfn_parts.clear();
+                continue;
+            }
+            let attr = ent[11];
+            if attr == 0x0F {
+                // Long File Name (LFN) fragment (UTF-16LE split across 3 sub-slices).
+                let seq = ent[0] & 0x3F;
+                let mut units = Vec::with_capacity(13);
+                for range in [1..11, 14..26, 28..32] {
+                    for ch in ent[range].chunks_exact(2) {
+                        let u = u16::from_le_bytes([ch[0], ch[1]]);
+                        if u == 0x0000 || u == 0xFFFF {
+                            break;
+                        }
+                        units.push(u);
+                    }
+                }
+                lfn_parts.push((seq, String::from_utf16_lossy(&units)));
+                continue;
+            }
+            if (attr & 0x08) != 0 {
+                // Volume label entry.
+                lfn_parts.clear();
+                continue;
+            }
+
+            let short_name = decode_8_3_name(&ent[0..11]);
+            let long_name = if !lfn_parts.is_empty() {
+                lfn_parts.sort_by_key(|(seq, _)| *seq);
+                let joined: String = lfn_parts.iter().map(|(_, s)| s.as_str()).collect();
+                lfn_parts.clear();
+                Some(joined)
+            } else {
+                None
+            };
+
+            let matched = short_name.eq_ignore_ascii_case(&want_upper)
+                || long_name
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(&want_upper));
+            if matched {
+                let cl_hi = u32::from(u16::from_le_bytes([ent[20], ent[21]]));
+                let cl_lo = u32::from(u16::from_le_bytes([ent[26], ent[27]]));
+                let cluster = (cl_hi << 16) | cl_lo;
+                let file_size = u32::from_le_bytes(ent[28..32].try_into().unwrap());
+                let is_dir = (attr & 0x10) != 0;
+                return Ok(Some((cluster, file_size, is_dir)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Read a file at a `/`- or `\`-separated path from the root directory.
+    pub fn read_path(&self, disk: &dyn BlockBackend, path: &str) -> Result<Vec<u8>, EspError> {
+        let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return Err(EspError::FileNotFound(path.to_string()));
+        }
+        let mut dir_cluster = self.root_cluster;
+        for (i, part) in parts.iter().enumerate() {
+            let Some((cluster, size, is_dir)) = self.find_entry(disk, dir_cluster, part)? else {
+                return Err(EspError::FileNotFound(path.to_string()));
+            };
+            let is_last = i + 1 == parts.len();
+            if is_last {
+                if is_dir || size == 0 {
+                    return if is_dir {
+                        Err(EspError::FileNotFound(path.to_string()))
+                    } else {
+                        Ok(Vec::new())
+                    };
+                }
+                return self.read_chain(disk, cluster, Some(size as usize));
+            }
+            if !is_dir {
+                return Err(EspError::FileNotFound(path.to_string()));
+            }
+            dir_cluster = cluster;
+        }
+        Err(EspError::FileNotFound(path.to_string()))
+    }
+}
+
+fn decode_8_3_name(raw: &[u8]) -> String {
+    let name = std::str::from_utf8(&raw[0..8]).unwrap_or("").trim_end();
+    let ext = std::str::from_utf8(&raw[8..11]).unwrap_or("").trim_end();
+    if ext.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}.{ext}")
+    }
+}
+
+/// Discover the GPT ESP, read the first available EFI boot binary
+/// (`\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI` or `\EFI\BOOT\BOOTX64.EFI`), and load
+/// its PE32+ sections into `bus` at `load_base`.
+pub fn load_efi_boot_image(
+    disk: &dyn BlockBackend,
+    bus: &mut SystemBus,
+    load_base: u64,
+) -> Result<(String, LoadedPeImage), EspError> {
+    let esp = find_esp(disk)?;
+    let vol = Fat32Volume::mount(disk, esp.first_lba)?;
+    let candidates = [
+        r"\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI",
+        r"\EFI\BOOT\BOOTX64.EFI",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = vol.read_path(disk, path) {
+            let loaded = load_pe32_plus_image(bus, &bytes, load_base)?;
+            return Ok((path.to_string(), loaded));
+        }
+    }
+    Err(EspError::FileNotFound(
+        "BOOTMGFW.EFI / BOOTX64.EFI".to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::devices::MemoryDisk;
+
+    fn build_minimal_pe32_plus(entry_rva: u32, code: &[u8]) -> Vec<u8> {
+        let mut img = vec![0u8; 0x400];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        let pe = 0x80;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        let coff = pe + 4;
+        img[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // x86-64
+        img[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        img[coff + 16..coff + 18].copy_from_slice(&0xF0u16.to_le_bytes()); // opt size
+        let opt = coff + 20;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        img[opt + 16..opt + 20].copy_from_slice(&entry_rva.to_le_bytes());
+        img[opt + 24..opt + 32].copy_from_slice(&0x10_0000u64.to_le_bytes()); // ImageBase
+        img[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+        img[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+        img[opt + 68..opt + 70].copy_from_slice(&10u16.to_le_bytes()); // EFI_APPLICATION
+        let sh = opt + 0xF0;
+        img[sh..sh + 5].copy_from_slice(b".text");
+        img[sh + 8..sh + 12].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        img[sh + 12..sh + 16].copy_from_slice(&entry_rva.to_le_bytes());
+        img[sh + 16..sh + 20].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        img[sh + 20..sh + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        img[0x200..0x200 + code.len()].copy_from_slice(code);
+        img
+    }
+
+    fn write_dir_entry(dst: &mut [u8], name83: &[u8; 11], attr: u8, cluster: u32, size: u32) {
+        dst[0..11].copy_from_slice(name83);
+        dst[11] = attr;
+        dst[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+        dst[26..28].copy_from_slice(&((cluster & 0xFFFF) as u16).to_le_bytes());
+        dst[28..32].copy_from_slice(&size.to_le_bytes());
+    }
+
+    #[test]
+    fn gpt_fat32_esp_discovers_and_loads_windows_bootmgfw_efi() {
+        let mut disk = vec![0u8; 64 * SECTOR_SIZE];
+        let esp_lba = 8usize;
+
+        // GPT header at LBA 1.
+        let hdr = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+        hdr[0..8].copy_from_slice(&GPT_SIGNATURE.to_le_bytes());
+        hdr[72..80].copy_from_slice(&2u64.to_le_bytes()); // entries at LBA 2
+        hdr[80..84].copy_from_slice(&4u32.to_le_bytes()); // 4 entries
+        hdr[84..88].copy_from_slice(&128u32.to_le_bytes());
+
+        // Partition 0: EFI System Partition at LBA 8..64.
+        let ent0 = &mut disk[2 * SECTOR_SIZE..2 * SECTOR_SIZE + 128];
+        ent0[0..16].copy_from_slice(&EFI_SYSTEM_PARTITION_GUID);
+        ent0[32..40].copy_from_slice(&(esp_lba as u64).to_le_bytes());
+        ent0[40..48].copy_from_slice(&63u64.to_le_bytes());
+        let label = "EFI System";
+        for (i, u) in label.encode_utf16().enumerate() {
+            ent0[56 + i * 2..58 + i * 2].copy_from_slice(&u.to_le_bytes());
+        }
+
+        // FAT32 BPB at esp_lba (1 sector/cluster, 1 reserved, 1 FAT of 1 sector, root=2).
+        let bpb = &mut disk[esp_lba * SECTOR_SIZE..(esp_lba + 1) * SECTOR_SIZE];
+        bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+        bpb[13] = 1;
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes());
+        bpb[16] = 1;
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes());
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+
+        // FAT at esp_lba + 1: clusters 2(root), 3(EFI), 4(MICROSOFT), 5(BOOT), 6->7(BOOTMGFW.EFI).
+        let fat = &mut disk[(esp_lba + 1) * SECTOR_SIZE..(esp_lba + 2) * SECTOR_SIZE];
+        for (c, next) in [
+            (2usize, 0x0FFF_FFFFu32),
+            (3, 0x0FFF_FFFF),
+            (4, 0x0FFF_FFFF),
+            (5, 0x0FFF_FFFF),
+            (6, 7),
+            (7, 0x0FFF_FFFF),
+        ] {
+            fat[c * 4..c * 4 + 4].copy_from_slice(&next.to_le_bytes());
+        }
+
+        let data_lba = esp_lba + 2;
+        let sec = |cluster: usize| (data_lba + (cluster - 2)) * SECTOR_SIZE;
+        write_dir_entry(&mut disk[sec(2)..sec(2) + 32], b"EFI        ", 0x10, 3, 0);
+        // LFN entry for "MICROSOFT" right before short name "MICROS~1".
+        let lfn = &mut disk[sec(3)..sec(3) + 32];
+        lfn[0] = 0x41;
+        lfn[11] = 0x0F;
+        let chars: Vec<u16> = "MICROSOFT".encode_utf16().collect();
+        for i in 0..13 {
+            let u = if i < chars.len() {
+                chars[i]
+            } else if i == chars.len() {
+                0
+            } else {
+                0xFFFF
+            };
+            let off = match i {
+                0..=4 => 1 + i * 2,
+                5..=10 => 14 + (i - 5) * 2,
+                _ => 28 + (i - 11) * 2,
+            };
+            lfn[off..off + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        write_dir_entry(
+            &mut disk[sec(3) + 32..sec(3) + 64],
+            b"MICROS~1   ",
+            0x10,
+            4,
+            0,
+        );
+        write_dir_entry(&mut disk[sec(4)..sec(4) + 32], b"BOOT       ", 0x10, 5, 0);
+
+        let pe_bytes = build_minimal_pe32_plus(0x1000, &[0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]);
+        assert!(pe_bytes.len() > SECTOR_SIZE); // spans clusters 6 -> 7!
+        write_dir_entry(
+            &mut disk[sec(5)..sec(5) + 32],
+            b"BOOTMGFWEFI",
+            0x20,
+            6,
+            pe_bytes.len() as u32,
+        );
+        disk[sec(6)..sec(6) + pe_bytes.len()].copy_from_slice(&pe_bytes);
+
+        let mem_disk = MemoryDisk::from_bytes(disk);
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+
+        let (found_path, loaded) = load_efi_boot_image(&mem_disk, &mut bus, 0x10_0000).unwrap();
+        assert_eq!(found_path, r"\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI");
+        assert_eq!(loaded.entry_point, 0x10_1000);
+        let mut entry_code = [0u8; 6];
+        bus.read_phys_bytes(0x10_1000, &mut entry_code).unwrap();
+        assert_eq!(entry_code, [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3]);
+    }
+}

@@ -1,10 +1,16 @@
 //! Direct OS kernel boot loaders (cleanroom, pure Rust).
 
+pub mod esp;
 pub mod linux_bzimage;
 pub mod multiboot;
 pub mod uefi_dispatch;
 pub mod uefi_services;
 pub mod uefi_stub;
+
+pub use esp::{
+    EFI_SYSTEM_PARTITION_GUID, EspError, Fat32Volume, GPT_SIGNATURE, GptPartition, find_esp,
+    load_efi_boot_image, parse_gpt,
+};
 
 pub use linux_bzimage::{
     BzImageError, BzImageHeader, E820Entry, LinuxBootPlan, load_linux_bzimage,
