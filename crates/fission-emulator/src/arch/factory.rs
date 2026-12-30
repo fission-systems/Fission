@@ -244,6 +244,8 @@ impl ArchInfo {
             s if s.starts_with("r5900:LE:32") => ArchInfo::r5900(),
             s if s.starts_with("VAX:LE:32") => ArchInfo::vax32(),
             s if s.starts_with("lanai:BE:32") => ArchInfo::lanai32(),
+            s if s.starts_with("eBPF:LE:64") => ArchInfo::ebpf64(false),
+            s if s.starts_with("eBPF:BE:64") => ArchInfo::ebpf64(true),
             s if s.starts_with("xCORE:LE:32:XS1") => ArchInfo::xcore32("XS1"),
             s if s.starts_with("xCORE:LE:32:XS2") => ArchInfo::xcore32("XS2"),
             s if s.starts_with("xCORE:LE:32") => ArchInfo::xcore32("XS3"),

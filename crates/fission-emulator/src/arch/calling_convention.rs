@@ -56,6 +56,12 @@ pub trait CallingConvention: Send + Sync {
         0
     }
 
+    /// Registers the ABI gives a fixed value at every function entry, beyond
+    /// the stack pointer, the return address and the arguments.
+    fn entry_registers(&self) -> &[(&'static str, u64)] {
+        &[]
+    }
+
     /// The register pair that carries a return value twice the register width,
     /// as `[low word, high word]`, for the target's byte order.
     ///

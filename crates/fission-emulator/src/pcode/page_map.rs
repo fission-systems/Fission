@@ -365,6 +365,28 @@ impl PageMap {
         self.coalesce_range(merge_from, merge_to);
     }
 
+    /// [`Self::map_region`] that adds `page_prot` to what the pages already
+    /// allow instead of replacing it. Image sections that share a page have
+    /// no program header to say what the page is: a read-only section after
+    /// `.text` on its page must not take `.text`'s execute permission.
+    pub fn map_region_union(&mut self, start: u64, len: u64, page_prot: u8) {
+        if len == 0 {
+            return;
+        }
+        let low = page_align_down(start);
+        let high = page_align_up(start.saturating_add(len));
+        let earlier: Vec<(u64, u64, u8)> = self
+            .mappings
+            .iter()
+            .filter(|m| m.start < high && m.end > low)
+            .map(|m| (m.start.max(low), m.end.min(high), m.prot))
+            .collect();
+        self.map_region(start, len, page_prot, false);
+        for (from, to, prot) in earlier {
+            self.map_region(from, to - from, page_prot | prot, false);
+        }
+    }
+
     /// Unmap `[start, start+len)` (page-rounded).
     pub fn unmap_region(&mut self, start: u64, len: u64) {
         if len == 0 {

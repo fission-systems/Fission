@@ -79,6 +79,14 @@
       "type": "string",
       "pattern": "^0x[0-9a-f]+$"
     },
+    "unanswered": {
+      "description": "Present only when the run went past a userop or syscall nothing answers, with zero for its value: a count per name. The other results of such a run are not the function's.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
     "writes": {
       "description": "Present with `--stub-calls`: every byte stored outside the function's own frame, one entry per byte.",
       "type": "array",

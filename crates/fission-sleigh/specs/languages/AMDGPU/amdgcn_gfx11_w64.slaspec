@@ -790,7 +790,7 @@ define pcodeop bpermute;
   i16_lo7 = r;
 }
 :s_brev_b32 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=4 ... & i16_lo7 ... & S32_i0 ... {
-  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; r = bitreverse(a);
+  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; local qv:4 = a; qv = ((qv >> 1) & 0x55555555) | ((qv & 0x55555555) << 1); qv = ((qv >> 2) & 0x33333333) | ((qv & 0x33333333) << 2); qv = ((qv >> 4) & 0xf0f0f0f) | ((qv & 0xf0f0f0f) << 4); qv = ((qv >> 8) & 0xff00ff) | ((qv & 0xff00ff) << 8); qv = ((qv >> 16) & 0xffff) | ((qv & 0xffff) << 16); r = qv;
   i16_lo7 = r;
 }
 :s_bcnt0_i32_b32 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=22 ... & i16_lo7 ... & S32_i0 ... {
@@ -802,15 +802,15 @@ define pcodeop bpermute;
   i16_lo7 = r;
 }
 :s_ctz_i32_b32 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=8 ... & i16_lo7 ... & S32_i0 ... {
-  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; r = find_first(a);
+  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; local qv:4 = a; r = popcount((qv & (0 - qv)) - 1) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_clz_i32_u32 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=10 ... & i16_lo7 ... & S32_i0 ... {
-  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; r = find_last(a);
+  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; local qv:4 = a; r = lzcount(qv) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_cls_i32 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=12 ... & i16_lo7 ... & S32_i0 ... {
-  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; r = find_last_signed(a);
+  a:4 = S32_i0; d:4 = i16_lo7; r:4 = d; local qv:4 = a; qv = qv ^ (0 - zext(qv s< 0)); r = lzcount(qv) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_sext_i32_i8 i16_lo7, S32_i0 is e9=0x17d ... & sop1op=14 ... & i16_lo7 ... & S32_i0 ... {
@@ -854,7 +854,7 @@ define pcodeop bpermute;
   i16_sp = r;
 }
 :s_brev_b64 i16_sp, S64_i0 is e9=0x17d ... & sop1op=5 ... & i16_sp ... & S64_i0 ... {
-  a:8 = S64_i0; d:8 = i16_sp; r:8 = d; r = bitreverse(a);
+  a:8 = S64_i0; d:8 = i16_sp; r:8 = d; local qv:8 = a; qv = ((qv >> 1) & 0x5555555555555555) | ((qv & 0x5555555555555555) << 1); qv = ((qv >> 2) & 0x3333333333333333) | ((qv & 0x3333333333333333) << 2); qv = ((qv >> 4) & 0xf0f0f0f0f0f0f0f) | ((qv & 0xf0f0f0f0f0f0f0f) << 4); qv = ((qv >> 8) & 0xff00ff00ff00ff) | ((qv & 0xff00ff00ff00ff) << 8); qv = ((qv >> 16) & 0xffff0000ffff) | ((qv & 0xffff0000ffff) << 16); qv = ((qv >> 32) & 0xffffffff) | ((qv & 0xffffffff) << 32); r = qv;
   i16_sp = r;
 }
 :s_and_saveexec_b64 i16_sp, S64_i0 is e9=0x17d ... & sop1op=33 ... & i16_sp ... & S64_i0 ... {
@@ -926,15 +926,15 @@ define pcodeop bpermute;
   i16_lo7 = r;
 }
 :s_ctz_i32_b64 i16_lo7, S64_i0 is e9=0x17d ... & sop1op=9 ... & i16_lo7 ... & S64_i0 ... {
-  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; r = find_first(a);
+  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; local qv:8 = a; r = popcount((qv & (0 - qv)) - 1) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_clz_i32_u64 i16_lo7, S64_i0 is e9=0x17d ... & sop1op=11 ... & i16_lo7 ... & S64_i0 ... {
-  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; r = find_last(a);
+  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; local qv:8 = a; r = lzcount(qv) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_cls_i32_i64 i16_lo7, S64_i0 is e9=0x17d ... & sop1op=13 ... & i16_lo7 ... & S64_i0 ... {
-  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; r = find_last_signed(a);
+  a:8 = S64_i0; d:4 = i16_lo7; r:4 = d; local qv:8 = a; qv = qv ^ (0 - zext(qv s< 0)); r = lzcount(qv) | (0 - zext(qv == 0));
   i16_lo7 = r;
 }
 :s_getpc_b64 i16_sp is e9=0x17d & sop1op=71 & i16_sp { i16_sp = inst_next; }
@@ -1451,35 +1451,35 @@ define pcodeop bpermute;
   i0v8 = r;
 }
 :v_bfrev_b32 i17_vg, V32_i0 is e7=0x3f ... & vop1op=56 ... & i17_vg ... & V32_i0 ... {
-  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; r = bitreverse(a);
+  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; local qv:4 = a; qv = ((qv >> 1) & 0x55555555) | ((qv & 0x55555555) << 1); qv = ((qv >> 2) & 0x33333333) | ((qv & 0x33333333) << 2); qv = ((qv >> 4) & 0xf0f0f0f) | ((qv & 0xf0f0f0f) << 4); qv = ((qv >> 8) & 0xff00ff) | ((qv & 0xff00ff) << 8); qv = ((qv >> 16) & 0xffff) | ((qv & 0xffff) << 16); r = qv;
   i17_vg = r;
 }
 :v_bfrev_b32_e64 i0v8, V32_j0 is e6=0x35 & vop3op=440 & i0v8 ; V32_j0 ... {
-  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; r = bitreverse(a);
+  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; local qv:4 = a; qv = ((qv >> 1) & 0x55555555) | ((qv & 0x55555555) << 1); qv = ((qv >> 2) & 0x33333333) | ((qv & 0x33333333) << 2); qv = ((qv >> 4) & 0xf0f0f0f) | ((qv & 0xf0f0f0f) << 4); qv = ((qv >> 8) & 0xff00ff) | ((qv & 0xff00ff) << 8); qv = ((qv >> 16) & 0xffff) | ((qv & 0xffff) << 16); r = qv;
   i0v8 = r;
 }
 :v_clz_i32_u32 i17_vg, V32_i0 is e7=0x3f ... & vop1op=57 ... & i17_vg ... & V32_i0 ... {
-  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; r = find_last(a);
+  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; local qv:4 = a; r = lzcount(qv) | (0 - zext(qv == 0));
   i17_vg = r;
 }
 :v_clz_i32_u32_e64 i0v8, V32_j0 is e6=0x35 & vop3op=441 & i0v8 ; V32_j0 ... {
-  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; r = find_last(a);
+  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; local qv:4 = a; r = lzcount(qv) | (0 - zext(qv == 0));
   i0v8 = r;
 }
 :v_ctz_i32_b32 i17_vg, V32_i0 is e7=0x3f ... & vop1op=58 ... & i17_vg ... & V32_i0 ... {
-  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; r = find_first(a);
+  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; local qv:4 = a; r = popcount((qv & (0 - qv)) - 1) | (0 - zext(qv == 0));
   i17_vg = r;
 }
 :v_ctz_i32_b32_e64 i0v8, V32_j0 is e6=0x35 & vop3op=442 & i0v8 ; V32_j0 ... {
-  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; r = find_first(a);
+  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; local qv:4 = a; r = popcount((qv & (0 - qv)) - 1) | (0 - zext(qv == 0));
   i0v8 = r;
 }
 :v_cls_i32 i17_vg, V32_i0 is e7=0x3f ... & vop1op=59 ... & i17_vg ... & V32_i0 ... {
-  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; r = find_last_signed(a);
+  a:4 = V32_i0; d:4 = i17_vg; r:4 = 0; local qv:4 = a; qv = qv ^ (0 - zext(qv s< 0)); r = lzcount(qv) | (0 - zext(qv == 0));
   i17_vg = r;
 }
 :v_cls_i32_e64 i0v8, V32_j0 is e6=0x35 & vop3op=443 & i0v8 ; V32_j0 ... {
-  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; r = find_last_signed(a);
+  a:4 = V32_j0; d:4 = i0v8; r:4 = 0; local qv:4 = a; qv = qv ^ (0 - zext(qv s< 0)); r = lzcount(qv) | (0 - zext(qv == 0));
   i0v8 = r;
 }
 :v_cvt_f32_ubyte0 i17_vg, V32_i0 is e7=0x3f ... & vop1op=17 ... & i17_vg ... & V32_i0 ... {
@@ -1761,7 +1761,7 @@ define pcodeop bpermute;
   i0v8 = r;
 }
 :v_perm_b32 i0v8, V32_j0, V32_j9, V32_j18 is e6=0x35 & vop3op=580 & i0v8 ; V32_j0 ... & V32_j9 ... & V32_j18 ... {
-  a:4 = V32_j0; b:4 = V32_j9; c:4 = V32_j18; d:4 = i0v8; r:4 = 0; r = perm(a, b, c);
+  a:4 = V32_j0; b:4 = V32_j9; c:4 = V32_j18; d:4 = i0v8; r:4 = 0; local qd:8 = (zext(a) << 32) | zext(b); r = 0; local qs0:4 = (c >> 0) & 0xff; local qp0:8 = (qd >> (qs0 * 8)) & (0xff * zext(qs0 < 8)); local qg0:8 = (qd >> (((qs0 - 8) * 16) + 15)) & zext((qs0 >= 8) && (qs0 < 12)); local qb0:8 = qp0 | (qg0 * 0xff) | (0xff * zext(qs0 >= 13)); local qt0:4 = qb0:4; r = r | (qt0 << 0); local qs1:4 = (c >> 8) & 0xff; local qp1:8 = (qd >> (qs1 * 8)) & (0xff * zext(qs1 < 8)); local qg1:8 = (qd >> (((qs1 - 8) * 16) + 15)) & zext((qs1 >= 8) && (qs1 < 12)); local qb1:8 = qp1 | (qg1 * 0xff) | (0xff * zext(qs1 >= 13)); local qt1:4 = qb1:4; r = r | (qt1 << 8); local qs2:4 = (c >> 16) & 0xff; local qp2:8 = (qd >> (qs2 * 8)) & (0xff * zext(qs2 < 8)); local qg2:8 = (qd >> (((qs2 - 8) * 16) + 15)) & zext((qs2 >= 8) && (qs2 < 12)); local qb2:8 = qp2 | (qg2 * 0xff) | (0xff * zext(qs2 >= 13)); local qt2:4 = qb2:4; r = r | (qt2 << 16); local qs3:4 = (c >> 24) & 0xff; local qp3:8 = (qd >> (qs3 * 8)) & (0xff * zext(qs3 < 8)); local qg3:8 = (qd >> (((qs3 - 8) * 16) + 15)) & zext((qs3 >= 8) && (qs3 < 12)); local qb3:8 = qp3 | (qg3 * 0xff) | (0xff * zext(qs3 >= 13)); local qt3:4 = qb3:4; r = r | (qt3 << 24);
   i0v8 = r;
 }
 :v_div_fixup_f32 i0v8, F32_j0, F32_j9, F32_j18 is e6=0x35 ... & vop3op=551 ... & i0v8 ... & F32_j0 ... & F32_j9 ... & F32_j18 ... {

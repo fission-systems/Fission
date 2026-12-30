@@ -85,6 +85,15 @@ fn relative_label_target(template: &CompiledVarnodeTpl) -> Option<u64> {
     }
 }
 
+/// Whether a branch destination template is `goto inst_next`.
+fn is_inst_next_target(template: &CompiledVarnodeTpl) -> bool {
+    matches!(
+        template,
+        CompiledVarnodeTpl::Varnode { offset, .. }
+            if matches!(offset.as_ref(), CompiledConstTpl::InstNext)
+    )
+}
+
 fn label_id_from_op_tpl(op: &CompiledOpTpl) -> Result<u64> {
     if op.output.is_some() || op.inputs.len() != 1 {
         bail!("LABEL template shape is unsupported");
@@ -419,6 +428,9 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
     in_delay_slot: bool,
+    /// Label after the p-code of the delay-slot instruction being emitted:
+    /// where that instruction's own `goto inst_next` goes.
+    delay_slot_exit_label: Option<u64>,
     uniq_mask: u64,
     crossbuild_depth: u32,
     /// Decoded instruction-start context overrides by address, supplied by
@@ -475,6 +487,7 @@ impl<'c> CompiledTableEmitter<'c> {
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
+            delay_slot_exit_label: None,
             uniq_mask: compiled.sla_uniqmask,
             crossbuild_depth: 0,
             crossbuild_contexts: None,
@@ -686,6 +699,31 @@ impl<'c> CompiledTableEmitter<'c> {
         Ok(())
     }
 
+    /// Record the label of the branch just emitted, if it stays inside this
+    /// instruction's p-code.
+    ///
+    /// A delay-slot instruction's `inst_next` is the address after the slot.
+    /// Its `goto inst_next` ends that instruction only (a predicated or
+    /// guarded slot instruction that does nothing); the delayed branch that
+    /// owns the slot still runs. As a machine address it would skip the
+    /// owner's jump or return.
+    fn note_branch_label(
+        &mut self,
+        target_tpl: &CompiledVarnodeTpl,
+        label: Option<u64>,
+    ) -> Result<()> {
+        match self.delay_slot_exit_label {
+            Some(exit) if is_inst_next_target(target_tpl) => {
+                let op_index = self.emitter.op_count()?.checked_sub(1).ok_or_else(|| {
+                    anyhow!("branch emitted no op to attach a label reference to")
+                })?;
+                self.pending_label_refs.push((op_index, exit));
+                Ok(())
+            }
+            _ => self.note_label_ref(label),
+        }
+    }
+
     fn finish(self) -> Result<Vec<PcodeOp>> {
         let label_positions = self.label_positions;
         let pending = self.pending_label_refs;
@@ -809,7 +847,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let target = self.read_template_varnode(target_tpl, state, 0)?;
                 let target = self.normalize_direct_control_target(target, label.is_some())?;
                 self.emitter.emit_branch(target, mnemonic)?;
-                self.note_label_ref(label)?;
+                self.note_branch_label(target_tpl, label)?;
                 Ok(())
             }
             CompiledOpTplOpcode::BranchInd => {
@@ -1031,7 +1069,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     let target = self.normalize_direct_control_target(target, label.is_some())?;
                     let cond = self.read_template_varnode(&op.inputs[1], state, 1)?;
                     self.emitter.emit_cbranch(target, cond, mnemonic)?;
-                    self.note_label_ref(label)?;
+                    self.note_branch_label(&op.inputs[0], label)?;
                     Ok(())
                 } else {
                     let out_tpl =
@@ -1232,6 +1270,12 @@ impl<'c> CompiledTableEmitter<'c> {
                                 .checked_add(u64::from(slot_len))
                                 .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
                         );
+                        // A scoped label of its own, past every template's.
+                        let exit_label = self.next_label_base;
+                        self.next_label_base = exit_label
+                            .checked_add(1)
+                            .ok_or_else(|| anyhow!("label base allocator overflow"))?;
+                        self.delay_slot_exit_label = Some(exit_label);
                         let inner = if self.note_unimplemented(&slot_state) {
                             Ok(())
                         } else {
@@ -1246,6 +1290,9 @@ impl<'c> CompiledTableEmitter<'c> {
                                 },
                             )
                         };
+                        self.delay_slot_exit_label = None;
+                        self.label_positions
+                            .insert(exit_label, self.emitter.op_count()?);
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
                         self.emitter

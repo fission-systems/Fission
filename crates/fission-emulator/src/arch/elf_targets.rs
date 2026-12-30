@@ -256,6 +256,34 @@ impl ArchInfo {
         }
     }
 
+    /// eBPF 64-bit, either byte order
+    pub fn ebpf64(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "eBPF:BE:64:default"
+            } else {
+                "eBPF:LE:64:default"
+            },
+            pointer_size: 8,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            // No floating point in the ISA.
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10",
+            ],
+            cc: Box::new(EbpfCc),
+        }
+    }
+
     /// WebAssembly 32-bit little-endian lowered 16-byte IR
     pub fn wasm32() -> Self {
         Self {

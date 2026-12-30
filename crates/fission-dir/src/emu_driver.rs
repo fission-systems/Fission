@@ -1384,8 +1384,10 @@ impl EmulatorHarness {
     pub fn call(&mut self, address: u64, args: &[u64]) -> Result<CallOutcome> {
         self.emu.clear_all_breakpoints();
         self.prepare_call(address, args)?;
-        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
-        self.finish_outcome(outcome)
+        let before = unanswered_counts(&self.emu.metrics);
+        let outcome = self.emu.run_until_pc(SENTINEL_RET);
+        self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        self.finish_outcome(outcome?)
     }
 
     /// Execute a call with an independently known fixed prototype.
@@ -2010,7 +2012,7 @@ impl EmulatorHarness {
         })
     }
 
-    /// What the last [`Self::run_prepared`] ran past with a value nothing
+    /// What the last [`Self::call`] or [`Self::run_prepared`] ran past with a value nothing
     /// answered, whether or not the run finished.
     pub fn last_run_unanswered(&self) -> &BTreeMap<String, u64> {
         &self.last_unanswered
@@ -2596,6 +2598,9 @@ impl EmulatorHarness {
         let stack_args = (args.len().saturating_sub(arg_regs.len())) as u64;
 
         self.emu.pc = address;
+        for &(register, value) in self.emu.arch.cc.entry_registers().to_vec().iter() {
+            self.emu.write_register_u64(register, value)?;
+        }
         // ELFv2 PowerPC64 global entry points expect r12 to hold the entry
         // address so they can materialize the TOC pointer from it.
         if let Some(toc) = self.ppc64_toc {

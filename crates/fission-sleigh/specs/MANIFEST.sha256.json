@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "be1c9c15dd9742496cc7d23bb32808acc9c529f8c2c9bbb68b56f7e95ed15bfa",
-      "size": 80430,
+      "sha256": "2fbc474779e9f609b4826df8546e4e5cf1ff2da95eb78a6fc73f36290b6517bc",
+      "size": 81050,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "c6c78289a2c7564266a231f1819366e002c7ffac672fc8d80f4c05cc5865d67d",
+      "sha256": "278fe304afc051816db1dab5836dfe9cd7d32c604c7415512677c99e8ff6be0d",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -705,21 +705,21 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx10.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10.slaspec",
-      "sha256": "e03799eddaba95cb7ecbacba1017d52e66b3a33b75b362ab1acfbd5ed4861c49",
-      "size": 220965
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "2d3b4c3df75136a1ee36b713b7c9dc851df090ab53bd2e4e22460e6bc72340e3",
+      "size": 224069
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx10_w64.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10_w64.slaspec",
-      "sha256": "1d82a4fa640f8e752cd81a7d77a4fd63fff89b1861fbc9524ad323c79f13ae18",
-      "size": 221007
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx10_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "6b404f19566370ba171ffeb299fe0da9a956618b665738c23775484ea2a7b22a",
+      "size": 224111
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11.slaspec",
-      "sha256": "26c7336492a580fa0df4ae4b70569c2cf25823a4024dfe156284c161fe429392",
-      "size": 229750
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "d003db8c8b43d4d6e0990e32380e49b06a6a27a0ad2b19373502c4f89cc435e0",
+      "size": 232746
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11_mimg.sinc",
@@ -741,15 +741,15 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx11_w64.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11_w64.slaspec",
-      "sha256": "e58999171098b811c4cc7e27b21b22f4bcc368b68eba34a2469d4f45abbaa5a0",
-      "size": 530342
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx11_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "0d8d3f9b178b04909965b618b0f461602ccf2e36bb323141d691f33099fcb2f5",
+      "size": 533338
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12.slaspec",
-      "sha256": "9be82e45a29ce9d8e9855230a76501ba9546e0310f67150b591db7e93ad5dfe0",
-      "size": 221034
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "9feccd8062ac44cf0f584f6480a8d5eb2a25656456a768c12d9601ccb9f53a60",
+      "size": 224030
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12_mem.sinc",
@@ -771,21 +771,21 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx12_w64.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12_w64.slaspec",
-      "sha256": "be0a2d87662b034391306c27ac32d399757ff824aa8c3eacc479ba94e66a94f5",
-      "size": 1517656
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx12_w64.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "8de9df56a911b7cf6c539f112eb0e5b58937ba437b341a3528e865dacf4a8117",
+      "size": 1520652
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9.slaspec",
-      "sha256": "99b1343aa12df8bbd9d09defe81d7e4c79b94bd2dc78848391a6d3316ba8cfff",
-      "size": 221630
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "0c5eecb706e1ffc6abda416be5722e70fa7525e0635cb4b25ca80a3a411be455",
+      "size": 224734
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx90a.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx90a.slaspec",
-      "sha256": "463888ed7f6d9b2174d28b92e62afe6dc64e457f9e65959d8d78fdff9bbb7c12",
-      "size": 1271798
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx90a.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "6e63dd5a1b3533101ca2fe902555d26b22a213af5c1bf6cf4842153d73086a14",
+      "size": 1275772
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx90a_cdna.sinc",
@@ -795,9 +795,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx942.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx942.slaspec",
-      "sha256": "776817bec450f4d2fdfdf84ab2004dfc21f20d01d9600f3a2053785a5e982f1e",
-      "size": 1270482
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx942.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "56944a6ec341c55e8cada998a0a3e16f7bed73e1b65dc322ed5194746f20813c",
+      "size": 1274456
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx942_cdna.sinc",
@@ -807,9 +807,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9_dpp.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9_dpp.sinc",
-      "sha256": "cb5ebf88da7fd732c9fc422885055df34ae84d899e7c5a968cadc60cfffb1cfb",
-      "size": 179865
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/AMDGPU/data/languages/amdgcn_gfx9_dpp.sinc + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "1d05beb9e98e2baf4bbe908907ecfda4e8a337fe36bbefd8439ac359609e7640",
+      "size": 180735
     },
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgcn_gfx9_mem.sinc",
@@ -879,9 +879,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARC/arcv2.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/ARC/data/languages/arcv2.sinc",
-      "sha256": "880969a0fd58d3ff1353650cbbc28a806146d76ed907d9bc26da7b045c30de8c",
-      "size": 76779
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/ARC/data/languages/arcv2.sinc + local (scripts/sleigh/apply_arc_delayed_link_and_64bit.py)",
+      "sha256": "4a304c4acd2e652800a72a6a26b030a5f7c358a4ce468881af6a8317caec979b",
+      "size": 81295
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARC/arcv2_be.cspec",
@@ -3189,9 +3189,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon.sinc",
-      "sha256": "346053b04e9e7fc6cca3cabff264e725193a4c9665faa58a88d7d0bf8a8653dc",
-      "size": 910933,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon.sinc"
+      "sha256": "c30c6275e7ddbc8d60090a85a6f1100f8a679529faef74152bf7b6f1e0e5ba0d",
+      "size": 911047,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/Hexagon/data/languages/hexagon.sinc + local (scripts/sleigh/apply_byte_and_bit_userops.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Hexagon/hexagon.slaspec",
@@ -3567,8 +3567,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc",
-      "sha256": "8059fbecd52052da11d6c3081c3241bb16fdd3986c45515fddbbd764bd518d71",
-      "size": 192725,
+      "sha256": "21253c7e58cace25f9988c61776046454ecdf96f5b7899e1c2f2bc3d6d6e3137",
+      "size": 378315,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc"
     },
     {
@@ -3639,26 +3639,26 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc",
-      "sha256": "4375ff76533b28b61c26b15bdf4edbcea7803febbd4743e0a2b7f5704bc530ce",
-      "size": 24936,
+      "sha256": "6e73b7ed3bb0858c6c9a06dd25b82e59aefc12569f2f6d8382ac8c4ed6bcae06",
+      "size": 24930,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc + local (scripts/sleigh/apply_loongarch_fma_sc_bytepick.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc",
-      "sha256": "abbe7520bf5050bf414473769e19e4d80f5590dd7e897931c01aa6a4ff639cf3",
-      "size": 12245,
+      "sha256": "526853c24b2d21e159cdeeb8f768492dded451a92733dc67bb0fe9b2d3d72bc0",
+      "size": 12443,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc",
-      "sha256": "14bcc3fdcfe33befab721f37dd46d78d2cb23d1e9e663a6992f068688697ca92",
-      "size": 15972,
+      "sha256": "095a3171247783e5f276757dad77c5f55946f2632dc4168339cabe974a982b24",
+      "size": 16056,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_main.sinc",
-      "sha256": "ed8f8b80ae65fbf5499727bc96ba9e3603c7c5ceedc60fee2fc6e17514d60a7b",
-      "size": 20066,
+      "sha256": "fa873349b0d54155303c0f1a65f5d74b2296812a6b9515e1fac8efbeb6ceae03",
+      "size": 27589,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_main.sinc + local (scripts/sleigh/apply_loongarch_fma_sc_bytepick.py)"
     },
     {
@@ -3675,8 +3675,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc",
-      "sha256": "32e0500f05c70667f9189894786740bcccae29d24dcd1d9a64af4a3fdf16f78a",
-      "size": 185639,
+      "sha256": "5a82a19f7f4a76c65ca50a5938cf1d397f6ad71ba419a3348d0ea23db6a3ace9",
+      "size": 298688,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc"
     },
     {
@@ -4239,8 +4239,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips.sinc",
-      "sha256": "78ed93871c6e6e94c70d23fb22d5b5ad5ea319313b07bd638966566ad677c91a",
-      "size": 38404,
+      "sha256": "0da9cb105e541c02bdaf25d6b1c2d6f01fb64c8b7eb30977c9397052b6f7d180",
+      "size": 38631,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mips.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
     },
     {
@@ -4413,8 +4413,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc",
-      "sha256": "35270ee289ec61ba168e8442c513f2cf953abada5be9ac61d150df2791bb81fa",
-      "size": 57033,
+      "sha256": "2b55cde25f48fe36be0f994015a4ca0e8f1f2b1b6c1c20c1fe4f6f3d98146c74",
+      "size": 56027,
       "source_path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
     },
     {
@@ -5709,8 +5709,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/FPRC.sinc",
-      "sha256": "243944a8cc87dbdd164675e4363ac08ab1e615589d85da9d93daea9313872c5a",
-      "size": 4891,
+      "sha256": "0438dd8266761751ee8142283470e3e10a4060b7f21ba5f65864e148f0497596",
+      "size": 2765,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/FPRC.sinc"
     },
     {
@@ -5757,8 +5757,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/altivec.sinc",
-      "sha256": "39b8c0d74f8e5d4a66138ff8863f4b1de319c953b6b53575a97e8bb84a224851",
-      "size": 54326,
+      "sha256": "6eb8911414a9db2a7d93459b4a9c57c7dac5c24c4bbea79bac3654b1d1c83641",
+      "size": 71467,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/altivec.sinc"
     },
     {
@@ -5943,8 +5943,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec",
-      "sha256": "ea14294932bf67af9af242170b0c598b31293b3b0354e37712c0516db87418ac",
-      "size": 416,
+      "sha256": "b5962cbddc79b6aa9cdae6aaf1d510cfbfa2f37601d16d832b787d11fdd83ea9",
+      "size": 480,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec"
     },
     {
@@ -5997,8 +5997,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec",
-      "sha256": "fb62310da6f26bb1c5480301d61d58ad2e6f87b92e4000bff8c2901c2aa2eaf3",
-      "size": 422,
+      "sha256": "2f8aeb019a4957fc44e9db880ef7928cd8024a18562d081642ba1f0e8b62e6fe",
+      "size": 486,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec"
     },
     {
@@ -6009,8 +6009,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_common.sinc",
-      "sha256": "29fff933cc547514be19ae5f15a094b00640ad06d830bea10aaeb9e1b9e9fa26",
-      "size": 143796,
+      "sha256": "671920fbd8be904c62117b43919b9f2a856da8792225678827f54a96af2d651a",
+      "size": 144165,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_common.sinc + local (scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py)"
     },
     {
@@ -6021,14 +6021,14 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_instructions.sinc",
-      "sha256": "1037697fac3c53bc4c2f1f1c27d4ab1ea52968e3de34cbce5d4c112c5f8791f8",
-      "size": 104276,
+      "sha256": "c93bc85f8aa422e79ad474d25014afb68670029f36024e421875ed71df0a6493",
+      "size": 104412,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_instructions.sinc + local (scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_isa.sinc",
-      "sha256": "6fb6d93336f1827901621e8e57e8223663e130afa3be208c24e373e03d895797",
-      "size": 123070,
+      "sha256": "36a043c2c587504bdbe9789cf314ac45fd6f370872aead3d62caf2f5f64a9a0e",
+      "size": 123406,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_isa.sinc"
     },
     {
@@ -6057,8 +6057,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/vsx.sinc",
-      "sha256": "fff475cd398c862eb1599657ffe8a0a1e6259b65c64acfd5a7b4255236de43ec",
-      "size": 71075,
+      "sha256": "09fad832ab775460edd0e3b65e03307c2b074759dacaed2b658507a036c8ca51",
+      "size": 110795,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/vsx.sinc"
     },
     {
@@ -9351,15 +9351,15 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/sBPF/sbpf_v1.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/sBPF/data/languages/sbpf_v1.slaspec",
-      "sha256": "5f57f7cc04ef7426ceeebacff4a457c5f9b6af9a08d0dda1c86d3a6e6bb78235",
-      "size": 7679
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/sBPF/data/languages/sbpf_v1.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "fe6a97cf9e4479cf5b829f002bcc2afb62b8956cd1c861e0a9e17123d5fa27b9",
+      "size": 7906
     },
     {
       "path": "crates/fission-sleigh/specs/languages/sBPF/sbpf_v2.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/sBPF/data/languages/sbpf_v2.slaspec",
-      "sha256": "3152218944afcdcfc12943b0f8421cdc0bbb677ab1c2e9a2ea660765a6622f96",
-      "size": 8441
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/sBPF/data/languages/sbpf_v2.slaspec + local (scripts/sleigh/apply_byte_and_bit_userops.py)",
+      "sha256": "125ae1cce78a6936013d92f55aabbb74ec79a67c26e30bc7abafe1e4ee749ef2",
+      "size": 8668
     },
     {
       "path": "crates/fission-sleigh/specs/languages/tricore/tc172x.pspec",
