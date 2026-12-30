@@ -76,7 +76,8 @@ pub(crate) fn answer_vector_userop_checked(
     // AArch64 registers are reversed into that order on the way in
     // (`read_bytes`) and back on the way out (`apply_vector_write`); no other
     // big-endian userop is answered here.
-    if emu.arch.endian != crate::arch::Endianness::Little && !name.starts_with("NEON_") {
+    let aarch64_neon = emu.arch.name.starts_with("AARCH64") && name.starts_with("NEON_");
+    if emu.arch.endian != crate::arch::Endianness::Little && !aarch64_neon {
         return Ok(false);
     }
 
