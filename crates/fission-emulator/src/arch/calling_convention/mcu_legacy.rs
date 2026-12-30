@@ -181,6 +181,9 @@ impl CallingConvention for Mos6502Cc {
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
     }
+    fn models_call_frame(&self) -> bool {
+        false
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         2 + n as u64 * 2
     }
@@ -200,6 +203,9 @@ impl CallingConvention for Huc6280Cc {
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
+    }
+    fn models_call_frame(&self) -> bool {
+        false
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         2 + n as u64 * 2
@@ -260,6 +266,12 @@ impl CallingConvention for Stm8Cc {
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
+    }
+    fn return_slot_offset(&self) -> u64 {
+        1
+    }
+    fn models_call_frame(&self) -> bool {
+        false
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         3 + n as u64

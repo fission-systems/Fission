@@ -524,3 +524,13 @@ args = ["ARM"]
 id = "pa_risc_branch_is_last"
 form = "in-place"
 args = ["PA-RISC"]
+
+[[patch]]
+id = "mos6502_decimal_mode_facts"
+form = "in-place"
+args = ["6502", "HuC6280"]
+
+[[patch]]
+id = "avr8_push_return_address_by_byte"
+form = "in-place"
+args = ["Atmel/avr8.sinc"]

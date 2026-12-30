@@ -38,4 +38,16 @@
       </unaffected>
     </prototype>
   </default_proto>
+  <!-- Fission: decimal mode is off at function boundaries. The decompiler proves
+       the decimal paths of ADC and SBC away from this unless the function sets D. -->
+  <fission_register_state>
+    <entry>
+      <register name="D" mask="0xff" value="0x0"/>
+    </entry>
+    <callreturn>
+      <state>
+        <register name="D" mask="0xff" value="0x0"/>
+      </state>
+    </callreturn>
+  </fission_register_state>
 </compiler_spec>

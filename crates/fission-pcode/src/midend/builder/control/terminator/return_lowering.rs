@@ -1473,12 +1473,83 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn return_input_is_stack_target(&self, input: &Varnode) -> bool {
-        let Some((_, op)) = self.lookup_def_site(input) else {
-            return false;
-        };
-        if op.opcode != PcodeOpcode::Load || op.inputs.len() < 2 {
+        if self.lookup_def_site(input).is_some_and(|(_, op)| {
+            op.opcode == PcodeOpcode::Load
+                && op
+                    .inputs
+                    .get(1)
+                    .is_some_and(|address| self.is_stack_pointer_operand(address))
+        }) {
+            return true;
+        }
+        // A link register reloaded from the frame is the convention's own
+        // return target, not a value an instruction popped.
+        !self.register_namer().is_return_target_register(input)
+            && self.is_popped_return_address(input, self.current_lowering_site, 0)
+    }
+
+    /// Whether `value`, read at `scope`, is an address popped off the stack as
+    /// the return instruction puts it together: AVR swaps the popped bytes, the
+    /// 6502's `RTS` adds one, STM8's `RET` moves the stack pointer first.
+    ///
+    /// Such a value is made of the popped bytes and constants only, so it says
+    /// where the function returns to and nothing about what it returns.
+    fn is_popped_return_address(
+        &self,
+        value: &Varnode,
+        scope: Option<LoweringSite>,
+        depth: usize,
+    ) -> bool {
+        if depth > 6 {
             return false;
         }
-        self.is_stack_pointer_operand(&op.inputs[1])
+        let Some((site, op)) = self.lookup_def_site_at(value, scope) else {
+            return false;
+        };
+        if op.output.as_ref() != Some(value) {
+            return false;
+        }
+        match op.opcode {
+            PcodeOpcode::Load => op
+                .inputs
+                .get(1)
+                .is_some_and(|address| self.is_stack_pointer_plus_constant(address, site)),
+            PcodeOpcode::Copy
+            | PcodeOpcode::IntZExt
+            | PcodeOpcode::IntLeft
+            | PcodeOpcode::IntRight
+            | PcodeOpcode::IntOr
+            | PcodeOpcode::IntAnd
+            | PcodeOpcode::IntAdd => {
+                let mut popped = false;
+                op.inputs.iter().all(|part| {
+                    self.constant_value_at(part, site).is_some() || {
+                        popped = self.is_popped_return_address(part, Some(site), depth + 1);
+                        popped
+                    }
+                }) && popped
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `address`, read at `scope`, is the stack pointer moved by a
+    /// constant.
+    fn is_stack_pointer_plus_constant(&self, address: &Varnode, scope: LoweringSite) -> bool {
+        if self.is_stack_pointer_operand(address) {
+            return true;
+        }
+        self.lookup_def_site_at(address, Some(scope))
+            .is_some_and(|(site, op)| {
+                matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub)
+                    && op
+                        .inputs
+                        .first()
+                        .is_some_and(|base| self.is_stack_pointer_operand(base))
+                    && op
+                        .inputs
+                        .get(1)
+                        .is_some_and(|delta| self.constant_value_at(delta, site).is_some())
+            })
     }
 }

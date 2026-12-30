@@ -353,11 +353,14 @@ op1RrPair: op1RrPairLow  is op1RrPairSel=0 & op1RrPairLow { tmp:2 = op1RrPairLow
 # The processor is post-decremented, and because of the way the compiler
 # manipulates the stack pointer it's important to get this correct.
 @if PCBYTESIZE == "2"
-# The return address is big-endian in memory: the low byte is pushed first.
-macro pushPC(val) {
-	local swapped:2 = (val << 8) | (val >> 8);
+# The return address, a word address, is big-endian in memory: the low byte is pushed
+# first. `next` is the byte address of the instruction after the call.
+macro pushPC(next) {
+	local low:4 = next >> 1;
+	*[mem]:1 SP = low:1;
 	SP = SP - 1;
-	*[mem]:2 SP = swapped;
+	local high:4 = next >> 9;
+	*[mem]:1 SP = high:1;
 	SP = SP - 1;
 }
 
@@ -369,10 +372,15 @@ macro popPC(val) {
 }
 
 @else # PCBYTESIZE == 3
-macro pushPC(val) {
-	local swapped:3 = (val << 16) | (val & 0xff00) | (val >> 16);
-	SP = SP - 2;
-	*[mem]:3 SP = swapped;
+macro pushPC(next) {
+	local low:4 = next >> 1;
+	*[mem]:1 SP = low:1;
+	SP = SP - 1;
+	local middle:4 = next >> 9;
+	*[mem]:1 SP = middle:1;
+	SP = SP - 1;
+	local high:4 = next >> 17;
+	*[mem]:1 SP = high:1;
 	SP = SP - 1;
 }
 
@@ -677,8 +685,7 @@ define pcodeop break;
 }
 # call k - todo - handle upper bits for 24 bit architecture
 :call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst {
-	tmp:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(tmp);
+	pushPC(inst_next);
 	PC = &abs22dst;
 	call abs22dst;
 }
@@ -790,8 +797,7 @@ define pcodeop decrypt;
 
 @if HASEIND == "1"
 :eicall                          is phase=1 & ophi16=0x9519 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = zext(Z) | (zext(EIND) << 16);
 	call [PC];
 }
@@ -858,8 +864,7 @@ macro setFracMul(product) {
 }
 
 :icall                           is phase=1 & ophi16=0x9509 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = zext(Z);
 	call [PC];
 }
@@ -1087,13 +1092,11 @@ LpmPlus: Z^"+" is Z {}
 
 # rcall . is used by the compiler to create space on the stack
 :rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 }
 
 :rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = &rel12dst;
 	call rel12dst;
 }

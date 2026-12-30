@@ -49,7 +49,9 @@
 //! enumerated ([`KnownBitsFacts::usable`]); otherwise every accessor gives the
 //! conservative answer. A computed jump (`BRANCHIND`) makes the edges
 //! incomplete: the jump-table targets the decoder records come from a table
-//! scan that can stop early.
+//! scan that can stop early. So does a direct jump whose target is not a block,
+//! except an unconditional one to an address outside the function's code: that
+//! is a tail call, and what it runs returns to the caller, not here.
 //!
 //! Other modelling choices, all conservative: `STORE` writes memory only
 //! (unless its space operand names tracked storage, which forgets everything);
@@ -69,9 +71,9 @@ use super::cond_const::{
 };
 use super::function_unique_space_id;
 use crate::block_cfg::{
-    build_address_to_index_map, build_layout_fallthrough_map, build_successor_index_map,
-    duplicate_block_start_count, instruction_local_branch_target_seq, resolve_branch_target_index,
-    same_block_forward_branch_target_op_idx,
+    branch_target_address, build_address_to_index_map, build_layout_fallthrough_map,
+    build_successor_index_map, duplicate_block_start_count, instruction_local_branch_target_seq,
+    resolve_branch_target_index, same_block_forward_branch_target_op_idx,
 };
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
@@ -1196,7 +1198,7 @@ fn plan_block(
                 taken = op.inputs.first().and_then(|input| {
                     resolve_branch_target_index(func, address_to_index, idx, op, input)
                 });
-                if taken.is_none() {
+                if taken.is_none() && !is_tail_call(func, op) {
                     *reachability_complete = false;
                 }
             }
@@ -1213,6 +1215,31 @@ fn plan_block(
         fall,
         successors: successors.to_vec(),
     }
+}
+
+/// An unconditional jump to an address outside `func`'s code. A conditional one
+/// is not accepted: compilers move the unlikely part of a function elsewhere
+/// and reach it that way, and such a part jumps back into this code.
+fn is_tail_call(func: &PcodeFunction, op: &PcodeOp) -> bool {
+    if op.opcode != PcodeOpcode::Branch {
+        return false;
+    }
+    let numbering = crate::space::PcodeSpaceNumbering::detect(func);
+    let Some(target) = op
+        .inputs
+        .first()
+        .filter(|input| !input.is_constant)
+        .and_then(|input| branch_target_address(input, numbering))
+    else {
+        return false;
+    };
+    let addresses = || {
+        func.blocks.iter().flat_map(|block| {
+            std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+        })
+    };
+    addresses().min().is_some_and(|first| target < first)
+        || addresses().max().is_some_and(|last| target > last)
 }
 
 /// The internally looping instructions of `block`: per op, the end of the

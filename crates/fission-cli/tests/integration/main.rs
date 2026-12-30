@@ -61,6 +61,7 @@ mod llvm_ir_cli;
 mod lookup_cli;
 mod loongarch_vector_element_cli;
 mod mcp_cli;
+mod mcu8_decomp_cli;
 mod model_file_cli;
 mod pcode_topology_cli;
 mod plugin_api_contract_cli;

@@ -18,6 +18,13 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 /// Run `code`, loaded at `base`, for at most `max` instructions. The code ends
 /// in a branch to itself, so the budget is all that stops it.
 fn run(language: &str, base: u64, code: &[u8], max: u64) -> Emulator {
+    let mut emu = load(language, base, code).with_max_inst(Some(max));
+    emu.run().expect("run");
+    emu
+}
+
+/// `code` as a flat image at `base`, before its first instruction.
+fn load(language: &str, base: u64, code: &[u8]) -> Emulator {
     let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.to_vec()))
         .format("Raw Binary")
         .is_64bit(false)
@@ -41,11 +48,7 @@ fn run(language: &str, base: u64, code: &[u8], max: u64) -> Emulator {
     let arch = ArchInfo::from_language_id(language, Some(&binary)).expect("ArchInfo");
     let mut state = MachineState::new();
     fission_emulator::loader::map_binary_to_state(&mut state, &binary).expect("map");
-    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(BareMetalEnv::new()))
-        .expect("emulator")
-        .with_max_inst(Some(max));
-    emu.run().expect("run");
-    emu
+    Emulator::new(state, binary, sleigh, arch, Box::new(BareMetalEnv::new())).expect("emulator")
 }
 
 /// `len` bytes at `address` of the named address space.
@@ -545,4 +548,45 @@ fn pdk_returns_and_pcadd_use_word_addresses() {
     ];
     let emu = run("pdk13:LE:16:default", 0, &code, 40);
     assert_eq!(read(&emu, "ram", 0x10, 3), [0x11, 0x5C, 0xAA]);
+}
+
+// ── Calls from outside the guest ───────────────────────────────────────────
+
+/// The call pushes with a decrement after the store, so the return address is
+/// one byte above the stack pointer: read at it, a procedure standing in for
+/// the callee returned to an address made of one unrelated byte.
+#[test]
+fn a_simulated_return_takes_the_address_the_call_pushed() {
+    // `call 0x8005`, a branch to itself at 0x8003, and one at 0x8005. The
+    // opcodes are the same on both families.
+    let code = [0xCD, 0x80, 0x05, 0x20, 0xFE, 0x20, 0xFE];
+    for language in [STM8, "HC08:BE:16:default", "HCS08:BE:16:default"] {
+        let mut emu = run(language, STM8_BASE, &code, 5);
+        assert_eq!(emu.pc, 0x8005, "{language}: in the callee");
+        let sp = emu.read_register_u64("SP").expect("SP");
+        emu.simulate_return_for("").expect("return");
+        assert_eq!(emu.pc, 0x8003, "{language}: back in the caller");
+        assert_eq!(emu.read_register_u64("SP").expect("SP"), sp + 2);
+    }
+}
+
+/// Arguments of these conventions do not take one pointer-sized slot each, so a
+/// frame built that way gives the function values it was never passed.
+#[test]
+fn a_call_frame_is_refused_where_the_convention_is_not_modelled() {
+    for language in [
+        STM8,
+        "HC08:BE:16:default",
+        "8051:BE:16:default",
+        "6502:LE:16:default",
+        "HuC6280:LE:16:default",
+        "pms152:LE:16:default",
+    ] {
+        let mut emu = load(language, STM8_BASE, &[0; 4]);
+        let error = emu
+            .set_call_frame(&[1, 2], 0)
+            .expect_err("no frame can be built")
+            .to_string();
+        assert!(error.contains("not modelled"), "{language}: {error}");
+    }
 }

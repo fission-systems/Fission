@@ -55,8 +55,12 @@ pub use entry_arity::{
     infer_x86_32_register_param_offsets,
 };
 pub use entry_fp::{EntryFpEvidence, EntryFpRead, infer_entry_fp_reads};
+mod result_registers;
 mod stack_frame;
-pub use stack_frame::{call_stack_alignment, summarize_callee_stack_frame};
+pub use result_registers::registers_written_for_the_caller;
+pub use stack_frame::{
+    PoppedJump, ReturnAddressSlot, call_stack_alignment, popped_jumps, summarize_callee_stack_frame,
+};
 mod slaspec_cache;
 mod slaspec_parse;
 /// Test helpers that populate the SLA register map and cspec from the

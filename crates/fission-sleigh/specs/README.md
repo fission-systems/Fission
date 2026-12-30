@@ -178,7 +178,7 @@ and logged here.
 | 2026-12-29 | `PA-RISC/pa-risc32be` | Delay-slot nullification reaches a taken branch target; `BV (RB)`/`BE`/`B,GATE` with `,N` no longer nullify the next address; add, `sub,b`, `add,c`, `ds` and signed-overflow conditions and carries (PA-RISC 1.1 Tables 5-3, 5-4); `movib`; FP base modification, indexed scaling, `fcpy`/unary precision, conversion widths, `fcmp` unordered; format 0x0E conversions to and from a double; `stbys`; writes to `r0` (`LDIL` included); 11-bit immediate without the trap-on-overflow opcode bit; `add,co` overflow and aliasing; digit, byte and halfword unit conditions; `uaddcm,tc` tests its result; cspec caller-saved registers and `r28:r29` return (`scripts/sleigh/apply_pa_risc_semantics.py`); executed against `qemu-hppa` (`fission-emulator` `parisc_linux`); control: the unchanged source reproduced the previous digest | #3208 |
 | 2026-12-29 | `Alpha/*` (15) | `STL_C`/`STQ_C` write the lock flag (1) into `Ra`, per the Alpha Architecture Handbook; an `stq_c; beq` loop storing zero never exited. Control: unchanged source reproduced all 15 Alpha digests first. Re-apply with `scripts/sleigh/apply_alpha_store_conditional.py` | #3187 follow-up |
 | 2026-12-30 | `ARC/arcompact_{be,le}`, `ARC/arcv2_{be,le}` | Delayed calls link to the address after the delay slot (`inst_next2` → `inst_next`); ARCv2 also gains `mpyd`/`mpydu` and `ldd`/`std`; control: unchanged source reproduced all four pinned digests first | `apply_arc_delayed_link_and_64bit.py` |
-| 2026-12-30 | `AMDGPU/amdgcn_gfx*` (9), `sBPF/sbpf_v{1,2}`, `Hexagon/hexagon` | p-code for userops that had none: bit reverse, find-first/last-bit and `v_perm_b32` (AMDGPU), `be64` (sBPF), `swiz` (Hexagon); control: unchanged source reproduced the twelve pinned digests first | `apply_byte_and_bit_userops.py` |
+| 2026-12-30 | `AMDGPU/amdgcn_gfx*` (9), `sBPF/sbpf_v{1,2}`, `Hexagon/hexagon` | p-code for userops that had none: bit reverse (`lane_bit_reverse`) and find-first/last-bit (AMDGPU), `be64` (sBPF), `swiz` (Hexagon); control: unchanged source reproduced the twelve pinned digests first | `apply_byte_and_bit_userops.py` |
 | 2026-12-30 | `ARM/*` (16) | M-profile: `LSR.W #32` shifted by 0, `MSR APSR_nzcvq` ORed the flags, `PRIMASK`/`FAULTMASK` read and wrote the inverted sense; `VFMA`/`VFMS`/`VFNMA`/`VFNMS` rounded twice; `VMLS`/`VNMLS` NaN sign; `VCVTR` truncated; only Thumb `LDREX` opened the exclusive monitor. Control: the unchanged source reproduced all 381 digests first | `apply_arm_mprofile_and_vfp.py` |
 | 2026-12-30 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `FMIN`/`FMAX`: canonical NaN for two NaNs, -0.0 below +0.0 (unprivileged ISA, "F"); same control | `apply_riscv_fmin_fmax.py` |
 | 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
@@ -199,6 +199,7 @@ and logged here.
 | 2026-12-31 | `PA-RISC/pa-risc32be` | `FTEST` in the delay slot of a taken branch nullifies the branch target; same control | `apply_pa_risc_ftest_nullify.py` |
 | 2026-12-31 | `ARM/*` (12, all but `ARM4_*` and `ARM5_*`) | `VCVT.U32.F32`, `VCVT.{S32,U32}.F64` and `VCVTR.{S32,U32}.F64` compute their result instead of calling a user op; `msr primask` and `msr faultmask` end at a label of the instruction; same control | `apply_arm_vfp_integer_conversions.py`, `apply_cortex_m_mask_exit_label.py` |
 | 2026-12-31 | `PA-RISC/pa-risc32be` | An instruction that branches ends with its branch: the conditional branch of a delay slot, and `B`, `BV`, `BE` and `B,GATE` with `,N`; before, the lift read on after them and lost targets nothing else reached. A nullified branch sets `branchExecuted` to 0, and a nullified instruction skips to the next address instead of to its own end; same control | `apply_pa_risc_branch_is_last.py` |
+| 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | A call pushes its return address one byte at a time instead of storing a byte-swapped 2- or 3-byte value, whose shifts and masks were printed before every call; the bytes stored are the same. Control: the unchanged source reproduced the pinned digests first, and no other digest moved | `apply_avr8_push_return_address_by_byte.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -906,6 +907,23 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `sim65` for 6502/65C02 arithmetic, the WDC manual for the rest; the HuC6280's V flag in
   decimal mode and the 65816 were not checked against a simulator.
   Tests: `crates/fission-emulator/tests/integration/mos6502_semantics.rs`.
+- `6502/6502.cspec` and `HuC6280/huc6280.cspec`: a `<fission_register_state>` says that `D` is
+  0 on entry and after a call, as every calling convention for these processors has it, so the
+  decompiler does not print the decimal path of each `ADC` and `SBC`. A function that sets `D`
+  itself keeps it. Re-apply with `scripts/sleigh/apply_mos6502_decimal_mode_facts.py`.
+- `Atmel/avr8.sinc`: a return address is big-endian in data memory, and `CALL`, `RCALL`,
+  `ICALL` and `EICALL` push it byte by byte, as the hardware does; `H`, the `V` of `ADIW`,
+  `LDS`/`STS` of SPL, SPH and SREG, `FMUL*` and `ELPM` follow the AVR Instruction Set Manual.
+  Re-apply with `scripts/sleigh/apply_avr8_flags_stack_and_fmul.py`, then
+  `scripts/sleigh/apply_avr8_push_return_address_by_byte.py`. Checked with a program built by
+  avr-gcc for a 2-byte and a 3-byte program counter: 1200 results of its lifted p-code equal
+  those of simavr.
+- `ARC/`: delayed calls link to the address after the delay slot, and ARCv2 has `mpyd`, `mpydu`,
+  `ldd` and `std`. Re-apply with `scripts/sleigh/apply_arc_delayed_link_and_64bit.py`.
+- `AMDGPU/amdgcn_gfx*`, `sBPF/sbpf_v{1,2}.slaspec` and `Hexagon/hexagon.sinc`: the bit reversals,
+  the first-bit searches, `be64` and `swiz` are p-code instead of user operations without a
+  meaning. `v_perm_b32` stays opaque. Re-apply with
+  `scripts/sleigh/apply_byte_and_bit_userops.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

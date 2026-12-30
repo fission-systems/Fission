@@ -411,8 +411,7 @@ impl Emulator {
     }
 
     /// Where a callee entered now would find its return address: the link
-    /// register (plus the ABI's offset), or the stack slot at the stack
-    /// pointer.
+    /// register (plus the ABI's offset), or the ABI's stack slot.
     fn return_slot(&mut self) -> Option<u64> {
         match self.arch.cc.return_addr_reg() {
             Some(reg) => self
@@ -420,7 +419,9 @@ impl Emulator {
                 .ok()
                 .map(|link| link.wrapping_add(self.arch.cc.return_addr_offset())),
             None => {
-                let sp = self.read_stack_pointer();
+                let sp = self
+                    .read_stack_pointer()
+                    .wrapping_add(self.arch.cc.return_slot_offset());
                 let width = usize::from(self.arch.pointer_size).min(8);
                 let ram = self.state.ram_space();
                 let bytes = self.state.read_space_readonly(ram, sp, width).ok()?;
@@ -606,7 +607,16 @@ impl Emulator {
     ///
     /// `return_to` must fit this guest's pointer: written truncated, the
     /// callee would return somewhere else than the caller is waiting at.
+    ///
+    /// Refused where the convention's frame is not modelled
+    /// ([`CallingConvention::models_call_frame`](crate::arch::CallingConvention::models_call_frame)).
     pub fn set_call_frame(&mut self, args: &[u64], return_to: u64) -> Result<()> {
+        if !self.arch.cc.models_call_frame() {
+            anyhow::bail!(
+                "cannot call a function on {}: its call frame is not modelled",
+                self.arch.name
+            );
+        }
         let width = usize::from(self.arch.pointer_size).min(8);
         if width < 8 && return_to >> (width * 8) != 0 {
             anyhow::bail!(
@@ -727,7 +737,8 @@ impl Emulator {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
-            let bytes = self.state.read_space(ram, sp, ptr_size)?;
+            let slot = sp.wrapping_add(self.arch.cc.return_slot_offset());
+            let bytes = self.state.read_space(ram, slot, ptr_size)?;
             let ret_addr =
                 crate::pcode::state::decode_u64(&bytes, self.state.spaces_layout.big_endian);
             self.pc = ret_addr;
