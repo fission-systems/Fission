@@ -175,14 +175,16 @@ macro logicalShiftRight(op)
     op = op >> 1;
     Z = (op == 0);
     N = 0;
+    V = C;
 }
 
 macro rotateRightWithCarry(op)
 {
     local carryOut = C << 7;
     C = op & 1;
-    op = (op s>> 1) | carryOut;
+    op = (op >> 1) | carryOut;
     setNZFlags(op);
+    V = N ^ C;
 }
 
 macro rotateLeftWithCarry(op)
@@ -191,6 +193,7 @@ macro rotateLeftWithCarry(op)
     C = op >> 7;
     op = (op << 1) | carryIn;
     setNZFlags(op);
+    V = N ^ C;
 }
 
 # Signed shift right.
@@ -200,6 +203,7 @@ macro arithmeticShiftRight(op)
     C = op & 1;
     op = (op s>> 1);
     setNZFlags(op);
+    V = N ^ C;
 }
 
 macro logicalShiftLeft(op)
@@ -208,6 +212,7 @@ macro logicalShiftLeft(op)
     op = op << 1;
     Z = (op == 0);
     N = (op >> 7);
+    V = N ^ C;
 }
 
 macro increment(op)
@@ -227,6 +232,7 @@ macro decrement(op)
 macro test(op)
 {
     V = 0;
+    C = 0;
     setNZFlags(op);
 }
 
@@ -387,15 +393,27 @@ macro PushEntireState()
     goto inst_next;
 }
 
+@ifdef HAS_Y_REGISTER
 :TAP        is op=0x06
 {
-    CC = A & 0x1F;
+    CC = A & (0xBF | CC);
 }
 
 :TPA        is op=0x07
 {
     A = CC;
 }
+@else
+:TAP        is op=0x06
+{
+    CC = A & 0x3F;
+}
+
+:TPA        is op=0x07
+{
+    A = CC | 0xC0;
+}
+@endif
 
 :INX        is op=0x08
 {
@@ -596,6 +614,7 @@ macro PushEntireState()
     local lowA:1  = A & 0x0F;
     local cc1 = (C == 1 | highA > 9 | (highA > 8) & (lowA > 9));
     local cc2 = (H == 1 | lowA > 9);
+    C = cc1;
 
     if ( cc1 & cc2 )
     goto <case1>;
@@ -606,15 +625,12 @@ macro PushEntireState()
     goto <exitDAA>;
 
     <case1>
-    C = carry(A, 0x66);
     A = A + 0x66;
     goto <exitDAA>;
     <case2>
-    C = carry(A, 0x60);
     A = A + 0x60;
     goto <exitDAA>;
     <case3>
-    C = carry(A, 0x06);
     A = A + 0x06;
     goto <exitDAA>;
 
@@ -624,6 +640,7 @@ macro PushEntireState()
 
 :ABA        is op=0x1B
 {
+    setHFlag(A, B);
     addition(A, B);
 }
 

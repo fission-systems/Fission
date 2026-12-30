@@ -107,7 +107,13 @@ macro pop4(v) { local val = *[ram]:4 sp; sp = sp + 4; v = val; }
 :ashl^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0x8 { Rd = R1 << (RIMM & 31); }
 :lshr^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0x9 { Rd = R1 >> (RIMM & 31); }
 :ashr^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xa { Rd = R1 s>> (RIMM & 31); }
-:bins^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xb { Rd = bit_insert(R1, RIMM); }
+:bins^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xb {
+  local w = (RIMM >> 5) & 0xf;
+  w = w + 16 * zext(w == 0);
+  local p = RIMM & 31;
+  local mask = ((1 << w) - 1) << p;
+  Rd = (R1 & ~mask) | (((RIMM >> 10) << p) & mask);
+}
 :bexts^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xc {
   local w = (RIMM >> 5) & 0xf;
   w = w + 16 * zext(w == 0);
@@ -122,7 +128,21 @@ macro pop4(v) { local val = *[ram]:4 sp; sp = sp + 4; v = val; }
   local p = RIMM & 31;
   Rd = (R1 >> p) & ((1 << w) - 1);
 }
-:flip^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xe { Rd = flip(R1, RIMM); }
+:flip^SZ Rd, R1, RIMM is pat=0x08 & SZ & Rd & R1 & RIMM & al=0xe {
+  local b = RIMM;
+  local x = R1;
+  local m0 = 0 - ((b >> 0) & 1);
+  x = (x & ~m0) | ((((x & 0x55555555) << 1) | ((x >> 1) & 0x55555555)) & m0);
+  local m1 = 0 - ((b >> 1) & 1);
+  x = (x & ~m1) | ((((x & 0x33333333) << 2) | ((x >> 2) & 0x33333333)) & m1);
+  local m2 = 0 - ((b >> 2) & 1);
+  x = (x & ~m2) | ((((x & 0x0f0f0f0f) << 4) | ((x >> 4) & 0x0f0f0f0f)) & m2);
+  local m3 = 0 - ((b >> 3) & 1);
+  x = (x & ~m3) | ((((x & 0x00ff00ff) << 8) | ((x >> 8) & 0x00ff00ff)) & m3);
+  local m4 = 0 - ((b >> 4) & 1);
+  x = (x & ~m4) | ((((x & 0x0000ffff) << 16) | ((x >> 16) & 0x0000ffff)) & m4);
+  Rd = x;
+}
 
 :nop is pat=0x08 & low27=0x4000 & dw=0 {}
 :move^SZ Rd, R1 is pat=0x08 & SZ & Rd & R1 & rimmf=1 & rimm10=0 & al=0x0 { Rd = R1; }

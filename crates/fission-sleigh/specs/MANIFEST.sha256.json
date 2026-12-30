@@ -2902,8 +2902,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/FRV/frv.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/FRV/data/languages/frv.slaspec",
-      "sha256": "44769f78d5f259a0475c0179e1f4e2fba3b76d9b01bb5fc8eeac5c06da9231a1",
-      "size": 146052
+      "sha256": "4a2eac7bf19122152a98d79f48bae15fc24cba5f8283d39e7c32e8858c231c57",
+      "size": 147435
     },
     {
       "path": "crates/fission-sleigh/specs/languages/FT32/ft32.cspec",
@@ -2926,8 +2926,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/FT32/ft32.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/FT32/data/languages/ft32.slaspec",
-      "sha256": "3741962f8fee35824bac2da265f3fcd4e357eea093dbfac815b4242d746de6df",
-      "size": 13109
+      "sha256": "d1ee256b7b582a9d08d4598ca99e294fc95a45ee93dce9fcb5bded1c3546b64d",
+      "size": 13833
     },
     {
       "path": "crates/fission-sleigh/specs/languages/H8500/h8500.ldefs",
@@ -3838,8 +3838,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc6800.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/M6800/data/languages/mc6800.sinc",
-      "sha256": "7774ad36000901eac6f4fca63440b24e60ac18293133106b04b0d362c35c5693",
-      "size": 16019
+      "sha256": "e0ec9646b74685ee1911dffa594691b249a5f76b6c211353d15eaeeee0c456d0",
+      "size": 16196
     },
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc6800.slaspec",
@@ -3856,8 +3856,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc6801.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/M6800/data/languages/mc6801.sinc",
-      "sha256": "9b0b8921fb08e953cae9bc1e03734f6eb3d751ec9f6f4f25064cf47ed741be75",
-      "size": 1568
+      "sha256": "c0d3a657f7ed05893c748dc2cd02f3cc9d0ba0c6c003e45cf59f97459c996b64",
+      "size": 1586
     },
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc6801.slaspec",
@@ -3868,8 +3868,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc68hc11.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/M6800/data/languages/mc68hc11.sinc",
-      "sha256": "98401516cfabf285ceb2f07e4ecedf80865f61d0f879896a1ecde83b53d9bb92",
-      "size": 8995
+      "sha256": "39a73dd5b8cfe213d4985367fd7d835b39a31a3895929e5d82ae4db85303817b",
+      "size": 9382
     },
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc68hc11.slaspec",
