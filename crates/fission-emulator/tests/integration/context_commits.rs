@@ -283,6 +283,30 @@ fn arm_blx_immediate_switches_to_thumb_at_the_committed_target() {
     assert_eq!(emu.read_register_u64("r0").unwrap(), 7);
 }
 
+/// A static `blx` changes mode through `globalset` alone. The callee's return
+/// commits the caller's mode at run time, which has to win over the flowing
+/// context that `globalset` left behind.
+#[test]
+fn a_return_from_a_static_blx_restores_the_callers_isa_mode() {
+    // ARM caller, Thumb callee:
+    // mov r4,lr; blx 0x1014; add r0,#1; bx r4; nop; thumb: movs r0,#5; bx lr
+    let arm_to_thumb: &[u8] = &[
+        0x0e, 0x40, 0xa0, 0xe1, 0x02, 0x00, 0x00, 0xfa, 0x01, 0x00, 0x80, 0xe2, 0x14, 0xff, 0x2f,
+        0xe1, 0x00, 0xf0, 0x20, 0xe3, 0x05, 0x20, 0x70, 0x47,
+    ];
+    // Thumb caller, ARM callee:
+    // mov r4,lr; blx 0x100c; adds r0,#1; bx r4; nop; arm: mov r0,#5; bx lr
+    let thumb_to_arm: &[u8] = &[
+        0x74, 0x46, 0x00, 0xf0, 0x04, 0xe8, 0x01, 0x30, 0x20, 0x47, 0x00, 0xbf, 0x05, 0x00, 0xa0,
+        0xe3, 0x1e, 0xff, 0x2f, 0xe1,
+    ];
+    for (code, thumb) in [(arm_to_thumb, false), (thumb_to_arm, true)] {
+        let mut emu = raw_emulator(code, "ARM:LE:32:v7", 0x1000, 32, thumb);
+        run_arm_until_stop(&mut emu);
+        assert_eq!(emu.read_register_u64("r0").unwrap(), 6, "thumb={thumb}");
+    }
+}
+
 /// An IT block ending in a conditional branch: the branch is taken only when
 /// its predicate holds, and the fall-through after the block is unconditional
 /// again.

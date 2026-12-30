@@ -251,6 +251,10 @@ pub(crate) fn render_prepared_print(
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
+    let global_decl_text = decls
+        .iter()
+        .map(|(name, ty)| (name.clone(), print_global_decl_type(ty, options)))
+        .collect();
     let unit = unit_declarations(
         &printable,
         decls,
@@ -267,6 +271,8 @@ pub(crate) fn render_prepared_print(
         Some(&address_spelling),
         profile,
         definitions,
+        super::super::printer::CTarget::from_options(options),
+        global_decl_text,
     );
     // The type names C does not define, wherever the text above or the
     // function itself uses them (#2765). They go first: the aggregate members

@@ -583,11 +583,35 @@ step the run never reaches, or a replay that cannot be made exact is a script
 error. Recording must start at launch, so there is no `record(on)`; snapshot
 and restore are not exposed to scripts yet.
 `--emulator` needs a build with the default `debugger` feature.
+`--relations` enables static relation queries. It builds the canonical
+disassembly-backed xref index once and derives the call graph from it; this is
+off by default because it decodes the binary's discovered functions. With it,
+scripts can call `binary.callers(address)`, `binary.callees(address)`,
+`binary.tail_callers(address)`, `binary.tail_callees(address)`,
+`binary.call_sites_to(address)`, `binary.xrefs_to(address)`, and
+`binary.xrefs_from(address)`. Addresses are integers; use `addr("0x...")` for
+addresses read from `binary.functions()` or xref records. Call graph rows have
+`address`, `name`, and `count`; call-site rows have `site` and `caller`; xref
+rows match the nested JSON records from `fission_cli xrefs --json`.
+
+```rhai
+let target = addr("0x401000");
+for caller in binary.callers(target) {
+    emit(#{ kind: "caller", address: caller.address, name: caller.name, count: caller.count });
+}
+for reference in binary.xrefs_to(target) {
+    emit(#{ kind: "xref", address: reference.source.address, relation: reference.kind });
+}
+```
+
+Without `--relations`, a call-graph or xref query reports that static
+relations are disabled. `ScriptOptions::static_relations` enables the same API
+for Rust callers.
+
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
 `--max-ops`, `--max-output-bytes`, and `--max-findings` override the rest of `ScriptLimits`.
 
-Scripts cannot decompile or query xrefs; run those commands and feed their
-JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
+Scripts cannot decompile. `crates/fission-script/examples/list_imports.rhai`
 is a small example.
 
 ## Debug Command

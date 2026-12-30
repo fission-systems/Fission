@@ -329,6 +329,8 @@ pub struct Emulator {
     /// `context_commit_overrides`; this carries inherited flow across a
     /// translation-block boundary, a single step, or a cached-block entry.
     pub(crate) flowing_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Set when the running block committed an ISA mode (`setISAMode`).
+    pub(crate) isa_mode_committed: bool,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
