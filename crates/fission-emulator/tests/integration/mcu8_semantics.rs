@@ -516,6 +516,47 @@ fn mcs51_direct_addresses_0_to_7_are_the_registers() {
     }
 }
 
+/// Internal RAM 00H-07H is R0-R7 whether an instruction names it directly or
+/// points at it.
+#[test]
+fn mcs51_at_ri_below_8_reaches_the_registers() {
+    // mov 0x02,#0x05; mov r0,#2; mov a,@r0; mov 0x30,a;
+    // mov @r0,#0x66; mov a,0x02; mov 0x31,a; mov 0x32,r2;
+    // mov r1,#3; mov r3,#0x0f; inc @r1; mov 0x33,r3;
+    // mov r2,#0x77; xch a,@r0; mov 0x34,a; mov 0x35,r2;
+    // mov sp,#4; mov r5,#0; push 0x30; mov 0x36,r5; sjmp .
+    let code = [
+        0x75, 0x02, 0x05, 0x78, 0x02, 0xE6, 0xF5, 0x30, 0x76, 0x66, 0xE5, 0x02, 0xF5, 0x31, 0x8A,
+        0x32, 0x79, 0x03, 0x7B, 0x0F, 0x07, 0x8B, 0x33, 0x7A, 0x77, 0xC6, 0xF5, 0x34, 0x8A, 0x35,
+        0x75, 0x81, 0x04, 0x7D, 0x00, 0xC0, 0x30, 0x8D, 0x36, 0x80, 0xFE,
+    ];
+    for language in MCS51_LANGUAGES {
+        let emu = run(language, 0, &code, 21);
+        assert_eq!(
+            read(&emu, "INTMEM", 0x30, 7),
+            // The last: a push with SP = 04H writes R5.
+            [0x05, 0x66, 0x66, 0x10, 0x77, 0x66, 0x05],
+            "{language}"
+        );
+        assert_eq!(read(&emu, "register", 2, 1), [0x66], "{language}");
+        assert_eq!(read(&emu, "INTMEM", 2, 1), [0x66], "{language}");
+    }
+}
+
+/// The port latches reset to FFH, so `movx @Ri` before any write of P2
+/// addresses page FFH.
+#[test]
+fn mcs51_movx_at_ri_uses_page_ff_after_reset() {
+    // mov r0,#0x34; mov a,#0x5a; movx @r0,a; mov dptr,#0xff34; clr a;
+    // movx a,@dptr; mov 0x30,a; mov 0x31,0xa0; sjmp .
+    let code = [
+        0x78, 0x34, 0x74, 0x5A, 0xF2, 0x90, 0xFF, 0x34, 0xE4, 0xE0, 0xF5, 0x30, 0x85, 0xA0, 0x31,
+        0x80, 0xFE,
+    ];
+    let emu = run("8051:BE:16:default", 0, &code, 12);
+    assert_eq!(read(&emu, "INTMEM", 0x30, 2), [0x5A, 0xFF]);
+}
+
 #[test]
 fn mcs51_movx_at_ri_uses_p2_as_the_page() {
     // mov P2,#0x12; mov r0,#0x34; mov a,#0x5a; movx @r0,a;

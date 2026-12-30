@@ -54,6 +54,12 @@ pub struct McuReset {
     /// holds what was last written there, and zero before that.
     pub memory: std::ops::Range<u64>,
     pub entry: ResetEntry,
+    /// Bytes at the bottom of `INTMEM` that are the registers, so that an
+    /// access through a pointer reaches the register the direct form names.
+    /// Zero where registers are not in data memory.
+    pub register_window: u64,
+    /// `(address, value)` of the `SFR` bytes reset leaves non-zero.
+    pub sfr: &'static [(u64, u8)],
 }
 
 impl ArchInfo {
@@ -114,7 +120,11 @@ impl ArchInfo {
     /// Reset state, for the 8-bit parts whose value is known.
     ///
     /// - MCS-51: SP is 07H and execution starts at 0000H (Intel MCS-51 User's
-    ///   Manual, "Reset").
+    ///   Manual, "Reset"). The port latches P0-P3 are FFH; P2 is the page of
+    ///   `movx @Ri`. Internal RAM 00H-07H is R0-R7 of register bank 0, the
+    ///   only bank the specs model. The window is an emulator fact: the specs
+    ///   give `@Ri` an `INTMEM` access, so static analysis does not see that
+    ///   it can reach a register.
     /// - HC05/HC08/HCS08: SP is $00FF and PC comes from $FFFE (CPU08 and HCS08
     ///   Reference Manuals, "Reset").
     /// - STM8: reset enters at 0x8000 (PM0044). SP is the last RAM address,
@@ -126,16 +136,22 @@ impl ArchInfo {
                 stack_pointer: 0x07,
                 memory: 0..0,
                 entry: ResetEntry::At(0),
+                register_window: 8,
+                sfr: &[(0x80, 0xFF), (0x90, 0xFF), (0xA0, 0xFF), (0xB0, 0xFF)],
             }),
             "HC05" | "HC08" | "HCS08" => Some(McuReset {
                 stack_pointer: 0x00FF,
                 memory: 0..0x1_0000,
                 entry: ResetEntry::Vector16(0xFFFE),
+                register_window: 0,
+                sfr: &[],
             }),
             "STM8" => Some(McuReset {
                 stack_pointer: 0x17FF,
                 memory: 0..0x1_0000,
                 entry: ResetEntry::At(0x8000),
+                register_window: 0,
+                sfr: &[],
             }),
             _ => None,
         }
