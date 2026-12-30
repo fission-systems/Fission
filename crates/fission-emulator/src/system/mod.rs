@@ -8,6 +8,8 @@ pub mod boot;
 pub mod bus;
 pub mod devices;
 pub mod env;
+#[cfg(feature = "jit")]
+pub mod jit;
 pub mod machine;
 pub mod mode_switch;
 pub mod runner;

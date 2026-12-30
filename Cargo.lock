@@ -756,6 +756,7 @@ dependencies = [
  "bincode",
  "fission-core",
  "fission-cspec",
+ "fission-jit",
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
