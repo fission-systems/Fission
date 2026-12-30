@@ -423,16 +423,6 @@ fn apply_variadic_printf_arg_ty(binding: &mut PreHirBinding, candidate: &NirType
         binding.ty = candidate.clone();
         return true;
     }
-    if matches!(
-        candidate,
-        NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Int { bits: 8, signed: true })
-    ) && matches!(
-        &binding.ty,
-        NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Int { bits: 8, signed: false })
-    ) {
-        binding.ty = candidate.clone();
-        return true;
-    }
     false
 }
 
@@ -668,7 +658,7 @@ pub(super) fn parse_printf_format_specifier_types(
             }),
             's' => Some(NirType::Ptr(Box::new(NirType::Int {
                 bits: if is_wide { 16 } else { 8 },
-                signed: !is_wide,
+                signed: false,
             }))),
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => Some(NirType::Float { bits: 64 }),
             'p' => Some(NirType::Ptr(Box::new(NirType::Unknown))),

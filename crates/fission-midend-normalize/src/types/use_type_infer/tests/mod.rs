@@ -5,7 +5,6 @@ mod home_slot_widths;
 mod integer_constraints;
 mod pointer_roles;
 mod return_types;
-mod signed_byte_pointers;
 
 use crate::prelude::*;
 

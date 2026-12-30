@@ -56,6 +56,17 @@ fn strip_c_qualifiers(name: &str) -> &str {
     }
 }
 
+/// Whether C arithmetic on a pointer of type `ty` counts more than bytes.
+///
+/// A pointer read through another one stays a machine word, and arithmetic on
+/// that word counts bytes. Declared `ushort **`, C reads the word as a
+/// `ushort *` and scales the same arithmetic by two, so such a pointee is left
+/// open.
+fn steps_by_more_than_a_byte(ty: &NirType) -> bool {
+    matches!(ty, NirType::Ptr(target)
+        if !matches!(**target, NirType::Unknown | NirType::Bool | NirType::Int { bits: 8, .. }))
+}
+
 /// Convert a C or Windows API type name to a `NirType`, or `None` for
 /// unconstrained types (void, variadic, …) and for names `model` does not
 /// give a width.
@@ -81,6 +92,7 @@ pub fn win_type_name_to_nir(name: &str, model: CDataModel) -> Option<NirType> {
             "wchar_t" => int(16, false),
             _ => win_type_name_to_nir(inner_name, model),
         }
+        .filter(|inner| !steps_by_more_than_a_byte(inner))
         .unwrap_or(NirType::Unknown);
         return Some(NirType::Ptr(Box::new(inner)));
     }
@@ -393,15 +405,15 @@ mod tests {
             })
         );
         assert_eq!(win_type_name_to_nir("_Bool"), Some(NirType::Bool));
-        assert_eq!(
-            win_type_name_to_nir("__int32_t**"),
-            Some(NirType::Ptr(Box::new(NirType::Ptr(Box::new(
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                }
-            )))))
-        );
+        // `*p` stays a machine word whose arithmetic counts bytes; only a
+        // byte-wide pointee makes C count the same.
+        for scaled in ["__int32_t**", "const ushort **", "char ***", "PWSTR*"] {
+            assert_eq!(
+                win_type_name_to_nir(scaled),
+                Some(NirType::Ptr(Box::new(NirType::Unknown))),
+                "{scaled}"
+            );
+        }
         assert_eq!(
             win_type_name_to_nir("__mode_t"),
             Some(NirType::Int {

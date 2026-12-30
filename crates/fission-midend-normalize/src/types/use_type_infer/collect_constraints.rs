@@ -186,34 +186,6 @@ fn collect_constraints_cast_source(
                 _ => {}
             }
         }
-        if matches!(
-            ty,
-            NirType::Int {
-                bits: 8..,
-                signed: true
-            }
-        ) {
-            match inner.as_ref() {
-                PreHirExpr::Load {
-                    ptr,
-                    ty: NirType::Int { bits: 8, .. },
-                } => {
-                    if let PreHirExpr::Var(name) = ptr.as_ref() {
-                        push_constraint(out, name, UseConstraint::SignedBytePtr);
-                    }
-                }
-                PreHirExpr::Index {
-                    base,
-                    elem_ty: NirType::Int { bits: 8, .. },
-                    ..
-                } => {
-                    if let PreHirExpr::Var(name) = base.as_ref() {
-                        push_constraint(out, name, UseConstraint::SignedBytePtr);
-                    }
-                }
-                _ => {}
-            }
-        }
         if matches!(ty, NirType::Int { .. })
             && let PreHirExpr::Binary { op, lhs, rhs, .. } = inner.as_ref()
             && matches!(
