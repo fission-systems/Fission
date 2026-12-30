@@ -69,9 +69,9 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 
 ### Remaining External Items
 1. Unmodified real Windows (`bootmgfw.efi`/`winload.efi`/`ntoskrnl.exe`) and Linux (`bzImage` + initrd) guest images are not present in this repo and have not been booted end-to-end yet.
-2. Sequential merge of stacked PRs #3215–#3265 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
+2. Sequential merge of stacked PRs #3215–#3279 and formal Linux revalidation for `formal/registry` `source_sha256` (root `Cargo.toml` added `crates/fission-jit`; `formal.yml` is observational).
 
-### Additional Hardening (PR #3251 – #3265)
+### Additional Hardening & Bug Fixes (PR #3251 – #3279)
 - **#3251:** Gap matrix refresh + `fission-workspace-hack` integration (`Tests (Linux)` core 1–3/3 green on `x86_64`).
 - **#3252:** xHCI HID keyboard transfer ring (`TRB_NORMAL` + `TRB_TRANSFER_EVENT`).
 - **#3253:** `PcMachine::standard_modern` QEMU-`q35`-equivalent preset wiring `fw_cfg`, `AHCI`, `NVMe 1.4`, `VirtIO-blk`/`net`, `xHCI 1.1`, PCIe ECAM + 64-bit MSI, ACPI v2 `HPET`/`DSDT _S5_`, UEFI 2.70.
@@ -84,6 +84,12 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 - **#3260:** Cleanroom GPT (UEFI 2.70 §5.3) parser and read-only FAT32 (8.3 + LFN + multi-cluster) ESP loader (`load_efi_boot_image`).
 - **#3261:** UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` + `EFI_FILE_PROTOCOL` (`OpenVolume`, `Open`, `Close`, `Read`, `GetPosition`, `SetPosition`).
 - **#3262:** UEFI `EFI_BLOCK_IO_PROTOCOL` (`Reset`, `ReadBlocks`, `WriteBlocks`, `FlushBlocks` + `EFI_BLOCK_IO_MEDIA`).
-- **#3263:** One-shot `prepare_uefi_disk_boot` pipeline and full live x86-64 GPT/FAT32/PE32+ boot test on `PcMachine::standard_modern`.
+- **#3263:** One-shot `prepare_uefi_disk_boot` pipeline and full live x86-64 GPT/FAT32/PE32+ boot test on `PcMachine::standard_modern` (`x86_64` Linux CI: 17 pass, 0 test/lint failures).
 - **#3264:** UEFI `ConIn` FIFO keystroke queue (`Reset`/`ReadKeyStroke`/`EFI_NOT_READY`), `StdErr -> ConOut`, and `ConOut::{Reset, TestString, ClearScreen}`.
-- **#3265:** Full regression sweep (`fission-jit` **20/20** in `0.11s`, `fission-emulator --features jit system::` **59/59** in `0.09s`, `doc_drift`/`ci_hygiene`/`owner_boundaries`/`pass_gate_patterns` green, `wasm32-wasip1` + `x86_64-pc-windows-msvc` green).
+- **#3265:** Full regression sweep (`fission-jit` **20/20** in `0.11s`, `fission-emulator --features jit --lib` **582/582** in `0.76s`, `doc_drift`/`ci_hygiene`/`owner_boundaries`/`pass_gate_patterns` green).
+- **#3266:** IEEE 802.3 `efi_crc32` table headers for `SystemTable`/`BootServices`/`RuntimeServices` + `BootServices::CalculateCrc32`.
+- **#3267:** UEFI `OpenProtocol`/`CloseProtocol`, `RuntimeServices::GetTime`, and `ResetSystem`.
+- **#3268:** `SystemRunner` honoring `RuntimeServices::ResetSystem` (`EfiResetShutdown` → `powered_off`, Cold/Warm/Platform → `reset_requested`).
+- **#3269:** UEFI Event services (`CreateEvent`/`SetTimer`/`WaitForEvent`/`SignalEvent`/`CloseEvent`/`CheckEvent`), `LocateHandle`, and `LocateHandleBuffer`.
+- **#3270–#3279:** Self-audit hardware/firmware bug fixes: FAT32 LFN NUL sub-slice termination (`#3270`), UEFI `FileProtocol`/`BlockIo` pool-allocated non-overlap (`#3271`), NVMe `Identify CNS=0x02` + `NSID=1` check (`#3272`), AHCI `P0_TFD` clear + `FLUSH CACHE EXT` + `GHC.HR` reset (`#3273`), xHCI `CRCR` 16B alignment + `TRB_LINK` + HID reset (`#3274`), VirtIO-net 64-bit queue `_HI`/`_LO` + reset IRQ deassert (`#3275`), VirtIO-blk multi-descriptor SG + reset IRQ deassert (`#3276`), VirtIO-net TX/RX SG chains (`#3277`), `PcMachine::standard_modern` `MADT` `cpu_count` parity (`#3278`), and `Pe32PlusEntry::parse` overflow-safe `e_lfanew` bounds check (`#3279`).
+- **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).

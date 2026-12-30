@@ -61,7 +61,7 @@ impl Pe32PlusEntry {
         }
         let pe_off =
             u32::from_le_bytes([image[0x3C], image[0x3D], image[0x3E], image[0x3F]]) as usize;
-        if pe_off + 0x78 > image.len() {
+        if pe_off.checked_add(0x78).is_none_or(|end| end > image.len()) {
             return Err(UefiError::TooSmall(image.len()));
         }
         if &image[pe_off..pe_off + 4] != b"PE\0\0" {
@@ -203,5 +203,14 @@ mod tests {
         assert_eq!(entry.machine, 0x8664);
         assert_eq!(entry.subsystem, 10);
         assert_eq!(entry.entry_rva, 0x1000);
+
+        // Overflowing e_lfanew must return TooSmall instead of wrapping on 32-bit targets.
+        let mut bad_pe = vec![0u8; 0x100];
+        bad_pe[0..2].copy_from_slice(b"MZ");
+        bad_pe[0x3C..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            Pe32PlusEntry::parse(&bad_pe),
+            Err(UefiError::TooSmall(0x100))
+        );
     }
 }
