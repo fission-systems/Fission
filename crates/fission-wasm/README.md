@@ -345,5 +345,5 @@ without a wasm toolchain:
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-wasm` (native) and the `wasm32-wasip1` build CI runs |
 | L1 | `tests/integration.rs`, `tests/boundary.rs` |
 | L2 | the size, memory and time figures above, measured by hand |
-| L3 | `fuzz/` has scheduled `fuzz_wasm_request` and `fuzz_wasm_binary` cargo-fuzz targets over the exported C ABI; each caps input at 64 KiB and the binary target resets module state with `load` |
+| L3 | Native `fuzz/` targets exercise the exported C ABI and loader with 64 KiB input caps; they do not model the WASI runtime's allocator or stack limits |
 | L4 | `tests/node/smoke.mjs` under node's WASI in CI, and Fission Studio over the deployed module |

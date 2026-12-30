@@ -78,7 +78,7 @@ in the nightly matrix yet.
 | fission-slacomp | Bounded SLEIGH grammar fragments, no external includes | Planned |
 | fission-static | Synthetic functions: graph and range invariants | Planned |
 | fission-sym | Small bounded symbolic states: path constraints and budget classification | Planned |
-| fission-wasm | C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | Added; scheduled, smoke not run |
+| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | Added; scheduled, smoke not run |
 | fission-sleigh/specs | Resource-only member: assess deterministic spec manifest/lookup contract; no empty harness | Planned |
 | xtask | Pure command/config parsing without dispatching commands or changing files | Planned |
 
