@@ -500,13 +500,24 @@ impl UefiFirmware {
 
     /// `EFI_BLOCK_IO_PROTOCOL::ReadBlocks`.
     pub fn block_read(&self, media_id: u32, lba: u64, len: usize) -> Result<Vec<u8>, u64> {
+        const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
         if media_id != 1 {
             return Err(EFI_MEDIA_CHANGED);
         }
         if len == 0 || !len.is_multiple_of(512) {
             return Err(EFI_BAD_BUFFER_SIZE);
         }
+        if len > MAX_BLOCK_IO_BYTES {
+            return Err(EFI_INVALID_PARAMETER);
+        }
         let esp = self.esp.as_ref().ok_or(EFI_NOT_FOUND)?;
+        let sectors = (len / 512) as u64;
+        if lba
+            .checked_add(sectors)
+            .is_none_or(|end| end > esp.disk.sector_count())
+        {
+            return Err(EFI_INVALID_PARAMETER);
+        }
         let mut buf = vec![0u8; len];
         esp.disk
             .read_sectors(lba, &mut buf)
@@ -928,5 +939,25 @@ mod tests {
             assert!(phys >= prev_end, "memory map descriptors must not overlap");
             prev_end = phys + pages * EFI_PAGE_SIZE;
         }
+    }
+
+    #[test]
+    fn block_read_rejects_oversized_and_out_of_range_lengths_without_oom() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x20_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let gop_addr = gop.install(&mut bus, 0x10_0000).unwrap();
+        let fw = UefiFirmware::new(0x12_0000, 0x0C_0000, gop, gop_addr);
+
+        // Oversized buffer must fail with EFI_INVALID_PARAMETER before allocating.
+        assert_eq!(
+            fw.block_read(1, 0, usize::MAX & !511),
+            Err(EFI_INVALID_PARAMETER)
+        );
+        // Unaligned / zero lengths return EFI_BAD_BUFFER_SIZE.
+        assert_eq!(fw.block_read(1, 0, 0), Err(EFI_BAD_BUFFER_SIZE));
+        assert_eq!(fw.block_read(1, 0, 513), Err(EFI_BAD_BUFFER_SIZE));
+        // Wrong media ID returns EFI_MEDIA_CHANGED.
+        assert_eq!(fw.block_read(2, 0, 512), Err(EFI_MEDIA_CHANGED));
     }
 }
