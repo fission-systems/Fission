@@ -274,7 +274,7 @@ impl SystemRunner {
             m.journal.restart();
             fetch_page(m, pc, &mut code)?;
             let mut decoded = insn::decode(code.valid(), width);
-            while decoded == Decoded::Truncated {
+            while decoded == Decoded::Truncated && code.len < MAX_INSTRUCTION_LEN {
                 fetch_page(m, pc, &mut code)?;
                 decoded = insn::decode(code.valid(), width);
             }
@@ -363,15 +363,18 @@ impl SystemRunner {
     fn lift(&self, emu: &mut Emulator, code: &mut Code) -> Result<Lifted, StepError> {
         let pc = emu.pc;
         let insn = loop {
-            // The bytes not fetched yet are zero here, so a result that used
-            // one of them is not taken.
-            match emu.lift_fetched_instruction(pc, &code.bytes) {
+            // Zeros stand for the bytes that were not fetched, or that lie past
+            // the longest instruction: a result that used one is not taken.
+            let mut window = [0; 2 * MAX_INSTRUCTION_LEN];
+            window[..code.len].copy_from_slice(code.valid());
+            match emu.lift_fetched_instruction(pc, &window) {
                 Ok(insn) if insn.len as usize <= code.len => break insn,
-                Err(error) if code.len == MAX_INSTRUCTION_LEN => {
+                _ if code.len < MAX_INSTRUCTION_LEN => fetch_page(&mut self.machine(), pc, code)?,
+                Ok(_) => return Err(Abort::from(Exception::general_protection(0)).into()),
+                Err(error) => {
                     emu.metrics.decode_errors += 1;
                     return Err(StepError::Host(error));
                 }
-                _ => fetch_page(&mut self.machine(), pc, code)?,
             }
         };
         code.len = insn.len as usize;
@@ -456,7 +459,8 @@ pub(super) fn is_system_instruction(bytes: &[u8]) -> bool {
     insn::decode(bytes, CodeWidth::Bits64) != Decoded::Ordinary
 }
 
-/// Fetch on from where `code` ends, to the end of that page.
+/// Fetch on from where `code` ends, to the end of that page: at least one byte
+/// while `code` is not full.
 fn fetch_page(m: &mut PcMachine, pc: u64, code: &mut Code) -> Result<(), Abort> {
     let at = pc.wrapping_add(code.len as u64);
     let len = bytes_in_page(at, MAX_INSTRUCTION_LEN - code.len);
@@ -1013,6 +1017,26 @@ impl Instruction<'_> {
                 source,
                 rex,
             } => self.divide(signed, width, &source, rex)?,
+            SystemOp::BitScan {
+                reverse,
+                width,
+                register,
+                source,
+            } => {
+                let value = self.read_operand(&source, width)?;
+                // Without a bit to find the register keeps what it had. The SDM
+                // calls it undefined, but AMD's manual (volume 3, BSF and BSR)
+                // does not, and software counts on it: `fls(0)` of Linux.
+                if value != 0 {
+                    let index = if reverse {
+                        value.ilog2()
+                    } else {
+                        value.trailing_zeros()
+                    };
+                    self.set_gpr(register, index.into(), width);
+                }
+                self.set_flag("ZF", value == 0);
+            }
         }
         Ok(Next::FallThrough)
     }

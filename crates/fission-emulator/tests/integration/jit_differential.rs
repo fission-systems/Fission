@@ -168,6 +168,32 @@ impl Guest {
         self.emu.read_register_u64(register).unwrap()
     }
 
+    /// Raise IRQ 0, vector 0x20, every `period` cycles. Nothing else is
+    /// unmasked.
+    fn start_timer(&mut self, period: u64) {
+        let mut machine = self.machine.lock().unwrap();
+        for (port, value) in [
+            (0x20, 0x11),
+            (0xA0, 0x11),
+            (0x21, 0x20),
+            (0xA1, 0x28),
+            (0x21, 4),
+            (0xA1, 2),
+            (0x21, 1),
+            (0xA1, 1),
+            (0x21, 0xFE),
+            (0xA1, 0xFF),
+        ] {
+            machine.bus.write_pio(port, 1, value);
+        }
+        let pit = machine.pit;
+        let timer = machine.bus.device_mut::<Pit8254>(pit).unwrap();
+        timer.set_cycles_per_tick(1);
+        machine.bus.write_pio(0x43, 1, 0x34);
+        machine.bus.write_pio(0x40, 1, period & 0xFF);
+        machine.bus.write_pio(0x40, 1, period >> 8);
+    }
+
     fn run(&mut self, jit: Option<&Arc<Mutex<JitSession>>>, steps: u64) -> Outcome {
         let mut runner = SystemRunner::new(Arc::clone(&self.machine));
         runner.cycles_per_instruction = 3;
@@ -220,23 +246,37 @@ fn compare(name: &str, code: &[u8], registers: &[(&str, u64)], steps: u64) -> Ji
 }
 
 fn compare_guests(name: &str, steps: u64, setup: impl Fn(&mut Guest)) -> JitStats {
+    let (_, stats) = compare_from(2, name, steps, setup);
+    stats
+}
+
+/// [`compare_guests`] with a block compiled when it comes up for the
+/// `hot_threshold`th time. Returns what the interpreter did as well.
+fn compare_from(
+    hot_threshold: u32,
+    name: &str,
+    steps: u64,
+    setup: impl Fn(&mut Guest),
+) -> (Outcome, JitStats) {
     let [mut interpreted, mut compiled] = [(); 2].map(|()| {
         let mut guest = Guest::new();
         setup(&mut guest);
         guest
     });
-    let Some(session) = session(1 << 18, 2) else {
+    let expected = interpreted.run(None, steps);
+    let Some(session) = session(1 << 18, hot_threshold) else {
         // The least a test asks for, so that it passes without comparing.
-        return JitStats {
+        let stats = JitStats {
             blocks_compiled: u64::MAX,
             instructions: u64::MAX,
             flushes: u64::MAX,
         };
+        return (expected, stats);
     };
-    let expected = interpreted.run(None, steps);
     let actual = compiled.run(Some(&session), steps);
     assert_same(name, &expected, &actual);
-    session.lock().unwrap().stats()
+    let stats = session.lock().unwrap().stats();
+    (expected, stats)
 }
 
 fn assert_same(name: &str, expected: &Outcome, actual: &Outcome) {
@@ -818,29 +858,7 @@ fn an_interrupt_is_due_at_the_same_instruction() {
         let [mut interpreted, mut compiled] = [(); 2].map(|()| {
             let mut guest = Guest::new();
             guest.load(&code, &[("RBX", 0), ("RCX", 0), ("RDX", 0)]);
-            let mut machine = guest.machine.lock().unwrap();
-            // Vector 0x20 for IRQ 0, and nothing else unmasked.
-            for (port, value) in [
-                (0x20, 0x11),
-                (0xA0, 0x11),
-                (0x21, 0x20),
-                (0xA1, 0x28),
-                (0x21, 4),
-                (0xA1, 2),
-                (0x21, 1),
-                (0xA1, 1),
-                (0x21, 0xFE),
-                (0xA1, 0xFF),
-            ] {
-                machine.bus.write_pio(port, 1, value);
-            }
-            let pit = machine.pit;
-            let timer = machine.bus.device_mut::<Pit8254>(pit).unwrap();
-            timer.set_cycles_per_tick(1);
-            machine.bus.write_pio(0x43, 1, 0x34);
-            machine.bus.write_pio(0x40, 1, period & 0xFF);
-            machine.bus.write_pio(0x40, 1, period >> 8);
-            drop(machine);
+            guest.start_timer(period);
             guest
         });
         let Some(session) = session(1 << 18, 2) else {
@@ -861,6 +879,88 @@ fn an_interrupt_is_due_at_the_same_instruction() {
         compiled_instructions += session.lock().unwrap().stats().instructions;
     }
     assert!(compiled_instructions >= 10_000, "{compiled_instructions}");
+}
+
+/// Bytes that do not decode are an error where a run gets to them and nowhere
+/// else. The interpreter decoded up to eight instructions for each it ran, and
+/// failed seven too early; compiled code went on to the end.
+#[test]
+fn undecodable_bytes_stop_a_run_where_they_are() {
+    const INCREMENT: [u8; 3] = [0x48, 0xFF, 0xC0]; // inc rax
+    for hot_threshold in 1..=3 {
+        for count in 1..=10usize {
+            let name = format!("{count} increments, compiled at {hot_threshold}");
+            let mut code = INCREMENT.repeat(count);
+            code.extend([0x0F, 0x04]);
+            let (outcome, _) = compare_from(hot_threshold, &name, 40, |guest| {
+                guest.load(&code, &[("RAX", 0)]);
+            });
+            assert!(outcome.result.is_err(), "{name}");
+            assert_eq!(outcome.pc, CODE + 3 * count as u64, "{name}");
+            assert_eq!(outcome.instructions, count as u64, "{name}");
+
+            // Put right by the instruction before them.
+            let mut code = [&INCREMENT.repeat(count)[..], &[0xC6, 0x07, NOP, 0x06]].concat();
+            code.extend(INCREMENT);
+            let target = CODE + 3 * count as u64 + 3;
+            let (outcome, _) = compare_from(hot_threshold, &name, 40, |guest| {
+                // mov byte [rdi], 0x90
+                guest.load(&code, &[("RAX", 0), ("RDI", target)]);
+            });
+            assert!(outcome.result.is_ok(), "{name}: {:?}", outcome.result);
+            assert_eq!(outcome.pc, CODE + code.len() as u64 + 1, "{name}");
+        }
+    }
+
+    // An interrupt due inside a compiled block, whose instructions up to there
+    // are interpreted one by one: some with the undecodable bytes in reach.
+    let mut code = INCREMENT.repeat(9);
+    code.extend([0x0F, 0x04]);
+    for period in 2..30 {
+        let name = format!("a timer after {period} cycles");
+        let (outcome, stats) = compare_from(1, &name, 40, |guest| {
+            guest.load(&code, &[("RAX", 0), ("IF", 1)]);
+            guest.start_timer(period);
+        });
+        assert!(outcome.result.is_err(), "{name}");
+        assert!(stats.blocks_compiled >= 1, "{name}: {stats:?}");
+    }
+}
+
+/// `jmp` to -8, where nothing is mapped: a branch to an address, and not one
+/// inside the instruction because of its value.
+#[test]
+fn a_branch_to_the_last_64_kib_leaves_the_block() {
+    let (outcome, stats) = compare_from(1, "jmp -8", 2, |guest| {
+        guest.load(&[], &[("RAX", 0)]);
+        guest
+            .emu
+            .state
+            .page_map
+            .map_region(0, 0x1000, prot::RWX, true);
+        let ram = guest.emu.state.ram_space();
+        // inc rax; jmp -8
+        let code = [0x48, 0xFF, 0xC0, 0xEB, 0xF3];
+        guest.emu.state.write_space(ram, 0, &code).unwrap();
+        guest.emu.pc = 0;
+    });
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    assert_eq!((outcome.pc, outcome.instructions), (8u64.wrapping_neg(), 2));
+    assert!(stats.instructions >= 2, "{stats:?}");
+}
+
+/// What the machine refuses stays refused. Only the interpreter looked, after
+/// an instruction, so compiled code ran on.
+#[test]
+fn a_refused_request_stops_compiled_code_too() {
+    let (outcome, _) = compare_from(1, "an NMI to itself", 100, |guest| {
+        guest.load(&[0x48, 0xFF, 0xC0, 0xEB, 0xFB], &[("RAX", 0)]); // inc rax; jmp back
+        let mut machine = guest.machine.lock().unwrap();
+        machine.bus.write_phys(0xFEE0_0300, 4, 0x4400);
+    });
+    let refused = outcome.result.unwrap_err();
+    assert!(refused.contains("NMI"), "{refused}");
+    assert_eq!((outcome.pc, outcome.instructions), (CODE, 0));
 }
 
 /// The p-code of an instruction the runner executes itself knows no exceptions

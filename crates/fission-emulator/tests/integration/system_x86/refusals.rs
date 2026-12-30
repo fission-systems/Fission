@@ -57,9 +57,31 @@ fn legal_requests_that_are_not_modelled_stop_the_run() {
         ),
         (&[0x0F, 0x00, 0xE1][..] /* verr cx */, 0, "VERR"),
         (&[0x0F, 0x02, 0xC1][..] /* lar eax, ecx */, 0, "LAR"),
+        (
+            &[0xF2, 0x0F, 0xD6, 0xC1][..], /* movdq2q mm0, xmm1 */
+            0,
+            "MOVDQ2Q",
+        ),
+        (&[0xD9, 0xF8][..] /* fprem */, 0, "FPREM"),
+        (&[0xD9, 0xF5][..] /* fprem1 */, 0, "FPREM1"),
     ] {
         refused(&mut Guest::new(code), KERNEL + at, reason);
     }
+}
+
+#[test]
+fn a_request_that_was_refused_stops_every_later_run() {
+    let mut guest = Guest::new(
+        &[
+            0xBA, 0x00, 0x03, 0xE0, 0xFE, 0xC7, 0x02, 0x00, 0x44, 0x00, 0x00, 0xF4,
+        ], /* mov edx, 0xFEE00300; mov dword [rdx], 0x4400; hlt */
+    );
+    refused(&mut guest, KERNEL + 5, "NMI");
+    // The program counter is past it, as a caller may put it.
+    guest.emu.pc = KERNEL + 11;
+    let ran = guest.emu.inst_count;
+    refused(&mut guest, KERNEL + 11, "NMI");
+    assert_eq!(guest.emu.inst_count, ran);
 }
 
 #[test]
@@ -130,6 +152,30 @@ fn guest_memory_outside_the_bus_has_no_paging_and_no_interrupts() {
     ] {
         refused(&mut Guest::in_page_map(code), KERNEL, reason);
     }
+}
+
+/// An instruction in flat memory used to take what is behind it along: up to
+/// seven more were decoded, and one that does not decode was its error.
+#[test]
+fn bytes_behind_an_instruction_are_not_decoded_with_it() {
+    let mut guest = Guest::in_page_map(
+        &[
+            0x66, 0xBA, 0x04, 0x06, 0x66, 0xB8, 0x00, 0x20, 0x66, 0xEF, 0x0F, 0x04,
+        ], /* mov dx, 0x604; mov ax, 0x2000; out dx, ax; .byte 0x0F, 0x04 */
+    );
+    assert!(guest.run().powered_off);
+
+    // On the bus the bytes behind it may not even be there.
+    let mut guest = Guest::new(&[]);
+    let end = KERNEL + 0x10_0000; // of the mapped memory
+    guest
+        .machine()
+        .bus
+        .load_phys_bytes(end - 1, &[0x90] /* nop */)
+        .unwrap();
+    guest.emu.pc = end - 1;
+    let frame = guest.takes(PF);
+    assert_eq!((frame.error_code, frame.rip), (Some(0x10), end));
 }
 
 #[test]

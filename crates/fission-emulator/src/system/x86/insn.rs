@@ -4,7 +4,9 @@
 //! exception and no hidden processor state, so [`decode`] picks those
 //! instructions out of the byte stream and `crate::system::step` runs them.
 //! Everything else is [`Decoded::Ordinary`] and runs from its p-code. `DIV` and
-//! `IDIV` are here too, because a divide error is an exception.
+//! `IDIV` are here too, because a divide error is an exception, and so are the
+//! few instructions whose p-code gives another result than a processor: `BSF`
+//! and `BSR` are executed, the others refused.
 
 /// General-purpose register operand or memory operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +196,13 @@ pub(crate) enum SystemOp {
         /// Whether a REX prefix makes registers 4-7 `SPL`-`DIL`.
         rex: bool,
     },
+    /// `BSF`, or `BSR` if `reverse`.
+    BitScan {
+        reverse: bool,
+        width: u8,
+        register: u8,
+        source: Operand,
+    },
 }
 
 /// What [`decode`] made of the bytes.
@@ -240,11 +249,17 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn next(&mut self) -> Result<u8, Short> {
+    /// The next byte, left to be read again. The only access to `bytes`: past
+    /// the longest instruction there is no byte to wait for.
+    fn peek(&self) -> Result<u8, Short> {
         if self.at >= MAX_INSTRUCTION_LEN {
             return Err(Short::TooLong);
         }
-        let byte = *self.bytes.get(self.at).ok_or(Short::Truncated)?;
+        self.bytes.get(self.at).copied().ok_or(Short::Truncated)
+    }
+
+    fn next(&mut self) -> Result<u8, Short> {
+        let byte = self.peek()?;
         self.at += 1;
         Ok(byte)
     }
@@ -387,6 +402,21 @@ impl ModRm {
     }
 }
 
+/// `BSF` (`0F BC`) and `BSR` (`0F BD`), whose opcode has been read. An `F3`
+/// prefix changes nothing: CPUID reports neither `TZCNT` nor `LZCNT`.
+fn bit_scan(reader: &mut Reader<'_>, reverse: bool) -> Result<SystemOp, Short> {
+    let modrm = reader.modrm()?;
+    Ok(match modrm.operand {
+        Some(source) => SystemOp::BitScan {
+            reverse,
+            width: reader.operand_width(),
+            register: modrm.register,
+            source,
+        },
+        None => SystemOp::Unsupported("scanning the bits of memory in real mode"),
+    })
+}
+
 /// Decode the instruction at the start of `bytes`.
 pub(crate) fn decode(bytes: &[u8], width: CodeWidth) -> Decoded {
     let mut reader = Reader {
@@ -470,6 +500,7 @@ fn decode_real(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
         },
         0x0F => match reader.next()? {
             0xA2 => SystemOp::Cpuid,
+            opcode @ (0xBC | 0xBD) => bit_scan(reader, opcode == 0xBD)?,
             0x00..=0x03
             | 0x05..=0x09
             | 0x20..=0x23
@@ -567,6 +598,12 @@ fn one_byte(reader: &mut Reader<'_>, opcode: u8) -> Result<Option<SystemOp>, Sho
         0xCD => SystemOp::Int(reader.next()?),
         0xCF => SystemOp::Iret {
             width: reader.operand_width(),
+        },
+        // Their p-code takes the integer quotient for a floating-point number
+        // and leaves the condition codes alone.
+        0xD9 => match reader.next()? {
+            0xF5 | 0xF8 => SystemOp::Unsupported("FPREM and FPREM1"),
+            _ => return Ok(None),
         },
         0xE4 | 0xE5 => SystemOp::In {
             width: reader.port_width(opcode == 0xE4),
@@ -717,6 +754,7 @@ fn two_byte(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                 return Ok(None);
             }
         }
+        0xBC | 0xBD => bit_scan(reader, opcode == 0xBD)?,
         0xB2 | 0xB4 | 0xB5 => {
             let modrm = reader.modrm()?;
             match modrm.memory() {
@@ -733,6 +771,8 @@ fn two_byte(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                 None => SystemOp::Undefined,
             }
         }
+        // Its p-code takes the two registers for each other.
+        0xD6 if reader.repeat == Some(0xF2) => SystemOp::Unsupported("MOVDQ2Q"),
         // XRSTORS, XSAVEC, XSAVES, the VMX pointers, RDRAND, RDSEED, RDPID.
         0xC7 => match reader.modrm()?.opcode {
             3..=7 => SystemOp::Undefined,
@@ -745,7 +785,7 @@ fn two_byte(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
 
 /// `0F 01`: descriptor tables, `INVLPG`, and the fixed encodings behind them.
 fn group_7(reader: &mut Reader<'_>, plain: bool) -> Result<SystemOp, Short> {
-    let second = *reader.bytes.get(reader.at).ok_or(Short::Truncated)?;
+    let second = reader.peek()?;
     let modrm = reader.modrm()?;
     let Some(memory) = modrm.memory() else {
         let register = Operand::Register((second & 7) | (u8::from(reader.rex_bit(0)) << 3));
@@ -913,6 +953,28 @@ mod tests {
         assert_eq!(op(&[0x66; 16]).0, SystemOp::TooLong);
         assert_eq!(decode(&[0x90], CodeWidth::Bits64), Decoded::Ordinary);
         assert_eq!(decode(&[0x0F, 0x01], CodeWidth::Bits64), Decoded::Truncated);
+    }
+
+    /// `Truncated` asks for more bytes. With 15 there are none to give, and
+    /// `0F 01` as the last two asked for them for ever.
+    #[test]
+    fn a_full_window_is_never_too_short() {
+        for prefixes in 0..=MAX_INSTRUCTION_LEN {
+            for pair in 0..=u16::MAX {
+                let mut bytes = [0x66; MAX_INSTRUCTION_LEN];
+                for (at, byte) in bytes.iter_mut().skip(prefixes).enumerate() {
+                    *byte = pair.to_le_bytes().get(at).copied().unwrap_or(0);
+                }
+                for width in [CodeWidth::Bits64, CodeWidth::Real16] {
+                    assert_ne!(decode(&bytes, width), Decoded::Truncated, "{bytes:02X?}");
+                }
+            }
+        }
+        let mut longest = [0x66; MAX_INSTRUCTION_LEN];
+        longest[12..].copy_from_slice(&[0x0F, 0x01, 0xF8]);
+        assert_eq!(op(&longest), (SystemOp::Swapgs, 15));
+        longest[12..].copy_from_slice(&[0x66, 0x0F, 0x01]);
+        assert_eq!(op(&longest), (SystemOp::TooLong, 15));
     }
 
     #[test]

@@ -149,6 +149,78 @@ fn a_refused_int_n_faults_at_the_instruction() {
     assert_eq!((frame.error_code, frame.rip), (Some(0x81 * 8 + 2), KERNEL));
 }
 
+/// SDM, volume 3, interrupt 13: more than 15 bytes raise `#GP(0)`. Both ways to
+/// find out are here: the runner's own decoder, whose `0F 01` asked for a 16th
+/// byte without end, and the lifter.
+#[test]
+fn an_instruction_of_16_bytes_is_a_protection_fault() {
+    let smsw = &[0x0F, 0x01, 0xE0][..]; // smsw eax
+    let mov = &[0x48, 0xB8, 8, 7, 6, 5, 4, 3, 2, 1][..]; // mov rax, 0x0102030405060708
+    for (name, instruction, prefix) in [("smsw", smsw, 0x66), ("mov", mov, 0x3E)] {
+        let padded = |len: usize| {
+            let mut code = vec![prefix; len - instruction.len()];
+            code.extend(instruction);
+            code.push(0xF4); // hlt, which ring 3 may not
+            code
+        };
+        let mut guest = Guest::new(&padded(16));
+        let frame = guest.takes(GP);
+        assert_eq!((frame.error_code, frame.rip), (Some(0), KERNEL), "{name}");
+        let mut guest = Guest::new(&[]);
+        guest.enter_user(&padded(16));
+        let frame = guest.takes(GP);
+        assert_eq!((frame.error_code, frame.rip), (Some(0), USER), "{name}");
+
+        let mut guest = Guest::new(&padded(15));
+        guest.run();
+        assert_eq!(guest.emu.pc, KERNEL + 16, "{name}");
+        let mut guest = Guest::new(&[]);
+        guest.enter_user(&padded(15));
+        assert_eq!(guest.takes(GP).rip, USER + 15, "{name}");
+        if name == "mov" {
+            assert_eq!(guest.get("RAX"), 0x0102_0304_0506_0708);
+        }
+    }
+    // The last byte that may be there decides nothing: `0F 01` with any other.
+    for third in 0..=255 {
+        let mut code = vec![0x66; 13];
+        code.extend([0x0F, 0x01, third]);
+        let frame = Guest::new(&code).takes(GP);
+        assert_eq!(
+            (frame.error_code, frame.rip),
+            (Some(0), KERNEL),
+            "{third:#x}"
+        );
+    }
+}
+
+/// The last 64 KiB of the address space are addresses like any other. A direct
+/// branch there was taken for one to itself and ran for ever.
+#[test]
+fn a_branch_below_address_zero_goes_to_the_top_of_the_address_space() {
+    const TARGET: u64 = 0xFFFF_FFFF_FFFF_FFF8;
+    for (name, code) in [
+        ("jmp", &[0xEB, 0xF4][..]),
+        ("jg", &[0x7F, 0xF4][..]),
+        ("call", &[0xE8, 0xF1, 0xFF, 0xFF, 0xFF][..]),
+    ] {
+        let mut guest = Guest::new(&[]);
+        guest.machine().bus.load_phys_bytes(2, code).unwrap();
+        guest.emu.pc = 2;
+        for flag in ["ZF", "SF", "OF"] {
+            guest.set(flag, 0);
+        }
+        // Nothing is mapped there, so the fetch faults.
+        let frame = guest.takes(PF);
+        assert_eq!(
+            (frame.error_code, frame.rip),
+            (Some(0x10), TARGET),
+            "{name}"
+        );
+        assert_eq!(guest.get("CR2"), TARGET, "{name}");
+    }
+}
+
 #[test]
 fn a_non_canonical_address_is_a_protection_or_stack_fault() {
     for (name, code, vector) in [

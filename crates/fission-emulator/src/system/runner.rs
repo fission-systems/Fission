@@ -89,7 +89,7 @@ impl SystemRunner {
     ///
     /// Fails, with the program counter at the instruction, when the guest does
     /// something the machine does not model ([`UnsupportedGuest`]) or when an
-    /// instruction cannot be decoded.
+    /// instruction cannot be decoded or is not implemented.
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
         let mut stepper = Stepper::new(emu);
@@ -102,7 +102,7 @@ impl SystemRunner {
         while steps_left > 0 {
             steps_left -= 1;
             // 1. Check poweroff / reset / triple-fault flags before stepping.
-            let (powered_off, reset_req, triple_fault) = {
+            let (powered_off, reset_req, triple_fault, refused) = {
                 let m = self.machine.lock().expect("PcMachine lock poisoned");
                 let po = m
                     .bus
@@ -115,13 +115,17 @@ impl SystemRunner {
                     || m.bus
                         .device::<Ps2Controller>(m.ps2)
                         .is_some_and(Ps2Controller::reset_requested);
-                (po, rr, m.cpu.triple_faulted)
+                (po, rr, m.cpu.triple_faulted, m.refused_request())
             };
             if powered_off || reset_req || triple_fault {
                 stats.powered_off = powered_off;
                 stats.reset_requested = reset_req;
                 stats.triple_faulted = triple_fault;
                 break;
+            }
+            // A run that goes on after one that was refused stops where it was.
+            if let Some(what) = refused {
+                return Err(UnsupportedGuest { pc: emu.pc, what }.into());
             }
 
             // 2. Deliver any pending external interrupt if live IF=1 (or wake from HLT).

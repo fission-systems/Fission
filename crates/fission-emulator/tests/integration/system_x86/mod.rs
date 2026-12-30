@@ -7,6 +7,7 @@
 //! installs its own handler.
 
 mod exceptions;
+mod features;
 mod instructions;
 mod machine;
 mod paging;

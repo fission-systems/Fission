@@ -33,6 +33,11 @@ impl Emulator {
     /// `pub(crate)`: the single-step and budget-tail paths run slices of the
     /// same `GuestInsn` sequence rather than deciding where a block ends.
     pub(crate) fn collect_translation_block(&mut self) -> Result<CollectedTranslationBlock> {
+        self.collect_instructions(MAX_TB_INSNS)
+    }
+
+    /// [`Self::collect_translation_block`] of at most `limit` instructions.
+    fn collect_instructions(&mut self, limit: usize) -> Result<CollectedTranslationBlock> {
         use crate::block::GuestInsn;
         use fission_pcode_ir::ir::PcodeOpcode;
 
@@ -50,7 +55,7 @@ impl Emulator {
         let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> =
             self.flowing_context;
 
-        for _ in 0..MAX_TB_INSNS {
+        for _ in 0..limit {
             if (cur & !0xFFF) != page {
                 break;
             }
@@ -303,10 +308,13 @@ impl Emulator {
         }
     }
 
-    /// [`Self::collect_translation_block`] for the run loop: an undecodable
-    /// `#UD` opcode goes to the OS, and `None` means a handler has control.
-    fn collect_block_or_raise(&mut self) -> Result<Option<CollectedTranslationBlock>> {
-        let error = match self.collect_translation_block() {
+    /// [`Self::collect_instructions`] for the run loop: an undecodable `#UD`
+    /// opcode goes to the OS, and `None` means a handler has control.
+    fn collect_block_or_raise(
+        &mut self,
+        limit: usize,
+    ) -> Result<Option<CollectedTranslationBlock>> {
+        let error = match self.collect_instructions(limit) {
             Ok(collected) => return Ok(Some(collected)),
             Err(error) => error,
         };
@@ -331,19 +339,53 @@ impl Emulator {
         Err(error)
     }
 
-    pub fn run_instruction(&mut self) -> Result<bool> {
-        if self.halt_requested {
-            return Ok(false);
+    /// Whether the run ends before the next instruction. Takes the snapshot
+    /// that is due there.
+    #[inline]
+    fn stops_before_instruction(&mut self) -> bool {
+        if self.halt_requested || self.unpack_block_entry_stop() {
+            return true;
         }
-        if self.unpack_block_entry_stop() {
-            return Ok(false);
-        }
-
         if self.snapshot_triggers.contains(&self.pc) {
             tracing::info!("Triggering snapshot at PC=0x{:X}", self.pc);
             let snapshot = EmulatorSnapshot::capture(self, self.pc);
             self.snapshots.push(snapshot);
             self.snapshot_triggers.retain(|&addr| addr != self.pc);
+        }
+        false
+    }
+
+    /// Interpret the first of up to `decoded` instructions decoded at the
+    /// program counter.
+    fn run_first_instruction(&mut self, decoded: usize) -> Result<bool> {
+        if let Some(fault) = self.fetch_fault() {
+            return self.deliver_fetch_fault(fault);
+        }
+        let Some(block) = self.collect_block_or_raise(decoded)? else {
+            return Ok(!self.halt_requested);
+        };
+        self.run_block_interpreted(
+            &block.insns[..1],
+            &block.flowing_after[..1],
+            block.entry_context,
+        )
+    }
+
+    /// Run the instruction at the program counter, for a caller with a run
+    /// loop of its own, and return whether execution can continue.
+    ///
+    /// The bytes after it are not looked at. A debugger's step decodes the
+    /// block that begins here and fails when any of it does not decode.
+    pub(crate) fn step_single_instruction(&mut self) -> Result<bool> {
+        if self.stops_before_instruction() {
+            return Ok(false);
+        }
+        self.run_first_instruction(1)
+    }
+
+    pub fn run_instruction(&mut self) -> Result<bool> {
+        if self.stops_before_instruction() {
+            return Ok(false);
         }
 
         // A debugger's step is one instruction. Both paths below run a whole
@@ -352,17 +394,7 @@ impl Emulator {
         // Decoding a block to run one of it is wasteful and is the right
         // trade: stepping happens at human speed.
         if self.single_step {
-            if let Some(fault) = self.fetch_fault() {
-                return self.deliver_fetch_fault(fault);
-            }
-            let Some(block) = self.collect_block_or_raise()? else {
-                return Ok(!self.halt_requested);
-            };
-            return self.run_block_interpreted(
-                &block.insns[..1],
-                &block.flowing_after[..1],
-                block.entry_context,
-            );
+            return self.run_first_instruction(MAX_TB_INSNS);
         }
 
         // An instruction budget means exactly that many instructions. A block
@@ -378,7 +410,7 @@ impl Emulator {
                 if let Some(fault) = self.fetch_fault() {
                     return self.deliver_fetch_fault(fault);
                 }
-                let Some(block) = self.collect_block_or_raise()? else {
+                let Some(block) = self.collect_block_or_raise(MAX_TB_INSNS)? else {
                     return Ok(!self.halt_requested);
                 };
                 let take = (remaining as usize).clamp(1, block.insns.len());
@@ -420,7 +452,7 @@ impl Emulator {
         if let Some(fault) = self.fetch_fault() {
             return self.deliver_fetch_fault(fault);
         }
-        let Some(collected) = self.collect_block_or_raise()? else {
+        let Some(collected) = self.collect_block_or_raise(MAX_TB_INSNS)? else {
             return Ok(!self.halt_requested);
         };
         let CollectedTranslationBlock {

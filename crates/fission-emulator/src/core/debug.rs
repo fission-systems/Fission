@@ -31,15 +31,6 @@ impl Emulator {
         outcome
     }
 
-    /// Execute at most one guest instruction, for a caller with a run loop of
-    /// its own, and return whether execution can continue.
-    pub(crate) fn step_single_instruction(&mut self) -> Result<bool> {
-        let saved = std::mem::replace(&mut self.single_step, true);
-        let keep_going = self.run_instruction();
-        self.single_step = saved;
-        keep_going
-    }
-
     /// Whether something other than the interpreter may run instructions in
     /// its place: nothing stops at, counts, watches or shadows them, and
     /// decoding does not depend on the ones before.

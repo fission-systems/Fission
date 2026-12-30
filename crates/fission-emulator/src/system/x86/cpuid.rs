@@ -7,6 +7,22 @@
 //! `PCID`, `INVPCID`, `FSGSBASE`, `UMIP`, 5-level paging, the TSC deadline
 //! timer, and an invariant TSC (the counter stands still while the processor
 //! is halted). There is one logical processor.
+//!
+//! **SSE stops at SSE2.** Of the later sets some instructions are missing
+//! (`LDDQU` of SSE3; `BLENDVPS`, `BLENDVPD`, `PBLENDVB` and `PCMPxSTRx` of
+//! SSE4), so none of the sets is reported.
+//!
+//! **What 64-bit mode does not let a processor leave out** is reported although
+//! parts are missing: x87, MMX, SSE and SSE2. A guest that runs one of these
+//! instructions stops with an error that names it:
+//!
+//! - `PSHUFW`, `MASKMOVQ`, `MASKMOVDQU` and `MOVDQ2Q`;
+//! - `FSIN`, `FCOS`, `FSINCOS`, `FPTAN`, `FPATAN`, `F2XM1`, `FYL2X`, `FYL2XP1`,
+//!   `FXTRACT`, `FSCALE`, `FPREM`, `FPREM1`, `FBLD` and `FBSTP`;
+//! - x87 arithmetic with a denormal operand.
+//!
+//! An instruction of a feature that is not reported need not raise `#UD`: some
+//! run all the same.
 
 use crate::system::x86::mmu::{LINEAR_ADDR_BITS, PHYS_ADDR_BITS};
 
@@ -69,8 +85,8 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
             // FPU, DE, PSE, TSC, MSR, PAE, CX8, APIC, MTRR, PGE, CMOV, PAT,
             // CLFSH, MMX, FXSR, SSE, SSE2.
             let edx = bits(&[0, 2, 3, 4, 5, 6, 8, 9, 12, 13, 15, 16, 19, 23, 24, 25, 26]);
-            // SSE3, SSSE3, CX16, SSE4.1, SSE4.2, x2APIC, POPCNT.
-            let mut ecx = bits(&[0, 9, 13, 19, 20, 21, 23]);
+            // CX16, x2APIC, POPCNT.
+            let mut ecx = bits(&[13, 21, 23]);
             if profile.hypervisor_id.is_some() {
                 ecx |= 1 << 31;
             }
@@ -154,7 +170,11 @@ mod tests {
         assert_eq!(leaf0.eax, 0x0B, "no XSAVE leaf");
         let leaf1 = query_cpuid(&profile, 1, 0);
         for (name, bit) in [
+            ("SSE3", 0),
             ("MONITOR", 3),
+            ("SSSE3", 9),
+            ("SSE4.1", 19),
+            ("SSE4.2", 20),
             ("TSC deadline", 24),
             ("XSAVE", 26),
             ("OSXSAVE", 27),

@@ -186,6 +186,65 @@ fn string_input_does_not_read_the_device_before_its_memory_is_there() {
     assert_eq!(&stored, b"xy");
 }
 
+/// The index of the bit, or a register and flags as they are on real
+/// processors when there is none. The p-code wrote the operand's width less one
+/// or zero, and `get_order` of Linux returned 32 for a page.
+#[test]
+fn a_bit_scan_finds_a_bit_or_leaves_the_register_alone() {
+    const BEFORE: u64 = 0x1122_3344_5566_7788;
+    const AT: u64 = 0x13_0000;
+    let guest = &mut Guest::new(&[]);
+    for (width, prefixes) in [(2, &[0x66][..]), (4, &[]), (8, &[0x48])] {
+        // An `F3` prefix makes TZCNT and LZCNT of them, but only where CPUID
+        // reports those.
+        for repeat in [&[][..], &[0xF3]] {
+            for (opcode, operand) in [(0xBC, 0xC1), (0xBC, 0x03), (0xBD, 0xC1), (0xBD, 0x03)] {
+                for value in [0, 1, 0x50, 0x8000, 0x1_0000, 0x8000_0000, 1 << 40, u64::MAX] {
+                    let code = [repeat, prefixes, &[0x0F, opcode, operand, 0xF4]].concat();
+                    {
+                        let mut m = guest.machine();
+                        m.bus.load_phys_bytes(KERNEL, &code).unwrap();
+                        m.bus.write_phys_u64(AT, value);
+                        m.cpu.halted = false;
+                    }
+                    guest.emu.pc = KERNEL;
+                    for (register, value) in [
+                        ("RAX", BEFORE),
+                        ("RCX", value),
+                        ("RBX", AT),
+                        ("RSP", KERNEL_STACK),
+                    ] {
+                        guest.set(register, value);
+                    }
+                    guest.run();
+                    let bits = value << (64 - 8 * width) >> (64 - 8 * width);
+                    let index = if opcode == 0xBC {
+                        bits.trailing_zeros()
+                    } else {
+                        63 - bits.leading_zeros().min(63)
+                    };
+                    let expected = match (bits, width) {
+                        (0, _) => BEFORE,
+                        (_, 2) => BEFORE & !0xFFFF | u64::from(index),
+                        _ => index.into(),
+                    };
+                    assert_eq!(
+                        (guest.get("RAX"), guest.get("ZF")),
+                        (expected, u64::from(bits == 0)),
+                        "{code:02X?} of {value:#x}"
+                    );
+                }
+            }
+        }
+    }
+    let mut guest =
+        Guest::boot_sector(&[0x66, 0x0F, 0xBD, 0xC1, 0xF4] /* bsr eax, ecx; hlt */);
+    guest.set("EAX", 77);
+    guest.set("ECX", 0);
+    guest.run();
+    assert_eq!((guest.get("EAX"), guest.get("ZF")), (77, 1));
+}
+
 fn divide(guest: &mut Guest, code: &[u8], rax: u64, rdx: u64, rcx: u64) -> Option<(u64, u64)> {
     guest
         .machine()

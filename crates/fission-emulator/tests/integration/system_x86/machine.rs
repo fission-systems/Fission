@@ -137,7 +137,7 @@ fn cpuid_answers_every_time_and_promises_only_what_works() {
     assert_eq!(guest.halted_in(), None);
     let vendor = ["R8", "R9", "R10"].map(|name| (guest.get(name) as u32).to_le_bytes());
     assert_eq!(vendor.concat(), b"GenuineIntel");
-    assert_eq!(guest.get("R11") >> 26 & 3, 0, "XSAVE and OSXSAVE");
+    assert_eq!(guest.get("R11"), 0x00A0_2000, "CX16, x2APIC and POPCNT");
     assert_eq!(guest.get("R13") >> 11 & 1, 0, "SYSENTER");
     assert_eq!(guest.get("R14"), 1 << 7 | 1 << 20, "SMEP and SMAP");
 
