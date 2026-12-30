@@ -22,6 +22,16 @@ pub enum Base {
     Page,
 }
 
+impl Base {
+    /// What an operand of an instruction at `address` is relative to.
+    pub(crate) fn of(self, address: u64) -> u64 {
+        match self {
+            Self::Instruction => address,
+            Self::Page => address & !0xfff,
+        }
+    }
+}
+
 /// What one decode says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Witness {
