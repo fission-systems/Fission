@@ -196,6 +196,8 @@ impl Emulator {
                     }
                     slots.push(crate::packet::Slot {
                         next_pc: cur.wrapping_add(total_len),
+                        skips_rest: rule.skips_rest(&bytes_vec),
+                        merges_into_packet: rule.merges_into_packet(&bytes_vec),
                         ops: std::mem::take(&mut pcode_ops),
                     });
                     if continues {

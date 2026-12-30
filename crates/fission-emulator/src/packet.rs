@@ -6,8 +6,9 @@
 //! after the last slot, so a packet is lifted here into one [`crate::block::GuestInsn`]:
 //!
 //! - a register an earlier slot writes is copied to a temporary at the packet's start, and the
-//!   later slots read the copy;
+//!   later slots read the copy (not FR-V `sethi` and `setlo`, which share a register);
 //! - a slot's `goto inst_next` (a false predicate) skips the rest of that slot only;
+//! - M32R `sc || op` and `snc || op` (skip on condition) decide whether the right slot runs;
 //! - a slot's branch, call or return is recorded where it stands and taken after the last slot,
 //!   the first taken one winning;
 //! - a call's return address is the end of the packet.
@@ -56,12 +57,37 @@ impl PacketRule {
             }
         }
     }
+
+    /// Whether the slot at `bytes` predicates the rest of its packet: its branch past the
+    /// packet cancels the other slot instead of leaving after it (M32RX `SC` and `SNC`).
+    pub(crate) fn skips_rest(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Frv => false,
+            Self::M32r => matches!(bytes, [0x74 | 0x75, 0x01, ..]),
+        }
+    }
+
+    /// Whether the slot at `bytes` reads what earlier slots of its packet wrote. Only FR-V
+    /// `sethi` and `setlo` do. Each writes one half of its register, which the specification
+    /// lifts as a merge into the whole, and reads nothing else; compilers load a 32-bit
+    /// constant with the two in one packet (GCC `frv_pack_insn_p`).
+    pub(crate) fn merges_into_packet(self, bytes: &[u8]) -> bool {
+        match self {
+            // Bits 24..16 of the word: 0x0f4 is `setlo`, 0x0f8 `sethi`.
+            Self::Frv => matches!(bytes, [first, 0xf4 | 0xf8, ..] if first & 1 == 0),
+            Self::M32r => false,
+        }
+    }
 }
 
 /// One lifted slot.
 pub(crate) struct Slot {
     /// Address of the instruction after this one.
     pub(crate) next_pc: u64,
+    /// [`PacketRule::skips_rest`].
+    pub(crate) skips_rest: bool,
+    /// [`PacketRule::merges_into_packet`].
+    pub(crate) merges_into_packet: bool,
     pub(crate) ops: Vec<PcodeOp>,
 }
 
@@ -135,6 +161,7 @@ pub(crate) fn combine(
     let mut written: Vec<Varnode> = Vec::new();
     let mut flags: Vec<Varnode> = Vec::new();
     let mut transfers: Vec<(Varnode, PcodeOp)> = Vec::new();
+    let mut skips: Vec<usize> = Vec::new();
     let mut body: Vec<PcodeOp> = Vec::new();
 
     for slot in slots {
@@ -159,7 +186,8 @@ pub(crate) fn combine(
             let is_branch = matches!(lifted.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch);
             let inside = is_branch && lifted.inputs[0].is_constant;
             for (position, input) in lifted.inputs.iter_mut().enumerate() {
-                if input.is_constant
+                if slot.merges_into_packet
+                    || input.is_constant
                     || input.space_id != register_space
                     || (is_branch && position == 0)
                     || !written.iter().any(|w| overlaps(w, input))
@@ -191,6 +219,9 @@ pub(crate) fn combine(
             } else if is_branch && lifted.inputs[0].offset == slot.next_pc {
                 relative_branches.push((body.len(), count));
                 lifted.inputs[0] = relative(0);
+                body.push(lifted);
+            } else if slot.skips_rest && is_branch && lifted.inputs[0].offset == end_pc {
+                skips.push(body.len());
                 body.push(lifted);
             } else if matches!(
                 lifted.opcode,
@@ -236,6 +267,9 @@ pub(crate) fn combine(
             body[at].inputs[0] = relative(starts[target] - at);
         }
         written.append(&mut written_here);
+    }
+    for at in skips {
+        body[at].inputs[0] = relative(body.len() - at);
     }
 
     let mut ops = Vec::with_capacity(entry_values.len() + flags.len() + body.len() + 4);

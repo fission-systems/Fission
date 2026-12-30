@@ -24,8 +24,25 @@ mod frv {
     const fn word(packed: bool, rd: u32, opcode: u32, rest: u32) -> u32 {
         ((!packed as u32) << 31) | (rd << 25) | (opcode << 18) | rest
     }
+    /// The instruction with its pack bit clear.
+    pub const fn packed(instruction: u32) -> u32 {
+        instruction & 0x7fff_ffff
+    }
+    const fn immediate16(opcode: u32, value: u16, rd: u32) -> u32 {
+        (1 << 31) | (rd << 25) | (opcode << 16) | value as u32
+    }
+    pub const fn setlo(value: u16, rd: u32) -> u32 {
+        immediate16(0xf4, value, rd)
+    }
+    pub const fn sethi(value: u16, rd: u32) -> u32 {
+        immediate16(0xf8, value, rd)
+    }
     pub const fn setlos(value: u16, rd: u32) -> u32 {
-        (1 << 31) | (rd << 25) | (0xfc << 16) | value as u32
+        immediate16(0xfc, value, rd)
+    }
+    /// `beq icc0,0,` to the instruction `words` words on.
+    pub const fn beq(words: u16) -> u32 {
+        (1 << 31) | (4 << 27) | (6 << 18) | words as u32
     }
     pub const fn ori(packed: bool, ri: u32, imm: u32, rd: u32) -> u32 {
         word(packed, rd, 0x22, (ri << 12) | imm)
@@ -91,6 +108,63 @@ fn frv_call_in_a_packet_returns_past_the_packet() {
     assert_eq!(read(&mut emu, "lr"), CODE + 12);
 }
 
+/// How compilers load a 32-bit constant: GCC packs exactly this pair
+/// (`frv_pack_insn_p`), and each half stays as the other instruction wrote it.
+#[test]
+fn frv_sethi_and_setlo_in_one_packet_write_a_half_each() {
+    let mut emu = frv_machine(&[
+        frv::packed(frv::sethi(0x1234, 8)),
+        frv::setlo(0x5678, 8),
+        frv::packed(frv::setlo(0xbeef, 9)),
+        frv::sethi(0xdead, 9),
+        frv::setlos(EXIT as u16, 10),
+        frv::jmpl(false, 10),
+    ]);
+    emu.write_register_u64("gr8", 0xffff_ffff).unwrap();
+    emu.write_register_u64("gr9", 0x1111_1111).unwrap();
+    run(&mut emu);
+    assert_eq!(
+        (read(&mut emu, "gr8"), read(&mut emu, "gr9")),
+        (0x1234_5678, 0xdead_beef)
+    );
+}
+
+/// Of two branches in a packet the first one taken decides; one not taken leaves the other.
+#[test]
+fn frv_first_taken_branch_of_a_packet_wins() {
+    for (flags, expected) in [(4, 1), (0, 0)] {
+        let mut emu = frv_machine(&[
+            frv::setlos(EXIT as u16, 10),
+            frv::packed(frv::beq(2)),
+            frv::jmpl(false, 10),
+            frv::setlos(1, 8),
+            frv::jmpl(false, 10),
+        ]);
+        emu.write_register_u64("icc0", flags).unwrap();
+        emu.write_register_u64("gr8", 0).unwrap();
+        run(&mut emu);
+        assert_eq!(read(&mut emu, "gr8"), expected, "icc0={flags}");
+    }
+}
+
+/// A slot that faults leaves the packet undone, the slots before it included, and the fault is
+/// the packet's.
+#[test]
+fn frv_fault_in_a_later_slot_undoes_the_packet() {
+    let mut emu = frv_machine(&[
+        frv::setlos(0x5000, 2),
+        frv::packed(frv::setlos(7, 8)),
+        frv::ldi(2, 0, 9),
+    ]);
+    emu.write_register_u64("gr8", 3).unwrap();
+    emu.write_register_u64("gr9", 4).unwrap();
+    let outcome = emu.run_until_pc(EXIT).expect("run");
+    assert!(matches!(outcome, RunOutcome::ProcessExited), "{outcome:?}");
+    let fault = emu.last_fault.expect("fault");
+    assert_eq!((fault.pc, fault.addr), (CODE + 4, 0x5000));
+    assert_eq!((read(&mut emu, "gr8"), read(&mut emu, "gr9")), (3, 4));
+}
+
 #[test]
 fn frv_gr0_reads_zero_after_being_written() {
     let mut emu = frv_machine(&[
@@ -146,4 +220,41 @@ fn m32r_sequential_pair_still_reads_what_the_first_wrote() {
     emu.write_register_u64("lr", EXIT).unwrap();
     run(&mut emu);
     assert_eq!((read(&mut emu, "r1"), read(&mut emu, "r2")), (2, 2));
+}
+
+/// `sc` and `snc` beside another instruction decide whether it runs (M32RX `SC`, `SNC`).
+#[test]
+fn m32r_skip_on_condition_cancels_the_other_slot() {
+    for (skip, carry, moved) in [
+        (0x7401, 0, true),
+        (0x7401, 1, false),
+        (0x7501, 0, false),
+        (0x7501, 1, true),
+    ] {
+        let mut emu = m32r_machine(&[
+            skip, 0x9381, // sc|snc || mv r3,r1
+            0x1fce, 0x7000, // jmp lr -> nop
+        ]);
+        emu.write_register_u64("C", carry).unwrap();
+        emu.write_register_u64("r1", 1).unwrap();
+        emu.write_register_u64("r3", 3).unwrap();
+        emu.write_register_u64("lr", EXIT).unwrap();
+        run(&mut emu);
+        let expected = if moved { 1 } else { 3 };
+        assert_eq!(read(&mut emu, "r3"), expected, "{skip:x} with C={carry}");
+    }
+}
+
+/// Both write queues drain in slot order, as in the GNU simulator.
+#[test]
+fn m32r_second_slot_wins_a_register_both_write() {
+    let mut emu = m32r_machine(&[
+        0x1182, 0x9183, // mv r1,r2 || mv r1,r3
+        0x1fce, 0x7000, // jmp lr -> nop
+    ]);
+    emu.write_register_u64("r2", 2).unwrap();
+    emu.write_register_u64("r3", 3).unwrap();
+    emu.write_register_u64("lr", EXIT).unwrap();
+    run(&mut emu);
+    assert_eq!(read(&mut emu, "r1"), 3);
 }
