@@ -27,7 +27,7 @@ The first version of the module stored much of what it did not implement: an unm
 2. **Strict separation from user-mode HLE.** `LinuxEnv` and `WindowsEnv` are unchanged. A full-system guest is driven by `SystemRunner` over a `PcMachine` and has a `SystemEnv`, which answers no privileged operation. A guest that is run without the runner stops at the first one.
 
 3. **A guest gets the architectural result, or the run stops and says why.**
-   - The machine advertises (CPUID, capability registers, ACPI tables) only what works.
+   - The machine advertises (CPUID, capability registers, ACPI tables) only what works. One exception is forced: 64-bit mode makes x87, MMX, SSE and SSE2 mandatory, so CPUID reports them although some of their instructions are not implemented. Those stop the run, and `x86/cpuid.rs` lists them.
    - A guest that switches on, or steps into, something legal that is not modelled stops the run with `UnsupportedGuest`, which names the address and the reason. It is not stored and ignored.
    - What the architecture refuses raises the architectural exception or device error.
    - A firmware service that is not implemented returns `EFI_UNSUPPORTED` and is counted. A boot image that a loader cannot load as the image asks is an error.
@@ -35,7 +35,7 @@ The first version of the module stored much of what it did not implement: an unm
 
 4. **Who owns what.**
    - `system/bus.rs`: physical RAM and ROM, non-overlapping MMIO and port ranges, and IRQ lines that are the OR of their drivers, with rises within a tick latched for edge-triggered inputs. `IoDevice` defines MMIO (1/2/4/8-byte) and port (1/2/4-byte) accesses, a required `reset`, `tick`, and `service_dma`, which `SystemBus::tick` calls once per tick with guest RAM only and which does a bounded amount of work per call. Unhandled accesses are counted.
-   - `system/x86/`: privileged state (`regs`), CPUID, the page-table walker and TLB (`mmu`), segment loads, and the delivery of interrupts and exceptions. `insn` decodes the instructions that the runner executes itself, because their p-code carries no privilege check, no exception and no hidden processor state: privileged instructions, far transfers, `INT`, `IRET`, `SYSCALL`, `POPF`, port I/O, and `DIV`, whose divide error is an exception.
+   - `system/x86/`: privileged state (`regs`), CPUID, the page-table walker and TLB (`mmu`), segment loads, and the delivery of interrupts and exceptions. `insn` decodes the instructions that the runner executes itself, because their p-code carries no privilege check, no exception and no hidden processor state: privileged instructions, far transfers, `INT`, `IRET`, `SYSCALL`, `POPF`, port I/O, and `DIV`, whose divide error is an exception. It also holds back the few ordinary instructions whose p-code gives another result than a processor: `BSF` and `BSR` are executed, the others refused.
    - `system/step.rs`: one instruction either completes or raises its exception with the machine as it was before it.
    - `system/devices/`, `system/boot/`: each module states its own limits in its documentation.
 
@@ -49,7 +49,7 @@ The first version of the module stored much of what it did not implement: an unm
 
 ## Consequences
 
-- **No operating system, boot manager or firmware has been booted on it.** What has run is hand-written machine code and small programs that clang builds in the tests. No result has been compared with QEMU or with hardware: expected values come from the Intel SDM and the device and firmware specifications, as the tests' authors read them. The module is experimental: nothing in the product surface (`fission_cli`) uses it, and its API may change in any release.
+- **No operating system has been booted on it.** The tests run hand-written machine code and small programs that clang builds. A Linux kernel and a few boot managers have been started by hand and got part of the way (the [gap analysis](../plans/qemu-system-gap-analysis.md) says how far). No result has been compared with QEMU: expected values come from the Intel SDM and the device and firmware specifications, as the tests' authors read them. The module is experimental: nothing in the product surface (`fission_cli`) uses it, and its API may change in any release.
 - A guest under system RAM runs only on the interpreter, one instruction at a time, with paging and device time for each. One run on a Linux CI runner gave 495 and 719 ns per instruction for two loops that take 114 and 88 ns in user mode. A desktop operating system is out of reach at that speed.
 - Refusing instead of guessing means that a real kernel will stop early, at a named instruction. Each such stop is the next piece of work, chosen by evidence rather than by a list of features.
 - A small UEFI 2.70 subset for boot loaders is included; services outside it return `EFI_UNSUPPORTED` (`crates/fission-emulator/src/system/boot/mod.rs`). OVMF-equivalent firmware and ACPI AML execution are outside the scope.

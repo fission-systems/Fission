@@ -1,9 +1,9 @@
 //! Cleanroom, pure-Rust full-system x86-64 emulation (ADR 0043).
 //!
 //! **Experimental.** No operating system has been booted on it, no result has
-//! been compared with QEMU or hardware, no other crate uses it, and its API may
-//! change in any release. `docs/plans/qemu-system-gap-analysis.md` lists what
-//! is implemented and what is refused.
+//! been compared with QEMU, no other crate uses it, and its API may change in
+//! any release. `docs/plans/qemu-system-gap-analysis.md` lists what is
+//! implemented, what is refused and what has been run.
 //!
 //! A guest gets the architectural result, or [`SystemRunner::run`] stops with
 //! [`UnsupportedGuest`] and says why.

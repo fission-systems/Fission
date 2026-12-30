@@ -67,7 +67,7 @@ interrupts and exceptions, loaders for bzImage, Multiboot 1 and UEFI
 applications, and a small UEFI firmware. `SystemRunner` drives it.
 
 No operating system has been booted on it, and no result has been compared
-with QEMU or hardware. It runs one processor, in 64-bit mode or in real mode
+with QEMU. It runs one processor, in 64-bit mode or in real mode
 with every segment at zero. A guest that needs something else stops the run
 with `UnsupportedGuest`, which names the instruction and the reason. No other
 crate uses the module, and its API may change in any release. The

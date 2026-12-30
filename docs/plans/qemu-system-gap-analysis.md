@@ -5,7 +5,7 @@
 
 This document compares `crates/fission-emulator/src/system/` with what `qemu-system-x86_64` provides to an unmodified operating system. The module is experimental.
 
-**Read this first.** No operating system, boot manager or firmware has been booted on the module, and no result has been compared with QEMU or with hardware. QEMU appears here only as the description of the goal. The module arrived as a stack of pull requests (#3215 to #3284) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes.
+**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3284) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes.
 
 ## Subsystems
 
@@ -18,7 +18,7 @@ This document compares `crates/fission-emulator/src/system/` with what `qemu-sys
 | Control registers and MSRs (`x86/regs.rs`) | `CR0`, `CR2`, `CR3`, `CR4`, `CR8`, `EFER`, `STAR`, `LSTAR`, `SFMASK`, `FS`/`GS` bases, `PAT`, `IA32_APIC_BASE`, the TSC | An unknown MSR and `SYSENTER`/`SYSEXIT` raise the architectural exception; `CR0.TS`, `CR0.EM`, `DR7` breakpoints and moving or disabling the local APIC stop the run |
 | Paging (`x86/mmu.rs`) | 4-level, with 4 KiB, 2 MiB and 1 GiB pages, `U/S`, `R/W`, `WP`, `NX`, `SMEP`, `SMAP`, reserved bits, accessed and dirty bits, `INVLPG`, `CR3` and global-page flushes | An access under 32-bit or PAE paging stops the run; 5-level paging and `PCID` are not advertised |
 | Interrupts and exceptions (`x86/interrupts.rs`) | 64-bit IDT delivery, `IST` and `RSP0` stacks, error codes, `#DF`, triple fault, `IRETQ`, the interrupt shadow, `HLT` wake-up; an instruction that faults restarts from unchanged state | Real-mode IVT, 16-bit and 32-bit gates, NMI, `#DB`, `#AC`, `#NM`, `#MC` and `#XM` are never raised. Not refused, and wrong for a guest that depends on them: alignment faults of `MOVAPS` and `CMPXCHG16B`, SSE with `CR4.OSFXSR` clear |
-| CPUID (`x86/cpuid.rs`) | Only features that work, up to SSE4.2, `POPCNT` and x2APIC; one logical processor | No XSAVE, AVX, TSC deadline, invariant TSC, `MCE` or `MONITOR` |
+| CPUID (`x86/cpuid.rs`) | Only features that work, among them `CMPXCHG16B`, `POPCNT` and x2APIC; one logical processor | No SSE3 or later, XSAVE, AVX, TSC deadline, invariant TSC, `MCE` or `MONITOR`. 64-bit mode makes x87, MMX, SSE and SSE2 mandatory, so they are reported although 18 of their instructions stop the run (`PSHUFW`, `MASKMOVQ`, `MASKMOVDQU`, `MOVDQ2Q`, and the x87 transcendentals, remainders, `FSCALE`, `FXTRACT` and BCD transfers); the module documentation lists them |
 | Interrupt controllers | 8259A pair with edge and level inputs, I/O APIC with Remote IRR, local APIC as xAPIC or x2APIC | An NMI, SMI, INIT or start-up message to the processor stops the run; the 8259A output does not pass through LINT0; no TSC-deadline timer |
 | Timers and ACPI | 8254, HPET (no legacy replacement or FSB delivery), PM timer, soft-off, reset. RSDP, RSDT, XSDT, FADT, MADT, MCFG, HPET and a DSDT with `_S5_` | No PM1 event block, FACS, `_PRT` or PCI root bridge, so no PCI interrupt routing through ACPI; the RTC stands still |
 | PCI | Mechanism 1 and ECAM at `0xB000_0000`, functions at fixed addresses, INTx | No capability is listed, no MSI (`PcMachine::deliver_msi` is a host-side injection helper); Command bits do not gate anything |
@@ -42,8 +42,13 @@ This document compares `crates/fission-emulator/src/system/` with what `qemu-sys
 
 CI runs the emulator's tests on Linux only; those of the system module and the JIT run a second time with the `jit` feature. The tests of `fission-jit` also run on Windows before a merge and on macOS after it.
 
-Never done: a run of an unmodified kernel, boot manager or firmware image; a comparison with `qemu-system-x86_64` or a physical machine; a fuzzing campaign.
+Done by hand during the review on 2026-12-30, on CI runners. The test suite repeats none of it, and it is no claim of support:
+
+- Unmodified boot programs, each stopped by a time limit. A Linux 7.0 kernel (Ubuntu's `7.0.0-1018-aws`) with a serial console decompressed itself and printed its log into the set-up of the memory allocator, after 1.2 billion instructions and 33 minutes. GRUB 2.12 and Limine 8.7.0 started from a FAT32 image and reached their command line and menu. Memtest86+ 7.00, from the bzImage loader, was in the first of its tests; as a UEFI application it found no screen resolution it could use. A Linux kernel as a UEFI application, shim and rEFInd printed nothing in 10 to 25 minutes.
+- About 250 operations of MMX, SSE to SSE4.2, x87, `POPCNT` and `CMPXCHG16B` on six sets of operands, against the processor of the runner. The results agree but for the instructions that stop the run.
+
+Never done: a boot to user space; a run of a firmware image; a comparison with `qemu-system-x86_64`; a fuzzing campaign.
 
 ## Next, when a guest needs it
 
-An unmodified Linux kernel with a serial console is the first useful target. Boot it, and take the reason of the first `UnsupportedGuest` stop as the next task. From the table above the likely order is PCI interrupt routing or MSI, a clock that advances, and XSAVE. Running guests with system RAM on the JIT needs an owner decision (ADR 0044, Consequences).
+An unmodified Linux kernel with a serial console is the first useful target. Boot it past the point named above, and take the first wrong result or `UnsupportedGuest` stop as the next task. From the table above the likely order is PCI interrupt routing or MSI, a clock that advances, and XSAVE. Running guests with system RAM on the JIT needs an owner decision (ADR 0044, Consequences).
