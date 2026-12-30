@@ -169,6 +169,9 @@ impl JitIoBus for SystemBusJitIo<'_> {
 
     fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
         let Some(ref mut paging) = self.paging else {
+            if !matches!(size, 1 | 2 | 4 | 8) {
+                return;
+            }
             self.check_smc(addr, size);
             if let Some(log) = self.undo_log.as_deref_mut() {
                 if self.bus.is_ram_range(addr, u64::from(size)) {
@@ -1306,5 +1309,19 @@ mod tests {
             .device_mut::<crate::system::devices::LocalApic>(m.lapic)
             .unwrap();
         assert_eq!(lapic.highest_pending_vector(), Some(0x45));
+    }
+
+    #[test]
+    fn system_bus_jit_io_mmio_write_ignores_invalid_sizes_without_panic() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 4096).unwrap();
+        let mut undo_log = Vec::new();
+        let mut io =
+            SystemBusJitIo::with_code_bounds_and_undo(&mut bus, Some((0, 16)), &mut undo_log);
+        io.mmio_write(0, 0, 0xAA);
+        io.mmio_write(0, 3, 0xBB);
+        io.mmio_write(0, 16, 0xCC);
+        assert!(!io.smc_detected);
+        assert!(undo_log.is_empty());
     }
 }
