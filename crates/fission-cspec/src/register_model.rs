@@ -797,6 +797,18 @@ impl RegisterNamer {
             .is_some_and(|register| register.eq_ignore_ascii_case(name))
     }
 
+    /// Architectural thread-pointer / segment base register names that a body
+    /// may read without assigning (e.g. stack-protector canary loads or TLS).
+    pub fn thread_pointer_base_names(&self) -> &'static [&'static str] {
+        match self.abi {
+            CallingConvention::SystemVAmd64
+            | CallingConvention::WindowsX64
+            | CallingConvention::X86_32 => &["fs_offset", "gs_offset"],
+            CallingConvention::AArch64 => &["tpidr_el0"],
+            _ => &[],
+        }
+    }
+
     /// Returns the hardware register name at the given offset and size, if recognized.
     pub fn hw_name_at(&self, offset: u64, size: u32) -> Option<String> {
         self.hw_name_at_cow(offset, size).map(Cow::into_owned)

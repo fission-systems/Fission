@@ -57,7 +57,10 @@ pub mod pointer_sweep;
 #[cfg(test)]
 pub(in crate::analysis) mod shared_sweep_tests;
 
-pub(super) use code::{visit_code_flow_xrefs, visit_code_flow_xrefs_reusing};
+pub(super) use code::{
+    CollectedReferences, visit_code_flow_xrefs, visit_code_flow_xrefs_collecting,
+    visit_code_flow_xrefs_reusing,
+};
 
 use code::{CodeScanCoverage, IndexScope, scan_executable_code_reusing};
 
@@ -153,6 +156,20 @@ impl XrefDatabase {
         };
 
         Self::build_with_frontend_and_coverage(binary, &frontend, reuse, coverage)
+    }
+
+    /// The database [`Self::build_from_binary_with_coverage`] builds for
+    /// `binary`, from references another sweep of the same program collected.
+    pub(in crate::analysis) fn from_collected(
+        binary: &fission_loader::loader::LoadedBinary,
+        collected: CollectedReferences,
+    ) -> (Self, XrefLayerCoverage) {
+        let mut db = Self::new();
+        for xref in collected.xrefs {
+            db.add_xref(xref);
+        }
+        let coverage = Self::disassembly_coverage(binary);
+        db.finish_disassembly_layer(binary, collected.scanned, coverage)
     }
 
     /// Build xref database using a caller-provided Sleigh frontend.

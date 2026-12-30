@@ -568,9 +568,12 @@ fn render_mlil_preview_with_binary_and_context_output(
         },
         builder.lsda_landing_pad_labels(),
     );
-    // A body FCS nested can put two tests of one global into one nest.
-    normalize_context.calls_change_storage = builder.structuring.block_layout
+    // A body FCS nested can put two tests of one global into one nest, and the
+    // only read of an argument into a loop or a `switch`.
+    let nested_by_fcs = builder.structuring.block_layout
         == fission_midend_structuring::cleanup::BlockLayout::Decided;
+    normalize_context.calls_change_storage = nested_by_fcs;
+    normalize_context.entry_reads_in_loops = nested_by_fcs;
     normalize_context.operand_metatype_names =
         std::mem::take(&mut builder.refined_operand_metatype_names);
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`

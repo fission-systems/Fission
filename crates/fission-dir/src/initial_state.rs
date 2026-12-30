@@ -221,13 +221,14 @@ impl InitialState {
         (word >> ((addr % 8) * 8)) as u8
     }
 
-    /// The register- or stack-slot word that carries argument `index` of
-    /// type `ty`, as a caller following the ABI leaves it: a `bool` is 0 or
-    /// 1, a type narrower than 32 bits arrives extended to 32 by its own
-    /// signedness (what compilers rely on for x86-64 and AArch64 callers),
-    /// and the bits above 32 of a 64-bit slot are whatever the caller had.
-    pub fn argument_word(&self, index: usize, ty: &NirType, slot_bits: u32) -> u64 {
-        let w = self.word(Stream::Argument, index as u64);
+    /// Shape an explicit raw word by `ty`, `slot_bits`, and the target's
+    /// [`Word32Extension`] (matching [`Self::argument_word_for_abi`]).
+    pub fn shape_argument_word_for_abi(
+        word: u64,
+        ty: &NirType,
+        slot_bits: u32,
+        extension: Word32Extension,
+    ) -> u64 {
         let slot_mask = if slot_bits >= 64 {
             u64::MAX
         } else {
@@ -237,19 +238,50 @@ impl InitialState {
             // The bits above the value's own byte are the caller's: nothing
             // here may depend on the tree's type for them, so a tree that
             // wrongly narrows a wider parameter to `bool` still sees them.
-            NirType::Bool => (w & !0xffff_ffff) | (w & 1),
+            NirType::Bool => (word & !0xffff_ffff) | (word & 1),
             NirType::Int { bits, signed } if *bits < 32 && *bits > 0 => {
-                let low = w & ((1u64 << bits) - 1);
+                let low = word & ((1u64 << bits) - 1);
                 let ext32 = if *signed && low >> (bits - 1) & 1 == 1 {
                     low | (0xffff_ffffu64 & !((1u64 << bits) - 1))
                 } else {
                     low
                 };
-                (w & !0xffff_ffff) | ext32
+                (word & !0xffff_ffff) | ext32
             }
-            _ => w,
+            _ => word,
         };
-        extended & slot_mask
+        let word = extended & slot_mask;
+        if slot_bits < 64 {
+            return word;
+        }
+        let signed = match (extension, ty) {
+            (Word32Extension::None, _) => return word,
+            (_, NirType::Int { bits, .. }) if *bits == 0 || *bits > 32 => return word,
+            (Word32Extension::Sign, NirType::Bool | NirType::Int { .. }) => true,
+            (Word32Extension::BySignedness, NirType::Int { signed, .. }) => *signed,
+            (Word32Extension::BySignedness, NirType::Bool) => false,
+            _ => return word,
+        };
+        if signed {
+            i64::from(word as i32) as u64
+        } else {
+            u64::from(word as u32)
+        }
+    }
+
+    /// True if `value` is already in the fixed `EDGES` table.
+    pub fn is_edge_value(value: u64) -> bool {
+        EDGES.contains(&value)
+    }
+
+    /// The register- or stack-slot word that carries argument `index` of
+    /// type `ty`, as a caller following the ABI leaves it: a `bool` is 0 or
+    /// 1, a type narrower than 32 bits arrives extended to 32 by its own
+    /// signedness (what compilers rely on for x86-64 and AArch64 callers),
+    /// and the bits above 32 of a 64-bit slot are whatever the caller had.
+    pub fn argument_word(&self, index: usize, ty: &NirType, slot_bits: u32) -> u64 {
+        let w = self.word(Stream::Argument, index as u64);
+        Self::shape_argument_word_for_abi(w, ty, slot_bits, Word32Extension::None)
     }
 
     /// The same slot word with nothing but the value's own bits shaped by
@@ -276,65 +308,49 @@ impl InitialState {
         w & slot_mask
     }
 
-    /// ABI-aware [`Self::argument_word`]: in a 64-bit slot, a 32-bit (or
-    /// narrower) integer parameter arrives extended to all 64 bits where the
-    /// target's ABI requires it ([`ArgumentExtension`]).
+    /// ABI-aware [`Self::argument_word`]: on a 64-bit slot, extends a 32-bit
+    /// (or narrower) integer parameter to 64 bits as the target's callers do
+    /// ([`Word32Extension`]).
     pub fn argument_word_for_abi(
         &self,
         index: usize,
         ty: &NirType,
         slot_bits: u32,
-        extension: ArgumentExtension,
+        extension: Word32Extension,
     ) -> u64 {
-        let word = self.argument_word(index, ty, slot_bits);
-        if slot_bits < 64 {
-            return word;
-        }
-        let (bits, signed) = match ty {
-            NirType::Bool => (1, false),
-            NirType::Int { bits, signed } if *bits > 0 && *bits <= 32 => (*bits, *signed),
-            _ => return word,
-        };
-        match extension {
-            ArgumentExtension::Low32 => word,
-            ArgumentExtension::SignFrom32 => i64::from(word as i32) as u64,
-            ArgumentExtension::BySignedness => {
-                let unused = 64 - bits;
-                if signed {
-                    (((word << unused) as i64) >> unused) as u64
-                } else {
-                    (word << unused) >> unused
-                }
-            }
-        }
+        let w = self.word(Stream::Argument, index as u64);
+        Self::shape_argument_word_for_abi(w, ty, slot_bits, extension)
     }
 }
 
-/// How a caller following the target's ABI fills a 64-bit slot with an
-/// integer argument of 32 bits or fewer.
+/// What a caller leaves above a 32-bit integer argument in a 64-bit slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArgumentExtension {
-    /// Nothing is promised above bit 31 (x86-64, AArch64).
-    Low32,
-    /// Bit 31 of the 32-bit word is copied upward, for unsigned types too
-    /// (LoongArch64 LP64, MIPS64 N64, RISC-V64 LP64).
-    SignFrom32,
-    /// Sign- or zero-extended by the type's own signedness (PowerPC64 ELF,
-    /// s390x ELF).
+pub enum Word32Extension {
+    /// Nothing is promised (x86-64, AArch64): the bits are the caller's.
+    None,
+    /// Sign-extended whatever its signedness (LoongArch64 LP64, MIPS64 N64,
+    /// RISC-V64 LP64).
+    Sign,
+    /// Sign- or zero-extended by the value's own signedness (64-bit PowerPC
+    /// ELF, both byte orders, and s390x ELF).
     BySignedness,
 }
 
-impl ArgumentExtension {
-    /// `language` is the SLEIGH language id: s390x has no
-    /// [`CallingConvention`] of its own.
-    pub fn for_target(abi: CallingConvention, language: &str) -> Self {
+impl Word32Extension {
+    /// The rule for a binary of `language_id` whose tree was built for `abi`.
+    /// s390x has no [`CallingConvention`] of its own, so the language decides.
+    pub fn for_target(abi: CallingConvention, language_id: &str) -> Self {
+        if ["s390x:", "PowerPC:BE:64:", "PowerPC:LE:64:"]
+            .iter()
+            .any(|prefix| language_id.starts_with(prefix))
+        {
+            return Self::BySignedness;
+        }
         match abi {
             CallingConvention::LoongArch64
             | CallingConvention::Mips64
-            | CallingConvention::RiscV64 => Self::SignFrom32,
-            CallingConvention::PowerPc64 => Self::BySignedness,
-            _ if language.starts_with("s390x:") => Self::BySignedness,
-            _ => Self::Low32,
+            | CallingConvention::RiscV64 => Self::Sign,
+            _ => Self::None,
         }
     }
 }
@@ -348,10 +364,10 @@ pub fn is_extended_narrow(ty: &NirType) -> bool {
 }
 
 /// ABI-aware [`is_extended_narrow`]: also includes 32-bit integer parameters on
-/// targets whose caller extends them to 64 bits.
-pub fn is_extended_narrow_for_abi(ty: &NirType, extension: ArgumentExtension) -> bool {
+/// targets whose callers extend them to 64 bits.
+pub fn is_extended_narrow_for_abi(ty: &NirType, extension: Word32Extension) -> bool {
     is_extended_narrow(ty)
-        || (extension != ArgumentExtension::Low32 && matches!(ty, NirType::Int { bits: 32, .. }))
+        || (extension != Word32Extension::None && matches!(ty, NirType::Int { bits: 32, .. }))
 }
 
 /// Whether run `run` hands the machine unextended narrow arguments
@@ -875,26 +891,28 @@ mod tests {
             })
             .expect("drawn sample should find non-sign-extended 64-bit word");
         let raw = sample.argument_word(0, &i32_ty, 64);
-        let low32 =
-            ArgumentExtension::for_target(CallingConvention::SystemVAmd64, "x86:LE:64:default");
-        assert_eq!(sample.argument_word_for_abi(0, &i32_ty, 64, low32), raw);
-        for abi in [
-            CallingConvention::LoongArch64,
-            CallingConvention::Mips64,
-            CallingConvention::RiscV64,
+        assert_eq!(
+            sample.argument_word_for_abi(0, &i32_ty, 64, Word32Extension::None),
+            raw
+        );
+        let sign_extended = i64::from(raw as i32) as u64;
+        for (abi, language) in [
+            (CallingConvention::LoongArch64, "Loongarch:LE:64:lp64d"),
+            (CallingConvention::Mips64, "MIPS:BE:64:default"),
+            (CallingConvention::RiscV64, "RISCV:LE:64:default"),
         ] {
-            let ext = ArgumentExtension::for_target(abi, "");
-            assert!(is_extended_narrow_for_abi(&i32_ty, ext));
-            assert!(is_extended_narrow_for_abi(&u32_ty, ext));
-            let expected = i64::from(raw as i32) as u64;
-            assert_eq!(sample.argument_word_for_abi(0, &i32_ty, 64, ext), expected);
-            assert_eq!(sample.argument_word_for_abi(0, &u32_ty, 64, ext), expected);
+            let ext = Word32Extension::for_target(abi, language);
+            for ty in [&i32_ty, &u32_ty] {
+                assert!(is_extended_narrow_for_abi(ty, ext));
+                assert_eq!(sample.argument_word_for_abi(0, ty, 64, ext), sign_extended);
+            }
         }
-        assert!(!is_extended_narrow_for_abi(&i32_ty, low32));
+        let x86 = Word32Extension::for_target(CallingConvention::SystemVAmd64, "x86:LE:64:default");
+        assert!(!is_extended_narrow_for_abi(&i32_ty, x86));
     }
 
     #[test]
-    fn ppc64_and_s390x_extend_32bit_arguments_by_signedness() {
+    fn ppc64_and_s390x_extend_32bit_argument_words_by_signedness() {
         let i32_ty = NirType::Int {
             bits: 32,
             signed: true,
@@ -903,26 +921,28 @@ mod tests {
             bits: 32,
             signed: false,
         };
-        // A drawn word with bit 31 set and bits 32..63 neither all clear nor
-        // all set: neither extension leaves it as it is.
-        let sample = (4..256u32)
+        // A drawn word with bit 31 set, so the two extensions differ.
+        let sample = (4..64u32)
             .map(|r| InitialState::new(DEFAULT_SEED, r))
-            .find(|s| {
-                let raw = s.argument_word(0, &i32_ty, 64);
-                raw >> 31 & 1 == 1 && raw >> 32 != 0 && raw >> 32 != 0xffff_ffff
-            })
-            .expect("a drawn word with garbage above a negative int32");
-        let low = sample.argument_word(0, &i32_ty, 64) & 0xffff_ffff;
+            .find(|s| s.argument_word(0, &i32_ty, 64) & 0x8000_0000 != 0)
+            .expect("drawn sample with bit 31 set");
+        let low = sample.argument_word(0, &i32_ty, 64) as u32;
         for (abi, language) in [
+            (CallingConvention::PowerPc64, "PowerPC:BE:64:default"),
             (CallingConvention::PowerPc64, "PowerPC:LE:64:default"),
             (CallingConvention::Generic, "s390x:BE:64:default"),
         ] {
-            let ext = ArgumentExtension::for_target(abi, language);
-            assert!(is_extended_narrow_for_abi(&u32_ty, ext));
-            assert_eq!(sample.argument_word_for_abi(0, &u32_ty, 64, ext), low);
+            let ext = Word32Extension::for_target(abi, language);
+            assert!(is_extended_narrow_for_abi(&u32_ty, ext), "{language}");
             assert_eq!(
                 sample.argument_word_for_abi(0, &i32_ty, 64, ext),
-                low | 0xffff_ffff_0000_0000
+                i64::from(low as i32) as u64,
+                "{language}"
+            );
+            assert_eq!(
+                sample.argument_word_for_abi(0, &u32_ty, 64, ext),
+                u64::from(low),
+                "{language}"
             );
         }
     }

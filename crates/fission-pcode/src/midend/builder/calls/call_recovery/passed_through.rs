@@ -51,6 +51,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return;
         }
+        // The caller's formals are positional. A register overwritten for
+        // this call can still precede a forwarded entry value in the caller.
+        if let Some(&last) = holes.last() {
+            for slot in 0..last {
+                if !self.params.contains_key(&slot) {
+                    self.ensure_register_param_binding_with(&register(slot), slot, false);
+                }
+            }
+        }
         for slot in holes {
             let name = self.ensure_register_param_binding(&register(slot), slot);
             recovered[slot] = Some(PreHirExpr::Var(name));
@@ -217,6 +226,13 @@ mod tests {
     fn untouched_leading_registers_are_arguments_of_the_call() {
         let code = render_call(vec![load(RCX, 9), load(RDX, 7)]);
         assert!(code.contains("(param_1, param_2, 7, 9)"), "{code}");
+    }
+
+    #[test]
+    fn forwarded_second_register_keeps_its_formal_position() {
+        let code = render_call(vec![load(RCX, 9), load(RDX, 7), load(0x38, 3)]);
+        assert!(code.contains("(3, param_2, 7, 9)"), "{code}");
+        assert!(code.contains("param_1,"), "{code}");
     }
 
     #[test]

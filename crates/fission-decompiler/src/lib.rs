@@ -121,7 +121,7 @@ pub(crate) use pipeline::rust_sleigh::decode_rust_sleigh_pcode;
 pub use pipeline::rust_sleigh::{
     IncompleteLift, IncompleteLiftCause, LiftedFunction, RustSleighDecompileConfig,
     RustSleighDecompileResult, RustSleighPipelineEvidence, decompile_with_rust_sleigh,
-    decompile_with_rust_sleigh_with_facts, lift_function_pcode,
+    decompile_with_rust_sleigh_with_facts, forget_thumb_call_targets, lift_function_pcode,
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
 
@@ -130,6 +130,14 @@ pub type DecompileSelection = NirSelection;
 pub type DecompileRoutingDecision = NirRoutingDecision;
 pub type WorkerRequest = NirWorkerRequest;
 pub type WorkerResponse = NirWorkerResponse;
+
+/// Size the pool that whole-program analysis runs on, for a process that
+/// bounds its own parallelism. A process that already built the pool keeps it.
+pub fn size_analysis_pool(threads: usize) {
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
+}
 
 #[cfg(test)]
 mod orchestration_tests {
