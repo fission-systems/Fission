@@ -369,7 +369,7 @@ fn print_demanded(
                 {
                     inner = ctx.pointer_integer(inner, signed);
                 }
-                let inner = inner.extended_by(expr);
+                let inner = inner.extended_by(expr).zero_filled_for(ty, expr);
                 // A widening, or a conversion to a float or a pointer, reads
                 // the operand by its C type.
                 let inner = match (ty, inner.scalar) {
