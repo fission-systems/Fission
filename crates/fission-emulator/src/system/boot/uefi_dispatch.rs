@@ -56,6 +56,11 @@ pub enum UefiServiceId {
     BsCloseProtocol = 30,
     RsGetTime = 31,
     RsResetSystem = 32,
+    BsCreateEvent = 33,
+    BsEventNoop = 34,
+    BsWaitForEvent = 35,
+    BsLocateHandle = 36,
+    BsLocateHandleBuffer = 37,
 }
 
 impl UefiServiceId {
@@ -101,6 +106,11 @@ impl UefiServiceId {
             30 => Some(Self::BsCloseProtocol),
             31 => Some(Self::RsGetTime),
             32 => Some(Self::RsResetSystem),
+            33 => Some(Self::BsCreateEvent),
+            34 => Some(Self::BsEventNoop),
+            35 => Some(Self::BsWaitForEvent),
+            36 => Some(Self::BsLocateHandle),
+            37 => Some(Self::BsLocateHandleBuffer),
             _ => None,
         }
     }
@@ -251,11 +261,19 @@ pub fn install_uefi_dispatch_env(
         (0x38, UefiServiceId::BsGetMemoryMap),
         (0x40, UefiServiceId::BsAllocatePool),
         (0x48, UefiServiceId::BsFreePool),
+        (0x50, UefiServiceId::BsCreateEvent),
+        (0x58, UefiServiceId::BsEventNoop), // SetTimer
+        (0x60, UefiServiceId::BsWaitForEvent),
+        (0x68, UefiServiceId::BsEventNoop), // SignalEvent
+        (0x70, UefiServiceId::BsEventNoop), // CloseEvent
+        (0x78, UefiServiceId::BsEventNoop), // CheckEvent
         (0x98, UefiServiceId::BsHandleProtocol),
+        (0xB0, UefiServiceId::BsLocateHandle),
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF8, UefiServiceId::BsStall),
         (0x118, UefiServiceId::BsOpenProtocol),
         (0x120, UefiServiceId::BsCloseProtocol),
+        (0x138, UefiServiceId::BsLocateHandleBuffer),
         (0x140, UefiServiceId::BsLocateProtocol),
         (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
@@ -625,6 +643,67 @@ pub fn dispatch_uefi_call(
         UefiServiceId::RsResetSystem => {
             fw.reset_request = Some(rcx as u32);
             EFI_SUCCESS
+        }
+        UefiServiceId::BsCreateEvent => {
+            // Win64 ABI: RCX=Type, RDX=NotifyTpl, R8=NotifyFunction, R9=NotifyContext, [RSP+0x28]=Event
+            let event_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+            if event_ptr == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            let handle = fw.create_event();
+            let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
+            EFI_SUCCESS
+        }
+        UefiServiceId::BsEventNoop => EFI_SUCCESS,
+        UefiServiceId::BsWaitForEvent => {
+            if r8 != 0 {
+                let _ = bus.write_phys_bytes(r8, &0u64.to_le_bytes());
+            }
+            EFI_SUCCESS
+        }
+        UefiServiceId::BsLocateHandle => {
+            // SearchType == 2 (ByProtocol); return handle 1 if protocol exists.
+            if rcx != 2 {
+                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+            }
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            if fw.locate_protocol(&guid).is_err() {
+                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+            }
+            let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+            let caller_size = bus.read_phys_u64(r9);
+            let _ = bus.write_phys_bytes(r9, &8u64.to_le_bytes());
+            if caller_size < 8 {
+                return crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL;
+            }
+            let _ = bus.write_phys_bytes(buf_addr, &1u64.to_le_bytes());
+            EFI_SUCCESS
+        }
+        UefiServiceId::BsLocateHandleBuffer => {
+            // RCX=SearchType, RDX=Protocol, R8=SearchKey, R9=NoHandles, [RSP+0x28]=Buffer
+            if rcx != 2 {
+                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+            }
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            if fw.locate_protocol(&guid).is_err() {
+                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+            }
+            let out_buf_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+            match fw.allocate_pool(8) {
+                Ok(arr) => {
+                    let _ = bus.write_phys_bytes(arr, &1u64.to_le_bytes());
+                    let _ = bus.write_phys_bytes(r9, &1u64.to_le_bytes());
+                    let _ = bus.write_phys_bytes(out_buf_ptr, &arr.to_le_bytes());
+                    EFI_SUCCESS
+                }
+                Err(st) => st,
+            }
         }
     }
 }
@@ -1141,6 +1220,107 @@ mod tests {
             EFI_SUCCESS
         );
         assert_eq!(fw.reset_request, Some(2));
+    }
+
+    #[test]
+    fn uefi_events_and_locate_handle_buffer() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+        let bs = env.boot_services;
+        let create_ev = bus.read_phys_u64(bs + 0x50);
+        let wait_ev = bus.read_phys_u64(bs + 0x60);
+        let close_ev = bus.read_phys_u64(bs + 0x70);
+        let loc_hb = bus.read_phys_u64(bs + 0x138);
+
+        bus.write_phys_u64(0x18_0028, 0x13_0700);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(create_ev).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_ne!(bus.read_phys_u64(0x13_0700), 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(wait_ev).unwrap(),
+                1,
+                0x13_0700,
+                0x13_0708,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x13_0708), 0);
+        let ev = bus.read_phys_u64(0x13_0700);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(close_ev).unwrap(),
+                ev,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+
+        // LocateHandleBuffer(ByProtocol, &EFI_GOP_GUID) returns count=1 and handle=1.
+        bus.write_phys_bytes(0x13_0710, &crate::system::boot::uefi_services::EFI_GOP_GUID)
+            .unwrap();
+        bus.write_phys_u64(0x18_0028, 0x13_0728);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(loc_hb).unwrap(),
+                2,
+                0x13_0710,
+                0,
+                0x13_0720,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x13_0720), 1);
+        let arr = bus.read_phys_u64(0x13_0728);
+        assert_eq!(bus.read_phys_u64(arr), 1);
+
+        // Unknown GUID returns EFI_NOT_FOUND.
+        bus.write_phys_bytes(0x13_0710, &[0xFF; 16]).unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(loc_hb).unwrap(),
+                2,
+                0x13_0710,
+                0,
+                0x13_0720,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        );
     }
 
     #[test]

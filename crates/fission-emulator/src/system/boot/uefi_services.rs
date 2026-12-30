@@ -188,6 +188,7 @@ pub struct UefiFirmware {
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
     pub reset_request: Option<u32>,
+    next_event_id: u64,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
@@ -219,11 +220,19 @@ impl UefiFirmware {
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
             reset_request: None,
+            next_event_id: 1,
             esp: None,
             key_queue: std::collections::VecDeque::new(),
             nvram: BTreeMap::new(),
             console: String::new(),
         }
+    }
+
+    /// Allocate a monotonically increasing synthetic `EFI_EVENT` handle.
+    pub fn create_event(&mut self) -> u64 {
+        let id = 0xE700_0000u64 | self.next_event_id;
+        self.next_event_id = self.next_event_id.saturating_add(1);
+        id
     }
 
     /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
