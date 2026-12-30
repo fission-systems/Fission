@@ -814,6 +814,20 @@ fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
     }
 }
 
+/// Power ISA `DOUBLE()` and `SINGLE()`, the single-precision memory format.
+/// `None` for any other userop.
+fn ppc_single_format_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option<u64>> {
+    let convert: fn(u64) -> u64 = match name {
+        "ppc_double_from_single" => |v| crate::softfloat::ppc_double_from_single(v as u32),
+        "ppc_single_from_double" => |v| u64::from(crate::softfloat::ppc_single_from_double(v)),
+        _ => return Ok(None),
+    };
+    let value = *inputs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{name} takes an operand"))?;
+    Ok(Some(convert(value)))
+}
+
 impl Emulator {
     /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
     /// belongs to, from its operand and the rest of the instruction's p-code:
@@ -1705,6 +1719,31 @@ impl Emulator {
         Ok(InterpExit::FallThrough(fallthrough))
     }
 
+    /// The fused multiply-add and round-to-integral userops. A fused operation
+    /// of a RISC-V, PowerPC, SPARC or s390x guest is rounded in its direction.
+    fn float_userop(&mut self, name: &str, op: &PcodeOp) -> anyhow::Result<u64> {
+        let fused = name.starts_with("fused");
+        let directed = ["RISCV", "PowerPC", "sparc", "s390x"]
+            .iter()
+            .any(|prefix| self.arch.name.starts_with(prefix));
+        let fp_env = if fused && directed {
+            self.directed_fp_environment(op.address)?
+        } else {
+            None
+        };
+        let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+            .with_nan_policy(self.arch.nan_policy)
+            .with_default_nan(self.arch.default_nan)
+            .with_float_arithmetic(self.arch.float_arithmetic);
+        evaluator.fp_environment = fp_env;
+        let result = if fused {
+            evaluator.fused_multiply_add(op, name == "fused_multiply_sub")?
+        } else {
+            evaluator.round_to_integral(op)?
+        };
+        Ok(result as u64)
+    }
+
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
@@ -1782,42 +1821,15 @@ impl Emulator {
         )? {
             return Ok(());
         }
-        // Power ISA DOUBLE() and SINGLE(): the single-precision memory format.
-        if let "ppc_double_from_single" | "ppc_single_from_double" = userop_name.as_str() {
-            let value = *input_vals
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("{userop_name} takes an operand"))?;
-            self.callother_result = if userop_name == "ppc_double_from_single" {
-                crate::softfloat::ppc_double_from_single(value as u32)
-            } else {
-                u64::from(crate::softfloat::ppc_single_from_double(value))
-            };
+        if let Some(result) = ppc_single_format_userop(&userop_name, input_vals)? {
+            self.callother_result = result;
             return Ok(());
         }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
-            let fp_env = if userop_name.starts_with("fused")
-                && ["RISCV", "PowerPC", "sparc", "s390x"]
-                    .iter()
-                    .any(|prefix| self.arch.name.starts_with(prefix))
-            {
-                self.directed_fp_environment(op.address)?
-            } else {
-                None
-            };
-            let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                .with_nan_policy(self.arch.nan_policy)
-                .with_default_nan(self.arch.default_nan)
-                .with_float_arithmetic(self.arch.float_arithmetic);
-            evaluator.fp_environment = fp_env;
-            let result = if userop_name.starts_with("fused") {
-                evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
-            } else {
-                evaluator.round_to_integral(op)?
-            };
-            self.callother_result = result as u64;
+            self.callother_result = self.float_userop(&userop_name, op)?;
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
