@@ -1,10 +1,13 @@
 //! Instruction templates and the one decode that checks them.
 
+use std::borrow::Cow;
 use std::path::Path;
 
-use fission_sleigh::instruction_form::{Domain, Form, GenerateCause, Generator, Range};
+use fission_sleigh::instruction_form::{
+    Domain, Field, Form, GenerateCause, Generator, InstructionTemplate, Prover, Range, Why,
+};
 use fission_sleigh::runtime::{
-    Alias, Base, ConstructorTracer, Encoder, Required, RuntimeSleighFrontend,
+    Alias, Base, ConstructorTracer, Encoder, Operand, Required, RuntimeSleighFrontend,
 };
 
 const A64: &str = "AARCH64:LE:64:v8A";
@@ -414,4 +417,196 @@ fn an_overridden_spec_root_is_refused() {
         "{said}{}",
         String::from_utf8_lossy(&child.stderr)
     );
+}
+
+// ---- The proof of a template ------------------------------------------------
+
+const RV_ADD: Form = form(
+    "Add",
+    "add",
+    "{}, {}, {}",
+    &[
+        Domain::Registers(R),
+        Domain::Registers(R),
+        Domain::Registers(R),
+    ],
+);
+const RV_SUB: Form = Form {
+    aliases: &[Alias {
+        mnemonic: "neg",
+        syntax: "{0}, {2}",
+        requires: &[(1, Required::Register("zero"))],
+    }],
+    ..form("Sub", "sub", "{}, {}, {}", RV_ADD.domains)
+};
+
+/// The template of `form` and what proves it.
+fn proven(language: &str, form: &Form) -> (Prover, InstructionTemplate) {
+    let frontend = frontend(language);
+    let template = Generator::new(&frontend).unwrap().derive(form).unwrap();
+    (Prover::new(&frontend).unwrap(), template)
+}
+
+fn names(template: &mut InstructionTemplate, field: usize) -> &mut Vec<(&'static str, u32)> {
+    match &mut template.fields.to_mut()[field] {
+        Field::Register { names, .. } => names.to_mut(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Why the word of `operands` is not proven.
+fn refusal(
+    prover: &Prover,
+    form: &Form,
+    template: &InstructionTemplate,
+    operands: &[Operand],
+) -> Why {
+    let mut regions = prover.regions(form, template, ADDRESS).unwrap();
+    let failure = prover
+        .check_word(form, template, operands, ADDRESS, &mut regions)
+        .expect_err(form.name);
+    assert!(failure.to_string().contains(form.name), "{failure}");
+    failure.why
+}
+
+fn registers(names: &[&str]) -> Vec<Operand> {
+    names
+        .iter()
+        .map(|name| Operand::Register((*name).to_string()))
+        .collect()
+}
+
+#[test]
+fn shards_cover_every_value_once() {
+    const SLLI: Form = form(
+        "Slli",
+        "slli",
+        "{}, {}, {}",
+        &[
+            Domain::Registers(&["a0", "zero"]),
+            Domain::Registers(&["a0", "zero"]),
+            Domain::Integers(&[Range {
+                min: 0,
+                max: 63,
+                stride: 1,
+            }]),
+        ],
+    );
+    let (prover, template) = proven(RV64, &SLLI);
+    let checked: u64 = (0..3)
+        .map(|shard| {
+            prover
+                .check_shard(&SLLI, &template, ADDRESS, shard, 3)
+                .unwrap_or_else(|e| panic!("{e}"))
+        })
+        .sum();
+    assert_eq!(checked, SLLI.count());
+}
+
+#[test]
+fn a_flipped_template_bit_fails() {
+    let (prover, mut template) = proven(RV64, &RV_ADD);
+    // `add` becomes `sub`.
+    template.word ^= 1 << 30;
+    let why = refusal(&prover, &RV_ADD, &template, &registers(&["a0", "a1", "a2"]));
+    assert!(matches!(why, Why::Text { .. }), "{why:?}");
+}
+
+#[test]
+fn swapped_register_numbers_fail() {
+    let (prover, mut template) = proven(RV64, &RV_ADD);
+    for (name, number) in names(&mut template, 0) {
+        match *name {
+            "a0" => *number = 11,
+            "a1" => *number = 10,
+            _ => {}
+        }
+    }
+    let why = refusal(&prover, &RV_ADD, &template, &registers(&["a0", "a2", "a3"]));
+    assert!(matches!(why, Why::Text { .. }), "{why:?}");
+}
+
+#[test]
+fn an_undeclared_alias_fails() {
+    let (prover, template) = proven(RV64, &RV_SUB);
+    let only_from_t0 = Form {
+        aliases: &[Alias {
+            mnemonic: "neg",
+            syntax: "{0}, {2}",
+            requires: &[(1, Required::Register("t0"))],
+        }],
+        ..RV_SUB
+    };
+    let why = refusal(
+        &prover,
+        &only_from_t0,
+        &template,
+        &registers(&["a0", "zero", "a1"]),
+    );
+    assert!(matches!(why, Why::Text { .. }), "{why:?}");
+}
+
+#[test]
+fn a_value_that_reads_as_another_instruction_fails_the_proof() {
+    // `X` without its last name, the zero register.
+    const NOT_ZERO: Domain = Domain::Registers(X.split_at(31).0);
+    const CMP: Form = form("Cmp", "cmp", "{}, {}", &[NOT_ZERO, Domain::Registers(X)]);
+    let (prover, mut template) = proven(A64, &CMP);
+    names(&mut template, 0).push(("xzr", 31));
+    const WITH_ZERO: &[Domain] = &[Domain::Registers(X), Domain::Registers(X)];
+    let with_zero = Form {
+        domains: WITH_ZERO,
+        ..CMP
+    };
+    // `subs xzr, xzr, x1` is `negs`.
+    let why = refusal(&prover, &with_zero, &template, &registers(&["xzr", "x1"]));
+    assert!(matches!(why, Why::Text { .. }), "{why:?}");
+}
+
+#[test]
+fn a_duplicate_encoding_fails() {
+    const HALFWORDS: Range = Range {
+        min: 1 << 16,
+        max: 0xFFFF << 16,
+        stride: 1 << 16,
+    };
+    const WITH_ZERO: Range = Range {
+        min: 0,
+        ..HALFWORDS
+    };
+    const MOV: Form = form(
+        "MovHw1",
+        "mov",
+        "{}, #{}",
+        &[Domain::Registers(X), Domain::Integers(&[HALFWORDS])],
+    );
+    let (prover, mut template) = proven(A64, &MOV);
+    match &mut template.fields.to_mut()[1] {
+        Field::Integer { domain, .. } => *domain = Cow::Borrowed(&[WITH_ZERO]),
+        other => panic!("{other:?}"),
+    }
+    const DOMAINS: &[Domain] = &[Domain::Registers(X), Domain::Integers(&[WITH_ZERO])];
+    let with_zero = Form {
+        domains: DOMAINS,
+        ..MOV
+    };
+    // Zero is written with no shift, not with `lsl #16`.
+    let operands = [Operand::Register("x1".into()), Operand::Immediate(0)];
+    let why = refusal(&prover, &with_zero, &template, &operands);
+    assert!(matches!(why, Why::Representative(Ok(_))), "{why:?}");
+}
+
+#[test]
+fn other_constructors_in_a_region_fail() {
+    let (prover, add) = proven(RV64, &RV_ADD);
+    let (_, sub) = proven(RV64, &RV_SUB);
+    let operands = registers(&["a0", "a1", "a2"]);
+    let mut regions = prover.regions(&RV_ADD, &add, ADDRESS).unwrap();
+    prover
+        .check_word(&RV_ADD, &add, &operands, ADDRESS, &mut regions)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let failure = prover
+        .check_word(&RV_SUB, &sub, &operands, ADDRESS, &mut regions)
+        .expect_err("the same operands, other constructors");
+    assert!(matches!(failure.why, Why::Tree), "{failure}");
 }

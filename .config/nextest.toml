@@ -47,6 +47,12 @@ filter = "package(fission-midend-normalize) & test(/^invariants::div_mod_signed_
 priority = 100
 slow-timeout = { period = "120s", terminate-after = 2 }
 
+# The exhaustive proof of fission-compiler's instruction tables, run by shard
+# in a job of its own; a shard takes minutes.
+[[profile.default.overrides]]
+filter = "package(fission-compiler) & test(proof_shard_)"
+slow-timeout = { period = "300s", terminate-after = 12 }
+
 # CI runs select this profile (NEXTEST_PROFILE=ci in reusable-run-tests.yml):
 # the default profile plus a JUnit report at target/nextest/ci/junit.xml.
 # The report records a test that failed and then passed on a retry as a

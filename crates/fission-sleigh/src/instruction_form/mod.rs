@@ -4,10 +4,12 @@
 use crate::runtime::{Alias, Base, InstructionRequest, Operand};
 
 mod generate;
+mod proof;
 mod source;
 mod template;
 
 pub use generate::{GenerateCause, GenerateError, Generator};
+pub use proof::{ProofFailure, Prover, Regions, Why};
 pub use source::{render_table, TableHeader};
 pub use template::{BitRun, Field, InstructionTemplate, Range, TemplateError};
 
@@ -96,6 +98,17 @@ impl Form {
             .collect();
         operands.reverse();
         operands
+    }
+
+    /// The bases of the form's address operands, as a decode reports them.
+    fn address_bases(&self) -> Vec<Option<Base>> {
+        self.domains
+            .iter()
+            .filter_map(|domain| match domain {
+                Domain::Address { base, .. } => Some(Some(*base)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The request that writes `operands` in this form.

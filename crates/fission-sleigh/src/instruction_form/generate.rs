@@ -189,14 +189,6 @@ impl Generator {
     }
 
     fn check_addresses(&self, form: &Form, word: u32) -> Result<(), GenerateCause> {
-        let declared: Vec<_> = form
-            .domains
-            .iter()
-            .filter_map(|domain| match domain {
-                Domain::Address { base, .. } => Some(Some(*base)),
-                _ => None,
-            })
-            .collect();
         let operand = form
             .domains
             .iter()
@@ -205,7 +197,7 @@ impl Generator {
         let mut bytes = word.to_le_bytes().to_vec();
         bytes.resize(4 + WINDOW, 0);
         match self.tracer.witness(&bytes, ADDRESS) {
-            Ok(witness) if witness.address_bases == declared => Ok(()),
+            Ok(witness) if witness.address_bases == form.address_bases() => Ok(()),
             _ => Err(GenerateCause::Address { operand }),
         }
     }
