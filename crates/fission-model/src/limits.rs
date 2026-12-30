@@ -20,8 +20,14 @@ pub const TENSOR_RANK: u32 = 32;
 pub const NESTING_DEPTH: u32 = 64;
 /// The most pickle opcodes walked to decide whether a file is a pickle.
 pub const SIGNATURE_OPCODES: u64 = 100_000;
-/// The most top-level protobuf fields walked to decide whether a file is ONNX.
+/// The most protobuf fields walked for the ONNX signature.
 pub const SIGNATURE_FIELDS: u64 = 100_000;
+/// The most protobuf fields walked to find an ONNX model that the signature
+/// does not claim.
+pub const UNCLAIMED_FIELDS: u64 = 5_000_000;
+/// The most GGUF records that are read: metadata entries, tensors and the
+/// strings and arrays inside arrays, all together.
+pub const GGUF_RECORDS: u64 = 10_000_000;
 /// The most pickle opcodes walked to find a reading of a file that its
 /// signatures do not show: a second one, or a pickle they do not claim.
 pub const POLYGLOT_OPCODES: u64 = 5_000_000;

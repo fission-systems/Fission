@@ -42,6 +42,7 @@ pub(crate) fn analyze(source: &mut dyn Source, builder: &mut ReportBuilder) -> i
     }
     let length = reader.u64(ByteOrder::Little)?;
     builder.container().header_bytes = Some(length);
+    // The signature claims no longer header. This bounds what is read either way.
     if length > SAFETENSORS_HEADER_BYTES {
         warn(
             builder,

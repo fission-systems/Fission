@@ -161,11 +161,11 @@ claimed file is never loaded as a program, however broken it is.
 | Format | Signature |
 |---|---|
 | GGUF | magic `GGUF` |
-| safetensors | a nonzero u64 length with its top four bytes zero, then, after any JSON whitespace, `{` followed by `"`, `}` or JSON whitespace. An oversized or truncated header is still claimed, and so is input that ends inside the whitespace |
+| safetensors | a nonzero u64 length of at most 100,000,000, the most the reference reader takes, then, after any JSON whitespace, `{` followed by `"`, `}` or JSON whitespace. A truncated header is still claimed, and so is input that ends inside the whitespace |
 | pickle, protocol 2+ | `0x80` and a valid protocol, then, following further pickles after `STOP`: an import, call or persistent load is reached, or a read crosses the end of a frame, or the input ends or the walk bound is hit while the stream is still valid. So a stream that is nothing but complete pickles is claimed even without an import |
 | legacy `torch.save` | its magic-number pickle (the first three pickles import nothing) |
-| pickle, protocol 0/1 or no `PROTO` | a call is reached, or `STOP` after an import (also a `STOP` right after an `INST` that finds no mark), or a read crosses the end of a frame, or the walk bound is hit while the stream is still valid; names are dotted identifiers |
-| ONNX | protobuf fields in any order, read as a consumer reads them: an unknown field, or a known one with another wire type, is skipped (groups too), and the last `ir_version` counts. A plausible `ir_version` and a `graph` whose bytes are fields that fit its length claim the file, and so does being well formed for longer than the walk bound. In a cut file one of the two is enough when nothing was skipped; a `graph` alone must also have a length of two bytes or more and start with a `GraphProto` field |
+| pickle, protocol 0/1 or no `PROTO` | a call is reached, or `STOP` after an import (also a `STOP` right after an `INST` that finds no mark), or a read crosses the end of a frame, or the walk bound is hit after an import or a complete pickle; names are dotted identifiers |
+| ONNX | protobuf fields in any order, read as a consumer reads them: an unknown field, or a known one with another wire type, is skipped (groups too), and the last `ir_version` counts. A plausible `ir_version` and a `graph` whose bytes are fields that fit its length claim the file. In a file that is cut, or longer than the walk bound, one of the two is enough when nothing was skipped; an `ir_version` alone must also stand once, and a `graph` alone must have a length of two bytes or more and start with a `GraphProto` field. Running out of the walk bound is no evidence by itself |
 | PyTorch zip | (file level, not prefix; delivery step 4) a member `<first entry's folder>/data.pkl`, compared without ASCII case |
 
 `model` also recognizes, as unsupported and therefore `unknown`, the legacy tar
@@ -174,7 +174,11 @@ format and gzip, zlib, bzip2 or xz wrapped input (joblib).
 `model` also reports input that no signature claims as a pickle: from protocol
 2 a complete pickle or a reference is enough; before it, the stream must also
 reach the very end of the input, as a complete pickle or with something imported
-by name, because text often starts like a pickle.
+by name, or be longer than the 5,000,000 opcodes that are walked, because text
+often starts like a pickle. It likewise reports ONNX when a walk of 5,000,000
+fields, rather than the signature's 100,000, claims the file. So padding that
+moves a model past the signature, and the loader's refusal, does not move it
+past `model`, unless an ONNX model is also behind 5,000,000 fields.
 
 **Analysis** — parses as far as it can. A failure after a signature gives a
 report with incomplete coverage, never "unsupported format".
@@ -314,13 +318,16 @@ Per file, each producing a finding and incomplete coverage:
 
 | What | Limit |
 |---|---|
-| safetensors header | 100 MB |
 | stored string / classified name | 16 MiB (printed up to 4 KiB) / 4 KiB |
 | tensors, metadata entries, array elements, ONNX nodes + attributes | 1,000,000 each |
+| GGUF records (entries, tensors, strings and arrays inside arrays) | 10,000,000 in all |
 | tensor rank; nesting depth | 32; 64 |
 | pickle opcodes / stack / memo, all pickles together | 5,000,000 / 100,000 / 1,000,000 |
 | decompressed bytes, all members together | 512 MiB |
 | archive members analyzed; nested pickles | 1,000; 100 |
+
+A safetensors header is at most 100 MB, as in the reference reader. A file that
+declares a longer one is not taken for safetensors, so it gets no report.
 
 The same compressed data is analyzed once. Pickle-named members are analyzed
 first. Past a budget, what remains still gets the constant-memory import scan,
@@ -391,6 +398,19 @@ onnxruntime or the reference safetensors reader:
   refused what protobuf skips. The table above has the rules that replaced them.
 - Text was taken for a pickle by `model` and for ONNX by the signature; hence
   the rules for unclaimed pickles and for a cut `graph`.
+
+Found in review of the pull request, each reproduced against `main`:
+
+- Cabinets of some sizes read as a safetensors header length of 1.2 billion and
+  were refused. No reader takes a header over 100,000,000 bytes, so none is
+  claimed.
+- On macOS `/dev/stdin` shares the caller's file position, so looking at a
+  program moved it and the program failed to load. A source now reads at
+  positions and leaves the file's own alone.
+- Running out of the walk bound claimed files by itself: a padded firmware
+  image as a pickle, a run of spaces as ONNX. It now needs evidence. The
+  signature no longer names a model that is padded past its bound; `model`
+  still does, up to its own bound for ONNX.
 
 ## Verification
 

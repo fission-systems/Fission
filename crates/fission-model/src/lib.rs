@@ -14,7 +14,7 @@ use std::io;
 use std::path::Path;
 
 use crate::detect::reads_as_a_pickle;
-use crate::limits::POLYGLOT_OPCODES;
+use crate::limits::{POLYGLOT_OPCODES, UNCLAIMED_FIELDS};
 use crate::pickle::walk::{WalkEnd, walk};
 use crate::report::ReportBuilder;
 use crate::wrapper::Wrapper;
@@ -135,8 +135,8 @@ pub fn analyze_file(path: &Path, options: &Options) -> Result<Report, AnalyzeErr
     analyze(&mut FileSource::open(path)?, options)
 }
 
-/// The format the input claims, else the wrapper it starts as, else a pickle
-/// that no signature claims, else a ZIP told by its end.
+/// The format the input claims, else the wrapper it starts as, else a pickle or
+/// an ONNX model that no signature claims, else a ZIP told by its end.
 fn identify(source: &mut dyn Source) -> io::Result<Option<Reading>> {
     if let Some(format) = sniff_source(source)? {
         return Ok(Some(Reading::Model(format)));
@@ -146,6 +146,9 @@ fn identify(source: &mut dyn Source) -> io::Result<Option<Reading>> {
     }
     if reads_as_a_pickle(&walk(source, POLYGLOT_OPCODES)?) {
         return Ok(Some(Reading::Model(ModelFormat::Pickle)));
+    }
+    if onnx::matches(source, UNCLAIMED_FIELDS)? {
+        return Ok(Some(Reading::Model(ModelFormat::Onnx)));
     }
     let zip = wrapper::zip_end_record(source)?;
     Ok(zip.map(|_| Reading::Wrapper(Wrapper::Zip)))

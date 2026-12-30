@@ -4,7 +4,9 @@
 //! hand from the opcodes CPython's `_pickle.c` accepts.
 
 use fission_model::ModelFormat::{Gguf, Onnx, Pickle, Safetensors, TorchLegacy};
-use fission_model::{ModelFormat, sniff, sniff_source};
+use fission_model::{
+    AnalyzeError, CoverageState, ModelFormat, Options, Source, analyze, sniff, sniff_source,
+};
 
 /// `print("hi")` on load, protocol 4.
 const CALL_P4: &[u8] = b"\x80\x04\x95\x1f\x00\x00\x00\x00\x00\x00\x00\x8c\x08builtins\x94\
@@ -119,11 +121,6 @@ fn claimed() -> Vec<(&'static str, Vec<u8>, ModelFormat)> {
         (
             "safetensors cut in the whitespace",
             b"\x64\x00\x00\x00\x00\x00\x00\x00   ".to_vec(),
-            Safetensors,
-        ),
-        (
-            "safetensors oversized header",
-            b"\xff\xff\xff\xff\x00\x00\x00\x00{\"".to_vec(),
             Safetensors,
         ),
         ("protocol 4 call", CALL_P4.to_vec(), Pickle),
@@ -269,6 +266,10 @@ fn programs_and_text_are_not_claimed() {
         ("header length then a list", safetensors("[\"w\"]")),
         ("header length then junk after the brace", safetensors("{x")),
         (
+            "header length that no reader takes",
+            b"\xff\xff\xff\xff\x00\x00\x00\x00{\"".to_vec(),
+        ),
+        (
             "zero header length",
             b"\x00\x00\x00\x00\x00\x00\x00\x00{\"".to_vec(),
         ),
@@ -393,12 +394,74 @@ fn a_float_that_only_pickle_py_reads_does_not_hide_a_pickle() {
     assert_payload_after_is_claimed(&[b"F 1\n0", b"F\x0c01\x0b\n0", b"F1_0.5\n0"]);
 }
 
-/// `POP`s and `NONE`s before the payload, up to and past both walk bounds.
+/// The format `analyze` names, or `None` for input it does not take.
+fn analyzed_as(mut bytes: &[u8]) -> Option<String> {
+    match analyze(&mut bytes, &Options::default()) {
+        Ok(report) => Some(report.format),
+        Err(AnalyzeError::NotAModel) => None,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// `POP`s and `NONE`s before the payload, up to and past both walk bounds. The
+/// signature takes no padding for evidence; the analysis, which walks further,
+/// still names the file.
 #[test]
-fn padding_does_not_hide_a_text_pickle() {
+fn a_padded_text_pickle_is_named_by_analysis_not_by_the_signature() {
     for pairs in [50_000, 2_500_000] {
         let bytes = [&b"N0".repeat(pairs), SYSTEM_P0].concat();
-        assert_eq!(sniff(&bytes), Some(Pickle), "{pairs} pairs");
+        assert_eq!(sniff(&bytes), None, "{pairs} pairs");
+        assert_eq!(
+            analyzed_as(&bytes).as_deref(),
+            Some("pickle"),
+            "{pairs} pairs"
+        );
+    }
+}
+
+/// An import or a finished pickle before the walk runs out is evidence.
+#[test]
+fn a_text_pickle_that_imports_before_the_walk_ends_is_claimed() {
+    let padding = b"N".repeat(200_000);
+    let importing = [b"cos\nsystem\n" as &[u8], &padding].concat();
+    assert_eq!(sniff(&importing), Some(Pickle));
+    let finished = [b"N." as &[u8], &padding].concat();
+    assert_eq!(sniff(&finished), Some(Pickle));
+}
+
+/// Runs of one byte walk as protobuf fields or as opcodes for as long as either
+/// is walked. Padding in front of a BIOS image is such a run.
+#[test]
+fn running_out_of_walk_is_not_a_signature() {
+    let runs: [(&str, Vec<u8>); 6] = [
+        ("spaces", vec![b' '; 300_000]),
+        ("digits", b"0 ".repeat(300_000)),
+        ("dashes", vec![b'-'; 2_000_000]),
+        ("0x55", vec![0x55; 512 * 1024]),
+        ("NONEs", vec![b'N'; 200_000]),
+        ("MARKs", vec![b'('; 200_000]),
+    ];
+    for (name, bytes) in runs {
+        assert_eq!(sniff(&bytes), None, "{name}");
+    }
+    assert_eq!(analyzed_as(&vec![b' '; 300_000]), None);
+}
+
+/// A cabinet starts `MSCF`, four zeros and its size, so its first eight bytes
+/// pass for a header length, and a size such as 0x227b for the start of a
+/// header.
+#[test]
+fn a_cabinet_whose_size_reads_as_json_is_not_safetensors() {
+    for size in [0x097b_u32, 0x227b, 0x1_227b, 0x7d7b] {
+        let mut cabinet = b"MSCF\0\0\0\0".to_vec();
+        cabinet.extend_from_slice(&size.to_le_bytes());
+        cabinet.resize(size as usize, 0);
+        assert_eq!(sniff(&cabinet), None, "{size:#x}");
+    }
+    // The longest header the reader takes is still claimed, and no longer one.
+    for (length, claimed) in [(100_000_000_u64, Some(Safetensors)), (100_000_001, None)] {
+        let start = [&length.to_le_bytes()[..], br#"{"a":"#].concat();
+        assert_eq!(sniff(&start), claimed, "{length}");
     }
 }
 
@@ -495,13 +558,26 @@ fn onnx_is_claimed_as_protobuf_reads_it() {
     }
 }
 
-/// More fields than are walked, ahead of the model.
+/// More fields than are walked, ahead of the model. No serializer writes one so,
+/// and the signature takes no padding for evidence; the analysis, which walks
+/// further, still names the file.
 #[test]
-fn padding_does_not_hide_an_onnx_model() {
+fn a_padded_onnx_model_is_named_by_analysis_not_by_the_signature() {
     for field in [b"\x12\x00" as &[u8], b"\x48\x00"] {
         let bytes = [&field.repeat(100_001)[..], &onnx()].concat();
-        assert_eq!(sniff(&bytes), Some(Onnx), "{field:?}");
+        assert_eq!(sniff(&bytes), None, "{field:?}");
+        assert_eq!(analyzed_as(&bytes).as_deref(), Some("onnx"), "{field:?}");
     }
+}
+
+/// A serializer writes `ir_version` first, so it is met however many fields
+/// stand between it and the graph.
+#[test]
+fn a_version_followed_by_more_fields_than_are_walked_is_claimed() {
+    // `onnx()` starts with `ir_version`, two bytes.
+    let model = onnx();
+    let bytes = [&model[..2], &b"\x12\x00".repeat(100_001), &model[2..]].concat();
+    assert_eq!(sniff(&bytes), Some(Onnx));
 }
 
 /// `:` is the tag of the graph, and the character after it its length.
@@ -520,4 +596,81 @@ fn text_that_starts_with_a_colon_is_not_onnx() {
     for text in texts {
         assert_eq!(sniff(text), None, "{:?}", String::from_utf8_lossy(text));
     }
+}
+
+/// `head` followed by zeros up to `len`, none of them held.
+struct Zeros {
+    head: Vec<u8>,
+    len: u64,
+}
+
+impl Source for Zeros {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        buffer.fill(0);
+        let held = usize::try_from(offset)
+            .ok()
+            .and_then(|at| self.head.get(at..))
+            .unwrap_or_default();
+        let count = held.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&held[..count]);
+        Ok(())
+    }
+}
+
+/// A sparse file can declare records without end. Past the number that is read,
+/// the parse stops and says so, instead of reading one record at a time up to
+/// the file's size.
+fn assert_the_records_read_are_bounded(tensors: u64, entries: u64, entry_start: &[u8], each: u64) {
+    let mut head = b"GGUF\x03\0\0\0".to_vec();
+    head.extend_from_slice(&tensors.to_le_bytes());
+    head.extend_from_slice(&entries.to_le_bytes());
+    head.extend_from_slice(entry_start);
+    let len = head.len() as u64 + 10_000_001 * each;
+    let report = analyze(&mut Zeros { head, len }, &Options::default()).expect("a report");
+    assert_eq!(report.coverage.state, CoverageState::Incomplete);
+    let reason = "more than 10,000,000 records are not read";
+    assert!(
+        report.coverage.reasons.iter().any(|given| given == reason),
+        "{:?}",
+        report.coverage.reasons
+    );
+}
+
+/// An entry of zeros: an empty key, type `u8` and value 0, 13 bytes.
+#[test]
+fn gguf_metadata_entries_past_the_record_bound_are_not_read() {
+    assert_the_records_read_are_bounded(0, 10_000_001, b"", 13);
+}
+
+/// A tensor of zeros: an empty name, no dimensions, `f32` at offset 0, 24 bytes.
+#[test]
+fn gguf_tensors_past_the_record_bound_are_not_read() {
+    assert_the_records_read_are_bounded(10_000_001, 0, b"", 24);
+}
+
+/// One entry, an array of 10,000,001 arrays or strings. An empty array of `u8`
+/// is 12 zeros and an empty string 8.
+#[test]
+fn gguf_array_elements_past_the_record_bound_are_not_read() {
+    for (element, each) in [(9_u32, 12), (8, 8)] {
+        // An empty key, the type array, the element type and the count.
+        let mut start = 0_u64.to_le_bytes().to_vec();
+        start.extend_from_slice(&9_u32.to_le_bytes());
+        start.extend_from_slice(&element.to_le_bytes());
+        start.extend_from_slice(&10_000_001_u64.to_le_bytes());
+        assert_the_records_read_are_bounded(0, 1, &start, each);
+    }
+}
+
+/// Padding is a run of one byte, long enough here to end any walk.
+#[test]
+fn a_run_of_one_byte_is_no_model() {
+    let claimed: Vec<(u8, ModelFormat)> = (0..=u8::MAX)
+        .filter_map(|byte| sniff(&vec![byte; 512 * 1024]).map(|format| (byte, format)))
+        .collect();
+    assert_eq!(claimed, []);
 }

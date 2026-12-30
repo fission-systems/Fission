@@ -376,6 +376,47 @@ fn a_pipe_is_not_consumed_by_the_check() {
     writer.join().expect("writer thread").expect("written");
 }
 
+/// A cabinet of 0x227b bytes: its size, at offset 8, reads as the start of a
+/// JSON header, and `MSCF` with the zeros after it as that header's length.
+fn cabinet_that_starts_like_safetensors() -> Vec<u8> {
+    let mut bytes = b"MSCF".to_vec();
+    bytes.resize(0x227b, 0);
+    bytes[8..12].copy_from_slice(&0x227b_u32.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_cabinet_whose_size_reads_as_json_is_a_container() {
+    let bytes = cabinet_that_starts_like_safetensors();
+    assert_eq!(
+        LoaderPipeline::route(&bytes).expect("routes"),
+        LoaderRoute::Container(ContainerFormat::Cabinet)
+    );
+    let tree = tempdir().expect("temporary directory");
+    let path = tree.path().join("a.cab");
+    std::fs::write(&path, &bytes).expect("write cabinet");
+    assert_eq!(model_format_of_file(&path).expect("reads"), None);
+}
+
+/// On macOS `/dev/fd/N`, and so `/dev/stdin`, is the descriptor itself: what
+/// the check reads must still be there for the load.
+#[cfg(unix)]
+#[test]
+fn the_check_leaves_a_descriptor_where_it_was() {
+    use std::os::fd::AsRawFd;
+
+    let tree = tempdir().expect("temporary directory");
+    let path = tree.path().join("a.obj");
+    std::fs::write(&path, coff_object()).expect("write object");
+    let file = std::fs::File::open(&path).expect("open object");
+    let descriptor = std::path::PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd()));
+    assert_eq!(model_format_of_file(&descriptor).expect("reads"), None);
+    assert_eq!(
+        std::fs::read(&descriptor).expect("read object"),
+        coff_object()
+    );
+}
+
 /// An `ar` archive of one member.
 fn ar(name: &str, data: &[u8]) -> Vec<u8> {
     let mut out = b"!<arch>\n".to_vec();

@@ -2079,6 +2079,13 @@ it goes, with incomplete coverage. A GGUF or safetensors file that is also a
 pickle, or also a ZIP archive, gets a `polyglot-pickle` or `polyglot-zip`
 finding and incomplete coverage.
 
+`model` looks further than the check that makes other commands refuse a file.
+That check claims only on evidence near the start: for a protocol 0 or 1 pickle
+and for ONNX, 100,000 opcodes or fields. `model` walks 5,000,000, so it still
+names a model that padding has moved past the check, though other commands then
+load the file as whatever else it looks like. An ONNX model behind more than
+5,000,000 fields is not named.
+
 ### Verdict and coverage
 
 **Every verdict is `unknown` in this version.** It is not a clearance. Telling a
@@ -2114,8 +2121,10 @@ incomplete (`partial_failure`, data kept).
 ### Limits
 
 One file is described within fixed bounds; passing one adds a finding and makes
-coverage incomplete. A safetensors header of up to 100 MB; 1,000,000 tensors,
-metadata entries and elements per array; tensor rank 32; nesting depth 64.
+coverage incomplete. A safetensors header of up to 100 MB, which is also what
+the reference reader takes: a longer one is not taken for safetensors.
+1,000,000 tensors, metadata entries and elements per array; 10,000,000 GGUF
+records in all; tensor rank 32; nesting depth 64.
 
 ### Program commands refuse model files
 

@@ -9,7 +9,6 @@
 
 use std::io;
 
-use crate::limits::SIGNATURE_FIELDS;
 use crate::source::{Reader, Source};
 
 const VARINT: u64 = 0;
@@ -28,13 +27,12 @@ const GROUP_DEPTH: usize = 100;
 const LONG_GRAPH: u64 = 128;
 
 /// Whether the input is claimed: every field is well formed, `ir_version` is
-/// plausible and there is a `graph`. A file that is still well formed when the
-/// walk runs out of fields is claimed too, and a cut file needs less: see the
-/// last arms.
-pub(crate) fn matches(source: &mut dyn Source) -> io::Result<bool> {
+/// plausible and there is a `graph`. A file that is cut, or longer than the
+/// `budget` of fields, needs less, but never nothing: see the last arms.
+pub(crate) fn matches(source: &mut dyn Source, budget: u64) -> io::Result<bool> {
     let mut fields = Fields {
         reader: Reader::new(source),
-        left: SIGNATURE_FIELDS,
+        left: budget,
     };
     let mut model = Model::default();
     let stop = match fields.model(&mut model) {
@@ -53,10 +51,11 @@ pub(crate) fn matches(source: &mut dyn Source) -> io::Result<bool> {
         (_, Some(_), Some(_)) => true,
         // Read to its end, it lacks one of the two.
         (None, ..) => false,
-        // More fields than are walked stand before what would tell.
-        (Some(Stop::Budget), ..) => true,
-        // Cut, one of the two is enough, if nothing else was met.
-        (_, Some(_), None) => !model.skipped,
+        // Cut or out of fields, one of the two is enough, if nothing else was
+        // met. Running out alone is no evidence: a run of one byte, which
+        // padding is, walks as fields for as long as any are walked.
+        // A serializer writes `ir_version` once, and alone it has to look so.
+        (_, Some(_), None) => !model.skipped && !model.versioned_again,
         // `:` is the graph's tag, so a line of text is a short cut graph.
         (_, None, Some(graph)) => !model.skipped && graph.long && graph.known_start,
         (_, None, None) => false,
@@ -67,6 +66,8 @@ pub(crate) fn matches(source: &mut dyn Source) -> io::Result<bool> {
 #[derive(Default)]
 struct Model {
     ir_version: Option<u64>,
+    /// Whether `ir_version` was met more than once.
+    versioned_again: bool,
     /// The last `graph`.
     graph: Option<Graph>,
     /// Whether a field was met that a `ModelProto` does not have, or with
@@ -112,7 +113,10 @@ impl Fields<'_> {
         const TOP: u64 = u64::MAX;
         while self.reader.remaining() > 0 {
             match self.tag(TOP)? {
-                (IR_VERSION, VARINT) => model.ir_version = Some(self.varint(TOP)?),
+                (IR_VERSION, VARINT) => {
+                    model.versioned_again |= model.ir_version.is_some();
+                    model.ir_version = Some(self.varint(TOP)?);
+                }
                 (GRAPH, DELIMITED) => {
                     let length = self.varint(TOP)?;
                     let graph = model.graph.insert(Graph {

@@ -560,3 +560,17 @@ fn keys_and_tensors_past_the_limits_are_still_counted() {
     assert!(!complete(&many_tensors));
     assert_eq!(many_tensors.tensors.total, 1_000_001);
 }
+
+/// The data of a tensor of unknown size, and of every one after it, is not
+/// placed, and nor is what follows the last.
+#[test]
+fn a_tensor_whose_size_cannot_be_computed_leaves_coverage_incomplete() {
+    // `q4_0` is made of blocks of 32, so no row has 33 elements.
+    let bytes = Gguf::default()
+        .tensor("t", &[33], 2, 0)
+        .data(1_000_000)
+        .build();
+    let report = report(&bytes);
+    assert_eq!(ids(&report), ["gguf-bad-tensor"]);
+    assert!(!complete(&report), "{:?}", report.coverage);
+}

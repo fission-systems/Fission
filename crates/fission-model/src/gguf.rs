@@ -8,8 +8,8 @@
 use std::io;
 
 use crate::limits::{
-    ARRAY_ELEMENTS, CLASSIFIED_NAME_BYTES, METADATA_ENTRIES, NESTING_DEPTH, PRINTED_STRING_BYTES,
-    STORED_STRING_BYTES, TENSOR_RANK, TENSORS,
+    ARRAY_ELEMENTS, CLASSIFIED_NAME_BYTES, GGUF_RECORDS, METADATA_ENTRIES, NESTING_DEPTH,
+    PRINTED_STRING_BYTES, STORED_STRING_BYTES, TENSOR_RANK, TENSORS,
 };
 use crate::names::Names;
 use crate::report::{Location, Metadata, ReportBuilder, Severity, Tensor};
@@ -43,6 +43,7 @@ pub(crate) fn analyze(source: &mut dyn Source, builder: &mut ReportBuilder) -> i
         size: source.len(),
         reader: Reader::new(source),
         order: ByteOrder::Little,
+        records: 0,
         builder,
     };
     match parser.file() {
@@ -155,6 +156,8 @@ struct Parser<'a, 'b> {
     size: u64,
     reader: Reader<'a>,
     order: ByteOrder,
+    /// The entries, tensors, strings and arrays read so far.
+    records: u64,
     builder: &'b mut ReportBuilder,
 }
 
@@ -172,6 +175,18 @@ impl Parser<'_, '_> {
     fn limit(&mut self, reason: &str, offset: u64) {
         self.warn("gguf-limit", reason, offset);
         self.builder.incomplete(reason);
+    }
+
+    /// Count one more record to read. A sparse file can declare them without
+    /// end, and each takes time however little it holds.
+    fn record(&mut self) -> Result<(), Stop> {
+        self.records += 1;
+        if self.records <= GGUF_RECORDS {
+            return Ok(());
+        }
+        let at = self.reader.position();
+        self.limit("more than 10,000,000 records are not read", at);
+        Err(Stop::Reported)
     }
 
     fn too_many(&mut self, offset: u64) -> Stop {
@@ -278,6 +293,7 @@ impl Parser<'_, '_> {
             alignment: Some(DEFAULT_ALIGNMENT),
         };
         for index in 0..count {
+            self.record()?;
             self.entry(index, &mut header)?;
         }
         Ok(header)
@@ -401,6 +417,7 @@ impl Parser<'_, '_> {
             }
             ValueType::String => {
                 for index in 0..count {
+                    self.record()?;
                     if index >= ARRAY_ELEMENTS {
                         self.skip_string()?;
                         continue;
@@ -424,6 +441,7 @@ impl Parser<'_, '_> {
                     return Err(Stop::Reported);
                 }
                 for index in 0..count {
+                    self.record()?;
                     self.array(depth + 1, template)?;
                     if index < PREVIEW_ELEMENTS {
                         preview.elements.push("[...]".to_string());
@@ -469,6 +487,7 @@ impl Parser<'_, '_> {
         let mut names = Names::default();
         let mut laid = Vec::new();
         for index in 0..count {
+            self.record()?;
             if index == TENSORS {
                 let at = self.reader.position();
                 self.limit(
@@ -533,6 +552,9 @@ impl Parser<'_, '_> {
                 "tensor \"{quoted}\" has the dimensions {dims:?}, which no {dtype} tensor can have"
             );
             self.warn("gguf-bad-tensor", &message, at);
+            self.builder.incomplete(
+                "a tensor's size cannot be computed, so the data from it on is not checked",
+            );
         }
         self.builder.tensor(&Tensor {
             name: &text,

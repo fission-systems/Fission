@@ -1,7 +1,9 @@
 //! Ranged reading of a file or a byte slice.
 
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek};
+#[cfg(not(unix))]
+use std::io::{Read, SeekFrom};
 use std::path::Path;
 
 /// Bytes that can be read by range.
@@ -37,20 +39,29 @@ impl Source for &[u8] {
 /// A regular file, read by range and never mapped.
 pub struct FileSource {
     file: File,
+    /// Where reading the file from its open position would start.
+    start: u64,
     len: u64,
 }
 
 impl FileSource {
     /// Open a regular file. Anything else is an
     /// [`io::ErrorKind::InvalidInput`] error: a pipe would be consumed.
+    ///
+    /// The bytes are those a read of the whole path would give, and the file's
+    /// position is left alone. On macOS `/dev/fd/N`, and so `/dev/stdin`, is the
+    /// caller's own descriptor again: what moved it would take bytes from the
+    /// read that follows.
     pub fn open(path: &Path) -> io::Result<Self> {
         // Asked before opening: opening a FIFO blocks until a writer comes.
         require_regular(&std::fs::metadata(path)?)?;
-        let file = File::open(path)?;
+        let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         require_regular(&metadata)?;
+        let start = file.stream_position()?;
         Ok(Self {
-            len: metadata.len(),
+            len: metadata.len().saturating_sub(start),
+            start,
             file,
         })
     }
@@ -68,9 +79,22 @@ impl Source for FileSource {
         if end.is_none_or(|end| end > self.len) {
             return Err(past_end());
         }
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.read_exact(buffer)
+        read_at(&mut self.file, buffer, self.start + offset)
     }
+}
+
+/// Fill `buffer` from `offset` without moving the file's position.
+#[cfg(unix)]
+fn read_at(file: &mut File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+}
+
+/// Fill `buffer` from `offset`. No path here is another view of a descriptor,
+/// so the position this moves is the source's own.
+#[cfg(not(unix))]
+fn read_at(file: &mut File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buffer)
 }
 
 fn require_regular(metadata: &Metadata) -> io::Result<()> {

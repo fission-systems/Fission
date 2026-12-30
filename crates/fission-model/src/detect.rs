@@ -9,7 +9,7 @@ use std::io;
 
 use serde::Serialize;
 
-use crate::limits::{SAFETENSORS_HEADER_BYTES, SIGNATURE_OPCODES};
+use crate::limits::{SAFETENSORS_HEADER_BYTES, SIGNATURE_FIELDS, SIGNATURE_OPCODES};
 use crate::onnx;
 use crate::pickle::walk::{Walk, WalkEnd, walk};
 use crate::source::{ByteOrder, Reader, Source};
@@ -70,20 +70,22 @@ pub fn sniff_source(source: &mut dyn Source) -> io::Result<Option<ModelFormat>> 
     if claims_as_binary_pickle(&walk) {
         return Ok(Some(ModelFormat::Pickle));
     }
-    if onnx::matches(source)? {
+    if onnx::matches(source, SIGNATURE_FIELDS)? {
         return Ok(Some(ModelFormat::Onnx));
     }
     Ok(claims_as_text_pickle(&walk).then_some(ModelFormat::Pickle))
 }
 
-/// A header length that fits 32 bits, then the start of a JSON object.
+/// A header length that the reference reader takes, then the start of a JSON
+/// object. Without the limit, any file whose bytes 4 to 7 are zero passes for a
+/// header length: a cabinet, which has its size at 8, reads as one that way.
 fn is_safetensors(source: &mut dyn Source) -> io::Result<bool> {
     let mut reader = Reader::new(source);
     if reader.remaining() < 8 {
         return Ok(false);
     }
     let length = reader.u64(ByteOrder::Little)?;
-    if length == 0 || length > u64::from(u32::MAX) {
+    if length == 0 || length > SAFETENSORS_HEADER_BYTES {
         return Ok(false);
     }
     // JSON may start with whitespace, and the reference reader takes it. A
@@ -139,25 +141,30 @@ fn claims_as_binary_pickle(walk: &Walk) -> bool {
 
 /// Protocols 0 and 1 are printable enough that text can start like them, so
 /// only these claim one: a call, an import that is completed, a read across a
-/// frame's end, or being a pickle for longer than is walked. Text does not go
-/// on that long, as a newline is no opcode.
+/// frame's end, or an import or a finished pickle before the walk runs out.
+/// Running out alone is no evidence, as a run of one opcode byte, which padding
+/// is, does that too.
 fn claims_as_text_pickle(walk: &Walk) -> bool {
     !matches!(walk.protocol, Some(2..))
         && (walk.calls > 0
             || walk.completed_import
             || walk.crossed_frame.is_some()
-            || walk.end == WalkEnd::Budget)
+            || (walk.end == WalkEnd::Budget
+                && (walk.first_import_or_call.is_some() || walk.complete_pickles > 0)))
 }
 
 /// Whether input that no signature claims is still worth a report as a pickle.
 ///
 /// From protocol 2 a complete pickle or a reference is enough. Before it, text
 /// gets that far too, so a stream that claims nothing has to go on to the very
-/// end of the input, as a complete pickle or with something imported by name.
+/// end of the input, as a complete pickle or with something imported by name,
+/// or be longer than this walk, which is far longer than the signature's.
 pub(crate) fn reads_as_a_pickle(walk: &Walk) -> bool {
     let pickle = walk.complete_pickles > 0 || walk.first_import_or_call.is_some();
     if matches!(walk.protocol, Some(2..)) {
         return pickle;
     }
-    claims_as_text_pickle(walk) || (pickle && walk.end == WalkEnd::EndOfInput)
+    claims_as_text_pickle(walk)
+        || walk.end == WalkEnd::Budget
+        || (pickle && walk.end == WalkEnd::EndOfInput)
 }

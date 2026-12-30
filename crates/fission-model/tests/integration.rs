@@ -69,6 +69,36 @@ fn a_file_source_refuses_a_directory() {
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
 }
 
+/// `/dev/fd/N` is the caller's own descriptor on macOS, so reading through it
+/// must not move where the caller reads next, and starts where the caller is.
+#[cfg(unix)]
+#[test]
+fn reading_a_descriptor_path_does_not_move_the_descriptor() {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+
+    let (_directory, path) = common::temp_file(b"0123456789");
+    let mut held = std::fs::File::open(&path).unwrap();
+    let through = format!("/dev/fd/{}", held.as_raw_fd());
+    let mut source = FileSource::open(std::path::Path::new(&through)).unwrap();
+    let mut out = [0_u8; 3];
+    source.read_exact_at(4, &mut out).unwrap();
+    assert_eq!(held.stream_position().unwrap(), 0);
+    let mut all = Vec::new();
+    held.read_to_end(&mut all).unwrap();
+    assert_eq!(all, b"0123456789");
+
+    // On Linux the path opens the file anew, so only macOS starts further in.
+    if cfg!(target_os = "macos") {
+        held.seek(SeekFrom::Start(2)).unwrap();
+        let mut source = FileSource::open(std::path::Path::new(&through)).unwrap();
+        assert_eq!(source.len(), 8);
+        source.read_exact_at(0, &mut out).unwrap();
+        assert_eq!(&out, b"234");
+        assert_eq!(held.stream_position().unwrap(), 2);
+    }
+}
+
 /// Opening a FIFO blocks until a writer comes, so it must not be opened at all.
 #[cfg(unix)]
 #[test]

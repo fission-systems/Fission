@@ -522,6 +522,21 @@ fn a_raw_image_that_starts_like_a_model_runs_in_the_sandbox() {
     assert_eq!(body["data"]["metrics"]["instructions"], 10, "{body}");
 }
 
+/// On macOS `/dev/stdin` is the caller's own descriptor, so what the model
+/// check reads must still be there for the load.
+#[cfg(unix)]
+#[test]
+fn a_program_on_standard_input_is_still_loaded() {
+    let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(PROGRAM);
+    for name in ["info", "list"] {
+        let output = command(&[name, "/dev/stdin"])
+            .stdin(std::fs::File::open(&program).expect("open the program"))
+            .output()
+            .expect("run fission_cli");
+        assert!(output.status.success(), "{name}: {output:?}");
+    }
+}
+
 #[test]
 fn a_model_member_of_a_zip_is_refused() {
     let inputs = Inputs::new();
