@@ -173,6 +173,7 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
         "address": hex(address),
         "args": call_args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),
     });
+    let unanswered_before = harness.unanswered_operations();
     let result = match args.stub_calls {
         None => outcome_json(&harness.call(address, &call_args)?),
         Some(value) => {
@@ -184,6 +185,16 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
             result
         }
     };
+    // The harness runs on past what nothing answers, with a zero in place of
+    // the value: a result computed after that is not the function's.
+    let unanswered = harness.unanswered_operations_since(&unanswered_before);
+    if !unanswered.is_empty() {
+        let names: Vec<&str> = unanswered.keys().map(String::as_str).collect();
+        anyhow::bail!(
+            "the call reached operations the emulator does not answer ({}); its result would be made up",
+            names.join(", ")
+        );
+    }
     if let (Value::Object(report), Value::Object(result)) = (&mut report, result) {
         report.extend(result);
     }

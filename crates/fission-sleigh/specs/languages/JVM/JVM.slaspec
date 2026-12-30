@@ -451,10 +451,10 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 :d2i		is (in_table_switch=0 & in_lookup_switch=0 & op=0x8e)
 {
 	_double :$(DOUBLE_SIZE) = 0;
-	_int :$(DOUBLE_SIZE) = 0;
+	_int :$(SIZE) = 0;
 	pop2(_double);
-	_int = round(_double);
-	push(_int:$(SIZE));
+	_int = trunc(_double);
+	push(_int);
 }
 
 #this is not exactly the algorithm that the JVM uses to convert doubles to longs
@@ -463,7 +463,7 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 	_double :$(DOUBLE_SIZE) = 0;
 	_long :$(DOUBLE_SIZE) = 0;
 	pop2(_double);
-	_long = round(_double);
+	_long = trunc(_double);
 	push2(_long);
 }
 
@@ -509,7 +509,7 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 	_result :$(SIZE) = 0;
 	pop2(_value2);
 	pop2(_value1);
-	_result = zext(_value1 f> _value2) + zext(_value1 f>= _value2) - 1;
+	_result = zext(_value1 f> _value2) + zext(_value1 f>= _value2) - 1 + 2 * zext(nan(_value1) || nan(_value2));
 	push(_result);
 }
 
@@ -763,7 +763,7 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 	_value :$(SIZE) = 0;
 	_result :$(SIZE) = 0;
 	pop(_value);
-	_result = round(_value);
+	_result = trunc(_value);
 	push(_result);
 }
 
@@ -771,11 +771,9 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 :f2l		is (in_table_switch=0 & in_lookup_switch=0 & op=0x8c)
 {
 	_value :$(SIZE) = 0;
-	_value2 :$(DOUBLE_SIZE) = 0;
 	_result :$(DOUBLE_SIZE) = 0;
 	pop(_value);
-	_value2 = float2float(_value);
-	_result = round(_value2);
+	_result = trunc(_value);
 	push2(_result);
 }
 
@@ -821,7 +819,7 @@ Default:"default" addr is defaultbyte1; defaultbyte2; defaultbyte3; defaultbyte4
 	_result :$(SIZE) = 0;
 	pop(_value2);
 	pop(_value1);
-	_result = zext(_value1 f> _value2) + zext(_value1 f>= _value2) - 1;
+	_result = zext(_value1 f> _value2) + zext(_value1 f>= _value2) - 1 + 2 * zext(nan(_value1) || nan(_value2));
 	push(_result);
 }
 

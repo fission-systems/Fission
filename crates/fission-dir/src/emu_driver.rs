@@ -1380,6 +1380,29 @@ impl EmulatorHarness {
             .collect()
     }
 
+    /// Everything the machine has run past without an answer since it was
+    /// built: userops, HLE stubs and syscalls nothing implements, and p-code
+    /// opcodes the evaluator does not execute. A value computed after one of
+    /// these is made up, so a caller that reports a result takes this before a
+    /// run and refuses the result when [`Self::unanswered_operations_since`]
+    /// says the run added to it.
+    pub fn unanswered_operations(&self) -> BTreeMap<String, u64> {
+        let mut all = unanswered_counts(&self.emu.metrics);
+        for (opcode, &count) in &self.emu.metrics.unimplemented_opcodes {
+            all.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
+        }
+        all
+    }
+
+    /// What the machine has run past since `before`, a result of
+    /// [`Self::unanswered_operations`].
+    pub fn unanswered_operations_since(
+        &self,
+        before: &BTreeMap<String, u64>,
+    ) -> BTreeMap<String, u64> {
+        unanswered_since(before, &self.unanswered_operations())
+    }
+
     /// Call `address` with `args` (in declared-parameter order, restricted
     /// by the caller to `Bool`/`Int`-typed parameters -- see this crate's
     /// scope notes), and read back the real return value. Restores the
@@ -2594,6 +2617,12 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
+        if !args.is_empty() && !self.emu.arch.cc.takes_call_arguments() {
+            bail!(
+                "passing arguments is not modeled for {}: the method would not see them",
+                self.emu.arch.name
+            );
+        }
         let normalized = self.emu.normalize_low_bit_code_entry(address);
         let address = self.guest_addr(normalized);
         self.last_call_args = args.to_vec();

@@ -254,6 +254,8 @@ goto32: reloc is A_BITS_0_31_S  [ reloc = inst_start + ( A_BITS_0_31_S     ); ] 
 
 # Special op which injects correct p-code for invoke*_range instructions
 # It takes two arguments: 1) is the number of parameters for the method 2) is the starting register
+define pcodeop fremOp;
+define pcodeop dremOp;
 define pcodeop moveRangeToIV;
 
 define pcodeop monitorEnter;
@@ -877,7 +879,7 @@ define pcodeop breakpoint;
 
 :cmpg_float registerA8,registerB8,registerC8 is inst0=0x2e ; registerA8 ; registerB8 ; registerC8
 {
-	registerA8 = zext( registerC8 f<= registerB8) + zext( registerC8 f< registerB8) - 1;
+	registerA8 = zext( registerC8 f<= registerB8) + zext( registerC8 f< registerB8) - 1 + 2 * zext( nan(registerB8) || nan(registerC8));
 }
 
 :cmpl_double registerA8,registerB8w,registerC8w is inst0=0x2f ; registerA8 ; registerB8w ; registerC8w
@@ -887,7 +889,7 @@ define pcodeop breakpoint;
 
 :cmpg_double registerA8,registerB8w,registerC8w is inst0=0x30 ; registerA8 ; registerB8w ; registerC8w
 {
-	registerA8 = zext( registerC8w f<= registerB8w) + zext( registerC8w f< registerB8w) - 1;
+	registerA8 = zext( registerC8w f<= registerB8w) + zext( registerC8w f< registerB8w) - 1 + 2 * zext( nan(registerB8w) || nan(registerC8w));
 }
 
 :cmp_long registerA8,registerB8w,registerC8w is inst0=0x31 ; registerA8 ; registerB8w ; registerC8w
@@ -1564,9 +1566,9 @@ define pcodeop breakpoint;
 	registerA4 = f-registerB4;
 }
 
-:neg_double registerA4,registerB4 is inst0=0x80 ; registerA4 & registerB4
+:neg_double registerA4w,registerB4w is inst0=0x80 ; registerA4w & registerB4w
 {
-	registerA4 = f-registerB4;
+	registerA4w = f-registerB4w;
 }
 
 :int_to_long registerA4w,registerB4 is inst0=0x81 ; registerA4w & registerB4
@@ -1687,15 +1689,15 @@ define pcodeop breakpoint;
 }
 :shl_int		registerA8,registerB8,registerC8 is inst0=0x98 ; registerA8 ; registerB8 ; registerC8
 {
-	registerA8 = registerB8 << registerC8;
+	registerA8 = registerB8 << (registerC8 & 0x1f);
 }
 :shr_int		registerA8,registerB8,registerC8 is inst0=0x99 ; registerA8 ; registerB8 ; registerC8
 {
-	registerA8 = registerB8 s>> registerC8;
+	registerA8 = registerB8 s>> (registerC8 & 0x1f);
 }
 :ushr_int		registerA8,registerB8,registerC8 is inst0=0x9a ; registerA8 ; registerB8 ; registerC8
 {
-	registerA8 = registerB8 >> registerC8;
+	registerA8 = registerB8 >> (registerC8 & 0x1f);
 }
 :add_long		registerA8w,registerB8w,registerC8w is inst0=0x9b ; registerA8w ; registerB8w ; registerC8w
 {
@@ -1731,15 +1733,15 @@ define pcodeop breakpoint;
 }
 :shl_long		registerA8w,registerB8w,registerC8 is inst0=0xa3 ; registerA8w ; registerB8w ; registerC8
 {
-	registerA8w = registerB8w << registerC8;
+	registerA8w = registerB8w << (registerC8 & 0x3f);
 }
 :shr_long		registerA8w,registerB8w,registerC8 is inst0=0xa4 ; registerA8w ; registerB8w ; registerC8
 {
-	registerA8w = registerB8w s>> registerC8;
+	registerA8w = registerB8w s>> (registerC8 & 0x3f);
 }
 :ushr_long		registerA8w,registerB8w,registerC8 is inst0=0xa5 ; registerA8w ; registerB8w ; registerC8
 {
-	registerA8w = registerB8w >> registerC8;
+	registerA8w = registerB8w >> (registerC8 & 0x3f);
 }
 :add_float		registerA8,registerB8,registerC8 is inst0=0xa6 ; registerA8 ; registerB8 ; registerC8
 {
@@ -1759,7 +1761,7 @@ define pcodeop breakpoint;
 }
 :rem_float		registerA8,registerB8,registerC8 is inst0=0xaa ; registerA8 ; registerB8 ; registerC8
 {
-	registerA8 = registerB8 s% registerC8;#TODO how to tell floating point??
+	registerA8 = fremOp(registerB8, registerC8);
 }
 :add_double		registerA8w,registerB8w,registerC8w is inst0=0xab ; registerA8w ; registerB8w ; registerC8w
 {
@@ -1779,7 +1781,7 @@ define pcodeop breakpoint;
 }
 :rem_double		registerA8w,registerB8w,registerC8w is inst0=0xaf ; registerA8w ; registerB8w ; registerC8w
 {
-	registerA8w = registerB8w s% registerC8w;#TODO how to tell floating point??
+	registerA8w = dremOp(registerB8w, registerC8w);
 } 
 
 #------------------------------------------------------------------------------------
@@ -1825,15 +1827,15 @@ define pcodeop breakpoint;
 }
 :shl_int_2addr registerA4,registerB4 is inst0=0xb8 ; registerA4 & registerB4
 {
-	registerA4 = registerA4 << registerB4;
+	registerA4 = registerA4 << (registerB4 & 0x1f);
 }
 :shr_int_2addr registerA4,registerB4 is inst0=0xb9 ; registerA4 & registerB4
 {
-	registerA4 = registerA4 s>> registerB4;
+	registerA4 = registerA4 s>> (registerB4 & 0x1f);
 }
 :ushr_int_2addr registerA4,registerB4 is inst0=0xba ; registerA4 & registerB4
 {
-	registerA4 = registerA4 >> registerB4;
+	registerA4 = registerA4 >> (registerB4 & 0x1f);
 }
 :add_long_2addr registerA4w,registerB4w is inst0=0xbb ; registerA4w & registerB4w
 {
@@ -1869,15 +1871,15 @@ define pcodeop breakpoint;
 }
 :shl_long_2addr registerA4w,registerB4 is inst0=0xc3 ; registerA4w & registerB4
 {
-	registerA4w = registerA4w << registerB4;
+	registerA4w = registerA4w << (registerB4 & 0x3f);
 }
 :shr_long_2addr registerA4w,registerB4 is inst0=0xc4 ; registerA4w & registerB4
 {
-	registerA4w = registerA4w s>> registerB4;
+	registerA4w = registerA4w s>> (registerB4 & 0x3f);
 }
 :ushr_long_2addr registerA4w,registerB4 is inst0=0xc5 ; registerA4w & registerB4
 {
-	registerA4w = registerA4w >> registerB4;
+	registerA4w = registerA4w >> (registerB4 & 0x3f);
 }
 :add_float_2addr registerA4,registerB4 is inst0=0xc6 ; registerA4 & registerB4
 {
@@ -1897,7 +1899,7 @@ define pcodeop breakpoint;
 }
 :rem_float_2addr registerA4,registerB4 is inst0=0xca ; registerA4 & registerB4
 {
-	registerA4 = registerA4 s% registerB4;
+	registerA4 = fremOp(registerA4, registerB4);
 }
 :add_double_2addr registerA4w,registerB4w is inst0=0xcb ; registerA4w & registerB4w
 {
@@ -1917,7 +1919,7 @@ define pcodeop breakpoint;
 }
 :rem_double_2addr registerA4w,registerB4w is inst0=0xcf ; registerA4w & registerB4w
 {
-	registerA4w = registerA4w s% registerB4w;
+	registerA4w = dremOp(registerA4w, registerB4w);
 }
 
 #------------------------------------------------------------------------------------
@@ -2009,15 +2011,15 @@ define pcodeop breakpoint;
 }
 :shl_int_lit8 registerA8,registerB8,C_BITS_0_7_S is inst0=0xe0 ; registerA8 ; registerB8 ; C_BITS_0_7_S
 {
-	registerA8 = registerB8 << C_BITS_0_7_S;
+	registerA8 = registerB8 << (C_BITS_0_7_S & 0x1f);
 }
 :shr_int_lit8 registerA8,registerB8,C_BITS_0_7_S is inst0=0xe1 ; registerA8 ; registerB8 ; C_BITS_0_7_S
 {
-	registerA8 = registerB8 s>> C_BITS_0_7_S;
+	registerA8 = registerB8 s>> (C_BITS_0_7_S & 0x1f);
 }
 :ushr_int_lit8 registerA8,registerB8,C_BITS_0_7_S is inst0=0xe2 ; registerA8 ; registerB8 ; C_BITS_0_7_S
 {
-	registerA8 = registerB8 >> C_BITS_0_7_S; #TODO should this value be signed???
+	registerA8 = registerB8 >> (C_BITS_0_7_S & 0x1f); #TODO should this value be signed???
 }
 
 #------------------------------------------------------------------------------------

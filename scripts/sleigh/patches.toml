@@ -360,3 +360,13 @@ args = ["MIPS/mips64Instructions.sinc"]
 id = "alpha_store_conditional"
 form = "in-place"
 args = ["Alpha/alpha.sinc"]
+
+[[patch]]
+id = "jvm_float_semantics"
+form = "in-place"
+args = ["JVM/JVM.slaspec"]
+
+[[patch]]
+id = "dalvik_arithmetic_semantics"
+form = "in-place"
+args = ["Dalvik/Dalvik_Base.sinc"]
