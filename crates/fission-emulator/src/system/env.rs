@@ -283,9 +283,19 @@ impl OsEnvironment for SystemEnv {
                 m.mmu.invlpg(addr);
                 Ok(HleResult::Continue)
             }
-            "invpcid" => {
+            "invpcid" | "invlpga" => {
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 m.mmu.flush_tlb(true);
+                Ok(HleResult::Continue)
+            }
+            "clflush" | "monitor" | "monitorx" | "umonitor" => Ok(HleResult::Continue),
+            "mwait" | "mwaitx" | "umwait" | "tpause" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.cpu.halted = true;
+                Ok(HleResult::Continue)
+            }
+            "rdpmc" => {
+                emu.callother_result = 0;
                 Ok(HleResult::Continue)
             }
             "swapgs" => {
@@ -329,8 +339,9 @@ impl OsEnvironment for SystemEnv {
                         .cpu
                         .xcr0
                 };
-                // Write 512-byte FX area marker + 64-byte XSTATE header (`xstate_bv = xcr0`).
-                let mut area = vec![0u8; 576];
+                // Write 512-byte FX area + 64-byte XSTATE header (`xstate_bv = xcr0`) + optional 256-byte AVX area.
+                let area_len = if (xcr0 & 0x04) != 0 { 832 } else { 576 };
+                let mut area = vec![0u8; area_len];
                 area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // default MXCSR
                 area[512..520].copy_from_slice(&xcr0.to_le_bytes());
                 let ram = emu.state.ram_space();
@@ -401,6 +412,75 @@ impl OsEnvironment for SystemEnv {
                 emu.callother_result = ptr;
                 Ok(HleResult::Continue)
             }
+            "sysenter" => {
+                let (esp, eip, is_lm) = {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    let cs_sel = (m.cpu.msrs.sysenter_cs & 0xFFFF) as u16;
+                    let eip = m.cpu.msrs.sysenter_eip;
+                    let esp = m.cpu.msrs.sysenter_esp;
+                    if (cs_sel & 0xFFFC) == 0 || eip == 0 {
+                        emu.metrics
+                            .note_hle_miss("sysenter (IA32_SYSENTER_CS/EIP=0)");
+                        return Ok(HleResult::Continue);
+                    }
+                    let is_lm = (m.cpu.msrs.efer & crate::system::x86::efer::LMA) != 0;
+                    if is_lm {
+                        m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(cs_sel & !3, 0);
+                        m.cpu.ss =
+                            crate::system::x86::SegmentCache::flat_64_data((cs_sel + 8) & !3, 0);
+                    } else {
+                        m.cpu.cs = crate::system::x86::SegmentCache {
+                            selector: cs_sel & !3,
+                            base: 0,
+                            limit: 0xFFFF_FFFF,
+                            access: 0xC09A,
+                        };
+                        m.cpu.ss = crate::system::x86::SegmentCache {
+                            selector: (cs_sel + 8) & !3,
+                            base: 0,
+                            limit: 0xFFFF_FFFF,
+                            access: 0xC092,
+                        };
+                    }
+                    (esp, eip, is_lm)
+                };
+                // Clear IF (bit 9) and VM (bit 17) per Intel SDM Vol. 2B SYSENTER.
+                let live_rf = pack_live_rflags(emu);
+                unpack_live_rflags(
+                    emu,
+                    (live_rf & !(rflags::IF | (1 << 17))) | rflags::RESERVED1,
+                );
+                if is_lm {
+                    let _ = emu.write_register_u64("RSP", esp);
+                    return Ok(HleResult::JumpTo(eip));
+                }
+                let _ = emu.write_register_u64("ESP", u64::from(esp as u32));
+                return Ok(HleResult::JumpTo(u64::from(eip as u32)));
+            }
+            "sysexit" => {
+                // `ia.sinc` loads `RSP/ESP = RCX/ECX; RIP/EIP = RDX/EDX; return [RIP/EIP];`
+                // immediately after calling `sysexit()`.
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                let cs_sel = (m.cpu.msrs.sysenter_cs & 0xFFFF) as u16;
+                if (m.cpu.msrs.efer & crate::system::x86::efer::LMA) != 0 {
+                    m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code((cs_sel + 32) | 3, 3);
+                    m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((cs_sel + 40) | 3, 3);
+                } else {
+                    m.cpu.cs = crate::system::x86::SegmentCache {
+                        selector: (cs_sel + 16) | 3,
+                        base: 0,
+                        limit: 0xFFFF_FFFF,
+                        access: 0xC0FA,
+                    };
+                    m.cpu.ss = crate::system::x86::SegmentCache {
+                        selector: (cs_sel + 24) | 3,
+                        base: 0,
+                        limit: 0xFFFF_FFFF,
+                        access: 0xC0F2,
+                    };
+                }
+                Ok(HleResult::Continue)
+            }
             "sysret" => {
                 let r11 = emu.read_register_u64("R11").unwrap_or(rflags::RESERVED1);
                 let restored = (r11 & 0x003C_7FD7) | rflags::RESERVED1;
@@ -456,6 +536,16 @@ impl OsEnvironment for SystemEnv {
                     } else {
                         m.cpu.tr.selector = sel;
                     }
+                }
+                Ok(HleResult::Continue)
+            }
+            "LocalDescriptorTableRegister" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if input_vals.is_empty() {
+                    emu.callother_result = u64::from(m.cpu.ldtr.selector);
+                } else {
+                    let sel = arg(0) as u16;
+                    m.cpu.ldtr.selector = sel;
                 }
                 Ok(HleResult::Continue)
             }
@@ -731,5 +821,85 @@ mod tests {
         assert_eq!(m.cpu.idtr.base, IDT_BASE, "idtr={:?}", m.cpu.idtr);
         assert_eq!(m.cpu.tr.selector, 0x28);
         assert_eq!(m.cpu.tr.base, TSS_BASE);
+    }
+
+    #[test]
+    fn x64_sysenter_and_sysexit_transition_rings_and_stack() {
+        // Program IA32_SYSENTER_CS=0x08, ESP=0x60_2000, EIP=0x10_0100;
+        // execute STI -> SYSENTER -> handler records RSP & IF=0 -> SYSEXIT back.
+        let mut code = vec![0x90u8; 0x124];
+        let entry: &[u8] = &[
+            0xB9, 0x74, 0x01, 0x00, 0x00, // mov ecx, IA32_SYSENTER_CS (0x174)
+            0xB8, 0x08, 0x00, 0x00, 0x00, // mov eax, 0x08
+            0x31, 0xD2, // xor edx, edx
+            0x0F, 0x30, // wrmsr
+            0xB9, 0x75, 0x01, 0x00, 0x00, // mov ecx, IA32_SYSENTER_ESP (0x175)
+            0xB8, 0x00, 0x20, 0x60, 0x00, // mov eax, 0x602000
+            0x31, 0xD2, // xor edx, edx
+            0x0F, 0x30, // wrmsr
+            0xB9, 0x76, 0x01, 0x00, 0x00, // mov ecx, IA32_SYSENTER_EIP (0x176)
+            0xB8, 0x00, 0x01, 0x10, 0x00, // mov eax, 0x100100
+            0x31, 0xD2, // xor edx, edx
+            0x0F, 0x30, // wrmsr
+            0xFB, // sti
+            0x0F, 0x34, // sysenter
+        ];
+        code[..entry.len()].copy_from_slice(entry);
+        let handler: &[u8] = &[
+            0x49, 0x89, 0xE0, // mov r8, rsp
+            0xB9, 0x00, 0x30, 0x60, 0x00, // mov ecx, 0x603000 (user rsp)
+            0xBA, 0x20, 0x01, 0x10, 0x00, // mov edx, 0x100120 (user rip)
+            0x48, 0x0F, 0x35, // sysexitq
+        ];
+        code[0x100..0x100 + handler.len()].copy_from_slice(handler);
+        // Landing at 0x100120: mov r9, rsp; nop (stops at 0x100124).
+        code[0x120..0x124].copy_from_slice(&[0x49, 0x89, 0xE1, 0x90]);
+
+        let mut machine = PcMachine::new(0x0080_0000).unwrap();
+        machine.cpu.cr0 &= !crate::system::x86::cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("sysenter.bin".into(), DataBuffer::Heap(code.clone()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: 0x1000,
+                    file_offset: 0,
+                    file_size: code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let end = CODE_BASE + 0x123;
+        emu.set_breakpoint(end);
+        let _ = emu.run_until_pc(end).unwrap();
+
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x60_2000);
+        assert_eq!(emu.read_register_u64("R9").unwrap(), 0x60_3000);
+        assert_eq!(emu.read_register_u64("IF").unwrap_or(1), 0);
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.cs.selector, (0x08 + 32) | 3);
+        assert_eq!(m.cpu.ss.selector, (0x08 + 40) | 3);
     }
 }

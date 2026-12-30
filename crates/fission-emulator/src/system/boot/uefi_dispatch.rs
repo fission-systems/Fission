@@ -66,6 +66,10 @@ pub enum UefiServiceId {
     BsSetWatchdogTimer = 40,
     RsGetNextVariableName = 41,
     RsQueryVariableInfo = 42,
+    BsSetTimer = 43,
+    BsSignalEvent = 44,
+    BsCloseEvent = 45,
+    BsCheckEvent = 46,
 }
 
 impl UefiServiceId {
@@ -121,6 +125,10 @@ impl UefiServiceId {
             40 => Some(Self::BsSetWatchdogTimer),
             41 => Some(Self::RsGetNextVariableName),
             42 => Some(Self::RsQueryVariableInfo),
+            43 => Some(Self::BsSetTimer),
+            44 => Some(Self::BsSignalEvent),
+            45 => Some(Self::BsCloseEvent),
+            46 => Some(Self::BsCheckEvent),
             _ => None,
         }
     }
@@ -386,11 +394,11 @@ pub fn install_uefi_dispatch_env(
         (0x40, UefiServiceId::BsAllocatePool),
         (0x48, UefiServiceId::BsFreePool),
         (0x50, UefiServiceId::BsCreateEvent),
-        (0x58, UefiServiceId::BsEventNoop), // SetTimer
+        (0x58, UefiServiceId::BsSetTimer),
         (0x60, UefiServiceId::BsWaitForEvent),
-        (0x68, UefiServiceId::BsEventNoop), // SignalEvent
-        (0x70, UefiServiceId::BsEventNoop), // CloseEvent
-        (0x78, UefiServiceId::BsEventNoop), // CheckEvent
+        (0x68, UefiServiceId::BsSignalEvent),
+        (0x70, UefiServiceId::BsCloseEvent),
+        (0x78, UefiServiceId::BsCheckEvent),
         (0x98, UefiServiceId::BsHandleProtocol),
         (0xB0, UefiServiceId::BsLocateHandle),
         (0xE8, UefiServiceId::BsExitBootServices),
@@ -470,6 +478,40 @@ pub fn install_uefi_dispatch_env(
     };
     let fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
     Ok((env, fw))
+}
+
+fn dispatch_wait_for_event(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    count: u64,
+    events_ptr: u64,
+    index_ptr: u64,
+) -> u64 {
+    if count == 0 || events_ptr == 0 || index_ptr == 0 || count > 1024 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mut handles = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let mut raw = [0u8; 8];
+        if bus
+            .read_phys_bytes(events_ptr.wrapping_add(i * 8), &mut raw)
+            .is_err()
+        {
+            return EFI_INVALID_PARAMETER;
+        }
+        handles.push(u64::from_le_bytes(raw));
+    }
+    match fw.wait_for_event(&handles) {
+        Ok(idx)
+            if bus
+                .write_phys_bytes(index_ptr, &(idx as u64).to_le_bytes())
+                .is_ok() =>
+        {
+            EFI_SUCCESS
+        }
+        Ok(_) => EFI_INVALID_PARAMETER,
+        Err(status) => status,
+    }
 }
 
 /// Dispatch a trapped Win64 ABI UEFI firmware call (`RCX, RDX, R8, R9, [RSP+0x28]`),
@@ -794,17 +836,19 @@ pub fn dispatch_uefi_call(
             if event_ptr == 0 {
                 return EFI_INVALID_PARAMETER;
             }
-            let handle = fw.create_event();
+            let handle = fw.create_event_typed(rcx as u32);
             let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
             EFI_SUCCESS
         }
-        UefiServiceId::BsEventNoop => EFI_SUCCESS,
-        UefiServiceId::BsWaitForEvent => {
-            if r8 != 0 {
-                let _ = bus.write_phys_bytes(r8, &0u64.to_le_bytes());
-            }
-            EFI_SUCCESS
+        UefiServiceId::BsSetTimer => {
+            // Win64 ABI: RCX=Event, RDX=Type, R8=TriggerTime
+            fw.set_timer(rcx, rdx as u32, r8)
         }
+        UefiServiceId::BsSignalEvent => fw.signal_event(rcx),
+        UefiServiceId::BsCloseEvent => fw.close_event(rcx),
+        UefiServiceId::BsCheckEvent => fw.check_event(rcx),
+        UefiServiceId::BsEventNoop => EFI_SUCCESS,
+        UefiServiceId::BsWaitForEvent => dispatch_wait_for_event(fw, bus, rcx, rdx, r8),
         UefiServiceId::BsLocateHandle => {
             // SearchType == 2 (ByProtocol); return handle 1 if protocol exists.
             if rcx != 2 {
@@ -1447,6 +1491,7 @@ mod tests {
         let bs = env.boot_services;
         let create_ev = bus.read_phys_u64(bs + 0x50);
         let wait_ev = bus.read_phys_u64(bs + 0x60);
+        let signal_ev = bus.read_phys_u64(bs + 0x68);
         let close_ev = bus.read_phys_u64(bs + 0x70);
         let loc_hb = bus.read_phys_u64(bs + 0x138);
 
@@ -1464,7 +1509,34 @@ mod tests {
             ),
             EFI_SUCCESS
         );
-        assert_ne!(bus.read_phys_u64(0x13_0700), 0);
+        let ev = bus.read_phys_u64(0x13_0700);
+        assert_ne!(ev, 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(wait_ev).unwrap(),
+                1,
+                0x13_0700,
+                0x13_0708,
+                0,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_READY
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(signal_ev).unwrap(),
+                ev,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
         assert_eq!(
             dispatch_uefi_call(
                 &mut fw,
@@ -1479,7 +1551,6 @@ mod tests {
             EFI_SUCCESS
         );
         assert_eq!(bus.read_phys_u64(0x13_0708), 0);
-        let ev = bus.read_phys_u64(0x13_0700);
         assert_eq!(
             dispatch_uefi_call(
                 &mut fw,
@@ -2312,6 +2383,373 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
                 guid_ptr,
                 0,
                 0,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn uefi_event_lifecycle_create_timer_signal_check_wait_close() {
+        use crate::system::boot::uefi_services::{EFI_NOT_READY, EVT_NOTIFY_SIGNAL, EVT_TIMER};
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let gop_addr = gop.install(&mut bus, 0x10_0000).unwrap();
+        let mut fw = UefiFirmware::new(0x20_0000, 0x10_0000, gop, gop_addr);
+
+        let rsp = 0x16_0000u64;
+        let out_ev = 0x16_0100u64;
+        let ev_array = 0x16_0200u64;
+        let out_idx = 0x16_0300u64;
+        bus.write_phys_u64(rsp + 0x28, out_ev);
+
+        // Create plain event.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEvent,
+                0,
+                4,
+                0,
+                0,
+                rsp
+            ),
+            EFI_SUCCESS
+        );
+        let ev_plain = bus.read_phys_u64(out_ev);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_NOT_READY
+        );
+        // SetTimer rejects non-EVT_TIMER handle.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSetTimer,
+                ev_plain,
+                2,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // Signal -> CheckEvent returns EFI_SUCCESS once and clears signaled state.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSignalEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_NOT_READY
+        );
+
+        // Create timer event, test relative 0 tick firing & cancel.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEvent,
+                u64::from(EVT_TIMER),
+                4,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        let ev_timer = bus.read_phys_u64(out_ev);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSetTimer,
+                ev_timer,
+                2, // TimerRelative
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        // One-shot timer disarms after firing.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_NOT_READY
+        );
+
+        // Periodic timer stays armed across CheckEvent.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSetTimer,
+                ev_timer,
+                1, // TimerPeriodic
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+
+        // WaitForEvent returns index of signaled event and clears it; unsignaled returns EFI_NOT_READY.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSetTimer,
+                ev_timer,
+                0, // TimerCancel
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_u64(ev_array, ev_plain);
+        bus.write_phys_u64(ev_array + 8, ev_timer);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsWaitForEvent,
+                2,
+                ev_array,
+                out_idx,
+                0,
+                rsp,
+            ),
+            EFI_NOT_READY
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSignalEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsWaitForEvent,
+                2,
+                ev_array,
+                out_idx,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(out_idx), 1);
+
+        // WaitForEvent falls back to active non-zero timer so timeout waits never hang.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsSetTimer,
+                ev_timer,
+                2,
+                10_000,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_timer,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_NOT_READY
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsWaitForEvent,
+                2,
+                ev_array,
+                out_idx,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(out_idx), 1);
+
+        // EVT_NOTIFY_SIGNAL cannot be waited/checked directly.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCreateEvent,
+                u64::from(EVT_NOTIFY_SIGNAL),
+                8,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        let ev_notify = bus.read_phys_u64(out_ev);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_notify,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // CloseEvent removes handle; second close/check returns EFI_INVALID_PARAMETER.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCloseEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCloseEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsCheckEvent,
+                ev_plain,
+                0,
+                0,
+                0,
+                rsp,
             ),
             EFI_INVALID_PARAMETER
         );

@@ -88,7 +88,7 @@ pub struct MultibootPlan {
     pub info_ebx: u32,
 }
 
-/// Load a Multiboot1 image carrying a.out kludge addresses into `bus`.
+/// Load a Multiboot1 image (ELF32 `PT_LOAD` segments or a.out kludge) into `bus`.
 pub fn load_multiboot1(
     bus: &mut SystemBus,
     image: &[u8],
@@ -96,47 +96,13 @@ pub fn load_multiboot1(
     ram_bytes: u64,
 ) -> Result<MultibootPlan, MultibootError> {
     let header = MultibootHeader::find(image)?;
-    if (header.flags & FLAG_AOUT_KLUDGE) == 0 {
-        return Err(MultibootError::MissingLoadAddresses);
-    }
-    if header.load_addr > header.header_addr {
-        return Err(MultibootError::InvalidRange);
-    }
-    let file_start = header
-        .offset
-        .checked_sub((header.header_addr - header.load_addr) as usize)
-        .ok_or(MultibootError::InvalidRange)?;
-    let load_len = if header.load_end_addr == 0 {
-        image.len().saturating_sub(file_start)
-    } else if header.load_end_addr < header.load_addr {
-        return Err(MultibootError::InvalidRange);
+    let entry_eip = if (header.flags & FLAG_AOUT_KLUDGE) != 0 {
+        load_aout_kludge(bus, image, &header)?
+    } else if image.starts_with(b"\x7FELF") {
+        load_elf32_segments(bus, image)?
     } else {
-        (header.load_end_addr - header.load_addr) as usize
+        return Err(MultibootError::MissingLoadAddresses);
     };
-    let file_end = file_start
-        .checked_add(load_len)
-        .filter(|&e| e <= image.len())
-        .ok_or(MultibootError::InvalidRange)?;
-
-    bus.load_phys_bytes(u64::from(header.load_addr), &image[file_start..file_end])?;
-
-    // Zero-fill `.bss` range `[bss_start, bss_end_addr)` per Multiboot1 §3.1.3.
-    if header.bss_end_addr != 0 {
-        let bss_start = u64::from(header.load_addr)
-            .checked_add(load_len as u64)
-            .ok_or(MultibootError::InvalidRange)?;
-        let bss_end = u64::from(header.bss_end_addr);
-        if bss_end < bss_start {
-            return Err(MultibootError::InvalidRange);
-        }
-        let mut cur = bss_start;
-        let zeros = [0u8; 4096];
-        while cur < bss_end {
-            let chunk = ((bss_end - cur) as usize).min(zeros.len());
-            bus.load_phys_bytes(cur, &zeros[..chunk])?;
-            cur += chunk as u64;
-        }
-    }
 
     // Write NUL-terminated command line.
     let mut cmd = cmdline.as_bytes().to_vec();
@@ -176,11 +142,118 @@ pub fn load_multiboot1(
     bus.load_phys_bytes(MULTIBOOT_INFO_ADDR, &mbi)?;
 
     Ok(MultibootPlan {
-        entry_eip: header.entry_addr,
+        entry_eip,
         header,
         magic_eax: MULTIBOOT1_BOOTLOADER_MAGIC,
         info_ebx: MULTIBOOT_INFO_ADDR as u32,
     })
+}
+
+fn zero_phys_range(bus: &mut SystemBus, start: u64, end: u64) -> Result<(), MultibootError> {
+    if end < start {
+        return Err(MultibootError::InvalidRange);
+    }
+    let mut cur = start;
+    let zeros = [0u8; 4096];
+    while cur < end {
+        let chunk = ((end - cur) as usize).min(zeros.len());
+        bus.load_phys_bytes(cur, &zeros[..chunk])?;
+        cur += chunk as u64;
+    }
+    Ok(())
+}
+
+fn load_aout_kludge(
+    bus: &mut SystemBus,
+    image: &[u8],
+    header: &MultibootHeader,
+) -> Result<u32, MultibootError> {
+    if header.load_addr > header.header_addr {
+        return Err(MultibootError::InvalidRange);
+    }
+    let file_start = header
+        .offset
+        .checked_sub((header.header_addr - header.load_addr) as usize)
+        .ok_or(MultibootError::InvalidRange)?;
+    let load_len = if header.load_end_addr == 0 {
+        image.len().saturating_sub(file_start)
+    } else if header.load_end_addr < header.load_addr {
+        return Err(MultibootError::InvalidRange);
+    } else {
+        (header.load_end_addr - header.load_addr) as usize
+    };
+    let file_end = file_start
+        .checked_add(load_len)
+        .filter(|&e| e <= image.len())
+        .ok_or(MultibootError::InvalidRange)?;
+
+    bus.load_phys_bytes(u64::from(header.load_addr), &image[file_start..file_end])?;
+    if header.bss_end_addr != 0 {
+        let bss_start = u64::from(header.load_addr)
+            .checked_add(load_len as u64)
+            .ok_or(MultibootError::InvalidRange)?;
+        zero_phys_range(bus, bss_start, u64::from(header.bss_end_addr))?;
+    }
+    Ok(header.entry_addr)
+}
+
+fn load_elf32_segments(bus: &mut SystemBus, image: &[u8]) -> Result<u32, MultibootError> {
+    const PT_LOAD: u32 = 1;
+    // ELF32 little-endian header validation.
+    if image.len() < 52 || image[4] != 1 || image[5] != 1 {
+        return Err(MultibootError::InvalidRange);
+    }
+    let u16_at = |o: usize| u16::from_le_bytes([image[o], image[o + 1]]);
+    let u32_at =
+        |o: usize| u32::from_le_bytes([image[o], image[o + 1], image[o + 2], image[o + 3]]);
+    let entry = u32_at(24);
+    let phoff = u32_at(28) as usize;
+    let phentsize = u16_at(42) as usize;
+    let phnum = u16_at(44) as usize;
+    if phentsize < 32 {
+        return Err(MultibootError::InvalidRange);
+    }
+    let mut loaded_any = false;
+    for i in 0..phnum {
+        let off = i
+            .checked_mul(phentsize)
+            .and_then(|d| phoff.checked_add(d))
+            .ok_or(MultibootError::InvalidRange)?;
+        if off + 32 > image.len() {
+            return Err(MultibootError::InvalidRange);
+        }
+        if u32_at(off) != PT_LOAD {
+            continue;
+        }
+        let p_offset = u32_at(off + 4) as usize;
+        let p_paddr = u64::from(u32_at(off + 12));
+        let p_filesz = u32_at(off + 16) as usize;
+        let p_memsz = u32_at(off + 20) as usize;
+        if p_memsz < p_filesz {
+            return Err(MultibootError::InvalidRange);
+        }
+        let end = p_offset
+            .checked_add(p_filesz)
+            .filter(|&e| e <= image.len())
+            .ok_or(MultibootError::InvalidRange)?;
+        if p_filesz > 0 {
+            bus.load_phys_bytes(p_paddr, &image[p_offset..end])?;
+        }
+        if p_memsz > p_filesz {
+            let bss_start = p_paddr
+                .checked_add(p_filesz as u64)
+                .ok_or(MultibootError::InvalidRange)?;
+            let bss_end = p_paddr
+                .checked_add(p_memsz as u64)
+                .ok_or(MultibootError::InvalidRange)?;
+            zero_phys_range(bus, bss_start, bss_end)?;
+        }
+        loaded_any = true;
+    }
+    if !loaded_any {
+        return Err(MultibootError::InvalidRange);
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -214,5 +287,201 @@ mod tests {
         assert_eq!(bus.read_phys_u8(0x10_0040), 0xF4);
         assert_eq!(bus.read_phys_u64(0x10_0100), 0);
         assert_eq!(bus.read_phys_u32(MULTIBOOT_INFO_ADDR + 4), 640);
+    }
+
+    #[test]
+    fn clang_multiboot1_elf32_matches_qemu_serial_output_if_available() {
+        use std::process::Command;
+        let has_tool = |name: &str| {
+            Command::new(name)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !has_tool("clang") || !has_tool("ld.lld") || !has_tool("qemu-system-x86_64") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("fission_mb_qemu_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("kernel.c");
+        let ld_path = dir.join("link.ld");
+        let obj_path = dir.join("kernel.o");
+        let elf_path = dir.join("kernel.elf");
+
+        // Freestanding 32-bit Multiboot1 ELF32 kernel exercising:
+        // - `.bss` zero-fill verification
+        // - Direct C calls, indirect function-pointer call, loop checksum
+        // - COM1 serial output (`0x3F8`)
+        // - ACPI PM1a S5 poweroff (`0x604 = 0x2000`)
+        let c_src = r#"
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+
+__attribute__((section(".multiboot"), used))
+const u32 mb_header[3] = { 0x1BADB002u, 0u, (u32)(0u - 0x1BADB002u) };
+
+static volatile u32 bss_word;
+static u8 stack[4096] __attribute__((aligned(16)));
+
+static inline void outb(u16 port, u8 val) {
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+static inline void outw(u16 port, u16 val) {
+    __asm__ volatile("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+static void putc(char c) { outb(0x3F8, (u8)c); }
+static void puts(const char *s) { while (*s) putc(*s++); }
+static u32 add3(u32 x) { return x + 3u; }
+static u32 add7(u32 x) { return x + 7u; }
+static u32 (*volatile fn_ptr)(u32) = add7;
+
+static void puthex(u32 v) {
+    const char *hex = "0123456789ABCDEF";
+    for (int i = 28; i >= 0; i -= 4) putc(hex[(v >> i) & 0xFu]);
+}
+
+void kmain(u32 magic) {
+    u32 acc = 0;
+    for (u32 i = 0; i < 100u; i++) {
+        acc = add3(acc);
+        acc = fn_ptr(acc);
+    }
+    puts(magic == 0x2BADB002u ? "MB1=OK " : "MB1=ERR ");
+    puts(bss_word == 0u ? "BSS=OK " : "BSS=ERR ");
+    puts("SUM=");
+    puthex(acc);
+    putc('\n');
+    outw(0x604, 0x2000);
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
+__attribute__((naked)) void _start(void) {
+    __asm__ volatile(
+        "mov %0, %%esp\n"
+        "push %%eax\n"
+        "call kmain\n"
+        "cli; hlt\n"
+        : : "c"(&stack[sizeof(stack)])
+    );
+}
+"#;
+        let ld_src = r#"
+ENTRY(_start)
+SECTIONS {
+    . = 0x100000;
+    .multiboot ALIGN(4) : { KEEP(*(.multiboot)) }
+    .text ALIGN(16) : { *(.text*) }
+    .rodata ALIGN(16) : { *(.rodata*) }
+    .data ALIGN(16) : { *(.data*) }
+    .bss ALIGN(16) : { *(COMMON) *(.bss*) }
+}
+"#;
+        std::fs::write(&src_path, c_src).unwrap();
+        std::fs::write(&ld_path, ld_src).unwrap();
+
+        let cc = Command::new("clang")
+            .args([
+                "-target",
+                "i686-unknown-none-elf",
+                "-O2",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-fno-pic",
+                "-c",
+            ])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let ld = Command::new("ld.lld")
+            .arg("-T")
+            .arg(&ld_path)
+            .arg("-o")
+            .arg(&elf_path)
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            ld.status.success(),
+            "ld.lld failed: {}",
+            String::from_utf8_lossy(&ld.stderr)
+        );
+        let elf_bytes = std::fs::read(&elf_path).unwrap();
+
+        // 1) Oracle: real qemu-system-x86_64 (-machine q35 -kernel).
+        let q_out = Command::new("qemu-system-x86_64")
+            .args([
+                "-machine",
+                "q35",
+                "-m",
+                "16M",
+                "-no-reboot",
+                "-monitor",
+                "none",
+                "-serial",
+                "stdio",
+                "-display",
+                "none",
+                "-kernel",
+            ])
+            .arg(&elf_path)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            q_out.status.success(),
+            "qemu failed: {}",
+            String::from_utf8_lossy(&q_out.stderr)
+        );
+        let qemu_serial = q_out.stdout;
+        assert_eq!(qemu_serial, b"MB1=OK BSS=OK SUM=000003E8\n");
+
+        // 2a) Subject: pure interpreter (no JIT).
+        let interp_cfg = crate::system::boot::SystemBootConfig {
+            kind: crate::system::boot::SystemBootKind::Multiboot1,
+            ram_bytes: 16 * 1024 * 1024,
+            cpus: 1,
+            max_steps: 20_000,
+            use_jit: false,
+            ..crate::system::boot::SystemBootConfig::default()
+        };
+        let interp_report =
+            crate::system::boot::boot_system_bytes(&elf_bytes, &interp_cfg).unwrap();
+        assert!(
+            interp_report.stats.powered_off,
+            "interp_report={interp_report:?}"
+        );
+        assert_eq!(
+            interp_report.stats.serial_output, qemu_serial,
+            "interp diverged"
+        );
+
+        // 2b) Subject: Fission PcMachine::standard_modern + SystemRunner (with JIT if enabled).
+        let cfg = crate::system::boot::SystemBootConfig {
+            kind: crate::system::boot::SystemBootKind::Multiboot1,
+            ram_bytes: 16 * 1024 * 1024,
+            cpus: 1,
+            max_steps: 20_000,
+            use_jit: cfg!(feature = "jit"),
+            jit_hot_threshold: 2,
+            ..crate::system::boot::SystemBootConfig::default()
+        };
+        let report = crate::system::boot::boot_system_bytes(&elf_bytes, &cfg).unwrap();
+        assert!(report.stats.powered_off, "report={report:?}");
+        assert_eq!(
+            report.stats.serial_output,
+            qemu_serial,
+            "Fission JIT COM1 output diverged from qemu-system-x86_64: got={:?} want={:?}",
+            String::from_utf8_lossy(&report.stats.serial_output),
+            String::from_utf8_lossy(&qemu_serial)
+        );
     }
 }

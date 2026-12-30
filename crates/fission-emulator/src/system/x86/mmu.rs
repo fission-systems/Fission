@@ -75,6 +75,7 @@ struct TlbEntry {
     user: bool,
     executable: bool,
     global: bool,
+    dirty: bool,
 }
 
 /// Software TLB + multi-level page-table walker.
@@ -147,17 +148,18 @@ impl X86Mmu {
             pcid,
         };
         if let Some(&entry) = self.tlb.get(&key) {
-            if check_permissions(
-                cpu,
-                linear_addr,
-                access,
-                is_user,
-                current_rflags,
-                entry.writable,
-                entry.user,
-                entry.executable,
-            )
-            .is_ok()
+            if (access != AccessType::Write || entry.dirty)
+                && check_permissions(
+                    cpu,
+                    linear_addr,
+                    access,
+                    is_user,
+                    current_rflags,
+                    entry.writable,
+                    entry.user,
+                    entry.executable,
+                )
+                .is_ok()
             {
                 self.tlb_hits += 1;
                 return Ok(Translation {
@@ -189,7 +191,7 @@ impl X86Mmu {
             walk_legacy32(cpu, bus, linear_addr, access, is_user, current_rflags)?
         };
 
-        // Insert 4 KiB TLB slice.
+        // Insert 4 KiB TLB slice. Preserve `dirty = true` once a write has set `PTE_D`.
         self.tlb.insert(
             key,
             TlbEntry {
@@ -198,6 +200,7 @@ impl X86Mmu {
                 user: res.user,
                 executable: res.executable,
                 global: res.global && (cpu.cr4 & cr4::PGE) != 0,
+                dirty: access == AccessType::Write,
             },
         );
         Ok(res)
@@ -667,5 +670,45 @@ mod tests {
             .unwrap();
         assert_eq!(t.phys_addr, 0x0020_5678);
         assert_eq!(t.page_size, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn tlb_hit_write_after_read_sets_pte_dirty_bit() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0020_0000).unwrap();
+        let cpu = X86SystemState::long_mode_flat(0x1000);
+        // PML4[0] -> PDPT 0x2000 -> PD 0x3000 -> PT 0x4000 -> page 0x5000 (writable, A=0, D=0).
+        bus.write_phys_u64(0x1000, 0x2000 | PTE_P | PTE_W);
+        bus.write_phys_u64(0x2000, 0x3000 | PTE_P | PTE_W);
+        bus.write_phys_u64(0x3000, 0x4000 | PTE_P | PTE_W);
+        bus.write_phys_u64(0x4000, 0x5000 | PTE_P | PTE_W);
+
+        let mut mmu = X86Mmu::new();
+        // Read sets PTE_A=1, leaves PTE_D=0.
+        assert_eq!(
+            mmu.translate(&cpu, &mut bus, 0x0080, AccessType::Read, 0)
+                .unwrap()
+                .phys_addr,
+            0x5080
+        );
+        let pte_after_read = bus.read_phys_u64(0x4000);
+        assert_ne!(pte_after_read & PTE_A, 0);
+        assert_eq!(pte_after_read & PTE_D, 0);
+
+        // First Write after Read must walk & set PTE_D=1 instead of blindly hitting clean TLB entry.
+        assert_eq!(
+            mmu.translate(&cpu, &mut bus, 0x0080, AccessType::Write, 0)
+                .unwrap()
+                .phys_addr,
+            0x5080
+        );
+        assert_ne!(bus.read_phys_u64(0x4000) & PTE_D, 0);
+        let misses_after_first_write = mmu.tlb_misses;
+
+        // Second Write now hits the dirty TLB entry directly.
+        mmu.translate(&cpu, &mut bus, 0x0088, AccessType::Write, 0)
+            .unwrap();
+        assert_eq!(mmu.tlb_misses, misses_after_first_write);
+        assert_eq!(mmu.tlb_hits, 1);
     }
 }
