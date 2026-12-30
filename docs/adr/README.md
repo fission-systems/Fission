@@ -48,5 +48,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0042](0042-workspace-hack-for-feature-unification.md) | `fission-workspace-hack` names the third-party features that differ between `-p` and `--workspace`, so each dependency is built once; CI checks it (Accepted, 2026-12-25) |
 | [0043](0043-full-system-emulation-architecture.md) | Cleanroom, pure-Rust full-system x86-64 emulation inside `crates/fission-emulator/src/system/` over the p-code interpreter; a guest gets the architectural result, or the run stops and says why; experimental, no operating system has been booted on it (Accepted, 2026-12-30) |
 | [0044](0044-opt-in-pcode-jit-engine.md) | Opt-in p-code JIT in its own crate (`fission-jit`) for register-only code of flat-memory full-system guests; a block is compiled whole or interpreted, and the result is exactly the interpreter's (Accepted, 2026-12-30; amends #1607) |
+| [0045](0045-fission-model-owns-model-file-formats.md) | The leaf crate `fission-model` owns AI model file formats; the loader asks it and never loads a model file as a program; a verdict of no known risk has to be earned, so every verdict is `unknown` until pickle is analyzed (Proposed, 2026-12-30) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

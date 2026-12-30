@@ -76,6 +76,8 @@ fission-project = { path = "../fission-project" }
 # SHA-256, hex (the browser build's patched-file digests).
 fission-util = { path = "../fission-util" }
 fission-loader = { path = "../fission-loader" }
+# Model files (`model`, and `info` on one).
+fission-model = { path = "../fission-model" }
 fission-analysis-db = { path = "../fission-analysis-db" }
 fission-analysis-kernel = { path = "../fission-analysis-kernel", features = ["emulator"] }
 fission-evidence = { path = "../fission-evidence" }

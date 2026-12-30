@@ -37,6 +37,8 @@ fn kind_label(kind: SystemBootKind) -> &'static str {
 }
 
 pub(crate) fn run(args: &BootArgs) -> Result<()> {
+    // `boot` runs the image, so a model file is refused as it is elsewhere.
+    crate::cli::unpack::refuse_model_file(&args.image)?;
     let initrd = match &args.initrd {
         Some(path) => Some(
             std::fs::read(path)
