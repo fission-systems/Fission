@@ -54,6 +54,18 @@ fn stm8_jump_to_the_popped_return_address_returns_the_sum() {
     );
 }
 
+/// `incw x; ret`: SDCC's `int f(int a) { return a + 1; }`. `X` holds a word
+/// result; the byte result register `A` is not written.
+#[test]
+fn stm8_word_result_is_returned() {
+    let code = decompile("stm8_word", "STM8:BE:16:default", "0x8000", &[0x5c, 0x81]);
+    assert!(
+        code.lines()
+            .any(|line| line.trim_start().starts_with("return ") && line.contains(" + 1")),
+        "the sum is the result:\n{code}"
+    );
+}
+
 /// `clc; adc $80; jsr $2000; clc; adc $81; rts`. `D` is clear wherever a
 /// compiler's code adds, so the binary sum is all there is.
 #[test]

@@ -1096,6 +1096,46 @@ pub(super) fn with_popped_returns(
     Ok(Some((rewritten, options)))
 }
 
+/// The options with the result register `pcode` leaves its value in, where that
+/// is not the one a return is read from.
+///
+/// Some conventions return a wide value in a register of its own (a byte in `A`
+/// and a word in `X` on STM8, `A` and `HL` on eZ80). A return names neither, and
+/// read as the byte alone the word is lost without a trace: `int f(int)` becomes
+/// `void`. The body tells them apart where it writes exactly one of them for its
+/// caller (`fission_cspec::registers_written_for_the_caller`). Registers of one
+/// width are not told apart here: they differ by type (m68k `D0` and `A0`), and
+/// a pointer stepped past the last element is written for nobody.
+pub(super) fn with_wide_result_register(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<MlilPreviewOptions> {
+    if options.calling_convention != CallingConvention::Generic {
+        return None;
+    }
+    let default = options.cspec_return_offset?;
+    let candidates: Vec<(u64, u32)> = fission_cspec::apply::return_output_registers(options)?
+        .into_iter()
+        .filter(|storage| options.cspec_float_return_offset != Some(storage.0))
+        .collect();
+    let &(_, default_size) = candidates.iter().find(|storage| storage.0 == default)?;
+    let is_wide = |&(offset, size): &(u64, u32)| {
+        size > default_size
+            && (offset >= default + u64::from(default_size) || offset + u64::from(size) <= default)
+    };
+    if !candidates.iter().any(is_wide) {
+        return None;
+    }
+    let written = fission_cspec::registers_written_for_the_caller(pcode, &candidates)?;
+    let &[only] = written.as_slice() else {
+        return None;
+    };
+    is_wide(&only).then(|| MlilPreviewOptions {
+        cspec_return_offset: Some(only.0),
+        ..options.clone()
+    })
+}
+
 /// Where the convention's call instruction pushes the return address, or
 /// `None` where it does not: the prototype's `extrapop` bytes in front of the
 /// first stack argument.

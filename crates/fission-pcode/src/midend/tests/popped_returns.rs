@@ -4,7 +4,7 @@
 //! function computed would be lost.
 
 use super::*;
-use crate::midend::cfg::with_popped_returns;
+use crate::midend::cfg::{with_popped_returns, with_wide_result_register};
 
 const BASE: u64 = 0x8000;
 
@@ -136,6 +136,62 @@ fn a_jump_through_an_argument_stays_a_jump() {
             .expect("nothing to refuse")
             .is_none()
     );
+}
+
+/// `body; ret`: the return address is popped into a temporary.
+fn body_then_ret(body: Vec<Insn>) -> PcodeFunction {
+    let (address, target) = (uniq(0x200, 2), uniq(0x210, 2));
+    let ret = vec![
+        (
+            PcodeOpcode::IntAdd,
+            Some(address.clone()),
+            vec![sp(), cst(1, 2)],
+        ),
+        (
+            PcodeOpcode::Load,
+            Some(target.clone()),
+            vec![cst(3, 2), address],
+        ),
+        (PcodeOpcode::Return, None, vec![target]),
+    ];
+    function([body, vec![ret]].concat())
+}
+
+#[test]
+fn a_word_left_in_its_own_result_register_is_returned() {
+    let wide_result = |body, options: &MlilPreviewOptions| {
+        with_wide_result_register(&body_then_ret(body), options)
+            .map(|options| options.cspec_return_offset)
+    };
+    let options = two_result_options();
+    let store_x: Insn = vec![(
+        PcodeOpcode::Store,
+        None,
+        vec![cst(3, 2), uniq(0x120, 2), x()],
+    )];
+    // `ldw x, (3, sp); ret`
+    assert_eq!(
+        wide_result(vec![load_argument(x(), 3)], &options),
+        Some(Some(x().offset))
+    );
+    // `ld a, (3, sp); ret`, and a byte beside a word nothing says is a result.
+    assert_eq!(wide_result(vec![load_argument(a(), 3)], &options), None);
+    assert_eq!(
+        wide_result(vec![load_argument(a(), 3), load_argument(x(), 4)], &options),
+        None
+    );
+    // `ldw x, (3, sp); ldw (y), x; ret` returns nothing.
+    assert_eq!(
+        wide_result(vec![load_argument(x(), 3), store_x], &options),
+        None
+    );
+    // Two registers of one width differ by type, which the body does not say.
+    let same_width = MlilPreviewOptions {
+        cspec_return_offset: Some(y().offset),
+        cspec_return_live_outs: Some(vec![(y().offset, 2), (x().offset, 2)]),
+        ..two_result_options()
+    };
+    assert_eq!(wide_result(vec![load_argument(x(), 3)], &same_width), None);
 }
 
 /// `mov eax, 7; pop ecx; add esp, 8; jmp ecx` on i386.
