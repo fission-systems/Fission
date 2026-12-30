@@ -69,8 +69,15 @@ pub mod msr {
     pub const IA32_SYSENTER_CS: u32 = 0x0000_0174;
     pub const IA32_SYSENTER_ESP: u32 = 0x0000_0175;
     pub const IA32_SYSENTER_EIP: u32 = 0x0000_0176;
+    pub const IA32_MCG_CAP: u32 = 0x0000_0179;
+    pub const IA32_MCG_STATUS: u32 = 0x0000_017A;
     pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
     pub const IA32_DEBUGCTL: u32 = 0x0000_01D9;
+    pub const IA32_MTRR_FIX64K_00000: u32 = 0x0000_0250;
+    pub const IA32_MTRR_FIX16K_80000: u32 = 0x0000_0258;
+    pub const IA32_MTRR_FIX16K_A0000: u32 = 0x0000_0259;
+    pub const IA32_MTRR_FIX4K_C0000: u32 = 0x0000_0268;
+    pub const IA32_MTRR_FIX4K_F8000: u32 = 0x0000_026F;
     pub const IA32_PAT: u32 = 0x0000_0277;
     pub const IA32_MTRR_DEF_TYPE: u32 = 0x0000_02FF;
     pub const IA32_TSC_DEADLINE: u32 = 0x0000_06E0;
@@ -248,7 +255,9 @@ pub struct MsrState {
     pub misc_enable: u64,
     pub feature_control: u64,
     pub debugctl: u64,
+    pub mcg_status: u64,
     pub pat: u64,
+    pub mtrr_fixed: [u64; 11],
     pub mtrr_def_type: u64,
     pub tsc_deadline: u64,
     pub efer: u64,
@@ -274,8 +283,10 @@ impl Default for MsrState {
             // Lock bit set (bit 0) with VMX/SMX disabled — matches non-VMX firmware.
             feature_control: 0x0000_0001,
             debugctl: 0,
+            mcg_status: 0,
             // Power-on PAT value per Intel SDM Vol. 3A 11.12.4.
             pat: 0x0007_0406_0007_0406,
+            mtrr_fixed: [0; 11],
             mtrr_def_type: 0,
             tsc_deadline: 0,
             efer: 0,
@@ -302,9 +313,16 @@ impl MsrState {
             msr::IA32_SYSENTER_CS => self.sysenter_cs,
             msr::IA32_SYSENTER_ESP => self.sysenter_esp,
             msr::IA32_SYSENTER_EIP => self.sysenter_eip,
+            msr::IA32_MCG_CAP => 0, // 0 MCA banks (consistent with CPUID MCE/MCA).
+            msr::IA32_MCG_STATUS => self.mcg_status,
             msr::IA32_MISC_ENABLE => self.misc_enable,
             msr::IA32_DEBUGCTL => self.debugctl,
             msr::IA32_PAT => self.pat,
+            msr::IA32_MTRR_FIX64K_00000
+            | msr::IA32_MTRR_FIX16K_80000..=msr::IA32_MTRR_FIX16K_A0000
+            | msr::IA32_MTRR_FIX4K_C0000..=msr::IA32_MTRR_FIX4K_F8000 => {
+                self.mtrr_fixed[fixed_mtrr_index(index)]
+            }
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline,
             msr::IA32_EFER => self.efer,
@@ -334,9 +352,15 @@ impl MsrState {
             msr::IA32_SYSENTER_CS => self.sysenter_cs = value & 0xFFFF,
             msr::IA32_SYSENTER_ESP => self.sysenter_esp = value,
             msr::IA32_SYSENTER_EIP => self.sysenter_eip = value,
+            msr::IA32_MCG_STATUS => self.mcg_status = value,
             msr::IA32_MISC_ENABLE => self.misc_enable = value,
             msr::IA32_DEBUGCTL => self.debugctl = value,
             msr::IA32_PAT => self.pat = value,
+            msr::IA32_MTRR_FIX64K_00000
+            | msr::IA32_MTRR_FIX16K_80000..=msr::IA32_MTRR_FIX16K_A0000
+            | msr::IA32_MTRR_FIX4K_C0000..=msr::IA32_MTRR_FIX4K_F8000 => {
+                self.mtrr_fixed[fixed_mtrr_index(index)] = value;
+            }
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type = value,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline = value,
             msr::IA32_EFER => {
@@ -354,6 +378,15 @@ impl MsrState {
             _ => return Err(MsrFault::GeneralProtection(index)),
         }
         Ok(())
+    }
+}
+
+fn fixed_mtrr_index(index: u32) -> usize {
+    match index {
+        msr::IA32_MTRR_FIX64K_00000 => 0,
+        msr::IA32_MTRR_FIX16K_80000 => 1,
+        msr::IA32_MTRR_FIX16K_A0000 => 2,
+        other => 3 + (other - msr::IA32_MTRR_FIX4K_C0000) as usize,
     }
 }
 
@@ -602,6 +635,33 @@ mod tests {
         assert_eq!(cpu.msrs.read(msr::IA32_PLATFORM_ID, 0).unwrap(), 0);
         cpu.msrs.write(msr::IA32_DEBUGCTL, 0x03).unwrap();
         assert_eq!(cpu.msrs.read(msr::IA32_DEBUGCTL, 0).unwrap(), 0x03);
+
+        // MCA and fixed-range MTRRs match advertised CPUID MCE/MCA and MTRRCAP.FIX=1.
+        assert_eq!(cpu.msrs.read(msr::IA32_MCG_CAP, 0).unwrap(), 0);
+        assert!(matches!(
+            cpu.msrs.write(msr::IA32_MCG_CAP, 1),
+            Err(MsrFault::GeneralProtection(msr::IA32_MCG_CAP))
+        ));
+        cpu.msrs.write(msr::IA32_MCG_STATUS, 0x04).unwrap();
+        assert_eq!(cpu.msrs.read(msr::IA32_MCG_STATUS, 0).unwrap(), 0x04);
+        assert_eq!(
+            cpu.msrs.read(msr::IA32_MTRRCAP, 0).unwrap() & (1 << 8),
+            1 << 8
+        );
+        for (slot, m) in [
+            msr::IA32_MTRR_FIX64K_00000,
+            msr::IA32_MTRR_FIX16K_80000,
+            msr::IA32_MTRR_FIX16K_A0000,
+            msr::IA32_MTRR_FIX4K_C0000,
+            msr::IA32_MTRR_FIX4K_F8000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let val = 0x0606_0606_0606_0600u64 | (slot as u64);
+            cpu.msrs.write(m, val).unwrap();
+            assert_eq!(cpu.msrs.read(m, 0).unwrap(), val);
+        }
 
         // Unknown MSR raises #GP.
         assert!(matches!(
