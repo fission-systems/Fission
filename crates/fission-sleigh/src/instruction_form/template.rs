@@ -102,7 +102,7 @@ impl InstructionTemplate {
 
 impl Field {
     /// The operand's bits of the word, or `None` when the field refuses it.
-    fn place(&self, operand: &Operand, address: u64) -> Option<u32> {
+    pub(super) fn place(&self, operand: &Operand, address: u64) -> Option<u32> {
         match (self, operand) {
             (Self::Register { names, runs }, Operand::Register(name)) => {
                 let number = u64::from(names.iter().find(|(known, _)| known == name)?.1);
@@ -163,6 +163,16 @@ fn place_integer(
 }
 
 impl Range {
+    /// How many numbers the range names.
+    pub(super) fn count(&self) -> u64 {
+        self.max.wrapping_sub(self.min) as u64 / self.stride + 1
+    }
+
+    /// The number at `index`, below [`Range::count`].
+    pub(super) fn nth(&self, index: u64) -> i64 {
+        self.min.wrapping_add((index * self.stride) as i64)
+    }
+
     fn contains(&self, value: i64) -> bool {
         value >= self.min
             && value <= self.max
@@ -182,7 +192,7 @@ fn scatter(runs: &[BitRun], value: u64) -> u32 {
 }
 
 /// The bits of a value the word holds; the others are zero.
-fn gather(runs: &[BitRun], word: u32) -> u64 {
+pub(super) fn gather(runs: &[BitRun], word: u32) -> u64 {
     runs.iter().fold(0, |value, r| {
         value | (u64::from(word >> r.to) & mask(r.len)) << r.from
     })
