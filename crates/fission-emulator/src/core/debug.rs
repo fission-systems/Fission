@@ -31,6 +31,14 @@ impl Emulator {
         outcome
     }
 
+    /// Execute at most one guest instruction and return whether execution can continue.
+    pub fn step_single_instruction(&mut self) -> Result<bool> {
+        let saved = std::mem::replace(&mut self.single_step, true);
+        let keep_going = self.run_instruction();
+        self.single_step = saved;
+        keep_going
+    }
+
     /// The instruction at the program counter: how long it is, and whether it
     /// is a call.
     ///
