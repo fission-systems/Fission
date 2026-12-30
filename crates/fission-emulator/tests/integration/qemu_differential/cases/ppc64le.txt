@@ -922,3 +922,42 @@ setb/7: setb 3, 7
 lwarx/hint: lwarx 3, 0, 15, 1
 lqarx_stqcx: lqarx 4, 0, 15; stqcx. 6, 0, 15
 stqcx.lost: lqarx 4, 0, 15; stqcx. 6, 0, 15; stqcx. 4, 0, 15
+
+# Arithmetic in each FPSCR.RN rounding mode; a single store never rounds
+rn1.fadd: mtfsfi 7, 1; fadd 1, 1, 2; mtfsfi 7, 0
+rn1.fsub: mtfsfi 7, 1; fsub 1, 1, 2; mtfsfi 7, 0
+rn1.fmul: mtfsfi 7, 1; fmul 1, 1, 3; mtfsfi 7, 0
+rn1.fdiv: mtfsfi 7, 1; fdiv 1, 1, 2; mtfsfi 7, 0
+rn1.fmadd: mtfsfi 7, 1; fmadd 1, 1, 2, 3; mtfsfi 7, 0
+rn1.fnmsub: mtfsfi 7, 1; fnmsub 1, 1, 2, 3; mtfsfi 7, 0
+rn1.fadds single: mtfsfi 7, 1; fadds 1, 1, 2; mtfsfi 7, 0
+rn1.fmadds single: mtfsfi 7, 1; fmadds 1, 1, 2, 3; mtfsfi 7, 0
+rn1.frsp: mtfsfi 7, 1; frsp 1, 1; mtfsfi 7, 0
+rn1.stfs: mtfsfi 7, 1; stfs 1, 8(15); mtfsfi 7, 0
+rn1.lfs: mtfsfi 7, 1; lfs 1, 8(15); mtfsfi 7, 0
+rn2.fadd: mtfsfi 7, 2; fadd 1, 1, 2; mtfsfi 7, 0
+rn2.fsub: mtfsfi 7, 2; fsub 1, 1, 2; mtfsfi 7, 0
+rn2.fmul: mtfsfi 7, 2; fmul 1, 1, 3; mtfsfi 7, 0
+rn2.fdiv: mtfsfi 7, 2; fdiv 1, 1, 2; mtfsfi 7, 0
+rn2.fmadd: mtfsfi 7, 2; fmadd 1, 1, 2, 3; mtfsfi 7, 0
+rn2.fnmsub: mtfsfi 7, 2; fnmsub 1, 1, 2, 3; mtfsfi 7, 0
+rn2.fadds single: mtfsfi 7, 2; fadds 1, 1, 2; mtfsfi 7, 0
+rn2.fmadds single: mtfsfi 7, 2; fmadds 1, 1, 2, 3; mtfsfi 7, 0
+rn2.frsp: mtfsfi 7, 2; frsp 1, 1; mtfsfi 7, 0
+rn2.stfs: mtfsfi 7, 2; stfs 1, 8(15); mtfsfi 7, 0
+rn2.lfs: mtfsfi 7, 2; lfs 1, 8(15); mtfsfi 7, 0
+rn3.fadd: mtfsfi 7, 3; fadd 1, 1, 2; mtfsfi 7, 0
+rn3.fsub: mtfsfi 7, 3; fsub 1, 1, 2; mtfsfi 7, 0
+rn3.fmul: mtfsfi 7, 3; fmul 1, 1, 3; mtfsfi 7, 0
+rn3.fdiv: mtfsfi 7, 3; fdiv 1, 1, 2; mtfsfi 7, 0
+rn3.fmadd: mtfsfi 7, 3; fmadd 1, 1, 2, 3; mtfsfi 7, 0
+rn3.fnmsub: mtfsfi 7, 3; fnmsub 1, 1, 2, 3; mtfsfi 7, 0
+rn3.fadds single: mtfsfi 7, 3; fadds 1, 1, 2; mtfsfi 7, 0
+rn3.fmadds single: mtfsfi 7, 3; fmadds 1, 1, 2, 3; mtfsfi 7, 0
+rn3.frsp: mtfsfi 7, 3; frsp 1, 1; mtfsfi 7, 0
+rn3.stfs: mtfsfi 7, 3; stfs 1, 8(15); mtfsfi 7, 0
+rn3.lfs: mtfsfi 7, 3; lfs 1, 8(15); mtfsfi 7, 0
+rn2.mtfsb.fadd: mtfsb1 30; mtfsb0 31; fadd 1, 1, 2; mtfsb0 30
+stfs.round: stfs 1, 8(15)
+mtfsf.fadd: andi. 3, 3, 3; std 3, 8(15); lfd 3, 8(15); mtfsf 1, 3; fadd 1, 1, 2; mtfsfi 7, 0
+mffscrni.fadd: mffscrni 3, 2; fadd 1, 1, 2; mffscrni 3, 0

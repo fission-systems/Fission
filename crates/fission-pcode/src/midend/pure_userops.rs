@@ -15,6 +15,12 @@ pub(super) fn rounds_to_integral(name: &str) -> bool {
     matches!(name, "roundeven" | "round_to_integral")
 }
 
+/// PowerPC's single-precision load and store formats (`lfs`, `stfs`): a float
+/// conversion to C, which has no other spelling for them.
+fn converts_format(name: &str) -> bool {
+    matches!(name, "ppc_double_from_single" | "ppc_single_from_double")
+}
+
 /// Whether the user operation `name` only computes a value from its operands
 /// (and, for a vector configuration, from the hart's fixed vector length).
 /// It touches no memory, status or register but its output, and transfers no
@@ -25,6 +31,7 @@ fn computes_only_a_value(name: &str) -> bool {
         // read back. The spec writes `vl`, `vtype` and `rd` itself.
         || matches!(name, "vsetvl" | "vsetvl_vtype")
         || matches!(name, "fused_multiply_add" | "fused_multiply_sub")
+        || converts_format(name)
         || ExtendedOp::from_name(name).is_some()
 }
 
@@ -39,6 +46,8 @@ pub(super) fn writes_only_memory(name: &str) -> bool {
 enum Rewrite {
     /// `a * b` combined with `c` by this opcode, then converted if `narrows`.
     MultiplyAdd { combine: PcodeOpcode, narrows: bool },
+    /// A [`PcodeOpcode::FloatFloat2Float`] of the operand.
+    Convert,
     /// The same operation as a [`PcodeOpcode::ValueUserOp`]; a register takes
     /// its result from a temporary.
     Value { through_temporary: bool },
@@ -58,6 +67,7 @@ impl Rewrite {
         let combine = match name {
             "fused_multiply_add" if op.inputs.len() == 4 => PcodeOpcode::FloatAdd,
             "fused_multiply_sub" if op.inputs.len() == 4 => PcodeOpcode::FloatSub,
+            _ if converts_format(name) && op.inputs.len() == 2 => return Some(Self::Convert),
             _ => {
                 return Some(Self::Value {
                     through_temporary: is_register_space_id(out.space_id),
@@ -74,6 +84,7 @@ impl Rewrite {
         match self {
             Self::MultiplyAdd { narrows: true, .. } => 2,
             Self::MultiplyAdd { .. } => 1,
+            Self::Convert => 0,
             Self::Value { through_temporary } => u32::from(through_temporary),
         }
     }
@@ -86,6 +97,10 @@ impl Rewrite {
         mut temporary: impl FnMut(u32) -> Varnode,
     ) -> Vec<(PcodeOpcode, Varnode, Vec<Varnode>)> {
         let (combine, narrows) = match self {
+            Self::Convert => {
+                let operand = vec![op.inputs[1].clone()];
+                return vec![(PcodeOpcode::FloatFloat2Float, out.clone(), operand)];
+            }
             Self::MultiplyAdd { combine, narrows } => (combine, narrows),
             Self::Value { through_temporary } => {
                 let value = |output| (PcodeOpcode::ValueUserOp, output, op.inputs.clone());
@@ -331,6 +346,20 @@ mod tests {
         assert_eq!(ops[3].inputs, [ops[2].output.clone().expect("the sum")]);
         assert_eq!(ops[3].output, Some(single));
         assert_eq!(ops[5].seq_num, 5);
+    }
+
+    #[test]
+    fn a_single_format_load_or_store_is_a_conversion() {
+        for name in ["ppc_double_from_single", "ppc_single_from_double"] {
+            let (mut func, userops) = function(name, double(24));
+            func.blocks[0].ops[1].inputs.truncate(2);
+            let plain = with_plain_pure_userops(&func, &userops).expect("a conversion");
+            let ops = &plain.blocks[0].ops;
+            assert_eq!(ops[1].opcode, PcodeOpcode::FloatFloat2Float);
+            assert_eq!(ops[1].inputs, [double(0)]);
+            assert_eq!(ops[1].output, Some(double(24)));
+            assert_eq!(ops.len(), 4);
+        }
     }
 
     #[test]

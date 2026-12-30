@@ -1551,7 +1551,17 @@ impl<'a> Evaluator<'a> {
                 {
                     return Some(nan);
                 }
-                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
+                let mut ctx = self
+                    .fp_environment
+                    .map(FpEnvironment::context)
+                    .unwrap_or_default();
+                softfloat::fused_multiply_add_with_context(
+                    src,
+                    dst,
+                    nans,
+                    inputs.map(|i| i.1),
+                    &mut ctx,
+                )
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(

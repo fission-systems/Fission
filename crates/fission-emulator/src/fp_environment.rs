@@ -12,6 +12,55 @@ pub(crate) enum FpRegisters {
     /// Narrowing an ext80 register value into an IEEE memory format.
     X87Store,
     X87Arithmetic,
+    /// A guest whose control register is read for the rounding direction
+    /// alone; its exception flags are not modelled, so status is unchanged.
+    /// RISC-V `frm` (unprivileged ISA, "F", rounding mode encoding).
+    Riscv,
+    /// Power ISA `FPSCR.RN` (Book I, 4.2.2).
+    PowerPc,
+    /// SPARC V9 `FSR.RD` (5.1.7), the value of bits 31:30.
+    Sparc,
+    /// z/Architecture BFP rounding mode, FPC bits 29-31.
+    S390,
+}
+
+/// The `rm` field (bits 14:12) of a RISC-V instruction that has one, unless it
+/// is DYN (7), which names `frm`. In the other OP-FP instructions those bits
+/// select the operation.
+pub(crate) fn riscv_static_rounding(code: [u8; 6]) -> Option<u64> {
+    let insn = u32::from_le_bytes([code[0], code[1], code[2], code[3]]);
+    let has_rm = match insn & 0x7f {
+        // FMADD, FMSUB, FNMSUB, FNMADD
+        0x43 | 0x47 | 0x4b | 0x4f => true,
+        // OP-FP, by funct5: add, sub, mul, div, sqrt, float and integer source conversions
+        0x53 => matches!(insn >> 27, 0..=3 | 0x08 | 0x0b | 0x1a),
+        _ => false,
+    };
+    let rm = u64::from(insn >> 12) & 7;
+    (has_rm && rm != 7).then_some(rm)
+}
+
+/// The BFP rounding modifier of a z/Architecture instruction (`M3` of the RRF-e
+/// conversions and LOAD ROUNDED, `M5` of the vector ones), in the encoding of
+/// the FPC rounding mode. `None` when the FPC applies.
+pub(crate) fn s390_static_rounding(code: [u8; 6]) -> Result<Option<u64>> {
+    let modifier = match code {
+        [
+            0xb3,
+            0x44 | 0x90 | 0x91 | 0x94 | 0x95 | 0xa0 | 0xa1 | 0xa4 | 0xa5,
+            fields,
+            ..,
+        ]
+        | [0xe7, _, _, fields, _, 0xc1 | 0xc3 | 0xc5] => fields >> 4,
+        _ => 0,
+    };
+    Ok(match modifier {
+        0 => None,
+        // Prepare for shorter precision is FPC mode 7, refused as that is.
+        3 => Some(7),
+        4..=7 => Some(u64::from(modifier - 4)),
+        _ => anyhow::bail!("s390x rounding modifier {modifier} not implemented"),
+    })
 }
 
 /// The x87 instruction a `round` or `trunc` p-code op is a step of. Each
@@ -86,6 +135,20 @@ impl FpEnvironment {
                     _ => RoundingMode::TowardZero,
                 }
             }
+            FpRegisters::Riscv => match control {
+                0 => RoundingMode::NearestEven,
+                1 => RoundingMode::TowardZero,
+                2 => RoundingMode::TowardNegative,
+                3 => RoundingMode::TowardPositive,
+                _ => anyhow::bail!("RISC-V rounding mode {control} not implemented"),
+            },
+            FpRegisters::PowerPc | FpRegisters::Sparc | FpRegisters::S390 => match control {
+                0 => RoundingMode::NearestEven,
+                1 => RoundingMode::TowardZero,
+                2 => RoundingMode::TowardPositive,
+                3 => RoundingMode::TowardNegative,
+                _ => anyhow::bail!("{registers:?} rounding mode {control} not implemented"),
+            },
             FpRegisters::Arm => {
                 // Conservatively refuse non-IEEE extensions and default-NaN,
                 // half-format and flush modes until they have their own model.
@@ -173,6 +236,9 @@ impl FpEnvironment {
     pub(crate) fn finish(self, flags: FpFlags, denormal_operand: bool) -> Result<u64> {
         let bit = |flag: bool, shift: u32| u64::from(flag) << shift;
         match self.registers {
+            FpRegisters::Riscv | FpRegisters::PowerPc | FpRegisters::Sparc | FpRegisters::S390 => {
+                Ok(self.status)
+            }
             FpRegisters::Mxcsr => {
                 let raised = bit(flags.invalid, 0)
                     | bit(denormal_operand, 1)

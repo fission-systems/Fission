@@ -853,3 +853,14 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
 
 Regenerate `ghidra_language_manifest.json` with
 `cargo run --release -p fission-sleigh --example generate_sleigh_frontends`.
+- PowerPC, RISC-V and SPARC float and integer results, checked against QEMU 8.2.2
+  (`qemu_differential`). `scripts/sleigh/apply_ppc_fnm_nan_and_single_format.py`: the negated
+  multiply-adds leave a QNaN result's sign (Power ISA 4.6.6.2, 7.6.3), and `lfs*`, `stfs*`,
+  `lxssp*`, `stxssp*` move the single format through the user operations
+  `ppc_double_from_single` and `ppc_single_from_double` instead of converting (4.6.2, 4.6.3).
+  `scripts/sleigh/apply_riscv_fmin_fmax.py`: `fmin`/`fmax` order -0.0 below +0.0 and
+  return the canonical NaN for two NaNs. `scripts/sleigh/apply_sparc_muldiv32_and_fsr.py`:
+  `umulcc`/`smulcc` set xcc from the 64-bit product, the 32-bit divides saturate on overflow
+  (V9 A.10), and `%fsr` loads and stores move 4 or 8 bytes, so `FSR.RD` can be set.
+  On PowerPC `mtfsfi` also read its U field one bit off, and `mffscrni` swapped the two bits
+  of RM, so neither set `FPSCR.RN`.

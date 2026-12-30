@@ -407,3 +407,13 @@ args = ["SuperH4/SuperH4.sinc"]
 id = "68000_integer_and_fpu_semantics"
 form = "in-place"
 args = ["68000/68000.sinc"]
+
+[[patch]]
+id = "ppc_fnm_nan_and_single_format"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "sparc_muldiv32_and_fsr"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]

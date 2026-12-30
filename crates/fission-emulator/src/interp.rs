@@ -817,6 +817,20 @@ fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
 /// AArch32 FPSCR.RMode, bits 23:22.
 const FPSCR_RMODE: u64 = 3 << 22;
 
+/// Power ISA `DOUBLE()` and `SINGLE()`, the single-precision memory format.
+/// `None` for any other userop.
+fn ppc_single_format_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option<u64>> {
+    let convert: fn(u64) -> u64 = match name {
+        "ppc_double_from_single" => |v| crate::softfloat::ppc_double_from_single(v as u32),
+        "ppc_single_from_double" => |v| u64::from(crate::softfloat::ppc_single_from_double(v)),
+        _ => return Ok(None),
+    };
+    let value = *inputs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{name} takes an operand"))?;
+    Ok(Some(convert(value)))
+}
+
 impl Emulator {
     /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
     /// belongs to, from its operand and the rest of the instruction's p-code:
@@ -905,9 +919,14 @@ impl Emulator {
         if x86 {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
         }
+        let riscv = self.arch.name.starts_with("RISCV");
+        let directed_guest = riscv
+            || self.arch.name.starts_with("PowerPC")
+            || self.arch.name.starts_with("sparc")
+            || self.arch.name.starts_with("s390x");
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         let arm32 = self.arch.name.starts_with("ARM:");
-        if !(x86 || arm || arm32) || !ieee_size(out.size) {
+        if !(x86 || arm || arm32 || directed_guest) || !ieee_size(out.size) {
             return Ok(None);
         }
         let admitted = match (op.opcode, op.inputs.as_slice()) {
@@ -920,11 +939,18 @@ impl Emulator {
             ) => a.size == out.size && b.size == out.size,
             (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
             (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
-            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            // The RISC-V, PowerPC and s390x specs spell an unsigned doubleword
+            // source as a 9 or 16 byte zero extension.
+            (PcodeOpcode::FloatInt2Float, [a]) => {
+                matches!(a.size, 1 | 2 | 4 | 8) || (directed_guest && a.size <= 16)
+            }
             _ => false,
         };
         if !admitted {
             return Ok(None);
+        }
+        if directed_guest {
+            return self.directed_fp_environment(op.address);
         }
         let env = if arm32 {
             // AArch32 VFP rounds by FPSCR.RMode, which holds the flags too.
@@ -950,6 +976,64 @@ impl Emulator {
             "symbolic FP dynamic rounding not implemented"
         );
         Ok(Some(env))
+    }
+
+    /// The rounding direction of the RISC-V, PowerPC, SPARC or s390x
+    /// instruction at `address`, for arithmetic, square roots, conversions and
+    /// fused multiply-adds: the mode the instruction names, else the one the
+    /// guest control register selects. `None` for round to nearest even, which
+    /// is what the evaluator does without an environment. PowerPC AltiVec
+    /// arithmetic, which ignores `FPSCR.RN`, is not told apart from VSX and is
+    /// rounded by it too.
+    fn directed_fp_environment(&mut self, address: u64) -> anyhow::Result<Option<FpEnvironment>> {
+        let (registers, control) = match self.instruction_rounding(address)? {
+            Some(named) => named,
+            None => self.control_register_rounding()?,
+        };
+        if control == 0 {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(FpEnvironment::new(registers, control, control)?))
+    }
+
+    /// The mode in the RISC-V `rm` or s390x `M3`/`M5` field of the instruction
+    /// at `address`, when it overrides the control register.
+    fn instruction_rounding(&mut self, address: u64) -> anyhow::Result<Option<(FpRegisters, u64)>> {
+        let riscv = self.arch.name.starts_with("RISCV");
+        if !riscv && !self.arch.name.starts_with("s390x") {
+            return Ok(None);
+        }
+        let ram = self.state.ram_space();
+        let mut code = [0u8; 6];
+        let len = if riscv { 4 } else { 6 };
+        code[..len].copy_from_slice(&self.state.read_space(ram, address, len)?);
+        Ok(if riscv {
+            crate::fp_environment::riscv_static_rounding(code)
+                .map(|mode| (FpRegisters::Riscv, mode))
+        } else {
+            crate::fp_environment::s390_static_rounding(code)?.map(|mode| (FpRegisters::S390, mode))
+        })
+    }
+
+    /// `frm`, `FPSCR.RN`, `FSR.RD` or the FPC BFP rounding mode.
+    fn control_register_rounding(&mut self) -> anyhow::Result<(FpRegisters, u64)> {
+        let name = self.arch.name;
+        Ok(if name.starts_with("RISCV") {
+            (FpRegisters::Riscv, self.read_register_u64("frm")? & 7)
+        } else if name.starts_with("PowerPC") {
+            let high = self.read_register_u64("fp_rn0")? & 1;
+            let low = self.read_register_u64("fp_rn1")? & 1;
+            (FpRegisters::PowerPc, high << 1 | low)
+        } else if name.starts_with("sparc") {
+            let fsr = self.read_register_u64("fsr")?;
+            (FpRegisters::Sparc, (fsr >> 30) & 3)
+        } else {
+            (FpRegisters::S390, self.read_register_u64("fpc")? & 7)
+        })
     }
 
     /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
@@ -1331,6 +1415,11 @@ impl Emulator {
                         FpRegisters::Arm if self.arch.name.starts_with("ARM:") => "fpscr",
                         FpRegisters::Arm => "FPSR",
                         FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
+                        // `finish` hands the status back unchanged for these.
+                        FpRegisters::Riscv
+                        | FpRegisters::PowerPc
+                        | FpRegisters::Sparc
+                        | FpRegisters::S390 => unreachable!("rounding-only FP environment"),
                     };
                     self.write_register_u64(name, status)?;
                 }
@@ -1651,6 +1740,39 @@ impl Emulator {
         Ok(InterpExit::FallThrough(fallthrough))
     }
 
+    /// The fused multiply-add and round-to-integral userops. A fused operation
+    /// of a RISC-V, PowerPC, SPARC or s390x guest is rounded in its direction.
+    fn float_userop(&mut self, name: &str, op: &PcodeOp) -> anyhow::Result<u64> {
+        let fused = name.starts_with("fused");
+        let arm32 = self.arch.name.starts_with("ARM:");
+        // An AArch32 fused operation is rounded to nearest; under another
+        // FPSCR.RMode the result would be wrong, so say so.
+        anyhow::ensure!(
+            !(arm32 && fused) || self.read_register_u64("fpscr")? & FPSCR_RMODE == 0,
+            "{name}: FPSCR.RMode other than round-to-nearest not implemented"
+        );
+        let directed = ["RISCV", "PowerPC", "sparc", "s390x"]
+            .iter()
+            .any(|prefix| self.arch.name.starts_with(prefix));
+        let fp_env = if fused && directed {
+            self.directed_fp_environment(op.address)?
+        } else {
+            None
+        };
+        let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+            .with_nan_policy(self.arch.nan_policy)
+            .with_default_nan(self.arch.default_nan)
+            .with_float_arithmetic(self.arch.float_arithmetic);
+        evaluator.fp_environment = fp_env;
+        evaluator.arm32_nan_order = arm32;
+        let result = if fused {
+            evaluator.fused_multiply_add(op, name == "fused_multiply_sub")?
+        } else {
+            evaluator.round_to_integral(op)?
+        };
+        Ok(result as u64)
+    }
+
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
@@ -1728,29 +1850,15 @@ impl Emulator {
         )? {
             return Ok(());
         }
+        if let Some(result) = ppc_single_format_userop(&userop_name, input_vals)? {
+            self.callother_result = result;
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
-            let arm32 = self.arch.name.starts_with("ARM:");
-            // These round to nearest; under another FPSCR.RMode the result
-            // would be wrong, so say so.
-            anyhow::ensure!(
-                !(arm32 && userop_name.starts_with("fused"))
-                    || self.read_register_u64("fpscr")? & FPSCR_RMODE == 0,
-                "{userop_name}: FPSCR.RMode other than round-to-nearest not implemented"
-            );
-            let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                .with_nan_policy(self.arch.nan_policy)
-                .with_default_nan(self.arch.default_nan)
-                .with_float_arithmetic(self.arch.float_arithmetic);
-            evaluator.arm32_nan_order = arm32;
-            let result = if userop_name.starts_with("fused") {
-                evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
-            } else {
-                evaluator.round_to_integral(op)?
-            };
-            self.callother_result = result as u64;
+            self.callother_result = self.float_userop(&userop_name, op)?;
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.

@@ -1180,7 +1180,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_add(a_0, b_0, t_0);
-	local r_0:8 = f- x_0;
+	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -1241,7 +1241,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_add(a_0, t_0, b_0);
-	local r_0:8 = f- x_0;
+	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -1315,7 +1315,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_sub(a_0, b_0, t_0);
-	local r_0:8 = f- x_0;
+	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -1348,7 +1348,7 @@ define pcodeop xvrespOp;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:8 = fused_multiply_sub(a_0, t_0, b_0);
-	local r_0:8 = f- x_0;
+	local r_0:8 = x_0 ^ (zext(!nan(x_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -2236,7 +2236,8 @@ define pcodeop vsx300_80;
 :lxsspx XT,RA_OR_ZERO,B 			is $(NOTVLE) & OP=31 & XT & RA_OR_ZERO & B & XOP_1_10=524
 {
 	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	XT[64,64] = float2float(*:4 ea);
+	local wide:8 = ppc_double_from_single(*:4 ea);
+	XT[64,64] = wide;
 } 
 
 :mfvsrd A,XSF				is $(NOTVLE) & OP=31 & XOP_1_10=51 & BITS_11_15=0 & XSF & A
@@ -2272,7 +2273,7 @@ define pcodeop vsx300_80;
 {
 	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
 	local value:8 = XS[64,64];
-	local narrow:4 = float2float(value);
+	local narrow:4 = ppc_single_from_double(value);
 	*:4 ea = narrow;
 }
 
@@ -2382,7 +2383,8 @@ define pcodeop vsx300_80;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_add(a_0, b_0, t_0);
-	local r_0:8 = f- float2float(x_0);
+	local y_0:8 = float2float(x_0);
+	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -2392,7 +2394,8 @@ define pcodeop vsx300_80;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_add(a_0, t_0, b_0);
-	local r_0:8 = f- float2float(x_0);
+	local y_0:8 = float2float(x_0);
+	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -2402,7 +2405,8 @@ define pcodeop vsx300_80;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_sub(a_0, b_0, t_0);
-	local r_0:8 = f- float2float(x_0);
+	local y_0:8 = float2float(x_0);
+	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -2412,7 +2416,8 @@ define pcodeop vsx300_80;
 	local b_0:8 = XB[64,64];
 	local t_0:8 = XT[64,64];
 	local x_0:4 = fused_multiply_sub(a_0, t_0, b_0);
-	local r_0:8 = f- float2float(x_0);
+	local y_0:8 = float2float(x_0);
+	local r_0:8 = y_0 ^ (zext(!nan(y_0)) << 63);
 	XT[64,64] = r_0;
 }
 
@@ -2486,7 +2491,8 @@ define pcodeop vsx300_80;
 :lxssp vrD,DSs(RA_OR_ZERO) is $(NOTVLE) & OP=57 & vrD & RA_OR_ZERO & BITS_0_1=3 & DSs
 {
 	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + (DSs << 2);
-	vrD[64,64] = float2float(*:4 ea);
+	local wide:8 = ppc_double_from_single(*:4 ea);
+	vrD[64,64] = wide;
 }
 
 # The endian behavior of the storage has not been modelled
@@ -2589,7 +2595,7 @@ define pcodeop vsx300_80;
 {
 	local ea:$(REGISTER_SIZE) = RA_OR_ZERO + (DSs << 2);
 	local value:8 = vrS[64,64];
-	local narrow:4 = float2float(value);
+	local narrow:4 = ppc_single_from_double(value);
 	*:4 ea = narrow;
 }
 
