@@ -3,6 +3,9 @@
 //! rewrite must reproduce this implementation byte for byte -- rewritten body,
 //! declared locals *and their order* -- because it is claimed to be a pure speed-up.
 //! Do not "improve" this file; it exists to stay identical to what main shipped.
+//! The one deliberate change is a correctness fix that both implementations
+//! take: a narrow operand gives an operation its signedness, and only a
+//! narrowed destination gives it a narrower width (`narrowed_width`).
 #![allow(dead_code)]
 
 use crate::prelude::*;
@@ -942,36 +945,26 @@ fn rewrite_expr(expr: &mut PreHirExpr, varmap: &HashMap<String, ReplaceVar>) {
                 }
             }
 
-            let l_narrow_ty = if let PreHirExpr::Var(n) = &**lhs {
-                varmap.get(n).map(|r| r.new_type.clone())
-            } else {
-                None
+            let narrow_copy = |expr: &PreHirExpr| match expr {
+                PreHirExpr::Var(name) => varmap.get(name),
+                _ => None,
             };
-            let r_narrow_ty = if let PreHirExpr::Var(n) = &**rhs {
-                varmap.get(n).map(|r| r.new_type.clone())
-            } else {
-                None
-            };
+            if let Some(rep) = narrow_copy(lhs).or_else(|| narrow_copy(rhs)) {
+                take_signedness(ty, &rep.new_type);
+            }
 
             rewrite_expr(lhs, varmap);
             rewrite_expr(rhs, varmap);
-
-            if let Some(nty) = l_narrow_ty.or(r_narrow_ty) {
-                *ty = nty;
-            }
         }
         PreHirExpr::Unary {
             expr: inner, ty, ..
         } => {
-            let narrow_ty = if let PreHirExpr::Var(name) = &**inner {
-                varmap.get(name).map(|rep| rep.new_type.clone())
-            } else {
-                None
-            };
-            rewrite_expr(inner, varmap);
-            if let Some(nty) = narrow_ty {
-                *ty = nty;
+            if let PreHirExpr::Var(name) = &**inner {
+                if let Some(rep) = varmap.get(name) {
+                    take_signedness(ty, &rep.new_type);
+                }
             }
+            rewrite_expr(inner, varmap);
         }
         PreHirExpr::Var(name) => {
             if let Some(rep) = varmap.get(name) {
@@ -1044,11 +1037,60 @@ fn rewrite_lvalue(lhs: &mut PreHirLValue, varmap: &HashMap<String, ReplaceVar>) 
     }
 }
 
+/// Gives an operation the signedness of a narrow copy it reads, which says how
+/// the value extends. The width stays: a narrow operand does not make the
+/// operation narrow, since the uses of a pull point are not traced and it may
+/// feed a wider value.
+fn take_signedness(ty: &mut NirType, operand: &NirType) {
+    if let NirType::Int { signed, .. } = ty {
+        *signed = matches!(operand, NirType::Int { signed: true, .. });
+    }
+}
+
+/// The width of the narrow copy `rhs` is stored into, when the operation also
+/// reads one. The low bits of these operators depend only on their operands' low
+/// bits, so computing them at that width stores the same value.
+fn narrowed_width(
+    lhs: &PreHirLValue,
+    rhs: &PreHirExpr,
+    varmap: &HashMap<String, ReplaceVar>,
+) -> Option<u32> {
+    use PreHirBinaryOp::{Add, And, Mul, Or, Sub, Xor};
+    let PreHirLValue::Var(dest) = lhs else {
+        return None;
+    };
+    let bits = varmap.get(dest)?.bitsize;
+    let narrowed = |expr: &PreHirExpr| matches!(expr, PreHirExpr::Var(n) if varmap.contains_key(n));
+    let reads_narrowed = match rhs {
+        PreHirExpr::Binary {
+            op: Add | Sub | Mul | And | Or | Xor,
+            lhs,
+            rhs,
+            ..
+        } => narrowed(lhs) || narrowed(rhs),
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg | PreHirUnaryOp::BitNot,
+            expr,
+            ..
+        } => narrowed(expr),
+        _ => false,
+    };
+    reads_narrowed.then_some(bits)
+}
+
 fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
+            let width = narrowed_width(lhs, rhs, varmap);
             rewrite_lvalue(lhs, varmap);
             rewrite_expr(rhs, varmap);
+            if let (Some(width), PreHirExpr::Binary { ty, .. } | PreHirExpr::Unary { ty, .. }) =
+                (width, rhs)
+            {
+                if let NirType::Int { bits, .. } = ty {
+                    *bits = width;
+                }
+            }
         }
         PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             rewrite_expr(expr, varmap);

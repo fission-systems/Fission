@@ -1600,7 +1600,10 @@ pub fn canonicalize_minmax_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> b
 ///
 /// This improves readability for x86/x86-64 CMOVcc patterns.
 /// Returns true if any change was made.
-pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
+pub fn conditional_select_pass(
+    stmts: &mut Vec<PreHirStmt>,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> bool {
     let mut changed = false;
     let mut idx = 0;
     while idx < stmts.len() {
@@ -1616,7 +1619,9 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                 ..
             } = &stmt
             {
-                if let Some(replacement) = try_cmov_to_select(cond, then_body, else_body) {
+                if let Some(replacement) =
+                    try_cmov_to_select(cond, then_body, else_body, binding_types)
+                {
                     stmts[idx] = replacement;
                     changed = true;
                 } else {
@@ -1630,9 +1635,11 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                     {
                         changed |= conditional_select_pass(
                             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                            binding_types,
                         );
                         changed |= conditional_select_pass(
                             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                            binding_types,
                         );
                     }
                 }
@@ -1644,8 +1651,10 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                 PreHirStmt::While { body, .. }
                 | PreHirStmt::DoWhile { body, .. }
                 | PreHirStmt::Block(body) => {
-                    changed |=
-                        conditional_select_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
+                    changed |= conditional_select_pass(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                        binding_types,
+                    );
                 }
                 PreHirStmt::For {
                     init, update, body, ..
@@ -1654,6 +1663,7 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                         if let PreHirStmt::Block(b) = init.as_mut() {
                             changed |= conditional_select_pass(
                                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
+                                binding_types,
                             );
                         }
                     }
@@ -1661,20 +1671,26 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                         if let PreHirStmt::Block(b) = update.as_mut() {
                             changed |= conditional_select_pass(
                                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
+                                binding_types,
                             );
                         }
                     }
-                    changed |=
-                        conditional_select_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
+                    changed |= conditional_select_pass(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                        binding_types,
+                    );
                 }
                 PreHirStmt::Switch { cases, default, .. } => {
                     for case in cases {
                         changed |= conditional_select_pass(
                             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            binding_types,
                         );
                     }
-                    changed |=
-                        conditional_select_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default));
+                    changed |= conditional_select_pass(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        binding_types,
+                    );
                 }
                 _ => {}
             }
@@ -1696,6 +1712,7 @@ fn try_cmov_to_select(
     cond: &PreHirExpr,
     then_body: &[PreHirStmt],
     else_body: &[PreHirStmt],
+    binding_types: Option<&HashMap<String, NirType>>,
 ) -> Option<PreHirStmt> {
     // Both branches must be a single assignment.
     let (then_lhs, then_rhs) = single_assign(then_body)?;
@@ -1722,7 +1739,7 @@ fn try_cmov_to_select(
         return None;
     }
 
-    let result_ty = expr_nir_type(then_rhs).or_else(|| expr_nir_type(else_rhs))?;
+    let result_ty = select_result_type(then_rhs, else_rhs, binding_types)?;
 
     Some(PreHirStmt::Assign {
         origin: Default::default(),
@@ -1734,6 +1751,34 @@ fn try_cmov_to_select(
             ty: result_ty,
         },
     })
+}
+
+/// The type of `cond ? then_rhs : else_rhs`. Both arms are converted to it, so an
+/// integer one is never narrower than either arm: a variable arm carries no type
+/// of its own, and the other arm's cast to `u8` would cut it.
+fn select_result_type(
+    then_rhs: &PreHirExpr,
+    else_rhs: &PreHirExpr,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> Option<NirType> {
+    let int_bits = |ty: &NirType| match ty {
+        NirType::Int { bits, .. } => Some(*bits),
+        _ => None,
+    };
+    let mut result = expr_nir_type(then_rhs).or_else(|| expr_nir_type(else_rhs))?;
+    for arm in [then_rhs, else_rhs] {
+        let ty = match arm {
+            PreHirExpr::Var(name) => binding_types.and_then(|types| types.get(name)).cloned(),
+            other => expr_nir_type(other),
+        };
+        if let Some(ty) = ty
+            && let (Some(bits), Some(wider)) = (int_bits(&result), int_bits(&ty))
+            && wider > bits
+        {
+            result = ty;
+        }
+    }
+    Some(result)
 }
 
 fn single_assign(body: &[PreHirStmt]) -> Option<(&str, &PreHirExpr)> {

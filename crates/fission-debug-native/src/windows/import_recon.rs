@@ -80,7 +80,7 @@ impl ImportReconstructor {
 
                 if !self.module_cache.contains_key(&base_addr) {
                     let mut name_buf = [0u16; 256];
-                    let len = GetModuleBaseNameW(self.process_handle, h_mod, &mut name_buf);
+                    let len = GetModuleBaseNameW(self.process_handle, Some(h_mod), &mut name_buf);
                     let name = String::from_utf16_lossy(&name_buf[..len as usize]);
 
                     let mut mod_info = MODULEINFO::default();

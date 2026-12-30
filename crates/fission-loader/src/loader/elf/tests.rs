@@ -93,6 +93,77 @@ fn entry_offset_rejects_overflow_and_out_of_file_entries() {
 }
 
 #[test]
+fn relocatable_elf64_skips_eh_frame_phantoms() {
+    // Minimal ET_REL x86-64 object with .text (1 byte `ret`), .eh_frame
+    // (1 CIE + 1 FDE with unrelocated pc_begin = 0 -> inside .eh_frame),
+    // and .shstrtab.
+    let shstrtab = b"\0.text\0.eh_frame\0.shstrtab\0";
+    let eh_frame: [u8; 48] = [
+        // CIE (length 20)
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, b'z', b'R', 0x00, 0x01, 0x78, 0x10,
+        0x01, 0x1b, 0x0c, 0x07, 0x08, 0x90, 0x01, 0x00, 0x00,
+        // FDE (length 20, pc_begin = 0 relative to FDE field)
+        0x14, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let text_off = 64usize;
+    let eh_off = 80usize;
+    let shstr_off = eh_off + eh_frame.len();
+    let shoff = (shstr_off + shstrtab.len() + 7) & !7;
+    let total = shoff + 4 * 64;
+    let mut elf = vec![0u8; total];
+
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2; // 64-bit
+    elf[5] = 1; // LE
+    elf[6] = 1;
+    elf[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
+    elf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    elf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+    elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    elf[60..62].copy_from_slice(&4u16.to_le_bytes()); // e_shnum
+    elf[62..64].copy_from_slice(&3u16.to_le_bytes()); // e_shstrndx
+
+    elf[text_off] = 0xc3;
+    elf[eh_off..eh_off + eh_frame.len()].copy_from_slice(&eh_frame);
+    elf[shstr_off..shstr_off + shstrtab.len()].copy_from_slice(shstrtab);
+
+    let write_shdr =
+        |buf: &mut [u8], idx: usize, name: u32, ty: u32, flags: u64, off: u64, sz: u64| {
+            let base = shoff + idx * 64;
+            buf[base..base + 4].copy_from_slice(&name.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&ty.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&flags.to_le_bytes());
+            buf[base + 24..base + 32].copy_from_slice(&off.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&sz.to_le_bytes());
+        };
+    write_shdr(&mut elf, 1, 1, 1, 6, text_off as u64, 1); // .text (SHF_ALLOC | SHF_EXECINSTR)
+    write_shdr(&mut elf, 2, 7, 1, 2, eh_off as u64, eh_frame.len() as u64); // .eh_frame (SHF_ALLOC)
+    write_shdr(
+        &mut elf,
+        3,
+        17,
+        3,
+        0,
+        shstr_off as u64,
+        shstrtab.len() as u64,
+    ); // .shstrtab
+
+    let loaded =
+        ElfLoader::parse(DataBuffer::Heap(elf), "reloc_eh.o".to_string()).expect("parse ET_REL");
+    assert!(
+        loaded
+            .functions
+            .iter()
+            .all(|f| f.origin.as_deref() != Some("elf-eh_frame")),
+        "unexpected .eh_frame phantom function in ET_REL: {:?}",
+        loaded.functions
+    );
+}
+
+#[test]
 fn elf_nobits_sections_have_no_file_bytes() {
     assert_eq!(elf_section_file_size(SHT_NOBITS, 0x158), 0);
     assert_eq!(elf_section_file_size(SHT_SYMTAB, 0x158), 0x158);
@@ -1689,6 +1760,11 @@ fn linked_ppc64_be_opd_entry_maps_to_text() {
         loaded.entry_point, 0x1000_0100,
         "entry descriptor must map to the .text code address"
     );
+    assert_eq!(
+        loaded.ppc64_entry_toc(),
+        Some(0x1000_2000),
+        "the descriptor's second doubleword is the initial r2"
+    );
 }
 
 #[test]
@@ -1739,6 +1815,105 @@ fn parse_with_language_allows_explicit_language_on_unsupported_elf_machine() {
     .expect("explicit --language should bypass ELF opinion rejection");
     assert_eq!(loaded.sleigh_language_id(), Some("Hexagon:LE:32:default"));
     assert_eq!(loaded.entry_point, 0x10080);
+}
+
+#[test]
+fn kernel_pfx_padding_symbols_are_not_listed_as_functions() {
+    // 64-bit relocatable object with:
+    //   sym 1: __pfx_foo @ 0x00, size 16, STT_FUNC (prefix padding)
+    //   sym 2: foo       @ 0x10, size 32, STT_FUNC (real function)
+    //   sym 3: __pfx_bar @ 0x40, size 0,  STT_FUNC (unsized prefix padding)
+    //   sym 4: bar       @ 0x50, size 24, STT_FUNC (real function)
+    //   sym 5: __pfx_own @ 0x80, size 64, STT_FUNC (ordinary function, no `own` after it)
+    let mut data = vec![0u8; 256];
+    let strtab = b"\0__pfx_foo\0foo\0__pfx_bar\0bar\0__pfx_own\0";
+    let strtab_off = 160usize;
+    data[strtab_off..strtab_off + strtab.len()].copy_from_slice(strtab);
+
+    let write_sym = |buf: &mut [u8], idx: usize, name_off: u32, addr: u64, size: u64| {
+        let off = idx * 24;
+        buf[off..off + 4].copy_from_slice(&name_off.to_le_bytes());
+        buf[off + 4] = (STB_GLOBAL << 4) | STT_FUNC;
+        buf[off + 6..off + 8].copy_from_slice(&1u16.to_le_bytes());
+        buf[off + 8..off + 16].copy_from_slice(&addr.to_le_bytes());
+        buf[off + 16..off + 24].copy_from_slice(&size.to_le_bytes());
+    };
+    write_sym(&mut data, 1, 1, 0x00, 16);
+    write_sym(&mut data, 2, 11, 0x10, 32);
+    write_sym(&mut data, 3, 15, 0x40, 0);
+    write_sym(&mut data, 4, 25, 0x50, 24);
+    write_sym(&mut data, 5, 29, 0x80, 64);
+
+    let shdrs = vec![
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: SHT_SYMTAB,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 6 * 24,
+            sh_link: 2,
+            sh_info: 0,
+            sh_addralign: 8,
+            sh_entsize: 24,
+        },
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: 1, // SHT_PROGBITS
+            sh_flags: SHF_EXECINSTR,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 0x100,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 16,
+            sh_entsize: 0,
+        },
+        Elf64Shdr {
+            sh_name: 0,
+            sh_type: 3, // SHT_STRTAB
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: strtab_off as u64,
+            sh_size: strtab.len() as u64,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        },
+    ];
+    let mut funcs = Vec::new();
+    let mut existing_addrs = HashSet::new();
+    ElfLoader::parse_symbols_64(
+        &data,
+        0,
+        6 * 24,
+        24,
+        2,
+        &shdrs,
+        &[0, 0x1000, 0],
+        &[".symtab".into(), ".text".into(), ".strtab".into()],
+        true,
+        false,
+        &mut funcs,
+        &mut existing_addrs,
+        &mut HashSet::new(),
+        &mut HashMap::new(),
+        &mut HashMap::new(),
+        &mut Vec::new(),
+        &HashMap::new(),
+        &ExternalSlots::default(),
+        &mut Vec::new(),
+        Endian::Little,
+        EM_X86_64,
+    );
+    let names: Vec<&str> = funcs.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, vec!["foo", "bar", "__pfx_own"]);
+    assert!(!existing_addrs.contains(&0x1000));
+    assert!(!existing_addrs.contains(&0x1040));
+    assert!(existing_addrs.contains(&0x1010));
+    assert!(existing_addrs.contains(&0x1050));
+    assert!(existing_addrs.contains(&0x1080));
 }
 
 #[test]

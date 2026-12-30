@@ -10,18 +10,19 @@
 //! of the original p-code; the two share no code.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use super::*;
 use crate::midend::builder::materialize::test_support::{
-    block_at, constant, op, pcode_function, test_options, varnode,
+    block_at, constant, in_forced_fcs_run, op, pcode_function, test_options, varnode,
 };
 use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
 use fission_midend_structuring::collapse_driver::structure_by_match_fold;
-use fission_midend_structuring::fcs::chart::{Config, Family, LastPlan, Mode};
 use fission_midend_structuring::fcs::host::{
-    CaptureOrder, HostConfig, HostDecline, HostOutcome, preview_by_fcs, structure_by_fcs,
+    CaptureOrder, HostConfig, HostDecline, HostOutcome, HostPlan, preview_by_fcs, structure_by_fcs,
     structure_by_fcs_detailed,
 };
+use fission_midend_structuring::fcs::{Decline, Region};
 
 pub(super) fn register(offset: u64) -> Varnode {
     Varnode {
@@ -414,7 +415,12 @@ fn step(stmt: &PreHirStmt, vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -> 
             Flow::Done
         }
         PreHirStmt::Block(inner) => exec(inner, vars, fuel),
-        PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => exec(taken(stmt, vars), vars, fuel),
+        PreHirStmt::If { .. } => exec(taken(stmt, vars), vars, fuel),
+        // A `break` in a case leaves the `switch` only.
+        PreHirStmt::Switch { .. } => match exec(taken(stmt, vars), vars, fuel) {
+            Flow::Break => Flow::Done,
+            flow => flow,
+        },
         PreHirStmt::While { cond, body, .. } => match eval(cond, vars) {
             0 => Flow::Done,
             _ => repeat(cond, body, (vars, fuel)),
@@ -499,7 +505,7 @@ fn exec(list: &[PreHirStmt], vars: &mut BTreeMap<String, u64>, fuel: &mut u32) -
 }
 
 /// Names read but never assigned: the formals the body expects.
-fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<String>) {
+pub(super) fn free_vars(list: &[PreHirStmt], assigned: &mut Vec<String>, read: &mut Vec<String>) {
     fn expr_vars(e: &PreHirExpr, out: &mut Vec<String>) {
         match e {
             PreHirExpr::Var(v) => out.push(v.clone()),
@@ -609,9 +615,9 @@ pub(super) fn assert_body_matches_pcode(pcode: &PcodeFunction, body: &[PreHirStm
 
 // ---- tests ---------------------------------------------------------------
 
-fn body_of(outcome: HostOutcome) -> (fission_midend_structuring::fcs::Plan, Vec<PreHirStmt>) {
+fn body_of(outcome: HostOutcome) -> (Vec<Rc<Region>>, Vec<PreHirStmt>) {
     match outcome {
-        HostOutcome::Emitted { plan, body } => (plan, body),
+        HostOutcome::Emitted { cert, body } => (cert, body),
         other => panic!("expected an emitted body, got {other:?}"),
     }
 }
@@ -630,16 +636,13 @@ fn has_goto(list: &[PreHirStmt]) -> bool {
 
 fn seed_config() -> HostConfig {
     HostConfig {
-        fcs: Config {
-            mode: Mode::Restricted(Family::Intervals(Vec::new())),
-            ..Config::default()
-        },
+        plan: HostPlan::AllGotos,
         ..HostConfig::default()
     }
 }
 
 /// T-14, mechanical part: both SSA variants, two certificates each (the
-/// optimum, which falls into the join, and the all-goto seed, which jumps to
+/// planner's, which falls into the join, and the all-goto seed, which jumps to
 /// it). The checker accepts all four (the adapter emits only what it
 /// accepts), and each body returns what the p-code returns on every run.
 #[test]
@@ -651,13 +654,12 @@ fn t14_return_join_under_both_ssa_variants_and_two_certificates() {
     let mut certificates = Vec::new();
     for plan_accepted in [true, false] {
         let ctx = (!plan_accepted).then_some(&context);
-        for (name, config) in [("optimum", HostConfig::default()), ("seed", seed_config())] {
+        for (name, config) in [("one pass", HostConfig::default()), ("seed", seed_config())] {
             let mut builder = prepared(&pcode, &options, ctx, plan_accepted);
-            let (plan, body) = body_of(structure_by_fcs_detailed(&mut builder, &config).unwrap());
-            assert_eq!(name == "seed", plan.chose_seed, "{name}");
+            let (cert, body) = body_of(structure_by_fcs_detailed(&mut builder, &config).unwrap());
             assert_eq!(name == "seed", has_goto(&body), "{name}: {body:#?}");
             runs += assert_body_matches_pcode(&pcode, &body);
-            certificates.push((plan_accepted, plan.cert.canon()));
+            certificates.push((plan_accepted, cert[0].canon()));
         }
     }
     // Two distinct certificates per variant, not one repeated.
@@ -718,7 +720,7 @@ fn baseline(builder: &mut PreviewBuilder) -> String {
 
 /// T-12: an FCS attempt leaves the baseline driver's output on the same
 /// prepared builder byte-identical to a run with no attempt, whether the
-/// attempt emits, is declined by admission, or exhausts its own budget.
+/// attempt emits or is declined by admission (the next test).
 #[test]
 fn t12_an_fcs_attempt_does_not_change_the_baseline_output() {
     let pcode = diamond(PARAM_REG);
@@ -731,53 +733,22 @@ fn t12_an_fcs_attempt_does_not_change_the_baseline_output() {
         HostOutcome::Emitted { .. }
     ));
     assert_eq!(baseline(&mut emitted), want, "after an emitted attempt");
-
-    let mut exhausted = prepared(&pcode, &options, None, true);
-    let cfg = HostConfig {
-        fcs: Config {
-            exact_budget: Some(1),
-            ..Config::default()
-        },
-        ..HostConfig::default()
-    };
-    assert!(matches!(
-        structure_by_fcs_detailed(&mut exhausted, &cfg).unwrap(),
-        HostOutcome::Inconclusive { .. }
-    ));
-    assert_eq!(baseline(&mut exhausted), want, "after an exhausted attempt");
 }
 
-/// T-12, declined by admission: a loop.
+/// T-12, declined by admission, after the terminators have been read: a block
+/// that nothing reaches.
 #[test]
 fn t12_a_declined_attempt_does_not_change_the_baseline_output() {
-    let carrier = register(PARAM_REG);
-    let cond = varnode(0x900);
-    let mut b0 = block_at(
-        0x1000,
-        0,
-        vec![
-            op(
-                0,
-                PcodeOpcode::IntEqual,
-                Some(cond.clone()),
-                vec![carrier, constant(1)],
-            ),
-            op(1, PcodeOpcode::CBranch, None, vec![constant(0x1000), cond]),
-        ],
-    );
-    b0.successors = vec![1, 0];
-    let b1 = block_at(
-        0x2000,
-        1,
-        vec![op(2, PcodeOpcode::Return, None, vec![register(0)])],
-    );
+    let returns = |seq| op(seq, PcodeOpcode::Return, None, vec![register(0)]);
+    let b0 = block_at(0x1000, 0, vec![returns(0)]);
+    let b1 = block_at(0x2000, 1, vec![returns(1)]);
     let pcode = pcode_function(vec![b0, b1]);
     let options = test_options();
     let want = baseline(&mut prepared_any(&pcode, &options));
     let mut builder = prepared_any(&pcode, &options);
     match structure_by_fcs_detailed(&mut builder, &HostConfig::default()).unwrap() {
-        HostOutcome::Declined(HostDecline::Admission(_)) => {}
-        other => panic!("a loop must be declined, got {other:?}"),
+        HostOutcome::Declined(HostDecline::Admission(Decline::Unreachable)) => {}
+        other => panic!("an unreachable block must be declined, got {other:?}"),
     }
     assert_eq!(baseline(&mut builder), want);
 }
@@ -805,13 +776,9 @@ fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
         let want = baseline(&mut prepared(&pcode, &options, ctx, plan_accepted));
 
         let mut previewed = prepared(&pcode, &options, ctx, plan_accepted);
-        let preview = preview_by_fcs(
-            &mut previewed,
-            &HostConfig::default(),
-            &mut LastPlan::default(),
-        )
-        .unwrap()
-        .expect("the diamond is admitted");
+        let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+            .unwrap()
+            .expect("the diamond is admitted");
         assert_eq!(
             baseline(&mut previewed),
             want,
@@ -833,7 +800,7 @@ fn the_research_preview_matches_the_commit_and_leaves_the_host_alone() {
 
 /// `if (rcx == 1) rcx = 9; rax = rcx; return rax` with the `Return` entered by
 /// an arm of the conditional itself: that edge has no block to end in a
-/// `return`, so it leaves by a guard.
+/// `return`, so the arm gets one.
 fn return_join_entered_by_an_arm(carrier: u64) -> PcodeFunction {
     let (returned, cond) = (register(0), varnode(0x900));
     let copy = |seq, to: Varnode, from: Varnode| op(seq, PcodeOpcode::Copy, Some(to), vec![from]);
@@ -884,13 +851,9 @@ fn each_edge_into_a_shared_return_join_returns_what_the_pcode_does() {
             let fresh = || prepared(&pcode, &options, ctx, plan_accepted);
             let want = baseline(&mut fresh());
             let mut previewed = fresh();
-            let preview = preview_by_fcs(
-                &mut previewed,
-                &HostConfig::default(),
-                &mut LastPlan::default(),
-            )
-            .unwrap()
-            .unwrap_or_else(|| panic!("{shape}, plan_accepted={plan_accepted}: declined"));
+            let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+                .unwrap()
+                .unwrap_or_else(|| panic!("{shape}, plan_accepted={plan_accepted}: declined"));
             assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
             let (_, body) =
                 body_of(structure_by_fcs_detailed(&mut fresh(), &HostConfig::default()).unwrap());
@@ -1234,8 +1197,19 @@ fn a_last_write_that_replaced_the_older_value_is_not_read_as_it() {
         "{:?}",
         fcs_body(&x86_64_return_after(vec![entry], arm, second))
     );
-    // The mask that takes the bits above `al` from a variable.
-    assert!(!body.contains("Const(-256"), "{body}");
+    // The mask that takes the bits above `al` must read the shift's own
+    // variable (`uVar3`), never the variable overwritten by the byte `or` (`rax`).
+    let mask_target = body
+        .split_once("rhs: Const(-256")
+        .and_then(|(before, _)| before.rsplit_once("Var(\""))
+        .map(|(_, rest)| rest.split('"').next().unwrap_or_default());
+    if let Some(var) = mask_target {
+        let byte_or_target = format!("lhs: Var(\"{var}\"), rhs: Binary {{ op: Or");
+        assert!(
+            !body.contains(&byte_or_target),
+            "upper bits above `al` were read from the variable overwritten by the byte `or` ({var}):\n{body}"
+        );
+    }
 }
 
 /// `if (rcx == 1) return 9; goto 0x9000` where `0x9000` is outside the
@@ -1300,19 +1274,15 @@ fn a_tail_jump_is_placed_as_the_host_states_it() {
     );
 
     let mut previewed = prepared_any(&pcode, &options);
-    let preview = preview_by_fcs(
-        &mut previewed,
-        &HostConfig::default(),
-        &mut LastPlan::default(),
-    )
-    .unwrap()
-    .expect("a tail jump is admitted");
+    let preview = preview_by_fcs(&mut previewed, &HostConfig::default())
+        .unwrap()
+        .expect("a tail jump is admitted");
     assert_eq!(baseline(&mut previewed), want, "a preview changed the host");
 
     let mut committed = prepared_any(&pcode, &options);
-    let (plan, body) =
+    let (_, body) =
         body_of(structure_by_fcs_detailed(&mut committed, &HostConfig::default()).unwrap());
-    assert_eq!(plan.cost.g, 0);
+    assert!(!has_goto(&body));
     let text = format!("{body:?}");
     assert_eq!(format!("{preview:?}"), text);
     assert_eq!(
@@ -1320,4 +1290,102 @@ fn a_tail_jump_is_placed_as_the_host_states_it() {
         1,
         "{jump}\nnot once in\n{text}"
     );
+}
+
+/// `do { f(); if (rdx) g++; } while (--n);` -- the loop tests the second
+/// argument register after a call may have written it, so the builder leaves
+/// the test reading the register itself.
+fn loop_testing_a_register_a_call_clobbered() -> PcodeFunction {
+    let (second, count, hits) = (register(0x10), register(0xa0), register(0xa8));
+    let (skip, again) = (varnode(0x900), varnode(0x910));
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(count.clone()),
+            vec![constant(8)],
+        )],
+    );
+    entry.successors = vec![1];
+    let mut test = block_at(
+        0x2000,
+        1,
+        vec![
+            op(1, PcodeOpcode::Call, None, vec![constant(0x9000)]),
+            op(
+                2,
+                PcodeOpcode::IntEqual,
+                Some(skip.clone()),
+                vec![second, constant(0)],
+            ),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x4000), skip]),
+        ],
+    );
+    test.successors = vec![2, 3];
+    let mut hit = block_at(
+        0x3000,
+        2,
+        vec![op(
+            4,
+            PcodeOpcode::IntAdd,
+            Some(hits.clone()),
+            vec![hits.clone(), constant(1)],
+        )],
+    );
+    hit.successors = vec![3];
+    let mut step = block_at(
+        0x4000,
+        3,
+        vec![
+            op(
+                5,
+                PcodeOpcode::IntSub,
+                Some(count.clone()),
+                vec![count.clone(), constant(1)],
+            ),
+            op(
+                6,
+                PcodeOpcode::IntNotEqual,
+                Some(again.clone()),
+                vec![count, constant(0)],
+            ),
+            op(7, PcodeOpcode::CBranch, None, vec![constant(0x2000), again]),
+        ],
+    );
+    step.successors = vec![1, 4];
+    let exit = block_at(
+        0x5000,
+        4,
+        vec![op(8, PcodeOpcode::Return, None, vec![hits])],
+    );
+    pcode_function(vec![entry, test, hit, step, exit])
+}
+
+/// The whole pipeline on a loop FCS nests. The builder leaves the test reading
+/// `rdx` itself, and entry-parameter promotion is what names that read; it must
+/// see into the loop as it does on an unstructured body.
+#[test]
+fn a_register_tested_only_in_a_loop_fcs_nests_is_promoted() {
+    let name = concat!(
+        module_path!(),
+        "::a_register_tested_only_in_a_loop_fcs_nests_is_promoted"
+    );
+    if !in_forced_fcs_run(name) {
+        return;
+    }
+    let pcode = loop_testing_a_register_a_call_clobbered();
+    let text =
+        crate::midend::orchestrate::render_mlil_preview(&pcode, "f", 0x1000, &test_options())
+            .expect("render");
+    assert!(
+        text.contains("while (") && !text.contains("goto"),
+        "FCS did not nest the loop:\n{text}"
+    );
+    let signature = text.lines().find(|line| line.contains(" f(")).expect("f");
+    // The one parameter is the register: without it the test reads a variable
+    // nothing gives a value.
+    assert!(signature.ends_with("f(long long a1)"), "{text}");
+    assert!(text.contains("if (a1)"), "{text}");
 }

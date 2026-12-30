@@ -602,36 +602,6 @@ fn exact_arity_for_target(
         .or_else(|| api_signature_via_import_aliases(target).map(|sig| sig.params.len()))
 }
 
-/// Whether this target leaves nothing for a receiver to read.
-///
-/// Two independent sources, either of which is decisive:
-///
-/// 1. The API type library's signature says the return type is `void`.
-///    `resolve_return_ty` maps `void` to `None`, the same answer it gives for
-///    a type it could not resolve, so the two are indistinguishable there --
-///    this asks the signature string directly.
-/// 2. Ghidra's no-return lists name it. A function that never returns cannot
-///    have left a result behind either, and that covers the ones missing from
-///    the signature library (`__stack_chk_fail`, `setutent`). Asked across
-///    every executable format rather than the binary's own, which this pass
-///    does not carry: the names on those lists are libc/OS primitives whose
-///    no-return-ness does not vary by container.
-fn api_target_returns_void(target: &str) -> bool {
-    if api_signature_via_import_aliases(target)
-        .is_some_and(|sig| matches!(sig.return_type.trim(), "void" | "VOID"))
-    {
-        return true;
-    }
-    let index = fission_core::core::ghidra_no_return::ghidra_no_return_index();
-    [
-        fission_core::core::ghidra_no_return::GHIDRA_FORMAT_ELF,
-        fission_core::core::ghidra_no_return::GHIDRA_FORMAT_PE,
-        fission_core::core::ghidra_no_return::GHIDRA_FORMAT_MACHO,
-    ]
-    .iter()
-    .any(|format| index.is_no_return(format, None, None, target))
-}
-
 /// Drop the receiver from a call whose target is known to return nothing.
 ///
 /// A call clobbers the ABI's result register, so a later read of it that
@@ -653,7 +623,7 @@ pub(super) fn drop_void_call_receivers(
         match stmt {
             PreHirStmt::Assign { rhs, .. } => {
                 if let PreHirExpr::Call { target, .. } = rhs
-                    && (api_target_returns_void(target)
+                    && (fission_signatures::callee_leaves_no_result(target)
                         || summaries
                             .get(target)
                             .is_some_and(|summary| summary.prototype.returns_void))
