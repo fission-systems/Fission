@@ -333,6 +333,10 @@
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0045-fission-model-owns-model-file-formats/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>
@@ -1053,6 +1057,10 @@
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-30-model-file-analysis-pr1/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-16-python-output-design/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>
@@ -1102,6 +1110,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-25-build-test-time-design/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/specs/2026-12-30-model-file-analysis-design/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>

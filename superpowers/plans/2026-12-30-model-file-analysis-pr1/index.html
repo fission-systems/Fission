@@ -1,0 +1,2474 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/plans/2026-12-30-model-file-analysis-pr1/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Model File Analysis, PR 1 Implementation Plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#model-file-analysis-pr-1-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Model File Analysis, PR 1 Implementation Plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deviations-from-the-spec-to-record-in-it-task-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deviations from the spec, to record in it (Task 1)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File Structure
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="File Structure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-the-crate-ranged-reading-sanitizer-report-types" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: The crate, ranged reading, sanitizer, report types
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-signatures-of-every-format" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: Signatures of every format
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-gguf-analysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: GGUF analysis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-safetensors-analysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: safetensors analysis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-analyze-second-interpretations-fuzzing-bench-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: analyze, second interpretations, fuzzing, bench, example
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-the-loader-refuses-model-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: The loader refuses model files
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-the-model-command-and-its-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: The model command and its contract
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-8-every-entry-point-and-info" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: Every entry point, and info
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-mcp-skill-docs-adr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: MCP, skill, docs, ADR
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-10-gates-and-real-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 10: Gates and real files
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="model-file-analysis-pr-1-implementation-plan">Model File Analysis, PR 1 Implementation Plan<a class="headerlink" href="#model-file-analysis-pr-1-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> <code>fission_cli model &lt;file&gt;</code> analyzes GGUF and safetensors files, and no
+model file (GGUF, safetensors, pickle, legacy <code>torch.save</code>, ONNX) is ever loaded
+as a program.</p>
+<p><strong>Architecture:</strong> A new leaf crate <code>fission-model</code> owns signatures, bounded
+parsing, findings and the report. <code>fission-loader</code> depends on it and refuses
+model files through a new route. <code>fission_cli</code> gets the <code>model</code> command, a model
+branch in <code>info</code>, and one shared ranged check in front of every whole-file read.</p>
+<p><strong>Tech Stack:</strong> Rust 2024, <code>serde</code>, <code>serde_json</code>, <code>fission-util</code>. No new
+third-party dependency.</p>
+<p><strong>Spec:</strong> <a href="../../specs/2026-12-30-model-file-analysis-design/"><code>docs/superpowers/specs/2026-12-30-model-file-analysis-design.md</code></a>.
+This plan covers delivery step 1. Steps 2–5 (DEFLATE move, ranged ZIP, pickle
+machine, ONNX) get their own plans.</p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Zero new production dependencies; readers are written from the format
+  specifications; nothing is copied from another project.</li>
+<li><code>#![forbid(unsafe_code)]</code>. File offsets and counts are <code>u64</code>, converted with
+  <code>try_from</code> and checked arithmetic. No <code>as usize</code> on a file value.</li>
+<li>Nothing from a file is executed, rendered as a template, or opened as a path.</li>
+<li><strong>In this PR every verdict is <code>unknown</code>.</strong></li>
+<li>The CLI JSON contract changes by addition only.</li>
+<li>Every string that came from a file is escaped by <code>fission_model::sanitize</code>
+  when the report is built.</li>
+<li>Deterministic output: no hash-map iteration order in anything printed.</li>
+<li>Limits: safetensors header 100,000,000 bytes; stored string 16 MiB, printed up
+  to 4 KiB; classified name 4 KiB; tensors, metadata entries, elements per array
+  1,000,000 each; tensor rank 32; nesting depth 64; pickle walk for the
+  signature 100,000 opcodes, for the polyglot probe 5,000,000.</li>
+<li>Everything in the repository is in English.</li>
+<li>Tests use synthetic files built in code.</li>
+<li>No commit and no push unless the owner asks.</li>
+<li>The dev Mac is shared: one heavy cargo job at a time; check
+  <code>scripts/agent/machine_status.sh</code> before building <code>fission-cli</code>.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li>A large headerless <strong>program</strong> (BIOS, raw firmware) or a text file is claimed
+   as a model and refused. Expected: routes exactly as before. (Task 2 negative
+   tests, Task 6 route tests.)</li>
+<li>A <strong>pipe or FIFO</strong> input (<code>info &lt;(cmd)</code>): a pre-read sniff would consume it.
+   Expected: the pre-check ignores anything that is not a regular file. (Task 6.)</li>
+<li>A <strong>truncated download</strong> of a real GGUF or safetensors file. Expected: a
+   report with incomplete coverage and the tensors that are described, exit 0,
+   never "unsupported format". (Tasks 3, 4.)</li>
+<li>A <strong>large real model</strong> (hundreds of thousands of vocabulary entries, tens of
+   gigabytes of tensors). Expected: seconds, bounded memory, no limit hit for an
+   ordinary vocabulary, bounded output. (Task 3.)</li>
+<li><code>info --json</code> on a model from a script that used <code>info</code> to tell programs
+   apart. Expected: the new branch is distinct (<code>verdict</code>, <code>coverage</code>,
+   <code>findings</code>) and carries no program fields. (Task 8.)</li>
+</ol>
+<h2 id="deviations-from-the-spec-to-record-in-it-task-1">Deviations from the spec, to record in it (Task 1)<a class="headerlink" href="#deviations-from-the-spec-to-record-in-it-task-1" title="Permanent link">&para;</a></h2>
+<ul>
+<li>A safetensors header may start with JSON whitespace (the Rust reader accepts
+  it), so the signature skips whitespace before <code>{</code>.</li>
+<li>A stream that is nothing but complete protocol 2+ pickles is claimed even
+  without an import, so a large data-only pickle cannot load as a BIOS image.</li>
+<li>ONNX: when the bytes of the <code>graph</code> are available, the first one must be a
+  <code>GraphProto</code> field tag (keeps text files from being claimed).</li>
+<li>A second error code, <code>input_not_a_model</code>, for <code>model</code> on anything else.</li>
+<li>The PyTorch zip signature moves to step 4 (it needs the ZIP reader). The
+  loader already treats every ZIP as a container; <code>model</code> reports ZIP input as
+  not yet analyzed.</li>
+</ul>
+<h2 id="file-structure">File Structure<a class="headerlink" href="#file-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crates/fission-model/src/lib.rs</code></td>
+<td>public API, <code>analyze</code></td>
+</tr>
+<tr>
+<td><code>…/src/source.rs</code></td>
+<td>ranged reading (<code>Source</code>, <code>FileSource</code>, buffered <code>Reader</code>)</td>
+</tr>
+<tr>
+<td><code>…/src/sanitize.rs</code></td>
+<td>escaping of file-derived text</td>
+</tr>
+<tr>
+<td><code>…/src/report.rs</code></td>
+<td>report types, finding order, truncation</td>
+</tr>
+<tr>
+<td><code>…/src/limits.rs</code></td>
+<td>the constants above</td>
+</tr>
+<tr>
+<td><code>…/src/detect.rs</code></td>
+<td><code>ModelFormat</code>, signatures</td>
+</tr>
+<tr>
+<td><code>…/src/pickle/opcodes.rs</code></td>
+<td>opcode decoder (all of protocols 0–5)</td>
+</tr>
+<tr>
+<td><code>…/src/pickle/walk.rs</code></td>
+<td>stack-disciplined walk used by signature and probe</td>
+</tr>
+<tr>
+<td><code>…/src/onnx.rs</code></td>
+<td>ONNX signature only</td>
+</tr>
+<tr>
+<td><code>…/src/gguf.rs</code>, <code>…/src/gguf/types.rs</code>, <code>…/src/gguf/template.rs</code></td>
+<td>GGUF</td>
+</tr>
+<tr>
+<td><code>…/src/safetensors.rs</code></td>
+<td>safetensors</td>
+</tr>
+<tr>
+<td><code>crates/fission-loader/src/loader/model.rs</code></td>
+<td>the pre-read check and the yield rule</td>
+</tr>
+<tr>
+<td><code>crates/fission-cli/src/cli/oneshot/model.rs</code></td>
+<td><code>model</code> command and the <code>info</code> summary printer</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="task-1-the-crate-ranged-reading-sanitizer-report-types">Task 1: The crate, ranged reading, sanitizer, report types<a class="headerlink" href="#task-1-the-crate-ranged-reading-sanitizer-report-types" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-model/</code> with <code>cargo xtask new crate fission-model --description "Bounded, non-executing analysis of AI model files" --no-catalog</code>, then <code>src/{source,sanitize,report,limits}.rs</code>, <code>tests/common/mod.rs</code>, <code>tests/integration.rs</code>
+- Modify: <code>scripts/check/feature_unification.py</code> (<code>EXEMPT["fission-model"] = "leaf contract"</code>), <code>docs/PROJECT_MAP.md</code>, <code>docs/WORKSPACE_CATALOG.md</code>, <code>Cargo.lock</code>, the spec ("Deviations" above)</p>
+<p><code>cargo xtask new crate</code> has two known defects on <code>main</code>: its catalog step calls a
+removed script (hence <code>--no-catalog</code>; then run <code>cargo update --workspace --offline</code> and <code>cargo xtask codegen workspace-catalog &gt; docs/WORKSPACE_CATALOG.md</code>),
+and it puts the <code>PROJECT_MAP.md</code> row above the table separator (move it).</p>
+<p><strong>Interfaces (produces):</strong></p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1">// source.rs</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">trait</span><span class="w"> </span><span class="n">Source</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">len</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">read_exact_at</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">offset</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">buffer</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">()</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="p">}</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="k">impl</span><span class="w"> </span><span class="n">Source</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="o">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">]</span><span class="w"> </span><span class="p">{}</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">FileSource</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* File, len */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="k">impl</span><span class="w"> </span><span class="n">FileSource</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">open</span><span class="p">(</span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Path</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="c1">// InvalidInput for a non-regular file</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="k">pub</span><span class="p">(</span><span class="k">crate</span><span class="p">)</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Reader</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="c1">// position, remaining, u8/u16/u32/u64 (either byte order), bytes(n) bounded, skip(n)</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="c1">// sanitize.rs</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Clipped</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">text</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">truncated</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">escape</span><span class="p">(</span><span class="n">text</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">String</span><span class="p">;</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">escape_clipped</span><span class="p">(</span><span class="n">text</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">max_bytes</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Clipped</span><span class="p">;</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="c1">// report.rs — all derive Debug, Clone, Serialize</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Verdict</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Dangerous</span><span class="p">,</span><span class="w"> </span><span class="n">Unknown</span><span class="p">,</span><span class="w"> </span><span class="n">NoKnownRisk</span><span class="w"> </span><span class="p">}</span><span class="w">        </span><span class="c1">// snake_case</span>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">CoverageState</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Complete</span><span class="p">,</span><span class="w"> </span><span class="n">Incomplete</span><span class="w"> </span><span class="p">}</span><span class="w">             </span><span class="c1">// snake_case</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Coverage</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">state</span><span class="p">:</span><span class="w"> </span><span class="nc">CoverageState</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">reasons</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Severity</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Dangerous</span><span class="p">,</span><span class="w"> </span><span class="n">Warning</span><span class="p">,</span><span class="w"> </span><span class="n">Info</span><span class="w"> </span><span class="p">}</span><span class="w">              </span><span class="c1">// Ord: Dangerous first</span>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Location</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">member</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">offset</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Finding</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">id</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">severity</span><span class="p">:</span><span class="w"> </span><span class="nc">Severity</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">message</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">location</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Location</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Listing</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">total</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">offset</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">items</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">T</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">TensorEntry</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">name</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">dtype</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">shape</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">parameters</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">offset</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">MetadataEntry</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">key</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="cp">#[serde(rename = </span><span class="s">"type"</span><span class="cp">)]</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">kind</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">value</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">count</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">truncated</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">DtypeCount</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">dtype</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">tensors</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">parameters</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Summary</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">tensors</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">parameters</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">tensor_bytes</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">metadata_entries</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">dtypes</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">DtypeCount</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">ContainerInfo</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">version</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u32</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">byte_order</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">header_bytes</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">data_offset</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">alignment</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Report</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">format</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">size</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">verdict</span><span class="p">:</span><span class="w"> </span><span class="nc">Verdict</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">coverage</span><span class="p">:</span><span class="w"> </span><span class="nc">Coverage</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">findings</span><span class="p">:</span><span class="w"> </span><span class="nc">Listing</span><span class="o">&lt;</span><span class="n">Finding</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">summary</span><span class="p">:</span><span class="w"> </span><span class="nc">Summary</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">container</span><span class="p">:</span><span class="w"> </span><span class="nc">ContainerInfo</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">tensors</span><span class="p">:</span><span class="w"> </span><span class="nc">Listing</span><span class="o">&lt;</span><span class="n">TensorEntry</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">metadata</span><span class="p">:</span><span class="w"> </span><span class="nc">Listing</span><span class="o">&lt;</span><span class="n">MetadataEntry</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Options</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">offset</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">limit</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">findings_limit</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="c1">// Default 0, 50, 50</span>
+</span></code></pre></div>
+<p><code>Option</code> fields are omitted from JSON when <code>None</code>. Findings are ordered by
+(severity, id, offset); repeats of one id beyond the limit are dropped from
+<code>items</code> but counted in <code>total</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>sanitize.rs</code>, <code>source.rs</code>, <code>report.rs</code>)</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="s">"a</span><span class="se">\u{9b}</span><span class="s">31m"</span><span class="p">),</span><span class="w"> </span><span class="s">"a</span><span class="se">\\</span><span class="s">u{9b}31m"</span><span class="p">);</span><span class="w">          </span><span class="c1">// C1</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="s">"a</span><span class="se">\u{e0041}</span><span class="s">b"</span><span class="p">),</span><span class="w"> </span><span class="s">"a</span><span class="se">\\</span><span class="s">u{e0041}b"</span><span class="p">);</span><span class="w">        </span><span class="c1">// tag character</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="s">"a</span><span class="se">\u{2028}\u{200b}\u{feff}</span><span class="s">"</span><span class="p">),</span><span class="w"> </span><span class="s">"a</span><span class="se">\\</span><span class="s">u{2028}</span><span class="se">\\</span><span class="s">u{200b}</span><span class="se">\\</span><span class="s">u{feff}"</span><span class="p">);</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="s">"x</span><span class="se">\n</span><span class="s">y</span><span class="se">\t\\</span><span class="s">"</span><span class="p">),</span><span class="w"> </span><span class="s">"x</span><span class="se">\\</span><span class="s">ny</span><span class="se">\\</span><span class="s">t</span><span class="se">\\\\</span><span class="s">"</span><span class="p">);</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">escape</span><span class="p">(</span><span class="s">"layers.0.wéight"</span><span class="p">),</span><span class="w"> </span><span class="s">"layers.0.wéight"</span><span class="p">);</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="kd">let</span><span class="w"> </span><span class="n">c</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">escape_clipped</span><span class="p">(</span><span class="s">"aaaa</span><span class="se">\u{1}</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="mi">6</span><span class="p">);</span><span class="w"> </span><span class="fm">assert!</span><span class="p">(</span><span class="n">c</span><span class="p">.</span><span class="n">truncated</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">c</span><span class="p">.</span><span class="n">text</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s">"aaaa"</span><span class="p">);</span><span class="w"> </span><span class="c1">// never a partial escape</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="c1">// Reader: bytes(n) past the end is an error without allocating n</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">data</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">&amp;</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">];</span><span class="w"> </span><span class="fm">assert!</span><span class="p">(</span><span class="n">Reader</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="n">data</span><span class="p">).</span><span class="n">bytes</span><span class="p">(</span><span class="kt">u64</span><span class="p">::</span><span class="n">MAX</span><span class="p">).</span><span class="n">is_err</span><span class="p">());</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="c1">// report ordering: Warning pushed before Dangerous comes out after it</span>
+</span></code></pre></div>
+<ul>
+<li>[ ] <strong>Step 2:</strong> <code>cargo nextest run -p fission-model</code> — expected FAIL (items do not exist).</li>
+<li>[ ] <strong>Step 3:</strong> Implement. <code>escape</code> covers Cc, Cf (explicit ranges, Unicode 16), U+2028, U+2029, all of U+E0000–U+E007F, and backslash; <code>\n</code>, <code>\r</code>, <code>\t</code> use their short forms. <code>Reader</code> buffers 64 KiB so long string arrays do not cost a syscall each.</li>
+<li>[ ] <strong>Step 4:</strong> <code>cargo nextest run -p fission-model</code> PASS; <code>cargo clippy -p fission-model --all-targets -- -D warnings</code> clean.</li>
+</ul>
+<h3 id="task-2-signatures-of-every-format">Task 2: Signatures of every format<a class="headerlink" href="#task-2-signatures-of-every-format" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>src/detect.rs</code>, <code>src/pickle/mod.rs</code>, <code>src/pickle/opcodes.rs</code>, <code>src/pickle/walk.rs</code>, <code>src/onnx.rs</code>, <code>tests/regression.rs</code></p>
+<p><strong>Interfaces (produces):</strong></p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="cp">#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">ModelFormat</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Gguf</span><span class="p">,</span><span class="w"> </span><span class="n">Safetensors</span><span class="p">,</span><span class="w"> </span><span class="n">Pickle</span><span class="p">,</span><span class="w"> </span><span class="n">TorchLegacy</span><span class="p">,</span><span class="w"> </span><span class="n">Onnx</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="k">impl</span><span class="w"> </span><span class="n">Display</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">ModelFormat</span><span class="p">;</span><span class="w"> </span><span class="c1">// "gguf" "safetensors" "pickle" "pytorch-legacy" "onnx"</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">sniff</span><span class="p">(</span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">ModelFormat</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">sniff_source</span><span class="p">(</span><span class="n">source</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="k">dyn</span><span class="w"> </span><span class="n">Source</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">ModelFormat</span><span class="o">&gt;&gt;</span><span class="p">;</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="c1">// pickle/walk.rs (crate)</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="k">pub</span><span class="p">(</span><span class="k">crate</span><span class="p">)</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Walk</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">protocol</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u8</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">imports</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">calls</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">persistent_loads</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">first_reference</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="kt">u64</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">complete_pickles</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">end</span><span class="p">:</span><span class="w"> </span><span class="nc">WalkEnd</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="k">pub</span><span class="p">(</span><span class="k">crate</span><span class="p">)</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">WalkEnd</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">EndOfInput</span><span class="p">,</span><span class="w"> </span><span class="n">TrailingBytes</span><span class="p">,</span><span class="w"> </span><span class="n">Truncated</span><span class="p">,</span><span class="w"> </span><span class="n">Invalid</span><span class="p">,</span><span class="w"> </span><span class="n">Budget</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="k">pub</span><span class="p">(</span><span class="k">crate</span><span class="p">)</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">walk</span><span class="p">(</span><span class="n">source</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="k">dyn</span><span class="w"> </span><span class="n">Source</span><span class="p">,</span><span class="w"> </span><span class="n">max_opcodes</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Walk</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<p>Order in <code>sniff_source</code>: GGUF magic, safetensors, legacy magic, protocol 2+
+pickle, ONNX, protocol 0/1 pickle.</p>
+<p>The walk keeps only a stack depth and the mark positions, and follows CPython's
+<code>_pickle.c</code> for each opcode's stack effect: an opcode that would underflow past
+the current mark is <code>Invalid</code>, and nothing after it counts. A reference counts
+when its opcode is read with its stack requirement met. After <code>STOP</code> it goes on
+with the next pickle. Declared lengths are skipped by seeking.</p>
+<p>Claim rules:
+- protocol 2+ (<code>0x80</code> then 2..=5): any import, call or persistent load, or end
+  is <code>Budget</code>/<code>Truncated</code>/<code>EndOfInput</code> with no invalid opcode.
+- otherwise: a call, or a completed pickle that had an import; every <code>GLOBAL</code>
+  and <code>INST</code> name is a dotted ASCII identifier.
+- legacy: the file starts with the magic-number pickle
+  (<code>80 0p 8a 0a 6c fc 9c 46 f9 20 6a a8 50 19</code> for p 2–3, with <code>95</code> + u64 13
+  before the <code>8a</code> for p 4–5, <code>L119547037146038801333356L\n.</code> for p 0–1).
+- safetensors: u64 length n ≠ 0 with bytes 4..8 zero; skip JSON whitespace;
+  <code>{</code> then <code>"</code>, <code>}</code> or whitespace; input ending inside the whitespace claims.
+- ONNX: every top-level tag is a known <code>ModelProto</code> field with its wire type
+  (1,5 varint; 2,3,4,6,7,8,14,20,25,26 length-delimited); <code>ir_version</code> 1..=32;
+  field 7 present; a length past the input is enough after either was met; the
+  first byte of an available non-empty graph is one of
+  <code>0A 12 2A 52 5A 62 6A 72 7A 82</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>tests/regression.rs</code>), one <code>assert_eq!(sniff(..), ..)</code> each.
+  Claimed: GGUF magic; safetensors <code>{"</code>, <code>{}</code>, <code>{\n</code>, leading spaces; protocol 4
+  <code>REDUCE</code> pickle; same without <code>STOP</code>; <code>\x80\x01</code> and no-<code>PROTO</code> call pickles;
+  protocol 0 <code>cos\nsystem\n(S'x'\ntR</code> followed by <code>\xff\xff</code>; a protocol 0 pickle
+  starting <code>VZ\n</code>; legacy magic for protocols 0, 2, 4; <code>\x80\x02</code> + 70,000 <code>NEWTRUE</code>;
+  a data-only protocol 4 pickle ending at end of input; ONNX with <code>ir_version</code>
+  first, with <code>graph</code> first, and truncated inside the graph.
+  Not claimed: <code>""</code>, <code>GGU</code>, ELF/PE magics, <code>cat\ndog\nRabbit</code> (underflow),
+  <code>:hello world</code>, a JSON text file, <code>\x80\x02\x00</code>, 64 KiB of zeros, 64 KiB of
+  <code>0xFF</code>, a safetensors-like length followed by <code>[</code>.</li>
+<li>[ ] <strong>Step 2:</strong> run; expected FAIL.</li>
+<li>[ ] <strong>Step 3:</strong> Implement.</li>
+<li>[ ] <strong>Step 4:</strong> run; PASS. Add a test that <code>sniff</code> on every prefix length of each claimed vector does not panic.</li>
+</ul>
+<h3 id="task-3-gguf-analysis">Task 3: GGUF analysis<a class="headerlink" href="#task-3-gguf-analysis" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>src/gguf.rs</code>, <code>src/gguf/types.rs</code>, <code>src/gguf/template.rs</code>, <code>tests/boundary.rs</code>; extend <code>tests/common/mod.rs</code> with a GGUF builder.</p>
+<p><strong>Interfaces:</strong> <code>pub(crate) fn analyze(source: &amp;mut dyn Source, builder: &amp;mut ReportBuilder, options: &amp;Options) -&gt; std::io::Result&lt;()&gt;</code> (<code>ReportBuilder</code> in <code>report.rs</code>: <code>finding(..)</code>, <code>incomplete(reason)</code>, <code>tensor(..)</code>, <code>metadata(..)</code>, <code>finish()</code>; it applies offset/limit, counts totals and escapes strings).</p>
+<p>Layout (v2 and v3 identical): <code>GGUF</code>, u32 version, i64 tensor count, i64 KV
+count; KV = string, i32 type, value (array: i32 element type, u64 n); tensor =
+string, u32 n_dims, i64 dims, i32 type, u64 offset. String = u64 length + bytes.
+Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string,
+9 array, 10 u64, 11 i64, 12 f64. <code>version &amp; 0xFFFF == 0</code> means big-endian: swap
+every number. Version 1 is identified only; other versions are incomplete.
+<code>general.alignment</code> is a u32 power of two, default 32; data starts at the header
+end aligned up, when there is at least one tensor.</p>
+<p>Tensor types (id name elements/bytes): 0 f32 1/4, 1 f16 1/2, 2 q4_0 32/18,
+3 q4_1 32/20, 6 q5_0 32/22, 7 q5_1 32/24, 8 q8_0 32/34, 9 q8_1 32/36,
+10 q2_k 256/84, 11 q3_k 256/110, 12 q4_k 256/144, 13 q5_k 256/176,
+14 q6_k 256/210, 15 q8_k 256/292, 16 iq2_xxs 256/66, 17 iq2_xs 256/74,
+18 iq3_xxs 256/98, 19 iq1_s 256/50, 20 iq4_nl 32/18, 21 iq3_s 256/110,
+22 iq2_s 256/82, 23 iq4_xs 256/136, 24 i8 1/1, 25 i16 1/2, 26 i32 1/4,
+27 i64 1/8, 28 f64 1/8, 29 iq1_m 256/56, 30 bf16 1/2, 34 tq1_0 256/54,
+35 tq2_0 256/66, 39 mxfp4 32/17, 40 nvfp4 64/36, 41 q1_0 128/18, 42 q2_0 64/18,
+43 f8_e4m3 1/1, 143 ptq1_0 128/28. Any other id is printed as <code>type_&lt;id&gt;</code>, its
+size is unknown and coverage is incomplete. <code>shape</code> is in file order
+(<code>ne[0]</code> is the row).</p>
+<p>Finding ids (all <code>warning</code> unless noted): <code>gguf-truncated</code>,
+<code>gguf-count-exceeds-file</code>, <code>gguf-limit</code> (each also incomplete),
+<code>gguf-duplicate-key</code>, <code>gguf-duplicate-tensor</code>, <code>gguf-nested-array</code>,
+<code>gguf-bad-alignment</code>, <code>gguf-bad-string</code> (not UTF-8), <code>gguf-bad-tensor</code>
+(negative or overflowing dims, row not a multiple of the block),
+<code>gguf-tensor-out-of-bounds</code>, <code>gguf-overlap</code>, <code>gguf-offset-layout</code> (offset is not
+the padded sum of the previous tensors, which llama.cpp requires),
+<code>gguf-trailing-bytes</code>, <code>chat-template-suspicious</code>.</p>
+<p>The template lexer reads every <code>tokenizer.chat_template*</code> value, duplicates
+included. Inside <code>{{ }}</code> and <code>{% %}</code>, with string escapes decoded, it flags: a
+name or subscript string starting with <code>_</code>, the <code>attr</code> filter or function, and a
+subscript built with <code>~</code> or <code>+</code>. The allow list for the verdict is step 4.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>tests/boundary.rs</code>): a minimal v3 file with two tensors reports exact names, shapes, <code>parameters</code>, <code>bytes</code>, <code>offset</code>, dtype histogram and <code>data_offset</code>; the same file big-endian gives the same summary; v1 and v4 are incomplete; a KV count of <code>u64::MAX</code> returns at once with <code>gguf-count-exceeds-file</code>; dims <code>[1&lt;&lt;40, 1&lt;&lt;40]</code> give <code>gguf-bad-tensor</code>; an array of 200,000 strings is complete and stored as a short preview with <code>count</code>; non-contiguous offsets, overlap, truncated data and trailing bytes give their ids; templates using <code>{{ x|attr('\x5f\x5fclass') }}</code>, <code>{{ self.__init__ }}</code> and <code>{{ x['_' ~ 'y'] }}</code> are flagged and <code>{% for m in messages %}{{ m['content'] }}{% endfor %}</code> is not; every truncation of the minimal file returns a report.</li>
+<li>[ ] <strong>Step 2:</strong> run; FAIL. <strong>Step 3:</strong> implement. <strong>Step 4:</strong> run; PASS.</li>
+</ul>
+<h3 id="task-4-safetensors-analysis">Task 4: safetensors analysis<a class="headerlink" href="#task-4-safetensors-analysis" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>src/safetensors.rs</code>; extend <code>tests/common/mod.rs</code> and <code>tests/boundary.rs</code>.</p>
+<p><strong>Interfaces:</strong> <code>pub(crate) fn analyze(source, builder, options) -&gt; std::io::Result&lt;()&gt;</code>.</p>
+<p>u64 header length n (over 100,000,000: not read, incomplete), JSON object,
+<code>__metadata__</code> is string→string (null allowed), every other entry
+<code>{dtype, shape, data_offsets: [begin, end]}</code>, data after <code>8 + n</code>. Bits per
+element: F4 4; F6_E2M3, F6_E3M2 6; BOOL, U8, I8, F8_E5M2, F8_E4M3, F8_E8M0,
+F8_E4M3FNUZ, F8_E5M2FNUZ 8; I16, U16, F16, BF16 16; I32, U32, F32 32; C64, F64,
+I64, U64 64. <code>parameters × bits</code> must divide by 8 and equal <code>end − begin</code>.
+Sorted by (begin, end), ranges must be contiguous from 0 and end at the end of
+the file.</p>
+<p>The header is deserialized with hand-written <code>serde</code> visitors into bounded
+structures (never <code>serde_json::Value</code>); past a limit the rest is consumed as
+<code>IgnoredAny</code> and coverage is incomplete.</p>
+<p>Finding ids: <code>safetensors-bad-header</code> (incomplete), <code>safetensors-header-limit</code>
+(incomplete), <code>safetensors-duplicate-key</code>, <code>safetensors-extra-field</code> (<code>info</code>),
+<code>safetensors-unknown-dtype</code> (incomplete), <code>safetensors-size-mismatch</code>,
+<code>safetensors-overlap</code>, <code>safetensors-hole</code>, <code>safetensors-out-of-bounds</code>,
+<code>safetensors-trailing-bytes</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests:</strong> a valid two-tensor file (exact table, no findings); each id above from one minimal file; <code>__metadata__: {"a": 1}</code> is a bad header; a duplicate tensor name is reported with both counted; a <code>shape</code> of 100,000 zeros is rejected without building it; a header length of <code>u64::MAX</code> allocates nothing; truncated header.</li>
+<li>[ ] <strong>Step 2–4:</strong> FAIL, implement, PASS.</li>
+</ul>
+<h3 id="task-5-analyze-second-interpretations-fuzzing-bench-example">Task 5: <code>analyze</code>, second interpretations, fuzzing, bench, example<a class="headerlink" href="#task-5-analyze-second-interpretations-fuzzing-bench-example" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>src/lib.rs</code>, <code>tests/integration.rs</code>, <code>tests/invariants.rs</code>, <code>benches/throughput.rs</code>, <code>README.md</code>, <code>Cargo.toml</code>; Create <code>examples/inspect.rs</code>, <code>fuzz/{Cargo.toml,.gitignore,fuzz_targets/fuzz_model_sniff.rs,fuzz_targets/fuzz_model_analyze.rs}</code>; Modify <code>.github/workflows/fuzz.yml</code> (two matrix rows).</p>
+<p><strong>Interfaces (produces):</strong></p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">AnalyzeError</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">NotAModel</span><span class="p">,</span><span class="w"> </span><span class="n">Io</span><span class="p">(</span><span class="n">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="n">Error</span><span class="p">)</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="c1">// Display + Error</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">analyze</span><span class="p">(</span><span class="n">source</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="k">dyn</span><span class="w"> </span><span class="n">Source</span><span class="p">,</span><span class="w"> </span><span class="n">options</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Options</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Report</span><span class="p">,</span><span class="w"> </span><span class="n">AnalyzeError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">analyze_file</span><span class="p">(</span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Path</span><span class="p">,</span><span class="w"> </span><span class="n">options</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Options</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Report</span><span class="p">,</span><span class="w"> </span><span class="n">AnalyzeError</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<p><code>format</code> is the <code>ModelFormat</code> name, or for input <code>model</code> recognizes but does not
+analyze: <code>zip</code> (local header or end record), <code>gzip</code>, <code>zlib</code>, <code>xz</code>, <code>bzip2</code>,
+<code>tar</code>. Those, and <code>pickle</code>, <code>pytorch-legacy</code>, <code>onnx</code>, give verdict <code>unknown</code>,
+incomplete, reason <code>"&lt;format&gt; analysis is not implemented yet"</code>. Input with no
+signature but whose walk completes a pickle or reaches a reference is <code>pickle</code>.
+For every claimed format that is not a pickle, the walk runs from offset 0:
+a reference adds <code>polyglot-pickle</code>; an end-of-central-directory record in the
+last 65,557 bytes whose directory fits before it adds <code>polyglot-zip</code>. Both make
+coverage incomplete.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests:</strong> GGUF, safetensors and each unsupported format give the stated format, verdict and coverage; plain text is <code>NotAModel</code>; a safetensors file whose header length is a pickle opcode and whose key runs a call yields <code>polyglot-pickle</code>; a safetensors file with a ZIP end record appended yields <code>polyglot-zip</code>; <code>invariants.rs</code>: two runs serialize identically, every verdict is <code>unknown</code>, <code>tensors.items.len() &lt;= limit</code> and <code>total</code> counts all; a header-mutation sweep over the GGUF and safetensors builders never panics.</li>
+<li>[ ] <strong>Step 2–4:</strong> FAIL, implement, PASS. <code>cargo run -p fission-model --example inspect -- &lt;file&gt;</code> prints the report; <code>cargo bench --profile quick-release -p fission-model --bench throughput</code> runs sniff and analyze at three sizes. <code>cargo +nightly fuzz run fuzz_model_analyze -- -max_total_time=60</code> from the crate directory, then the same for <code>fuzz_model_sniff</code>, with no crash.</li>
+</ul>
+<h3 id="task-6-the-loader-refuses-model-files">Task 6: The loader refuses model files<a class="headerlink" href="#task-6-the-loader-refuses-model-files" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>crates/fission-core/src/core/errors.rs</code>, <code>crates/fission-loader/Cargo.toml</code>, <code>…/src/loader/{pipeline.rs,mod.rs,containers/archive.rs,containers/members.rs}</code>, <code>crates/fission-cli/src/cli/oneshot/decomp_dir/scan.rs</code>; Create <code>…/src/loader/model.rs</code>, <code>crates/fission-loader/tests/integration/model_refusal.rs</code> (+ <code>mod</code> line in <code>main.rs</code>)</p>
+<p><strong>Interfaces (produces):</strong></p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">FissionError</span><span class="p">::</span><span class="n">InputIsModel</span><span class="p">(</span><span class="nb">String</span><span class="p">)</span><span class="w">                       </span><span class="c1">// Display "{0}"</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">LoaderRoute</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="err">…</span><span class="p">,</span><span class="w"> </span><span class="n">Model</span><span class="p">(</span><span class="n">fission_model</span><span class="p">::</span><span class="n">ModelFormat</span><span class="p">)</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="c1">// fission_loader::loader</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">use</span><span class="w"> </span><span class="n">fission_model</span><span class="p">::</span><span class="n">ModelFormat</span><span class="p">;</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">model_format_of_file</span><span class="p">(</span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Path</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">std</span><span class="p">::</span><span class="n">io</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">ModelFormat</span><span class="o">&gt;&gt;</span><span class="p">;</span><span class="w"> </span><span class="c1">// Ok(None) unless a regular file</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">reject_model_file</span><span class="p">(</span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Path</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">fission_core</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">()</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">model_refusal</span><span class="p">(</span><span class="n">format</span><span class="p">:</span><span class="w"> </span><span class="nc">ModelFormat</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">FissionError</span><span class="p">;</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="c1">// message: "input is a {format} model file, not a program; inspect it with `fission_cli model &lt;file&gt;`"</span>
+</span></code></pre></div>
+<p>The model signature yields only to PE, ELF (MDT included), Mach-O, Wasm, DEX,
+Java class, UF2, Intel HEX and S-record, and is checked before everything else
+(TE included). <code>model_format_of_file</code> reads ranges and agrees with <code>route</code> on
+the same bytes. A <code>Safetensors</code> signature also yields to a COFF object that
+passes <code>CoffLoader</code>'s structural check (clang writes a zero timestamp, so a real
+object can start like a safetensors header); test one such object. In the
+ONNX BIOS-shaped case the <code>graph</code> length must run past the padding, and the
+pickle case needs a reference. <code>LoadedBinary::from_file</code> calls
+<code>reject_model_file</code> first. <code>decomp-dir</code> checks before reading or hashing and records
+<code>Skipped("a model file (&lt;format&gt;)")</code>. Member listings show
+<code>a model file (&lt;format&gt;)</code>; selecting such a member fails with <code>InputIsModel</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>model_refusal.rs</code>)</li>
+</ul>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">fn</span><span class="w"> </span><span class="nf">bios_shaped</span><span class="p">(</span><span class="n">prefix</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">u8</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">v</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">prefix</span><span class="p">.</span><span class="n">to_vec</span><span class="p">();</span><span class="w"> </span><span class="n">v</span><span class="p">.</span><span class="n">resize</span><span class="p">(</span><span class="mh">0x1_0000</span><span class="p">,</span><span class="w"> </span><span class="mi">0</span><span class="p">);</span><span class="w"> </span><span class="n">v</span><span class="p">[</span><span class="mh">0xFFF0</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mh">0xE9</span><span class="p">;</span><span class="w"> </span><span class="n">v</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="c1">// for GGUF, safetensors, protocol-4 pickle and ONNX prefixes:</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">LoaderPipeline</span><span class="p">::</span><span class="n">route</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bios_shaped</span><span class="p">(</span><span class="n">p</span><span class="p">))</span><span class="o">?</span><span class="p">,</span><span class="w"> </span><span class="n">LoaderRoute</span><span class="p">::</span><span class="n">Model</span><span class="p">(</span><span class="n">format</span><span class="p">));</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="fm">assert!</span><span class="p">(</span><span class="fm">matches!</span><span class="p">(</span><span class="n">LoadedBinary</span><span class="p">::</span><span class="n">from_bytes</span><span class="p">(</span><span class="n">bios_shaped</span><span class="p">(</span><span class="n">p</span><span class="p">),</span><span class="w"> </span><span class="s">"m"</span><span class="p">.</span><span class="n">into</span><span class="p">()),</span><span class="w"> </span><span class="nb">Err</span><span class="p">(</span><span class="n">FissionError</span><span class="p">::</span><span class="n">InputIsModel</span><span class="p">(</span><span class="n">_</span><span class="p">))));</span>
+</span></code></pre></div>
+<p>Also: an archive member over 64 KiB with <code>0xE9</code> at offset 65520 is listed as a
+model, not a BIOS object; ELF, PE, Intel HEX and a real BIOS-shaped blob of
+zeros route as before; <code>model_format_of_file</code> on a directory is <code>Ok(None)</code>;
+<code>classify</code> in <code>scan.rs</code> returns <code>Skipped</code> for a GGUF file.</p>
+<ul>
+<li>[ ] <strong>Step 2:</strong> <code>cargo nextest run -p fission-loader model_refusal</code> — expected: the GGUF case FAILS with <code>Executable(Bios)</code>. Record that output: it confirms the spec's BIOS claim by execution.</li>
+<li>[ ] <strong>Step 3:</strong> Implement. <strong>Step 4:</strong> <code>cargo nextest run -p fission-loader</code> all PASS with no existing routing test changed.</li>
+</ul>
+<h3 id="task-7-the-model-command-and-its-contract">Task 7: The <code>model</code> command and its contract<a class="headerlink" href="#task-7-the-model-command-and-its-contract" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Create <code>crates/fission-cli/src/cli/oneshot/model.rs</code>, <code>docs/schemas/cli-model-data.v1.schema.json</code>, <code>crates/fission-cli/tests/integration/model_file_cli.rs</code> (+ <code>mod</code> line); Modify <code>cli/args/{mod.rs,ignored_flags.rs}</code>, <code>cli/oneshot/{mod.rs,analysis_cache.rs}</code>, <code>cli/contract/{mod.rs,errors.rs,supervisor.rs,capabilities.rs,schema.rs}</code>, <code>docs/schemas/cli-error-codes.v1.json</code>, <code>tests/integration/contract_data_schemas_cli.rs</code>, <code>docs/CLI.md</code> (summary table), <code>scripts/ci/check_contract_schemas.py</code>, <code>crates/fission-cli/{Cargo.toml,AGENTS.md}</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>fission_model::{analyze_file, Options, Report, AnalyzeError}</code>, <code>FissionError::InputIsModel</code>.
+- Produces: <code>pub struct ModelArgs { binary: PathBuf, json: bool, offset: u64, limit: usize /* default 50 */ }</code>; <code>oneshot::model::{run(&amp;ModelArgs), print_info_summary(path, &amp;Report, json)}</code>; data = <code>{"path": …}</code> + the <code>Report</code> fields; codes <code>input_is_model</code> and <code>input_not_a_model</code> (both Input, not retryable).</p>
+<p><code>classify_error</code> recognizes <code>FissionError::InputIsModel</code> and a <code>NotAModel</code> marker
+before the message rules. <code>build_success_envelope</code> turns <code>--fail-on-partial</code>
+into <code>partial_failure</code> (exit 4, data kept) for <code>model</code> and <code>info</code> when
+<code>data.coverage.state == "incomplete"</code>. A missing file is <code>input_not_found</code>.
+Text output prints verdict and coverage first, then findings, summary, tensors,
+metadata, and says how many rows it left out.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>model_file_cli.rs</code>, synthetic files): <code>model x.gguf --json</code> exits 0 with <code>verdict == "unknown"</code>, <code>tensors.total</code>, <code>coverage.state == "complete"</code>; <code>--limit 1 --offset 1</code> returns the second row; a tensor named with <code>\u{9b}</code> comes out escaped in text and JSON; <code>--contract v1</code> on a text file exits 3 <code>input_not_a_model</code>; on a missing file <code>input_not_found</code>; <code>--fail-on-partial</code> on a pickle exits 4 with data; <code>decomp</code> and <code>list</code> on a GGUF file exit 3 <code>input_is_model</code> with a hint containing <code>model</code>.</li>
+<li>[ ] <strong>Step 2:</strong> <code>cargo nextest run -p fission-cli model_file</code> — FAIL.</li>
+<li>[ ] <strong>Step 3:</strong> Implement. Follow how <code>languages</code> is wired (own <code>ParsedInvocation</code> variant). Add the flags <code>model</code> ignores to <code>ignored_flags_for</code>, or they are dropped silently.</li>
+<li>[ ] <strong>Step 4:</strong> run the new tests, then <code>cargo nextest run -p fission-cli -E 'test(/contract|capabilit|drift|schema|skill|canonical|error_code/)'</code> PASS. Regenerate the error-code file with <code>fission_cli schema --error-codes</code>.</li>
+</ul>
+<h3 id="task-8-every-entry-point-and-info">Task 8: Every entry point, and <code>info</code><a class="headerlink" href="#task-8-every-entry-point-and-info" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>cli/oneshot/{load.rs,mod.rs,script.rs}</code>, <code>cli/unpack.rs</code>, <code>docs/schemas/cli-info-data.v1.schema.json</code>, <code>tests/integration/model_file_cli.rs</code></p>
+<p><strong>Interfaces:</strong> <code>Loaded::Model</code> is returned by <code>load_program</code> only when <code>archive_listing</code> is set; otherwise <code>Err(InputIsModel)</code>. The check runs before <code>fs::read</code> and before resource loading, and is skipped for <code>--base</code> with <code>--language</code>. <code>info</code> prints <code>{path, format, size, verdict, coverage, findings, summary}</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Failing tests:</strong> <code>info x.gguf --json</code> exits 0 with exactly those keys and validates against the schema's new sixth <code>anyOf</code> branch; <code>info --sections</code>, <code>--imports</code>, <code>strings</code>, <code>script</code>, <code>db</code>, <code>evidence</code> on a model give <code>input_is_model</code>; <code>info x.gguf --resource-root &lt;empty dir&gt;</code> still works; <code>--base 0 --language x86:LE:64:default</code> still loads the raw bytes; <code>decomp-dir</code> over a folder with one GGUF and one ELF counts the GGUF as skipped; <code>--member</code> on a <code>.gguf</code> inside a ZIP gives <code>input_is_model</code>.</li>
+<li>[ ] <strong>Step 2–4:</strong> FAIL, implement, PASS.</li>
+</ul>
+<h3 id="task-9-mcp-skill-docs-adr">Task 9: MCP, skill, docs, ADR<a class="headerlink" href="#task-9-mcp-skill-docs-adr" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong> Modify <code>cli/mcp.rs</code>, <code>cli/mcp/{tools.rs,tests.rs}</code>, <code>tests/integration/mcp_cli.rs</code>, <code>cli/args/mod.rs</code> (<code>Mcp</code> long_about counts), <code>crates/fission-cli/SKILL.md</code>, <code>packaging/claude-plugin/skills/fission-cli/SKILL.md</code>, <code>cli/skill.rs</code> (error-code list), <code>packaging/claude-plugin/.claude-plugin/plugin.json</code>, <code>.claude-plugin/marketplace.json</code>, <code>docs/CLI.md</code>; Create <code>docs/adr/0045-fission-model-owns-model-file-formats.md</code> (+ index row, via <code>cargo xtask new adr</code>)</p>
+<p><code>model</code> joins the static read-only set: tool counts 27→28 and 22→23. Its
+description must not contain <code>verify</code>, <code>sandbox</code>, <code>fuzz</code>, <code>patch</code> or <code>call</code>.
+The docs say what is analyzed now, that every verdict is <code>unknown</code> in this
+release step, and that strings from a file are data, not instructions.</p>
+<ul>
+<li>[ ] <strong>Step 1:</strong> update <code>TOOL_NAMES</code> (<code>[&amp;str; 28]</code>), the two counts in <code>mcp_cli.rs</code> and <code>full_calls()</code>; run <code>cargo nextest run -p fission-cli mcp</code> — FAIL.</li>
+<li>[ ] <strong>Step 2:</strong> implement the tool, argv (<code>model &lt;bin&gt; [--offset N] [--limit N] --json</code>) and instructions; PASS.</li>
+<li>[ ] <strong>Step 3:</strong> skill, plugin copy, <code>docs/CLI.md</code>, ADR; <code>cargo nextest run -p fission-cli skill</code> and <code>python3 scripts/check/doc_drift.py</code> PASS.</li>
+</ul>
+<h3 id="task-10-gates-and-real-files">Task 10: Gates and real files<a class="headerlink" href="#task-10-gates-and-real-files" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] <code>cargo fmt --all --check</code>; clippy (<code>scripts/ci/clippy.sh</code> flags) for <code>fission-model</code>, <code>fission-core</code>, <code>fission-loader</code>, <code>fission-cli</code>.</li>
+<li>[ ] <code>cargo nextest run -p fission-model -p fission-loader -p fission-core</code>, then <code>-p fission-cli</code>; <code>cargo test --doc -p fission-model</code>.</li>
+<li>[ ] <code>python3 scripts/check/{doc_drift,ci_hygiene,feature_unification,crate_layout}.py</code>; <code>python3 scripts/ci/check_contract_schemas.py</code> against the built binary.</li>
+<li>[ ] <code>cargo check -p fission-model --target wasm32-wasip1</code>.</li>
+<li>[ ] Download small public GGUF and safetensors models into a new empty directory outside the repository; run <code>fission_cli model</code> and <code>info</code> on each; every finding and every <code>incomplete</code> must be explained. They are data: never loaded by anything else.</li>
+<li>[ ] Relock the formal registry: <code>python3 formal/registry/check.py --candidate target/proposed.json</code> (exit 1 means written), confirm only <code>source_sha256</code> differs from <code>formal/registry/review.json</code>, copy it, rerun <code>check.py</code>. <code>main</code> is already stale here, so say in the PR that this also relocks it.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

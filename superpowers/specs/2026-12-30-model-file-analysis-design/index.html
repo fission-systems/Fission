@@ -1,0 +1,2673 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/specs/2026-12-30-model-file-analysis-design/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Model file analysis (fission_cli model) — design - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#model-file-analysis-fission_cli-model-design" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Model file analysis (fission_cli model) — design
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#intent" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Intent
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#non-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Non-goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#anti-goals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Anti-goals
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#approaches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Approaches
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prior-art-and-what-is-taken-from-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prior art and what is taken from it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-verdict-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The verdict rule
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#crates-and-ownership" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Crates and ownership
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#detection-two-tiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Detection: two tiers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#where-the-refusal-happens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the refusal happens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#commands-and-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands and contract
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-pickle-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The pickle machine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#pytorch-archives" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PyTorch archives
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#other-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other formats
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#output-is-untrusted-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output is untrusted text
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#delivery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#changes-from-planning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changes from planning
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#left-to-the-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Left to the builder
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="model-file-analysis-fission_cli-model-design">Model file analysis (<code>fission_cli model</code>) — design<a class="headerlink" href="#model-file-analysis-fission_cli-model-design" title="Permanent link">&para;</a></h1>
+<p><strong>Date:</strong> 2026-12-30 · <strong>Status:</strong> approved by the owner on 2026-12-30.
+Reviewed for buildability, for ways to defeat it, and for fit with the
+repository, and revised. Written before any code, so its claims about behavior
+are confirmed by the tests of the step that implements them. Amended while
+planning step 1 (see <a href="#changes-from-planning">Changes from planning</a>).
+<strong>Related:</strong> ADR 0001 (CLI first), ADR 0003 (fail-closed loader), ADR 0029
+(crate layout), ADR 0042 (workspace hack), <code>docs/VERSIONING.md</code>, issues #1170
+(hostile input), #1172 (resource limits), #1688 (binary-derived text is
+untrusted)</p>
+<h2 id="intent">Intent<a class="headerlink" href="#intent" title="Permanent link">&para;</a></h2>
+<p>The owner asked Fission to reverse-engineer AI model files too: GGUF,
+safetensors, ONNX and pickle, referring to other open-source projects.</p>
+<p>The reading this design rests on (mine; the owner chose approach B, which
+includes risk findings): a person or an AI agent receives a model file it does
+not trust and wants to know <strong>what is in it</strong> and <strong>what loading it would do</strong>,
+without loading it.</p>
+<h2 id="goals">Goals<a class="headerlink" href="#goals" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>fission_cli model &lt;file&gt;</code> reports the format, the container layout, the
+  tensor inventory (name, dtype, shape, byte size, offset), parameter count and
+  dtype histogram, metadata, the ONNX graph (opsets, inputs, outputs, nodes),
+  and for pickle the imports and calls as readable pseudo-Python. TorchScript
+  and <code>torch.package</code> source members are listed and can be shown.</li>
+<li>Every report carries findings, a verdict and a coverage state.</li>
+<li><code>fission_cli info &lt;file&gt;</code> on a model file succeeds with a summary and the
+  findings, so an agent that only calls <code>info</code> still sees the risk.</li>
+<li>A model file is never treated as a machine-code image.</li>
+<li>Memory is bounded per file. Work follows headers, indexes and pickle
+  streams; tensor bytes are read only by a capped scan.</li>
+<li>Deterministic output.</li>
+</ul>
+<h2 id="non-goals">Non-goals<a class="headerlink" href="#non-goals" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Keras (<code>.keras</code>, <code>.h5</code>), TFLite, TensorFlow SavedModel, HDF5, Core ML,
+  NumPy <code>.npz</code>, and <strong>joblib</strong> (raw arrays inside the pickle stream, optional
+  compression). The legacy tar PyTorch format is identified, not analyzed.</li>
+<li>Analyzing TorchScript or <code>torch.package</code> source. It is shown, and the file is
+  <code>unknown</code>.</li>
+<li>Compiled DNN executables and GPU kernel binaries.</li>
+<li>Weight values: no dumps, statistics, conversion or editing.</li>
+<li>Shard index files and following external data.</li>
+<li>Looking for a model hidden in a file that <code>info</code> treats as an executable.
+  <code>model</code> does.</li>
+<li>A Studio (browser) view. The crate still has to build for wasm32, because
+  <code>fission-wasm</code> links <code>fission-cli</code>.</li>
+<li>A "safe" verdict.</li>
+</ul>
+<h2 id="anti-goals">Anti-goals<a class="headerlink" href="#anti-goals" title="Permanent link">&para;</a></h2>
+<p>The feature has failed, even if it works, when:</p>
+<ul>
+<li>a file gets <code>no_known_risk</code> while part of it was not analyzed, or while a
+  consumer could read it differently than Fission did;</li>
+<li>a model file is disassembled as code;</li>
+<li>anything from the file is executed, rendered as a template, or opened as a
+  path.</li>
+</ul>
+<h2 id="constraints">Constraints<a class="headerlink" href="#constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li>No new production dependencies; readers are written in-house from the format
+  specifications. <code>serde_json</code> is already used.</li>
+<li>Safe Rust. File offsets are <code>u64</code>, converted with <code>try_from</code> and checked
+  arithmetic (wasm32 has a 32-bit <code>usize</code>).</li>
+<li>The CLI JSON contract changes by addition only.</li>
+<li>No code is copied from other projects. fickling is LGPL-3.0 and is read for
+  behavior only.</li>
+<li>Tests use synthetic files built in code. No real weights and no real malware
+  in the repository.</li>
+<li><strong>A change to <code>Cargo.toml</code> or <code>Cargo.lock</code> makes every solver proof stale</strong>
+  (<code>formal/conformance/source_inputs.py</code> hashes both). Each such PR relocks
+  <code>formal/registry/review.json</code>
+  (<code>python3 formal/registry/check.py --candidate target/proposed.json</code>, only
+  <code>source_sha256</code> may differ), again after merging a <code>main</code> that moved the lock.</li>
+</ul>
+<h2 id="approaches">Approaches<a class="headerlink" href="#approaches" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Approach</th>
+<th>Trade-off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>Parsers inside <code>fission-loader</code>, surfaced only through <code>info</code></td>
+<td>Smallest. No good home for pickle listings and long tensor tables; a loader for memory-mapped code collects unrelated parsers.</td>
+</tr>
+<tr>
+<td><strong>B (chosen)</strong></td>
+<td>New crate <code>fission-model</code>; <code>model</code> command for detail; <code>info</code> shows summary and findings</td>
+<td>More touch points. Clear ownership, ranged reads, easy to fuzz.</td>
+</tr>
+<tr>
+<td>C</td>
+<td>A risk scanner only</td>
+<td>Fastest. No structural view.</td>
+</tr>
+</tbody>
+</table>
+<p>A SLEIGH processor for pickle was also ruled out: pickle builds Python objects
+on a stack and a memo, which p-code does not model.</p>
+<p>The owner chose <strong>B</strong> because it keeps roles clean and fuzzing easy.</p>
+<h2 id="prior-art-and-what-is-taken-from-it">Prior art and what is taken from it<a class="headerlink" href="#prior-art-and-what-is-taken-from-it" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Project</th>
+<th>License</th>
+<th>Taken</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/lutzroeder/netron">Netron</a></td>
+<td>MIT</td>
+<td>Detection by content; how a graph and tensors are presented</td>
+</tr>
+<tr>
+<td><a href="https://github.com/trailofbits/fickling">fickling</a></td>
+<td>LGPL-3.0</td>
+<td>Behavior only: a symbolic pickle machine; its advisories as test cases</td>
+</tr>
+<tr>
+<td><a href="https://github.com/mmaitre314/picklescan">picklescan</a></td>
+<td>MIT</td>
+<td>Its bypass history as test cases</td>
+</tr>
+<tr>
+<td><a href="https://github.com/huggingface/safetensors">safetensors</a></td>
+<td>Apache-2.0</td>
+<td>Layout invariants</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ggml-org/llama.cpp">llama.cpp <code>gguf.cpp</code></a></td>
+<td>MIT</td>
+<td>Limits and the overflow CVEs as test cases</td>
+</tr>
+<tr>
+<td>PyTorch, CPython <code>_pickle.c</code>, miniz</td>
+<td>BSD / PSF / MIT</td>
+<td><strong>How the consumer reads the file</strong>; Fission follows it</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-verdict-rule">The verdict rule<a class="headerlink" href="#the-verdict-rule" title="Permanent link">&para;</a></h2>
+<p>This is the center of the design. Exact emulation of every consumer is not
+achievable, so the two directions are handled differently.</p>
+<ul>
+<li><strong><code>no_known_risk</code> is earned.</strong> It is given only when the whole file matches a
+  narrow positive description: no container anomaly, no second interpretation,
+  every pickle made of the opcodes, <code>(module, name)</code> pairs <strong>and argument
+  shapes</strong> that plain tensor checkpoints use, any chat template built only from
+  listed constructs, complete coverage. It still assumes the imported Python
+  libraries are the genuine ones, and is not a proof.</li>
+<li><strong><code>dangerous</code> is searched for generously.</strong> A known-dangerous import or call,
+  or an external path that leaves the model's folder. The analysis keeps going
+  past errors and limits to find it, but not without bound: what lies past the
+  scan cap leaves the file <code>unknown</code>.</li>
+<li><strong>Everything else is <code>unknown</code>.</strong></li>
+</ul>
+<p>The price: some harmless but unusual files are <code>unknown</code>. How many is measured
+before release (see Verification).</p>
+<p><code>coverage</code> is <code>complete</code> or <code>incomplete</code> with reasons. A parse error, an
+exceeded budget, an encrypted or unreadable member, a wrapper or variant that is
+not supported, or unanalyzed source code makes it incomplete; everything found
+stays in the report. A limit can turn a file into <code>unknown</code>, never into
+<code>no_known_risk</code>.</p>
+<p>Every finding has a stable id, a severity (<code>dangerous</code>, <code>warning</code>, <code>info</code>), a
+message and a location (member and byte offset).</p>
+<h2 id="design">Design<a class="headerlink" href="#design" title="Permanent link">&para;</a></h2>
+<h3 id="crates-and-ownership">Crates and ownership<a class="headerlink" href="#crates-and-ownership" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong><code>fission-model</code></strong> (new leaf: <code>fission-util</code>, <code>serde</code>, <code>serde_json</code>). Owns
+  model formats: detection, bounded parsing, the pickle machine, findings, the
+  report. Reads through a small ranged-read trait for files and byte slices. No
+  memory mapping. It is added to <code>EXEMPT</code> in
+  <code>scripts/check/feature_unification.py</code> with the reason "leaf contract".</li>
+<li><strong><code>fission-util</code></strong> gains the DEFLATE decoder and a ZIP reader that reads by
+  range, each with its own error type. <code>fission-loader</code> uses both and maps the
+  errors back to <code>FissionError::Loader</code> with today's messages. This is needed
+  because <code>fission-loader</code> will depend on <code>fission-model</code>.</li>
+<li><strong><code>fission-loader</code></strong> keeps owning executable formats. It asks <code>fission-model</code>
+  whether bytes are a model and refuses them.</li>
+</ul>
+<p>An ADR (next number) records that <code>fission-model</code> owns model formats. The
+loader rule "do not bypass <code>LoaderPipeline</code>" stays true for programs.</p>
+<h3 id="detection-two-tiers">Detection: two tiers<a class="headerlink" href="#detection-two-tiers" title="Permanent link">&para;</a></h3>
+<p>Content only, never the extension.</p>
+<p><strong>Signature</strong> — cheap and bounded (it may skip over declared lengths, and it
+works when only a prefix is available). It decides that a file is <em>claimed</em>. A
+claimed file is never loaded as a program, however broken it is.</p>
+<table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Signature</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GGUF</td>
+<td>magic <code>GGUF</code></td>
+</tr>
+<tr>
+<td>safetensors</td>
+<td>a nonzero u64 length of at most 100,000,000, the most the reference reader takes, then, after any JSON whitespace, <code>{</code> followed by <code>"</code>, <code>}</code> or JSON whitespace. A truncated header is still claimed, and so is input that ends inside the whitespace</td>
+</tr>
+<tr>
+<td>pickle, protocol 2+</td>
+<td><code>0x80</code> and a valid protocol, then, following further pickles after <code>STOP</code>: an import, call or persistent load is reached, or a read crosses the end of a frame, or the input ends or the walk bound is hit while the stream is still valid. So a stream that is nothing but complete pickles is claimed even without an import</td>
+</tr>
+<tr>
+<td>legacy <code>torch.save</code></td>
+<td>its magic-number pickle (the first three pickles import nothing)</td>
+</tr>
+<tr>
+<td>pickle, protocol 0/1 or no <code>PROTO</code></td>
+<td>a call is reached, or <code>STOP</code> after an import (also a <code>STOP</code> right after an <code>INST</code> that finds no mark), or a read crosses the end of a frame, or the walk bound is hit after an import or a complete pickle; names are dotted identifiers</td>
+</tr>
+<tr>
+<td>ONNX</td>
+<td>protobuf fields in any order, read as a consumer reads them: an unknown field, or a known one with another wire type, is skipped (groups too), and the last <code>ir_version</code> counts. A plausible <code>ir_version</code> and a <code>graph</code> whose bytes are fields that fit its length claim the file. In a file that is cut, or longer than the walk bound, one of the two is enough when nothing was skipped; an <code>ir_version</code> alone must also stand once, and a <code>graph</code> alone must have a length of two bytes or more and start with a <code>GraphProto</code> field. Running out of the walk bound is no evidence by itself</td>
+</tr>
+<tr>
+<td>PyTorch zip</td>
+<td>(file level, not prefix; delivery step 4) a member <code>&lt;first entry's folder&gt;/data.pkl</code>, compared without ASCII case</td>
+</tr>
+</tbody>
+</table>
+<p><code>model</code> also recognizes, as unsupported and therefore <code>unknown</code>, the legacy tar
+format and gzip, zlib, bzip2 or xz wrapped input (joblib).</p>
+<p><code>model</code> also reports input that no signature claims as a pickle: from protocol
+2 a complete pickle or a reference is enough; before it, the stream must also
+reach the very end of the input, as a complete pickle or with something imported
+by name, or be longer than the 5,000,000 opcodes that are walked, because text
+often starts like a pickle. It likewise reports ONNX when a walk of 5,000,000
+fields, rather than the signature's 100,000, claims the file. So padding that
+moves a model past the signature, and the loader's refusal, does not move it
+past <code>model</code>, unless an ONNX model is also behind 5,000,000 fields.</p>
+<p><strong>Analysis</strong> — parses as far as it can. A failure after a signature gives a
+report with incomplete coverage, never "unsupported format".</p>
+<p>Detection is not first-match. Once a file is claimed, or handed to <code>model</code>,
+every other interpretation is also tried (a pickle walk from offset 0, a ZIP
+end record anywhere it can be); a second one that reaches an import or call is
+a polyglot finding and is analyzed too.</p>
+<h3 id="where-the-refusal-happens">Where the refusal happens<a class="headerlink" href="#where-the-refusal-happens" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>LoaderPipeline::route</code> returns a new <code>LoaderRoute::Model(format)</code>. The model
+  signature yields only to formats with a verified magic or record syntax (PE,
+  ELF, Mach-O, Wasm, DEX, Java class, UF2, Intel HEX, S-record) and runs before
+  every other check: TE, GBA, Game Boy and COFF, the containers, and the
+  headerless ones. One exception: a safetensors signature also yields to a
+  COFF object that passes the loader's structural check (section and symbol
+  tables inside the file) and has no optional header. <code>clang</code> writes a zero
+  timestamp there for MinGW targets, which is what lets a few real objects
+  start like a safetensors header. The optional header condition keeps a large safetensors
+  file, whose JSON text reads as a symbol table inside it, from passing. The
+  loader's existing tests must route unchanged. All four sites handle the new route:
+  <code>load_with_options</code> and <code>detect</code> return a typed error naming <code>model</code>,
+  <code>classify_member</code> says "a model file", and <code>decomp-dir</code> counts it as skipped,
+  not failed.</li>
+<li>Every entry point that reads a whole file first uses one shared ranged check:
+  <code>load_program</code>, <code>load_analysed</code> (db, evidence, fuzz, debug), <code>script</code>, and
+  the <code>decomp-dir</code> scan (before it reads or hashes).</li>
+<li><code>--member</code> selects the member and the check then applies to it.
+  <code>--base</code> with <code>--language</code> still loads raw bytes: the user asked for that.</li>
+</ul>
+<p>Today, on <code>main</code> and in no release yet, a model of 64 KiB or more can be taken
+for an x86 BIOS image when the byte 16 from the end happens to be <code>0xE9</code>.</p>
+<h3 id="commands-and-contract">Commands and contract<a class="headerlink" href="#commands-and-contract" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>model &lt;file&gt;</code>: verdict and coverage first, then findings, pickle effects and
+  tensors; further sections and paging by flag.</li>
+<li><code>model</code>, <code>info</code> and MCP show a bounded number of findings, effects and rows by
+  default, most severe first. Truncation is always stated, with the total.</li>
+<li><code>info &lt;file&gt;</code> on a model: verdict, coverage, findings, summary. No per-tensor
+  rows. For a PyTorch zip this replaces the ZIP member listing (which is in no
+  release).</li>
+<li>Program commands fail with a new error code <code>input_is_model</code>, whose hint says
+  to use <code>model</code>. (The existing <code>input_unsupported_format</code> hint tells the reader
+  to raw-load the file, which is wrong here.)</li>
+<li><code>model</code> on a file that is not a model fails with a second new error code,
+  <code>input_not_a_model</code>.</li>
+<li>MCP: <code>info</code> passes through; a <code>model</code> tool is added to the static read-only
+  set.</li>
+<li>JSON: one more <code>anyOf</code> branch for <code>info</code>; a new
+  <code>cli-model-data.v1.schema.json</code>.</li>
+<li>Exit codes, under <code>--contract v1</code>: 0 when a report is produced, whatever the
+  verdict; 3 when the input is not a model; 4 with <code>--fail-on-partial</code> when
+  coverage is incomplete (needs a small addition where the contract builds the
+  success envelope). Without the contract, errors exit 1 as today.</li>
+<li>Registration that tests enforce: <code>CANONICAL_SUBCOMMANDS</code>,
+  <code>COMMAND_SEMANTICS</code>, the payload schema table, ignored flags, the MCP tool
+  names and counts, the <code>docs/CLI.md</code> summary table, the error-code registry.</li>
+</ul>
+<h3 id="the-pickle-machine">The pickle machine<a class="headerlink" href="#the-pickle-machine" title="Permanent link">&para;</a></h3>
+<ul>
+<li>All opcodes of protocols 0–5, a symbolic stack, marks and a map-backed memo.
+  It builds symbolic values only.</li>
+<li>The reference is CPython's <code>_pickle.c</code> (what <code>torch.load</code> uses). Where it and
+  <code>pickle.py</code> differ, or CPython's versions or platforms do, the more permissive
+  behavior is followed: <code>INT</code> and <code>LONG</code> take base prefixes (up to 3.12), an
+  <code>INT</code> line that starts with NUL is 0 (glibc), <code>FLOAT</code> takes what <code>float()</code>
+  takes, and <code>INST</code> imports before it looks for its mark.</li>
+<li>A read that crosses the end of a frame is read differently by a reader of a
+  file object, which drops the rest of the frame. No pickler writes one, so it
+  claims the file and is a finding (<code>pickle-frame-straddle</code>); the walk does not
+  follow the other reading.</li>
+<li><strong>Effects are logged when the opcode is read</strong>: import, call, <code>BUILD</code>,
+  persistent load, mutation. A later <code>POP</code> cannot remove one.</li>
+<li>It does not stop early. A value limit (depth, stack, memo) makes values
+  opaque and decoding goes on. After an error it keeps decoding where it can,
+  and after a hard budget a constant-memory scan of the rest still looks for
+  imports.</li>
+<li>After <code>STOP</code> it continues through further pickles; other trailing bytes are
+  reported.</li>
+<li>Names are resolved as CPython would: the Python 2 name mapping and
+  dotted-attribute traversal apply when looking for danger. <code>EXT</code> opcodes are
+  always unknown.</li>
+<li>A benign entry is <code>(module, name)</code> <strong>plus how it uses its arguments</strong>. For
+  example <code>torch.storage._load_from_bytes</code> is never benign (it calls
+  <code>torch.load</code> without restrictions); <code>_codecs.encode</code> is benign only for a
+  literal string with <code>'latin1'</code>, which Fission evaluates and analyzes;
+  <code>_rebuild_from_type_v2</code> is an inner call of its first argument; callables that
+  take paths (<code>numpy.memmap</code>) are not listed. A call result not proven new may
+  alias an imported object, so changing it is <code>unknown</code>.</li>
+<li>A bytes or string literal that is itself a pickle or a ZIP is analyzed, once,
+  to a bounded depth.</li>
+<li>Output is one statement per effect (<code>v1 = os.system("echo hi")</code>); shared
+  values are named, never expanded. Effects that are not benign are always
+  kept; repeats are counted.</li>
+</ul>
+<h3 id="pytorch-archives">PyTorch archives<a class="headerlink" href="#pytorch-archives" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The ZIP reader reads <strong>as miniz does</strong>: the zip64 record is used whenever its
+  locator is valid; names match without ASCII case.</li>
+<li>Disagreement between the 32-bit and zip64 directories, or between local and
+  central records, duplicate or overlapping entries, and bad CRCs (checked on
+  the members that are read) are findings.
+  Both sides of a disagreement are analyzed, and the file is at least
+  <code>unknown</code>.</li>
+<li><code>data.pkl</code>, <code>constants.pkl</code> and every <code>*.pkl</code> / <code>*.pickle</code> are analyzed as
+  pickle whatever their first bytes. Only exact <code>&lt;folder&gt;/data/&lt;key&gt;</code> storage
+  members are left out.</li>
+<li>Native libraries and source files in the archive make it <code>unknown</code>.</li>
+</ul>
+<h3 id="other-formats">Other formats<a class="headerlink" href="#other-formats" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>GGUF</strong> v2 and v3, both byte orders (v1 is identified only). Counts are
+  bounded by the bytes left; sizes use checked arithmetic. Unknown type codes
+  stay as numbers. Every <code>tokenizer.chat_template*</code> key, duplicates included, is
+  read by a small lexer: underscore-leading attributes or subscripts (after
+  escapes are decoded), dunder names, <code>attr</code>, strings built into subscripts, and
+  any statement, filter or global not on the list make it <code>unknown</code>. A template's
+  own variable may start with <code>_</code> (real templates keep <code>_args</code>). Templates are
+  never rendered.</li>
+<li><strong>safetensors:</strong> overlapping ranges, holes, trailing bytes, duplicate keys and
+  shape/size mismatches are findings. The header is deserialized into typed,
+  bounded structures, not a generic JSON tree. As the reference reader does, it
+  takes a description written as an array (a note), and needs the whole header,
+  ignored fields too, to be UTF-8 with paired surrogate escapes.</li>
+<li><strong>ONNX:</strong> protobuf semantics (repeated singular messages merge, unknown
+  fields are skipped). <code>raw_data</code> is skipped by seeking. Every tensor is
+  checked wherever it sits (initializers, attributes, subgraphs, functions,
+  sparse and training data). External data is listed, not opened; an absolute
+  path, <code>..</code>, a backslash, drive or UNC form is <code>dangerous</code>. Operators outside
+  the standard domains make it <code>unknown</code>.</li>
+</ul>
+<h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
+<p>Per file, each producing a finding and incomplete coverage:</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>stored string / classified name</td>
+<td>16 MiB (printed up to 4 KiB) / 4 KiB</td>
+</tr>
+<tr>
+<td>tensors, metadata entries, array elements, ONNX nodes + attributes</td>
+<td>1,000,000 each</td>
+</tr>
+<tr>
+<td>GGUF records (entries, tensors, strings and arrays inside arrays)</td>
+<td>10,000,000 in all</td>
+</tr>
+<tr>
+<td>tensor rank; nesting depth</td>
+<td>32; 64</td>
+</tr>
+<tr>
+<td>pickle opcodes / stack / memo, all pickles together</td>
+<td>5,000,000 / 100,000 / 1,000,000</td>
+</tr>
+<tr>
+<td>decompressed bytes, all members together</td>
+<td>512 MiB</td>
+</tr>
+<tr>
+<td>archive members analyzed; nested pickles</td>
+<td>1,000; 100</td>
+</tr>
+</tbody>
+</table>
+<p>A safetensors header is at most 100 MB, as in the reference reader. A file that
+declares a longer one is not taken for safetensors, so it gets no report.</p>
+<p>The same compressed data is analyzed once. Pickle-named members are analyzed
+first. Past a budget, what remains still gets the constant-memory import scan,
+up to 2 GiB; past that cap a dangerous reference can be missed, and coverage
+says so.</p>
+<h3 id="output-is-untrusted-text">Output is untrusted text<a class="headerlink" href="#output-is-untrusted-text" title="Permanent link">&para;</a></h3>
+<p>One sanitizer serves text, JSON and MCP output: all control and format
+characters, line separators, default-ignorable code points (variation selectors
+and fillers among them) and Unicode tag characters are escaped; names that are
+not ASCII dotted identifiers are quoted; lengths are capped, and a row whose
+name, key, dtype or value was cut says so (<code>truncated</code>). The skill
+documentation tells agents to treat these strings as data (#1688).</p>
+<h2 id="delivery">Delivery<a class="headerlink" href="#delivery" title="Permanent link">&para;</a></h2>
+<p>Each step is its own PR. <strong>Until step 4 every verdict is <code>unknown</code></strong>: without
+the pickle machine a second interpretation cannot be ruled out.</p>
+<ol>
+<li><code>fission-model</code> with the signatures of <strong>all four formats</strong> (GGUF,
+   safetensors, pickle with legacy <code>torch.save</code>, ONNX), so none can load as a
+   program; GGUF and safetensors analysis; <code>model</code>, <code>info</code>, the error codes,
+   every entry point, MCP, ADR, docs, fuzz targets. The PyTorch zip signature is
+   not among them: see step 4.</li>
+<li>Move the DEFLATE decoder to <code>fission-util</code>.</li>
+<li>A ranged ZIP reader in <code>fission-util</code> that follows miniz. This changes
+   behavior (not move-only) and fixes the unchecked zip64 offset additions,
+   failing test first.</li>
+<li>The pickle machine, PyTorch zip (with its signature) and legacy stream, the
+   verdict rule.</li>
+<li>ONNX.</li>
+</ol>
+<p>Every PR keeps <code>docs/PROJECT_MAP.md</code>, <code>docs/CLI.md</code>, the <code>fission_cli</code> skill and
+its plugin copy in step, adds its parser to the fuzz matrix, and relocks the
+formal registry if the lock moved.</p>
+<h2 id="changes-from-planning">Changes from planning<a class="headerlink" href="#changes-from-planning" title="Permanent link">&para;</a></h2>
+<p>Found while writing the plan for step 1; the text above already includes them.</p>
+<ul>
+<li>A safetensors header may start with JSON whitespace (the Rust reader accepts
+  it), so the signature skips whitespace before <code>{</code>.</li>
+<li>A stream that is nothing but complete protocol 2+ pickles is claimed even
+  without an import, so a large data-only pickle cannot load as a BIOS image.</li>
+<li>ONNX: when the bytes of the <code>graph</code> are available, the first one must be a
+  <code>GraphProto</code> field tag (keeps text files from being claimed).</li>
+<li>A second error code, <code>input_not_a_model</code>, for <code>model</code> on anything else.</li>
+<li>The PyTorch zip signature moves to step 4 (it needs the ZIP reader). Until
+  then the loader treats every ZIP as a container, and <code>model</code> reports ZIP input
+  as not yet analyzed.</li>
+</ul>
+<p>Found while building step 1:</p>
+<ul>
+<li>A second reading is a pickle only when it imports something <strong>by name</strong> or
+  calls something. An extension code (<code>EXT</code>) and a persistent id do not count:
+  CPython refuses both unless the loading program registered something for them,
+  and safetensors header lengths make them by chance (1.2% of the lengths up to
+  1 MiB read as an <code>EXT</code>). A persistent id alone does not make a file that no
+  signature claims a pickle either, as any line of text starting with <code>P</code> is
+  one.</li>
+</ul>
+<p>Found in review of step 1, each reproduced against CPython, <code>pickle.py</code>,
+onnxruntime or the reference safetensors reader:</p>
+<ul>
+<li>The pickle signature was too strict (base prefixes, NUL, <code>float()</code> forms,
+  frames, <code>INST</code>) and could be padded past its walk bound; the ONNX signature
+  refused what protobuf skips. The table above has the rules that replaced them.</li>
+<li>Text was taken for a pickle by <code>model</code> and for ONNX by the signature; hence
+  the rules for unclaimed pickles and for a cut <code>graph</code>.</li>
+</ul>
+<p>Found in review of the pull request, each reproduced against <code>main</code>:</p>
+<ul>
+<li>Cabinets of some sizes read as a safetensors header length of 1.2 billion and
+  were refused. No reader takes a header over 100,000,000 bytes, so none is
+  claimed.</li>
+<li>On macOS <code>/dev/stdin</code> shares the caller's file position, so looking at a
+  program moved it and the program failed to load. A source now reads at
+  positions and leaves the file's own alone.</li>
+<li>Running out of the walk bound claimed files by itself: a padded firmware
+  image as a pickle, a run of spaces as ONNX. It now needs evidence. The
+  signature no longer names a model that is padded past its bound; <code>model</code>
+  still does, up to its own bound for ONNX.</li>
+</ul>
+<h2 id="verification">Verification<a class="headerlink" href="#verification" title="Permanent link">&para;</a></h2>
+<p>Failing-first tests, among them:</p>
+<ul>
+<li>effect then <code>POP</code>; <code>__builtin__.eval</code> and dotted names; a broken pickle whose
+  payload runs before the error; a payload placed after each limit;</li>
+<li><code>_load_from_bytes</code> with <code>_codecs.encode</code>; <code>_rebuild_from_type_v2</code> calling
+  <code>print</code>; NUL-terminated integers and short frames;</li>
+<li>zip64 and 32-bit directories that disagree; <code>DaTa.PkL</code>; duplicate members;</li>
+<li>a safetensors and a GGUF file that are also pickles;</li>
+<li>a chat template using <code>attr</code> and <code>\x5f</code>; ONNX with a merged second graph and
+  a backslash path;</li>
+<li>C1 and tag characters in JSON output;</li>
+<li>model files through <code>decomp-dir</code>, member listings and BIOS-shaped input;</li>
+<li>a legacy <code>torch.save</code> stream, a safetensors header starting <code>{</code> and a newline,
+  ONNX with <code>graph</code> first, and a <code>VZ</code> protocol-0 pickle.</li>
+</ul>
+<p>Also a header-mutation sweep with a low allocation ceiling and cargo-fuzz
+targets. Behavior claimed about CPython or PyTorch is confirmed by running it on
+harmless synthetic files during development.</p>
+<p>Before claiming the feature works:</p>
+<ul>
+<li>run <code>model</code> over public published models of each format (read only, never
+  loaded elsewhere), report how many get <code>no_known_risk</code>, and examine every
+  other one. A scanner that flags benign models is ignored;</li>
+<li>have the pickle PR attacked again by a reviewer who did not write it.</li>
+</ul>
+<h2 id="left-to-the-builder">Left to the builder<a class="headerlink" href="#left-to-the-builder" title="Permanent link">&para;</a></h2>
+<p>Flag names, type and module names, text-output layout, the contents of the
+benign, dangerous and template lists (derived from real published models and
+from the sources above), and benchmark cases.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
