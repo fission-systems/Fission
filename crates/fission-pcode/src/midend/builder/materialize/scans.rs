@@ -299,20 +299,23 @@ impl<'a> PreviewBuilder<'a> {
         definition_op_idx: usize,
         output: &Varnode,
     ) -> Option<(usize, u64, usize, u32)> {
-        self.first_reaching_output_use_that(definition_block_idx, definition_op_idx, output, |_| {
-            true
-        })
+        self.first_reaching_output_use_that(
+            definition_block_idx,
+            definition_op_idx,
+            output,
+            |_, _, _| true,
+        )
     }
 
     /// [`Self::first_reaching_output_use_by_walk`] over the reads `counts`
-    /// accepts. An op whose read does not count still ends a path when it
-    /// overwrites the value.
+    /// accepts, given the block, the position and the op of each. An op whose
+    /// read does not count still ends a path when it overwrites the value.
     pub(super) fn first_reaching_output_use_that(
         &self,
         definition_block_idx: usize,
         definition_op_idx: usize,
         output: &Varnode,
-        counts: impl Fn(&PcodeOp) -> bool,
+        counts: impl Fn(usize, usize, &PcodeOp) -> bool,
     ) -> Option<(usize, u64, usize, u32)> {
         let initial_succs = self
             .successors
@@ -368,7 +371,7 @@ impl<'a> PreviewBuilder<'a> {
                     .inputs
                     .iter()
                     .any(|input| Self::varnode_matches_key(input, &key))
-                    && counts(op)
+                    && counts(block_idx, op_idx, op)
                 {
                     return Some((block_idx, block.start_address, op_idx, op.seq_num));
                 }

@@ -320,3 +320,36 @@ fn a_case_that_clears_the_index_register_does_not_keep_the_target_in_it() {
     let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["1", "2", "3", "4", "5", "6"], "{code}");
 }
+
+/// What follows the jump may name something the dispatch computed without
+/// depending on it: a shift by a constant keeps the old flags for a count of
+/// zero, `sbb eax, eax` takes a register from itself, and a multi-byte `nop`
+/// forms an address it does not use. None of them needs the target, so it must
+/// not take the index's name.
+#[test]
+fn a_case_that_only_names_what_the_dispatch_computed_does_not_keep_the_target() {
+    // See `x64_gcc_dispatch_index.c`. Slot 5 is not a case of the source, and
+    // `skip`'s slot 1 is the body the `default:` arm goes to.
+    for (function, address, slots) in [
+        ("shift", "0x4b0", &["0", "1", "2", "3", "4", "5"][..]),
+        ("mask", "0x580", &["0", "1", "2", "3", "4"][..]),
+        ("skip", "0x640", &["0", "2", "3", "4", "5", "6"][..]),
+    ] {
+        let code = decompile_fixture("x64_gcc_dispatch_index.elf", address);
+        let (selector, cases) = switch_selector_and_cases(&code);
+        let index = selector.rsplit([' ', ')', '(']).next().unwrap_or_default();
+        let assigned: Vec<_> = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&format!("{index} = ")))
+            .collect();
+        // The table's entries are the only `uint`s these functions load.
+        assert!(
+            !assigned.is_empty() && !assigned.iter().any(|line| line.contains("*(uint *)")),
+            "{function}: `{selector}` must be the index, not the loaded target; \
+             it is assigned {assigned:?}:\n{code}"
+        );
+        let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, slots, "{function}:\n{code}");
+    }
+}

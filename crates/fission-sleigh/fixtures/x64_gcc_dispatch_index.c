@@ -1,4 +1,4 @@
-/* Three dispatches of gcc 13 in which the index is one step away from the value
+/* Dispatches of gcc 13 in which the index is one step away from the value
    the table load reads. Built with
      gcc -O2 -fPIE -nostdlib -nostartfiles -static-pie -Wl,-e,step,-z,noseparate-code,--build-id=none \
        -o x64_gcc_dispatch_index.elf x64_gcc_dispatch_index.c
@@ -9,7 +9,11 @@
    (`movslq rax,[table+rax*4]; add rax,table; jmp rax`).
    `report`, at -Os, does the same where two values of the index meet, reads
    the register's low byte elsewhere, and has cases that first clear the
-   register for a variadic call (`xor eax,eax`). */
+   register for a variadic call (`xor eax,eax`).
+   `shift`, `mask` and `skip`, at -O2, have a case that starts with something
+   that names what the dispatch computed and does not need it: `shl r12d,3`
+   keeps the flags of the `add` for a count of zero, `sbb eax,eax` takes the
+   register from itself, and `nop [rax+rax]` only forms an address. */
 int opt;
 __attribute__((noinline, noipa)) int step(int x) { return x - 1; }
 __attribute__((noinline, noipa)) int scale(int x) { return x * 5; }
@@ -63,6 +67,66 @@ __attribute__((optimize("Os"))) int report(int n, int again) {
         case 2: note(3); break;
         case 3: opt = 4; break;
         case 4: r += note(5, n); break;
+        case 6: return r;
+        }
+    }
+}
+
+int shift(int n) {
+    int r = 0;
+    char *p = arg(n);
+    while (*p) {
+        unsigned c = *p++ - 97;
+        if (c > 6) {
+            opt = 9;
+            continue;
+        }
+        switch (c) {
+        case 0: n <<= 3; break;
+        case 1: r += n; break;
+        case 2: r ^= n; break;
+        case 3: opt = 4; break;
+        case 4: r += scale(n); break;
+        case 6: return r;
+        }
+    }
+    return note(r, n);
+}
+
+void mask(int n, int again) {
+    int r = 0;
+    char *p = arg(n);
+    for (;;) {
+        unsigned c = again ? step(n) - 97 : step(r) - 90;
+        if (c > 6) {
+            opt = 9;
+            continue;
+        }
+        switch (c) {
+        case 0: r = (unsigned)n < (unsigned)again ? -1 : 0; break;
+        case 1: r += n; break;
+        case 2: opt = r ? 6 : 38; break;
+        case 3: r ^= n; break;
+        case 4: n -= again; break;
+        }
+    }
+}
+
+int skip(int n, int again) {
+    int r = 0;
+    char *p = arg(n);
+    for (;;) {
+        unsigned c = again ? step(n) - 97 : step(r) - 90;
+        if (c > 6) {
+            opt = 9;
+            continue;
+        }
+        switch (c) {
+        case 0: while (*p == 'x') p++; break;
+        case 1: do { r += *p++; } while (r < n); break;
+        case 2: r ^= n; break;
+        case 3: for (int i = 0; i < n; i++) r = r * 3 + p[i]; break;
+        case 4: r = scale(r); break;
         case 6: return r;
         }
     }

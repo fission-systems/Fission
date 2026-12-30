@@ -31,11 +31,13 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether the register written at `op_idx` holds a step from the
     /// jump-table entry this block loads to the address it jumps to, which
-    /// nothing but the jump depends on.
+    /// nothing after the jump depends on.
     ///
     /// Compilers compute the target in the register that indexed the table
     /// (`movslq rax, [rbx + rax*4]; add rax, rbx; jmp rax`). Named as that
-    /// register, the statement overwrites the index the `switch` is on.
+    /// register, the statement overwrites the index the `switch` is on. A read
+    /// inside the block names the definition that reaches it, so only one past
+    /// the jump can need the register's own name.
     pub(super) fn output_only_computes_dispatch_target(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -54,24 +56,21 @@ impl<'a> PreviewBuilder<'a> {
         if op_idx >= term_idx || !is_register_varnode(output) {
             return false;
         }
-        let steps = dispatch_target_steps(block, term_idx);
-        let block_idx = self.lowering_block_index(block);
-        steps.contains(&op_idx)
-            && self
-                .output_use_sites_in_block(block, op_idx, output)
-                .into_iter()
-                .all(|(use_idx, _)| {
-                    use_idx == term_idx
-                        || steps.contains(&use_idx)
-                        || self.op_only_computes_a_dead_value(block_idx, use_idx)
-                })
-            // A case body that starts by clearing the register (`xor eax, eax`)
-            // names it without needing what it holds.
-            && self
-                .first_reaching_output_use_that(block_idx, op_idx, output, |op| {
-                    !result_ignores_operands(op)
-                })
-                .is_none()
+        if !dispatch_target_steps(block, term_idx).contains(&op_idx) {
+            return false;
+        }
+        // A case body may name the register and not need what it holds: it
+        // clears it (`xor eax, eax`), or is padded (`nop [rax + rax]`).
+        self.first_reaching_output_use_that(
+            self.lowering_block_index(block),
+            op_idx,
+            output,
+            |use_block_idx, use_idx, op| {
+                !result_ignores_operands(op)
+                    && !self.op_only_computes_a_dead_value(use_block_idx, use_idx)
+            },
+        )
+        .is_none()
     }
 
     pub(in crate::midend::builder) fn output_is_stack_pointer_register(
@@ -190,7 +189,8 @@ impl<'a> PreviewBuilder<'a> {
 }
 
 /// Whether `op` gives the same result whatever its register operands hold:
-/// `x ^ x`, `x - x`, `x & 0`, or `x | -1`.
+/// `x ^ x`, `x - x` and the comparisons of `x` with itself (`xor eax, eax`,
+/// `sbb eax, eax`), `x & 0`, or `x | -1`.
 fn result_ignores_operands(op: &PcodeOp) -> bool {
     let [lhs, rhs] = op.inputs.as_slice() else {
         return false;
@@ -206,7 +206,15 @@ fn result_ignores_operands(op: &PcodeOp) -> bool {
             .any(|input| input.is_constant && input.constant_val as u64 & mask == value & mask)
     };
     match op.opcode {
-        PcodeOpcode::IntXor | PcodeOpcode::IntSub => lhs == rhs,
+        PcodeOpcode::IntXor
+        | PcodeOpcode::IntSub
+        | PcodeOpcode::IntEqual
+        | PcodeOpcode::IntNotEqual
+        | PcodeOpcode::IntLess
+        | PcodeOpcode::IntLessEqual
+        | PcodeOpcode::IntSLess
+        | PcodeOpcode::IntSLessEqual
+        | PcodeOpcode::IntSBorrow => lhs == rhs,
         PcodeOpcode::IntAnd => either_is(0),
         PcodeOpcode::IntOr => either_is(u64::MAX),
         _ => false,
