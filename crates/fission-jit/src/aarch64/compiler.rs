@@ -292,23 +292,36 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != 8 || b.size != 8 {
+                if a.size != b.size || !matches!(a.size, 4 | 8) {
                     return false;
                 }
                 if !self.load_vn(a, A64Reg::X9) || !self.load_vn(b, A64Reg::X10) {
                     return false;
                 }
+                let is_32 = a.size == 4;
                 let cond = match op.opcode {
                     PcodeOpcode::IntCarry => {
-                        self.emitter.adds_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        if is_32 {
+                            self.emitter.adds_r32(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        } else {
+                            self.emitter.adds_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        }
                         A64Cond::Hs // C=1 on add carry
                     }
                     PcodeOpcode::IntSCarry => {
-                        self.emitter.adds_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        if is_32 {
+                            self.emitter.adds_r32(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        } else {
+                            self.emitter.adds_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        }
                         A64Cond::Vs // V=1
                     }
                     _ => {
-                        self.emitter.subs_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        if is_32 {
+                            self.emitter.subs_r32(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        } else {
+                            self.emitter.subs_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                        }
                         A64Cond::Vs // V=1
                     }
                 };
@@ -454,15 +467,32 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if matches!(
+                let is_signed = matches!(
                     op.opcode,
                     PcodeOpcode::IntSLess | PcodeOpcode::IntSLessEqual
-                ) && (a.size != 8 || b.size != 8)
-                {
+                );
+                if is_signed && (a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8)) {
                     return false;
                 }
                 if !self.load_vn(a, A64Reg::X9) || !self.load_vn(b, A64Reg::X10) {
                     return false;
+                }
+                if is_signed {
+                    match a.size {
+                        1 => {
+                            self.emitter.sxtb(A64Reg::X9, A64Reg::X9);
+                            self.emitter.sxtb(A64Reg::X10, A64Reg::X10);
+                        }
+                        2 => {
+                            self.emitter.sxth(A64Reg::X9, A64Reg::X9);
+                            self.emitter.sxth(A64Reg::X10, A64Reg::X10);
+                        }
+                        4 => {
+                            self.emitter.sxtw(A64Reg::X9, A64Reg::X9);
+                            self.emitter.sxtw(A64Reg::X10, A64Reg::X10);
+                        }
+                        _ => {}
+                    }
                 }
                 self.emitter.cmp_r64(A64Reg::X9, A64Reg::X10);
                 let cond = match op.opcode {
@@ -868,7 +898,7 @@ mod tests {
         let mut tlb = SoftTlb::new();
         tlb.insert(0x4000, page.as_ptr() as usize, true, false);
 
-        let mut ctx = JitContext::new();
+        let mut ctx = crate::context::JitContext::new();
         ctx.remaining_cycles = 100;
         ctx.slow_load = test_slow_load;
         ctx.ibtc_ptr = ibtc.as_mut_ptr();
@@ -907,7 +937,6 @@ mod tests {
     #[test]
     #[cfg(target_arch = "aarch64")]
     fn live_aarch64_chained_loop_respects_cycle_budget_preemption() {
-        use crate::context::JitContext;
         use crate::exec_mem::CodeSlab;
         use crate::tlb::SoftTlb;
 
@@ -942,7 +971,7 @@ mod tests {
         .unwrap();
         slab.make_executable().unwrap();
 
-        let mut ctx = JitContext::new();
+        let mut ctx = crate::context::JitContext::new();
         let mut tlb = SoftTlb::new();
         let iters = 1_000_000i64;
         ctx.remaining_cycles = iters + 1;
@@ -959,5 +988,104 @@ mod tests {
             "live AArch64 self-chained loop: {iters} TBs in {:.2} ms ({m_tb_s:.1} M TBs/s)",
             dt.as_secs_f64() * 1e3
         );
+    }
+
+    #[test]
+    fn live_aarch64_32bit_flags_and_narrow_signed_compares() {
+        let mut engine = crate::engine::JitEngine::new(128 * 1024, 2, 1, 3).unwrap();
+        let r4 = |off: u64| Varnode {
+            space_id: 2,
+            offset: off,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let r2 = |off: u64| Varnode {
+            space_id: 2,
+            offset: off,
+            size: 2,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let r1 = |off: u64| Varnode {
+            space_id: 2,
+            offset: off,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let c4 = |v: u32| Varnode::constant(v as i64, 4);
+        let c2 = |v: u16| Varnode::constant(v as i64, 2);
+        let c1 = |v: u8| Varnode::constant(v as i64, 1);
+        let op = |opcode, inputs, output| PcodeOp {
+            opcode,
+            inputs,
+            output,
+            address: 0x4000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+
+        let ops = vec![
+            op(
+                PcodeOpcode::IntCarry,
+                vec![c4(u32::MAX), c4(1)],
+                Some(r1(0)),
+            ),
+            op(PcodeOpcode::IntCarry, vec![c4(10), c4(20)], Some(r1(8))),
+            op(
+                PcodeOpcode::IntSCarry,
+                vec![c4(i32::MAX as u32), c4(1)],
+                Some(r1(16)),
+            ),
+            op(
+                PcodeOpcode::IntSBorrow,
+                vec![c4(i32::MIN as u32), c4(1)],
+                Some(r1(24)),
+            ),
+            op(
+                PcodeOpcode::IntSLess,
+                vec![c4(u32::MAX), c4(1)],
+                Some(r1(32)),
+            ),
+            op(
+                PcodeOpcode::IntSLessEqual,
+                vec![c2(u16::MAX), c2(u16::MAX)],
+                Some(r1(40)),
+            ),
+            op(
+                PcodeOpcode::IntSLessEqual,
+                vec![c2(5), c2(u16::MAX)],
+                Some(r1(48)),
+            ),
+            op(
+                PcodeOpcode::IntSLess,
+                vec![c1(0x80), c1(0x7F)],
+                Some(r1(56)),
+            ),
+            op(PcodeOpcode::IntCarry, vec![r4(64), c4(1)], Some(r1(72))),
+            op(PcodeOpcode::IntSLess, vec![r2(80), c2(0)], Some(r1(88))),
+        ];
+        engine
+            .compile_and_install(0x4000, &ops, 0x4040, 10)
+            .unwrap();
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 100;
+        ctx.regs[8] = u64::from(u32::MAX); // offset 64
+        ctx.regs[10] = 0xFFFF; // offset 80 (-1i16)
+        assert_eq!(
+            engine.run_block(0x4000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[0] & 0xFF, 1);
+        assert_eq!(ctx.regs[1] & 0xFF, 0);
+        assert_eq!(ctx.regs[2] & 0xFF, 1);
+        assert_eq!(ctx.regs[3] & 0xFF, 1);
+        assert_eq!(ctx.regs[4] & 0xFF, 1);
+        assert_eq!(ctx.regs[5] & 0xFF, 1);
+        assert_eq!(ctx.regs[6] & 0xFF, 0);
+        assert_eq!(ctx.regs[7] & 0xFF, 1);
+        assert_eq!(ctx.regs[9] & 0xFF, 1);
+        assert_eq!(ctx.regs[11] & 0xFF, 1);
     }
 }
