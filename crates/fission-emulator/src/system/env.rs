@@ -1,0 +1,369 @@
+//! `SystemEnv`: full-system `OsEnvironment` bridging `Emulator` to `PcMachine`.
+//!
+//! Answers x86 privileged/system p-code userops (`in`, `out`, `rdmsr`, `wrmsr`,
+//! `invlpg`, `invpcid`, `cpuid*`, `rdtsc`, `rdtscp`, `swapgs`, `clts`, and
+//! descriptor table registers) against [`PcMachine`] without changing any
+//! user-mode OS HLE behavior.
+
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use fission_loader::loader::LoadedBinary;
+
+use crate::core::Emulator;
+use crate::os::env::{HleResult, OsEnvironment};
+use crate::pcode::state::MachineState;
+use crate::system::devices::LocalApic;
+use crate::system::machine::PcMachine;
+use crate::system::x86::{cr0, msr, query_cpuid};
+
+/// Full-system execution environment implementing [`OsEnvironment`].
+pub struct SystemEnv {
+    machine: Arc<Mutex<PcMachine>>,
+}
+
+impl SystemEnv {
+    pub fn new(machine: PcMachine) -> Self {
+        Self {
+            machine: Arc::new(Mutex::new(machine)),
+        }
+    }
+
+    pub fn from_shared(machine: Arc<Mutex<PcMachine>>) -> Self {
+        Self { machine }
+    }
+
+    pub fn machine(&self) -> Arc<Mutex<PcMachine>> {
+        Arc::clone(&self.machine)
+    }
+
+    pub fn serial_output(&self) -> Vec<u8> {
+        self.machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .serial_output()
+            .to_vec()
+    }
+}
+
+impl OsEnvironment for SystemEnv {
+    fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+        Ok(())
+    }
+
+    fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+        None
+    }
+
+    fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
+        emu.metrics.note_hle_miss(func_name);
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+
+    fn dispatch_userop_sized(
+        &self,
+        emu: &mut Emulator,
+        userop_name: &str,
+        input_vals: &[u64],
+        input_sizes: &[u32],
+        output_size: u32,
+    ) -> Result<HleResult> {
+        let arg = |i: usize| input_vals.get(i).copied().unwrap_or(0);
+        let arg_size = |i: usize| input_sizes.get(i).copied().unwrap_or(1).clamp(1, 4) as u8;
+        emu.callother_result = 0;
+
+        match userop_name {
+            "in" => {
+                let port = arg(0) as u16;
+                let size = output_size.clamp(1, 4) as u8;
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                emu.callother_result = m.bus.read_pio(port, size);
+                Ok(HleResult::Continue)
+            }
+            "out" => {
+                let port = arg(0) as u16;
+                let value = arg(1);
+                let size = arg_size(1);
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.bus.write_pio(port, size, value);
+                // Keep CPU A20 gate synchronized with PS/2 controller.
+                if let Some(ps2) = m.bus.device::<crate::system::devices::Ps2Controller>(m.ps2) {
+                    m.cpu.a20_enabled = ps2.a20_enabled();
+                }
+                Ok(HleResult::Continue)
+            }
+            "rdmsr" => {
+                let index = arg(0) as u32;
+                let tsc = emu.inst_count.saturating_mul(4);
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if (msr::IA32_X2APIC_BASE..=msr::IA32_X2APIC_END).contains(&index) {
+                    let lapic_id = m.lapic;
+                    if let Some(val) = m
+                        .bus
+                        .device_mut::<LocalApic>(lapic_id)
+                        .and_then(|a| a.read_x2apic_msr(index))
+                    {
+                        emu.callother_result = val;
+                        return Ok(HleResult::Continue);
+                    }
+                }
+                match m.cpu.msrs.read(index, tsc) {
+                    Ok(val) => emu.callother_result = val,
+                    Err(_) => emu.note_unanswered_userop(userop_name),
+                }
+                Ok(HleResult::Continue)
+            }
+            "wrmsr" => {
+                let index = arg(0) as u32;
+                let value = arg(1);
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if (msr::IA32_X2APIC_BASE..=msr::IA32_X2APIC_END).contains(&index) {
+                    let lapic_id = m.lapic;
+                    if m.bus
+                        .device_mut::<LocalApic>(lapic_id)
+                        .is_some_and(|a| a.write_x2apic_msr(index, value))
+                    {
+                        return Ok(HleResult::Continue);
+                    }
+                }
+                if index == msr::IA32_EFER {
+                    m.cpu.write_efer(value);
+                } else if m.cpu.msrs.write(index, value).is_err() {
+                    emu.note_unanswered_userop(userop_name);
+                }
+                Ok(HleResult::Continue)
+            }
+            "invlpg" => {
+                let addr = arg(0);
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.mmu.invlpg(addr);
+                Ok(HleResult::Continue)
+            }
+            "invpcid" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.mmu.flush_tlb(true);
+                Ok(HleResult::Continue)
+            }
+            "swapgs" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.cpu.swapgs();
+                Ok(HleResult::Continue)
+            }
+            "clts" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.cpu.cr0 &= !cr0::TS;
+                Ok(HleResult::Continue)
+            }
+            "rdtsc" => {
+                emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
+                emu.callother_result = emu
+                    .inst_count
+                    .saturating_mul(4)
+                    .saturating_add(emu.tsc_reads);
+                Ok(HleResult::Continue)
+            }
+            "rdtscp" => {
+                emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
+                emu.callother_result = emu
+                    .inst_count
+                    .saturating_mul(4)
+                    .saturating_add(emu.tsc_reads);
+                let tsc_aux = self
+                    .machine
+                    .lock()
+                    .expect("PcMachine lock poisoned")
+                    .cpu
+                    .msrs
+                    .tsc_aux;
+                let _ = emu.write_register_u64("ECX", tsc_aux & 0xFFFF_FFFF);
+                Ok(HleResult::Continue)
+            }
+            name if name.starts_with("cpuid") => {
+                let leaf = arg(0) as u32;
+                let subleaf = emu.read_register_u64("ECX").unwrap_or(0) as u32;
+                let profile = self.machine.lock().expect("PcMachine lock poisoned").cpuid;
+                let res = query_cpuid(&profile, leaf, subleaf);
+                let Some(ptr) = emu.scratch_bytes(16) else {
+                    return Ok(HleResult::Continue);
+                };
+                // x86 SLEIGH reads EAX, EBX, EDX, ECX from ptr+0/4/8/12.
+                let mut bytes = [0u8; 16];
+                bytes[0..4].copy_from_slice(&res.eax.to_le_bytes());
+                bytes[4..8].copy_from_slice(&res.ebx.to_le_bytes());
+                bytes[8..12].copy_from_slice(&res.edx.to_le_bytes());
+                bytes[12..16].copy_from_slice(&res.ecx.to_le_bytes());
+                emu.state.write_ram_unwatched(ptr, &bytes)?;
+                emu.callother_result = ptr;
+                Ok(HleResult::Continue)
+            }
+            "GlobalDescriptorTableRegister" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if input_vals.is_empty() {
+                    emu.callother_result = m.cpu.gdtr.base;
+                } else {
+                    m.cpu.gdtr.base = arg(0);
+                }
+                Ok(HleResult::Continue)
+            }
+            "InterruptDescriptorTableRegister" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if input_vals.is_empty() {
+                    emu.callother_result = m.cpu.idtr.base;
+                } else {
+                    m.cpu.idtr.base = arg(0);
+                }
+                Ok(HleResult::Continue)
+            }
+            "LOCK" | "UNLOCK" | "XACQUIRE" | "XRELEASE" => Ok(HleResult::Continue),
+            _ => {
+                if crate::os::env::answer_processor_userop(emu, userop_name, input_vals) {
+                    return Ok(HleResult::Continue);
+                }
+                emu.note_unanswered_userop(userop_name);
+                Ok(HleResult::Continue)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::ArchInfo;
+    use crate::pcode::page_map::prot;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    const CODE_BASE: u64 = 0x10_0000;
+
+    fn run_x64_kernel_snippet(code: &[u8]) -> (Emulator, Arc<Mutex<PcMachine>>) {
+        let machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+
+        let binary = LoadedBinaryBuilder::new("kernel.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, Box::new(env)).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(CODE_BASE, 0x1000, prot::RWX, true);
+        emu.state.write_space(ram, CODE_BASE, code).unwrap();
+        let end = CODE_BASE + code.len() as u64;
+        emu.state.write_space(ram, end, &[0xF4]).unwrap();
+        emu.set_breakpoint(end);
+        let _ = emu.run_until_pc(end).unwrap();
+        (emu, shared)
+    }
+
+    #[test]
+    fn x64_kernel_serial_pci_msr_swapgs_cpuid_and_invlpg() {
+        // Real x86-64 machine code:
+        //   mov dx, 0x3F8; mov al, 'O'; out dx, al; mov al, 'K'; out dx, al; mov al, '\n'; out dx, al
+        //   mov dx, 0xCF8; mov eax, 0x80000000; out dx, eax; mov dx, 0xCFC; in eax, dx; mov r8d, eax
+        //   mov ecx, 0xC0000102; mov eax, 0x1234; xor edx, edx; wrmsr; swapgs; rdmsr; mov r9d, eax
+        //   mov eax, 0x80000001; cpuid; mov r10d, edx
+        //   invlpg [0x200000]
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            // COM1 "OK\n"
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'O',                         // mov al, 'O'
+            0xEE,                               // out dx, al
+            0xB0, b'K',                         // mov al, 'K'
+            0xEE,                               // out dx, al
+            0xB0, b'\n',                        // mov al, '\n'
+            0xEE,                               // out dx, al
+            // PCI host bridge vendor/device probe
+            0x66, 0xBA, 0xF8, 0x0C,             // mov dx, 0xCF8
+            0xB8, 0x00, 0x00, 0x00, 0x80,       // mov eax, 0x80000000
+            0xEF,                               // out dx, eax
+            0x66, 0xBA, 0xFC, 0x0C,             // mov dx, 0xCFC
+            0xED,                               // in eax, dx
+            0x41, 0x89, 0xC0,                   // mov r8d, eax
+            // WRMSR IA32_KERNEL_GS_BASE, SWAPGS, RDMSR IA32_GS_BASE
+            0xB9, 0x02, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000102
+            0xB8, 0x34, 0x12, 0x00, 0x00,       // mov eax, 0x1234
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            0x0F, 0x01, 0xF8,                   // swapgs
+            0xB9, 0x01, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000101
+            0x0F, 0x32,                         // rdmsr
+            0x41, 0x89, 0xC1,                   // mov r9d, eax
+            // CPUID ext leaf 0x80000001
+            0xB8, 0x01, 0x00, 0x00, 0x80,       // mov eax, 0x80000001
+            0x0F, 0xA2,                         // cpuid
+            0x41, 0x89, 0xD2,                   // mov r10d, edx
+        ];
+        let (mut emu, shared) = run_x64_kernel_snippet(code);
+        let m = shared.lock().unwrap();
+        assert_eq!(m.serial_output(), b"OK\n");
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x1237_8086);
+        assert_eq!(emu.read_register_u64("R9").unwrap(), 0x1234);
+        let ext_edx = emu.read_register_u64("R10").unwrap();
+        assert_ne!(ext_edx & (1 << 29), 0, "CPUID must advertise LM");
+        assert_ne!(ext_edx & (1 << 20), 0, "CPUID must advertise NX");
+        assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+    }
+
+    #[test]
+    fn x64_kernel_x2apic_msr_rdtsc_and_invlpg() {
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            // Enable Local APIC via x2APIC MSR 0x80F (SVR = 0x1FF)
+            0xB9, 0x0F, 0x08, 0x00, 0x00,       // mov ecx, 0x80F
+            0xB8, 0xFF, 0x01, 0x00, 0x00,       // mov eax, 0x1FF
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            // Read it back into r8d
+            0x0F, 0x32,                         // rdmsr
+            0x41, 0x89, 0xC0,                   // mov r8d, eax
+            // Two consecutive RDTSC reads must strictly advance
+            0x0F, 0x31,                         // rdtsc
+            0x41, 0x89, 0xC1,                   // mov r9d, eax
+            0x0F, 0x31,                         // rdtsc
+            0x41, 0x89, 0xC2,                   // mov r10d, eax
+            // CLTS clears CR0.TS
+            0x0F, 0x06,                         // clts
+            // INVLPG [0x200000]
+            0x0F, 0x01, 0x3C, 0x25, 0x00, 0x00, 0x20, 0x00, // invlpg [0x200000]
+        ];
+        let (mut emu, shared) = run_x64_kernel_snippet(code);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x1FF);
+        let t1 = emu.read_register_u64("R9").unwrap();
+        let t2 = emu.read_register_u64("R10").unwrap();
+        assert!(t2 > t1, "TSC must advance: t1={t1}, t2={t2}");
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.cr0 & cr0::TS, 0);
+        assert!(
+            m.bus.device::<LocalApic>(m.lapic).unwrap().enabled(),
+            "LAPIC must be enabled via x2APIC MSR"
+        );
+        assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+    }
+}

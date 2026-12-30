@@ -4,8 +4,13 @@
 //! `crate::os::windows`) so full-system support never changes user-mode
 //! analysis semantics.
 
+pub mod boot;
 pub mod bus;
 pub mod devices;
+pub mod env;
+pub mod machine;
 pub mod x86;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
+pub use env::SystemEnv;
+pub use machine::PcMachine;

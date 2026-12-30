@@ -1,0 +1,140 @@
+//! Standard PC/AT + APIC/ACPI machine preset wiring bus, CPU state, MMU, and devices.
+
+use crate::system::bus::{BusError, DeviceId, SystemBus};
+use crate::system::devices::{
+    ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL,
+    AcpiLayout, AcpiPmDevice, AtaController, CmosRtc, DualPic8259, Hpet, IOAPIC_DEFAULT_BASE,
+    IOAPIC_MMIO_SIZE, IoApic, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic, MemoryDisk, PciBus,
+    Pit8254, Ps2Controller, Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE, VgaDevice,
+    install_acpi_tables,
+};
+use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
+
+/// Assembled PC machine with standard x86 memory map, devices, and privileged CPU state.
+pub struct PcMachine {
+    pub bus: SystemBus,
+    pub cpu: X86SystemState,
+    pub mmu: X86Mmu,
+    pub cpuid: CpuidProfile,
+    pub acpi_layout: Option<AcpiLayout>,
+    pub com1: DeviceId,
+    pub pic: DeviceId,
+    pub pit: DeviceId,
+    pub rtc: DeviceId,
+    pub ps2: DeviceId,
+    pub pci: DeviceId,
+    pub lapic: DeviceId,
+    pub ioapic: DeviceId,
+    pub hpet: DeviceId,
+    pub acpi_pm: DeviceId,
+    pub vga: DeviceId,
+    pub ata: DeviceId,
+}
+
+impl PcMachine {
+    /// Build a standard PC machine with `ram_bytes` of low sparse physical RAM
+    /// (split cleanly around the VGA text window `0xB8000..0xC0000`).
+    pub fn new(ram_bytes: u64) -> Result<Self, BusError> {
+        let mut bus = SystemBus::new();
+
+        // Low RAM below VGA window, and main RAM above 0xC0000.
+        bus.map_ram(0x0000_0000, VGA_TEXT_BASE)?;
+        let above_vga = 0x000C_0000u64;
+        if ram_bytes > above_vga {
+            bus.map_ram(above_vga, ram_bytes - above_vga)?;
+        }
+
+        // Core legacy devices.
+        let com1 = bus.register_device(Box::new(Uart16550::com1()));
+        bus.map_pio(0x3F8, 0x3FF, com1)?;
+
+        let pic = bus.register_device(Box::new(DualPic8259::new()));
+        bus.map_pio(0x20, 0x21, pic)?;
+        bus.map_pio(0xA0, 0xA1, pic)?;
+        bus.map_pio(0x4D0, 0x4D1, pic)?;
+
+        let pit = bus.register_device(Box::new(Pit8254::new()));
+        bus.map_pio(0x40, 0x43, pit)?;
+        bus.map_pio(0x61, 0x61, pit)?;
+
+        let rtc = bus.register_device(Box::new(CmosRtc::new(ram_bytes)));
+        bus.map_pio(0x70, 0x71, rtc)?;
+
+        let ps2 = bus.register_device(Box::new(Ps2Controller::new()));
+        bus.map_pio(0x60, 0x60, ps2)?;
+        bus.map_pio(0x64, 0x64, ps2)?;
+        bus.map_pio(0x92, 0x92, ps2)?;
+
+        let pci = bus.register_device(Box::new(PciBus::new()));
+        // 0xCF9 is the chipset/ACPI reset control register, so map 0xCF8 and 0xCFC..=0xCFF distinctly.
+        bus.map_pio(0xCF8, 0xCF8, pci)?;
+        bus.map_pio(0xCFC, 0xCFF, pci)?;
+
+        // Modern APIC / HPET / ACPI platform.
+        let lapic = bus.register_device(Box::new(LocalApic::new(0)));
+        bus.map_mmio(LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, lapic)?;
+
+        let ioapic = bus.register_device(Box::new(IoApic::new(0)));
+        bus.map_mmio(IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, ioapic)?;
+
+        let hpet = bus.register_device(Box::new(Hpet::new()));
+        bus.map_mmio(0xFED0_0000, 0x400, hpet)?;
+
+        let acpi_pm = bus.register_device(Box::new(AcpiPmDevice::new()));
+        bus.map_pio(ACPI_PM1A_CNT_PORT, ACPI_PM1A_CNT_PORT + 1, acpi_pm)?;
+        bus.map_pio(ACPI_PM_TIMER_PORT, ACPI_PM_TIMER_PORT + 3, acpi_pm)?;
+        bus.map_pio(ACPI_RESET_PORT, ACPI_RESET_PORT, acpi_pm)?;
+
+        // Console & storage.
+        let vga = bus.register_device(Box::new(VgaDevice::new()));
+        bus.map_mmio(VGA_TEXT_BASE, VGA_TEXT_SIZE as u64, vga)?;
+        bus.map_pio(0x3D4, 0x3D5, vga)?;
+        bus.map_pio(0x1CE, 0x1CF, vga)?;
+
+        let ata = bus.register_device(Box::new(AtaController::primary(Box::new(MemoryDisk::new(
+            64,
+        )))));
+        bus.map_pio(ATA_PRIMARY_BASE, ATA_PRIMARY_BASE + 7, ata)?;
+        bus.map_pio(ATA_PRIMARY_CTRL, ATA_PRIMARY_CTRL, ata)?;
+
+        let acpi_layout = if ram_bytes >= 0xE1000 {
+            Some(install_acpi_tables(&mut bus, 0xE0000, 1)?)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            bus,
+            cpu: X86SystemState::long_mode_flat(0),
+            mmu: X86Mmu::new(),
+            cpuid: CpuidProfile::default(),
+            acpi_layout,
+            com1,
+            pic,
+            pit,
+            rtc,
+            ps2,
+            pci,
+            lapic,
+            ioapic,
+            hpet,
+            acpi_pm,
+            vga,
+            ata,
+        })
+    }
+
+    /// Snapshot of bytes transmitted over COM1.
+    pub fn serial_output(&self) -> &[u8] {
+        self.bus
+            .device::<Uart16550>(self.com1)
+            .map_or(&[], Uart16550::output)
+    }
+
+    /// Snapshot of the 80×25 VGA text console lines.
+    pub fn vga_lines(&self) -> Vec<String> {
+        self.bus
+            .device::<VgaDevice>(self.vga)
+            .map_or_else(Vec::new, VgaDevice::text_lines)
+    }
+}
