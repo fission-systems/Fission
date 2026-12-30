@@ -40,6 +40,8 @@ const NVM_WRITE: u8 = 0x01;
 const NVM_READ: u8 = 0x02;
 
 const PAGE_SIZE: usize = 4096;
+/// Maximum Data Transfer Size matching Identify Controller `MDTS = 5` (`2^5 * 4 KiB`).
+const MAX_MDTS_BYTES: usize = 32 * PAGE_SIZE;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct QueueState {
@@ -169,7 +171,10 @@ impl NvmeController {
         total_bytes: usize,
         is_write: bool,
     ) -> Result<(), u16> {
-        if total_bytes == 0 || !total_bytes.is_multiple_of(SECTOR_SIZE) {
+        if total_bytes == 0
+            || total_bytes > MAX_MDTS_BYTES
+            || !total_bytes.is_multiple_of(SECTOR_SIZE)
+        {
             return Err(0x0002); // Invalid Field
         }
         let mut remaining = total_bytes;
@@ -334,6 +339,7 @@ impl NvmeController {
             let sqe = self.io_sq.base + u64::from(self.io_sq.head) * 64;
             let opcode = bus.read_phys_u8(sqe);
             let cid = bus.read_phys_u16(sqe + 2);
+            let nsid = bus.read_phys_u32(sqe + 4);
             let prp1 = bus.read_phys_u64(sqe + 24);
             let prp2 = bus.read_phys_u64(sqe + 32);
             let slba = bus.read_phys_u64(sqe + 40);
@@ -342,10 +348,18 @@ impl NvmeController {
             self.io_sq.advance_head();
             let sq_head = self.io_sq.head;
 
-            let status = match opcode {
-                NVM_FLUSH => 0,
-                NVM_READ => {
-                    match Self::prp_transfer(
+            let status = if nsid != 1 {
+                0x000B // Invalid Namespace or Format
+            } else {
+                match opcode {
+                    NVM_FLUSH => {
+                        if self.disk.flush().is_ok() {
+                            0
+                        } else {
+                            0x0006
+                        }
+                    }
+                    NVM_READ => match Self::prp_transfer(
                         self.disk.as_mut(),
                         bus,
                         prp1,
@@ -356,16 +370,21 @@ impl NvmeController {
                     ) {
                         Ok(()) => 0,
                         Err(st) => st,
-                    }
-                }
-                NVM_WRITE => {
-                    match Self::prp_transfer(self.disk.as_mut(), bus, prp1, prp2, slba, bytes, true)
-                    {
+                    },
+                    NVM_WRITE => match Self::prp_transfer(
+                        self.disk.as_mut(),
+                        bus,
+                        prp1,
+                        prp2,
+                        slba,
+                        bytes,
+                        true,
+                    ) {
                         Ok(()) => 0,
                         Err(st) => st,
-                    }
+                    },
+                    _ => 0x0001,
                 }
-                _ => 0x0001,
             };
             self.post_cqe(bus, false, 1, sq_head, cid, 0, status);
             processed += 1;
@@ -605,11 +624,14 @@ mod tests {
         bus.write_phys_u64(prp_list, wr_p1);
         bus.write_phys_u64(prp_list + 8, wr_p2);
         write_sqe(&mut bus, io_sq, 0, NVM_WRITE, 10, wr_p0, prp_list, 4, 0, 23);
+        bus.write_phys_u32(io_sq + 4, 1); // NSID = 1
 
         // Read back the first 2 pages (16 sectors) using direct PRP1 + PRP2.
         write_sqe(&mut bus, io_sq, 1, NVM_READ, 11, rd_p0, rd_p1, 4, 0, 15);
+        bus.write_phys_u32(io_sq + 64 + 4, 1); // NSID = 1
         // Read back the 3rd page (8 sectors) at LBA 20.
         write_sqe(&mut bus, io_sq, 2, NVM_READ, 12, rd_p2, 0, 20, 0, 7);
+        bus.write_phys_u32(io_sq + 128 + 4, 1); // NSID = 1
         nvme.mmio_write(DB_SQ1_TAIL, 4, 3);
         assert_eq!(nvme.process_queues(&mut bus), 3);
 
@@ -636,6 +658,19 @@ mod tests {
         assert_eq!(bus.read_phys_u32(ns_list + 4), 0);
         assert_eq!(bus.read_phys_u16(acq + 5 * 16 + 14) >> 1, 0);
         assert_eq!(bus.read_phys_u16(acq + 6 * 16 + 14) >> 1, 0x000B);
+
+        // Verify I/O queue rejects invalid NSID=2 (0x000B), enforces MDTS (0x0002), and handles NVM_FLUSH (0).
+        write_sqe(&mut bus, io_sq, 3, NVM_READ, 13, rd_p0, 0, 0, 0, 0);
+        bus.write_phys_u32(io_sq + 3 * 64 + 4, 2); // invalid NSID
+        write_sqe(&mut bus, io_sq, 4, NVM_READ, 14, rd_p0, 0, 0, 0, 511); // 256 KiB > 128 KiB MDTS
+        bus.write_phys_u32(io_sq + 4 * 64 + 4, 1);
+        write_sqe(&mut bus, io_sq, 5, NVM_FLUSH, 15, 0, 0, 0, 0, 0);
+        bus.write_phys_u32(io_sq + 5 * 64 + 4, 1);
+        nvme.mmio_write(DB_SQ1_TAIL, 4, 6);
+        assert_eq!(nvme.process_queues(&mut bus), 3);
+        assert_eq!(bus.read_phys_u16(io_cq + 3 * 16 + 14) >> 1, 0x000B);
+        assert_eq!(bus.read_phys_u16(io_cq + 4 * 16 + 14) >> 1, 0x0002);
+        assert_eq!(bus.read_phys_u16(io_cq + 5 * 16 + 14) >> 1, 0);
     }
 
     #[test]
