@@ -57,13 +57,13 @@ pub fn enumerate_modules(process: HANDLE) -> Result<Vec<ModuleInfo>, String> {
         let mut name_buf = [0u16; 260];
         // SAFETY: `name_buf` is a live `[u16; 260]` and the slice passed bounds what
         // GetModuleBaseNameW may write; `h_mod` came from EnumProcessModules above.
-        let name_len = unsafe { GetModuleBaseNameW(process, h_mod, &mut name_buf) };
+        let name_len = unsafe { GetModuleBaseNameW(process, Some(h_mod), &mut name_buf) };
         let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
 
         let mut path_buf = [0u16; 260];
         // SAFETY: `path_buf` is a live `[u16; 260]` and the slice passed bounds what
         // GetModuleFileNameExW may write; `h_mod` came from EnumProcessModules above.
-        let path_len = unsafe { GetModuleFileNameExW(process, h_mod, &mut path_buf) };
+        let path_len = unsafe { GetModuleFileNameExW(Some(process), Some(h_mod), &mut path_buf) };
         let path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
 
         let mut mod_info = windows::Win32::System::ProcessStatus::MODULEINFO::default();

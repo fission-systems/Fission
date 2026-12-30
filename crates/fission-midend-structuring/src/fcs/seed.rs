@@ -8,12 +8,13 @@ use std::rc::Rc;
 use super::cert::{Arm, Edge, Exit, Region};
 use super::cfg::{Cfg, Term};
 
-fn goto(edge: Edge) -> Arm {
-    Arm::Transfer(Exit::Goto(edge))
-}
-
-/// Block `b` alone, with a `goto` for each of its edges.
-fn alone(cfg: &Cfg, b: usize) -> Rc<Region> {
+/// Block `b` alone, with a `goto` for each of its edges to a node that has a
+/// label. An arm that leads to another node holds it.
+fn alone(cfg: &Cfg, named: usize, b: usize) -> Rc<Region> {
+    let goto = |edge: Edge| match cfg.edge_target(edge) {
+        Some(leaf) if leaf >= named => Arm::Nested(Rc::new(Region::Return(leaf))),
+        _ => Arm::Transfer(Exit::Goto(edge)),
+    };
     let edge = |slot| Edge { src: b, slot };
     Rc::new(match cfg.term(b) {
         Term::Br(_) => Region::Basic {
@@ -36,16 +37,20 @@ fn alone(cfg: &Cfg, b: usize) -> Rc<Region> {
 /// Every block once and every edge a `goto`, one region per entry of `cfg`. A
 /// later entry's region is that block alone; the first region holds all other
 /// blocks in index order, in one flat list.
-pub fn all_gotos(cfg: &Cfg) -> Vec<Rc<Region>> {
+///
+/// Nodes from `named` on have no label to jump to. Each must be a `return` that
+/// one arm of a `Cond` or `Switch` leads to and nothing else does; it stands in
+/// that arm.
+pub fn all_gotos(cfg: &Cfg, named: usize) -> Vec<Rc<Region>> {
     let later = &cfg.entries()[1..];
     let mut is_later = vec![false; cfg.n()];
     later.iter().for_each(|&b| is_later[b] = true);
-    let others = (0..cfg.n()).filter(|&b| !is_later[b]);
-    let mut items: Vec<Rc<Region>> = others.map(|b| alone(cfg, b)).collect();
+    let others = (0..named).filter(|&b| !is_later[b]);
+    let mut items: Vec<Rc<Region>> = others.map(|b| alone(cfg, named, b)).collect();
     let first = match items.len() {
         1 => items.remove(0),
         _ => Rc::new(Region::Sequence(items)),
     };
-    let rest = later.iter().map(|&b| alone(cfg, b));
+    let rest = later.iter().map(|&b| alone(cfg, named, b));
     std::iter::once(first).chain(rest).collect()
 }

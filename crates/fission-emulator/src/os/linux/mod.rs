@@ -253,6 +253,32 @@ impl LinuxEnv {
         simos
     }
 
+    /// Answer canonical syscall `second` into `register`. It goes first, so
+    /// the call the guest made still writes the result and error flag last.
+    fn answer_second_result(
+        &self,
+        emu: &mut Emulator,
+        result: &str,
+        register: &str,
+        second: u64,
+    ) -> Result<()> {
+        match self.dispatch_guest_task_syscall(emu, second) {
+            Some(res) => {
+                res?;
+            }
+            None => {
+                let proc = self
+                    .simos
+                    .syscalls
+                    .get(&second)
+                    .ok_or_else(|| anyhow::anyhow!("no handler for syscall {second}"))?;
+                proc.run(emu)?;
+            }
+        }
+        let value = emu.read_register_u64(result)?;
+        emu.write_register_u64(register, value)
+    }
+
     pub fn process_identity(&self) -> GuestProcessIdentity {
         self.task_scheduler
             .lock()
@@ -472,7 +498,7 @@ impl OsEnvironment for LinuxEnv {
             return Ok(());
         }
 
-        let load_bias = image_info::elf_load_bias(binary.inner());
+        let load_bias = image_info::elf_load_bias(binary.inner(), state.pie_placement);
         let ptr_size = if is_64bit { 8 } else { 4 };
         let magic_base = if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 };
 
@@ -687,6 +713,9 @@ impl OsEnvironment for LinuxEnv {
             // what the tainted value is about to be used for.
             if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
                 check_syscall_taint(emu, sys_num);
+            }
+            if let Some((register, second)) = abi.second_result(raw_num) {
+                self.answer_second_result(emu, abi.result, register, second)?;
             }
             let (result, implemented) = if let Some(res) =
                 self.dispatch_guest_task_syscall(emu, sys_num)

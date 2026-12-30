@@ -14,12 +14,13 @@
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
 use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
+use fission_emulator::os::linux::image_info::PiePlacement;
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
 };
 use fission_loader::loader::LoadedBinary;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -117,6 +118,58 @@ const CALLER_STACK_AUDIT_WINDOW: u64 = 4096;
 
 /// Maximum representative addresses retained in per-run audit summaries.
 const MAX_AUDIT_SAMPLES: usize = 16;
+
+type RegisterLocation = (u64, u64, u32);
+
+/// Register names read by a verify harness stay the same across its many
+/// sampled calls. Cache the emulator's case-insensitive lookup once per name
+/// so a mixed-case SLEIGH name does not scan the language's full register map
+/// for every run.
+#[derive(Default)]
+struct RegisterLocationCache(HashMap<String, Option<RegisterLocation>>);
+
+impl RegisterLocationCache {
+    fn get_or_lookup(
+        &mut self,
+        register_map: &HashMap<String, RegisterLocation>,
+        name: &str,
+    ) -> Option<RegisterLocation> {
+        if let Some(cached) = self.0.get(name) {
+            return *cached;
+        }
+        let location = lookup_register_location(register_map, name);
+        self.0.insert(name.to_owned(), location);
+        location
+    }
+}
+
+/// Match `Emulator::register_location` while resolving a name for the first
+/// time in this harness. Keeping exact and uppercase lookups before the scan
+/// preserves the emulator's register alias precedence.
+fn lookup_register_location(
+    register_map: &HashMap<String, RegisterLocation>,
+    name: &str,
+) -> Option<RegisterLocation> {
+    if let Some(location) = register_map.get(name) {
+        return Some(*location);
+    }
+    let mut uppercase = [0u8; 32];
+    if name.len() <= uppercase.len() {
+        let uppercase = &mut uppercase[..name.len()];
+        uppercase.copy_from_slice(name.as_bytes());
+        uppercase.make_ascii_uppercase();
+        if let Some(location) = std::str::from_utf8(uppercase)
+            .ok()
+            .and_then(|name| register_map.get(name))
+        {
+            return Some(*location);
+        }
+    }
+    register_map
+        .iter()
+        .find(|(register, _)| register.eq_ignore_ascii_case(name))
+        .map(|(_, location)| *location)
+}
 
 /// Exact ABI-derived specification of which addresses belong to a called
 /// function's private stack frame versus observable caller-owned / aliased
@@ -625,6 +678,7 @@ impl ProcessBaseline {
 /// side effects can't leak into the next.
 pub struct EmulatorHarness {
     emu: Emulator,
+    register_locations: RegisterLocationCache,
     baseline_state: MachineState,
     baseline_pc: u64,
     baseline_process: ProcessBaseline,
@@ -649,7 +703,8 @@ pub struct EmulatorHarness {
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
-    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`).
+    /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`): zero
+    /// unless it was built with [`PiePlacement::Process`].
     image_bias: u64,
     /// Extent of the mapped image relative to `image_bias` (for translating
     /// observed image-range addresses back to loader coordinates).
@@ -983,7 +1038,23 @@ impl EmulatorHarness {
     /// [`EmulatorHarness::build`] for a binary already in memory: an
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
+    ///
+    /// A position-independent image is mapped at its link-time addresses
+    /// ([`PiePlacement::LinkTime`]): a decompiled tree names those, so what
+    /// the machine computes from an address is what the tree computes (#3172).
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
+        Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)
+    }
+
+    /// [`EmulatorHarness::from_binary`] with a position-independent image
+    /// mapped as `placement` says. [`PiePlacement::Process`] is for a caller
+    /// that only runs the machine, such as `call`: page 0 stays unmapped, so a
+    /// null dereference faults (#2952). Do not compare such a run with a tree.
+    pub fn from_binary_with_placement(
+        binary: LoadedBinary,
+        max_inst: Option<u64>,
+        placement: PiePlacement,
+    ) -> Result<Self> {
         let (zero_init, zero_init_unseeded) = zero_init_ranges(&binary);
         let ppc64_toc = binary
             .inner()
@@ -991,6 +1062,7 @@ impl EmulatorHarness {
             .iter()
             .find_map(|(&addr, name)| (name == ".TOC.").then_some(addr));
         let mut state = MachineState::new();
+        state.pie_placement = placement;
         let mut linux_image = None;
         let mut pe_image = None;
         match binary.format.as_str() {
@@ -1068,6 +1140,7 @@ impl EmulatorHarness {
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
         Ok(Self {
+            register_locations: RegisterLocationCache::default(),
             emu,
             baseline_state,
             baseline_pc,
@@ -1762,6 +1835,15 @@ impl EmulatorHarness {
         u32::from(self.emu.arch.pointer_size) * 8
     }
 
+    /// What a caller on this target leaves above a 32-bit argument of a
+    /// function whose tree was built for `abi`.
+    pub fn word32_extension(
+        &self,
+        abi: fission_midend_core::CallingConvention,
+    ) -> crate::initial_state::Word32Extension {
+        crate::initial_state::Word32Extension::for_target(abi, self.emu.arch.name)
+    }
+
     /// The canonical frame address of the call [`Self::begin_run`] set up:
     /// the stack pointer before the call. A target that pushes its return
     /// address (x86) entered one word below it; one that keeps it in a link
@@ -1872,10 +1954,18 @@ impl EmulatorHarness {
         names
             .iter()
             .filter_map(|n| {
+                let (space, offset, size) = self
+                    .register_locations
+                    .get_or_lookup(&self.emu.register_map, n)?;
+                let size = size as usize;
+                if size > 8 {
+                    return None;
+                }
                 self.emu
-                    .read_register_u64(n)
+                    .state
+                    .read_space_u64(space, offset, size)
                     .ok()
-                    .map(|v| (n.clone(), v as i64))
+                    .map(|value| (n.clone(), value as i64))
             })
             .collect()
     }
@@ -2024,7 +2114,10 @@ impl EmulatorHarness {
                     Vec::new()
                 },
                 unseeded: if self.seeded.is_some() {
-                    self.zero_init_unseeded.clone()
+                    self.zero_init_unseeded
+                        .iter()
+                        .map(|r| self.guest_addr(r.start)..self.guest_addr(r.end))
+                        .collect()
                 } else {
                     Vec::new()
                 },
@@ -2540,7 +2633,15 @@ impl EmulatorHarness {
                 .cc
                 .stack_arg_offset(0)
                 .saturating_sub(ptr_size);
-            let new_sp = call_frame_sp(sp, ptr_size, shadow_space, stack_args);
+            let mut new_sp = call_frame_sp(sp, ptr_size, shadow_space, stack_args);
+            // An ELF process entry point is not called: the kernel enters it
+            // with sp 16-byte aligned, and `_start` code relies on that. The
+            // sentinel stays at `new_sp` so a returning run is still seen.
+            let is_process_entry =
+                self.emu.binary.format.starts_with("ELF") && address == self.emu.binary.entry_point;
+            if is_process_entry {
+                new_sp &= !0xF;
+            }
             let ram = self.emu.state.ram_space();
             let bytes = encode_word(SENTINEL_RET, ptr_size_u8, endian);
             self.emu.state.write_space(ram, new_sp, &bytes)?;

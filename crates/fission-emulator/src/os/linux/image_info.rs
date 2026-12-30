@@ -37,6 +37,9 @@ pub mod at {
 pub struct ImageInfo {
     pub load_addr: u64,
     pub entry: u64,
+    /// PowerPC64 ELFv1: the TOC pointer `r2` holds at `entry`.
+    #[serde(default)]
+    pub entry_toc: Option<u64>,
     pub start_code: u64,
     pub end_code: u64,
     pub start_data: u64,
@@ -87,11 +90,38 @@ impl Default for ProcessArgs {
 pub const DEFAULT_PIE_BASE_64: u64 = 0x0000_5555_0000_0000;
 pub const DEFAULT_PIE_BASE_32: u64 = 0x0040_0000;
 
+/// Where a position-independent (`ET_DYN`) main image linked at address 0 is
+/// mapped. A load setting: set [`MachineState::pie_placement`] before the image
+/// is loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PiePlacement {
+    /// At [`DEFAULT_PIE_BASE_64`] or [`DEFAULT_PIE_BASE_32`], as a process has
+    /// it: page 0 stays unmapped, so a null dereference faults (#2952).
+    #[default]
+    Process,
+    /// At its link-time addresses, for a run whose results are compared with
+    /// values written in those addresses, as `verify` compares them with a
+    /// decompiled tree (#3172).
+    ///
+    /// Limit: the image then starts at page 0, where the ELF header is
+    /// readable. A read through a null or small pointer gives the machine and
+    /// the tree the same header bytes instead of faulting, so a tree that
+    /// dropped the guard on such a read can verify as equivalent when those
+    /// bytes match the guarded path (bytes 8 to 15 are zero). `verify` did the
+    /// same before #3093. It is weaker than leaving page 0 unmapped, where
+    /// runs that fill unmapped memory read bytes that can tell the two apart.
+    LinkTime,
+}
+
 /// Load bias added to ELF virtual addresses when mapping `inner` into guest
 /// RAM. Only `ET_DYN` images whose link-time `image_base` is 0 receive a
-/// non-zero bias; `ET_EXEC` and already-based images keep 0.
-pub fn elf_load_bias(inner: &fission_loader::loader::LoadedBinaryInner) -> u64 {
-    if inner.image_base != 0 {
+/// non-zero bias, and only under [`PiePlacement::Process`]; `ET_EXEC` and
+/// already-based images keep 0.
+pub fn elf_load_bias(
+    inner: &fission_loader::loader::LoadedBinaryInner,
+    placement: PiePlacement,
+) -> u64 {
+    if placement == PiePlacement::LinkTime || inner.image_base != 0 {
         return 0;
     }
     let file = inner.data.as_slice();
@@ -131,7 +161,7 @@ pub fn load_elf_image(
 ) -> Result<ImageInfo> {
     let inner = binary.inner();
     let is_64bit = inner.is_64bit;
-    let load_bias = elf_load_bias(inner);
+    let load_bias = elf_load_bias(inner, state.pie_placement);
     let image_base = inner.image_base.wrapping_add(load_bias);
 
     let mut start_code = u64::MAX;
@@ -278,6 +308,13 @@ pub fn load_elf_image(
     let mut info = ImageInfo {
         load_addr: image_base,
         entry,
+        // With an interpreter, `entry` is the interpreter's, not the image's.
+        entry_toc: match dynlink.mode {
+            DynlinkMode::Interpreter if dynlink.interp_entry != 0 => None,
+            _ => binary
+                .ppc64_entry_toc()
+                .map(|toc| toc.wrapping_add(load_bias)),
+        },
         start_code,
         end_code,
         start_data,
@@ -366,7 +403,7 @@ fn create_elf_tables(
     }
     arg_ptrs.reverse();
 
-    // Align SP for pointer table (16-byte on x86-64 ABI before call; we just 16-align).
+    // The strings above end at an arbitrary address.
     sp &= !0xFu64;
 
     let put_ptr = |state: &mut MachineState, sp: &mut u64, val: u64| -> Result<()> {
@@ -407,6 +444,13 @@ fn create_elf_tables(
         (at::EXECFN, execfn_ptr),
         (at::NULL, 0),
     ];
+
+    // The kernel aligns the pointer at which the guest finds argc, not the
+    // start of the tables: every psABI lets the entry code rely on it, and
+    // 32-bit ones align a `u64` variadic argument relative to it. Pad for the
+    // words pushed below: auxv pairs, envp and argv with their NULLs, argc.
+    let words = aux.len() * 2 + (env_ptrs.len() + 1) + (arg_ptrs.len() + 1) + 1;
+    sp = sp.saturating_sub((words as u64 * ptr_size).wrapping_neg() & 0xF);
 
     // Push auxv in reverse so lowest address is first pair.
     for &(k, v) in aux.iter().rev() {
@@ -466,6 +510,32 @@ pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) ->
 mod tests {
     use super::*;
     use crate::pcode::state::MachineState;
+
+    /// The psABIs align the argc pointer itself. Vary the word count so that
+    /// every residue of the pointer tables occurs at both pointer sizes.
+    #[test]
+    fn argc_pointer_is_16_byte_aligned_for_any_argument_count() {
+        for is_64bit in [false, true] {
+            for extra in 0..4 {
+                let mut state = MachineState::new();
+                state
+                    .page_map
+                    .map_region(0x7000_0000, 0x10_0000, prot::RW, true);
+                let mut info = ImageInfo {
+                    stack_limit: 0x7000_0000,
+                    is_64bit,
+                    execfn: "test".into(),
+                    ..Default::default()
+                };
+                let args = ProcessArgs {
+                    argv: vec!["a".into(); 1 + extra],
+                    envp: Vec::new(),
+                };
+                let sp = create_elf_tables(&mut state, &mut info, &args, &[0; 16]).unwrap();
+                assert_eq!(sp % 16, 0, "is_64bit={is_64bit} argc={}", 1 + extra);
+            }
+        }
+    }
 
     #[test]
     fn auxv_stack_layout_smoke() {
@@ -660,7 +730,7 @@ mod tests {
         let bytes = std::fs::read(path).expect("read PIE ELF fixture");
         let binary = LoadedBinary::from_bytes(bytes, "pie".into()).expect("load PIE fixture");
         assert_eq!(binary.inner().image_base, 0);
-        let bias = elf_load_bias(binary.inner());
+        let bias = elf_load_bias(binary.inner(), PiePlacement::Process);
         assert_eq!(bias, DEFAULT_PIE_BASE_64);
 
         let mut state = MachineState::new();

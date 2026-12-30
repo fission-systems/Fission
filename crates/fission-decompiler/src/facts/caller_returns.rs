@@ -43,7 +43,9 @@ use fission_pcode::{PcodeBasicBlock, UseropClass};
 use fission_static::analysis::xrefs::address_taken::{
     functions_with_unrecorded_address, reference_scan_sees_every_address_formation,
 };
-use fission_static::analysis::{XrefDatabase, XrefType, resolve_enclosing_function};
+use fission_static::analysis::{
+    XrefDatabase, XrefType, reference_index, resolve_enclosing_function,
+};
 use fission_util::lru::LruCache;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -130,7 +132,7 @@ fn build_reference_facts(binary: &LoadedBinary) -> Option<Arc<ReferenceFacts>> {
     if !reference_scan_sees_every_address_formation(binary) {
         return None;
     }
-    let (xrefs, coverage) = XrefDatabase::build_from_binary_with_coverage(binary);
+    let (xrefs, coverage) = reference_index(binary);
     // Missing any executable or pointer-data scan unit means a hidden
     // reference (in particular an address-taken function pointer) could be
     // absent from the database; fail closed instead of treating the xrefs as

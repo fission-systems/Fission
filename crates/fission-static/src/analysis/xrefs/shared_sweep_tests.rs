@@ -1,8 +1,9 @@
 //! The executable sections read two ways: as the flow projection the
 //! control-flow facts take, and as the full index.
 
-use super::code::SWEEP_OFFERED;
+use super::code::{SWEEP_OFFERED, SWEEPS};
 use super::*;
+use crate::analysis::control_flow_facts::{control_flow_facts_for, reference_index};
 use fission_loader::loader::{
     DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,
 };
@@ -28,6 +29,10 @@ const AFTER_GET_PC: u64 = TEXT + 0x19;
 /// `lea rax, [rip + ..]` of `RODATA + 8`: a data reference by displacement.
 const LEA: u64 = TEXT + 0x1b;
 const CALLEE: u64 = TEXT + 0x30;
+
+/// The bytes of an ELF64 header before the sections: enough for the reference
+/// scan to apply to the image.
+const HEADER: usize = 0x40;
 
 /// An x86-64 image with everything the index reads off an instruction and the
 /// flow projection does not, a byte nothing decodes from, and a pointer slot
@@ -59,13 +64,19 @@ pub(in crate::analysis) fn mixed_code_fixture(hash: &str) -> LoadedBinary {
     // .data: a pointer to `callee`, then a null one.
     image.extend_from_slice(&CALLEE.to_le_bytes());
     image.extend_from_slice(&[0u8; 8]);
+    let mut header = [0u8; HEADER];
+    header[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    header[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    header[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    header[60..62].copy_from_slice(&1u16.to_le_bytes()); // e_shnum
+    image.splice(0..0, header);
 
     let section =
         |name: &str, address: u64, offset: u64, size: u64, executable, writable| SectionInfo {
             name: name.to_string(),
             virtual_address: address,
             virtual_size: size,
-            file_offset: offset,
+            file_offset: HEADER as u64 + offset,
             file_size: size,
             is_executable: executable,
             is_readable: true,
@@ -176,4 +187,53 @@ fn the_full_index_and_the_flow_projection_read_the_same_code_differently() {
     grown.rebuild_function_indices();
     let grown_index = XrefDatabase::build_from_binary(&grown);
     assert_eq!(from(&grown_index, GET_PC), [(AFTER_GET_PC, XrefType::Call)]);
+}
+
+fn sweeps() -> usize {
+    SWEEPS.with(std::cell::Cell::get)
+}
+
+#[test]
+fn the_facts_sweep_hands_the_full_index_the_code_it_read() {
+    let binary = mixed_code_fixture("shared-sweep-collected");
+    let (expected, expected_coverage) = XrefDatabase::build_from_binary_with_coverage(&binary);
+
+    // Whoever asks for the facts first, the sweep that assembles them keeps
+    // what the index reads.
+    control_flow_facts_for(&binary);
+    let before = sweeps();
+    let (index, coverage) = reference_index(&binary);
+
+    assert_eq!(sweeps(), before, "the index swept the code again");
+    assert_eq!(index.refs_to, expected.refs_to);
+    assert_eq!(index.refs_from, expected.refs_from);
+    assert_eq!(index.total_refs(), expected.total_refs());
+    assert_eq!(coverage, expected_coverage);
+    // Handed over once: the facts cache does not keep a second copy.
+    let before = sweeps();
+    let (again, _) = reference_index(&binary);
+    assert_eq!(sweeps(), before + 1);
+    assert_eq!(again.refs_to, expected.refs_to);
+}
+
+#[test]
+fn a_changed_program_is_not_served_the_collected_references() {
+    let binary = mixed_code_fixture("shared-sweep-changed");
+    control_flow_facts_for(&binary);
+
+    // The same function list, so the same facts slot, but `behind` is now an
+    // import: the get-PC question has a different answer for the index.
+    let mut imported = binary.clone();
+    imported.functions[1].is_import = true;
+    imported.rebuild_function_indices();
+    let before = sweeps();
+    let (index, _) = reference_index(&imported);
+    assert_eq!(sweeps(), before + 1);
+    assert_eq!(from(&index, CALL_BEHIND), [(BEHIND, XrefType::Jump)]);
+
+    // The program the references were collected from still has them.
+    let before = sweeps();
+    let (index, _) = reference_index(&binary);
+    assert_eq!(sweeps(), before);
+    assert_eq!(from(&index, CALL_BEHIND), [(BEHIND, XrefType::Call)]);
 }

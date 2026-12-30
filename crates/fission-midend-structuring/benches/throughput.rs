@@ -14,12 +14,11 @@ use fission_midend_structuring::cfg_analysis::util::{
 };
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
-use fission_midend_structuring::fcs::host::HostConfig;
 use fission_midend_structuring::fcs::planner::{self, Nodes};
 use fission_midend_structuring::fcs::seed::all_gotos;
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 use fission_midend_structuring::fcs::{
-    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
+    CaseTable, Cfg, Config, Outcome, Tables, Term, check, materialize, plan,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -228,7 +227,8 @@ fn crossing(n: usize) -> Vec<Term> {
         .collect()
 }
 
-/// FCS planning alone, as a host run configures it (Exact, with a budget).
+/// The exhaustive planner alone (Exact, with a budget), which the one-pass
+/// planner is measured against.
 /// `work` and the outcome are part of the line: they must not move when only
 /// the speed does.
 fn fcs_planning() {
@@ -239,7 +239,10 @@ fn fcs_planning() {
         ("dispatch", dispatch),
         ("crossing", crossing),
     ];
-    let config = HostConfig::default().fcs;
+    let config = Config {
+        exact_budget: Some(200_000),
+        ..Config::default()
+    };
     for (shape, terms) in shapes {
         for n in [4usize, 6, 8, 10, 12] {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
@@ -321,7 +324,7 @@ fn fcs_checking() {
     for (shape, terms) in shapes {
         for n in sizes {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
-            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg));
+            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg, cfg.n()));
             let stmts = materialize(&cfg, &cert, &tables).expect("emitted");
             assert_eq!(check(&cfg, &tables, &cert, &stmts), Ok(()));
             measure_for_a_while(&format!("fcs_emit_{shape}_n{n}"), || {
@@ -363,7 +366,7 @@ fn deciding(tests: Vec<(PreHirBinaryOp, usize, Term)>, returns: usize) -> (Cfg, 
     let constant = |value: usize| PreHirExpr::Const(value as i64, u32_ty.clone());
     let ways = tests.iter().map(|(_, _, way)| way.clone());
     let ways = ways.chain((0..returns).map(|_| Term::Ret));
-    let cfg = Cfg::new(ways.collect()).expect("an admitted graph");
+    let cfg = Cfg::whole(ways.collect(), vec![0]).expect("an admitted graph");
     let mut tables = host_tables(&cfg);
     for (b, (op, value, _)) in tests.into_iter().enumerate() {
         let test = PreHirExpr::Binary {
@@ -412,6 +415,26 @@ fn balanced(n: usize) -> (Cfg, HostTables) {
     deciding((0..count).map(asked).collect(), 2)
 }
 
+/// `n` blocks: a loop of comparisons, each asked when the one before it said no
+/// and the last going back to the first, and one `return`. The head also has an
+/// `if` of copies, as a loop's back edge does.
+fn looped(n: usize) -> (Cfg, HostTables) {
+    let count = n - 1;
+    let asked = |b: usize| {
+        let way = Term::Cond(count, (b + 1) % count);
+        (PreHirBinaryOp::Eq, 100_003 * (b + 1), way)
+    };
+    let (cfg, mut tables) = deciding((0..count).map(asked).collect(), 1);
+    let copies = PreHirStmt::If {
+        cond: var("x"),
+        then_body: vec![tables.bodies[1][0].clone()].into(),
+        else_body: Default::default(),
+        origin: StmtOrigin::NONE,
+    };
+    tables.bodies[0].push(copies);
+    (cfg, tables)
+}
+
 /// The view with its check, and without.
 fn fcs_views(sizes: &[usize]) {
     use PreHirBinaryOp::{Eq, Lt};
@@ -423,10 +446,11 @@ fn fcs_views(sizes: &[usize]) {
     };
     type Shape<'a> = (&'a str, &'a [usize], &'a dyn Fn(usize) -> (Cfg, HostTables));
     // The first two are one `switch`: the longest row that may be, half of it and
-    // a quarter; and balanced trees. The rest is none: rows that are too much
-    // work, of values next to each other, of values far apart and of short
-    // ranges, and a row of ranges too long to list.
-    let shapes: [Shape; 7] = [
+    // a quarter; and balanced trees. The rest is none at the first block: rows
+    // that are too much work, of values next to each other, of values far apart
+    // and of short ranges, a row of ranges too long to list, and a row that is a
+    // loop.
+    let shapes: [Shape; 8] = [
         ("row", &[93, 183, 364], &|n| comparisons(n, Eq, 100_003)),
         ("balanced", sizes, &balanced),
         ("diamonds", sizes, &joined),
@@ -434,6 +458,7 @@ fn fcs_views(sizes: &[usize]) {
         ("sparse", sizes, &|n| comparisons(n, Eq, 100_003)),
         ("short_ranges", sizes, &|n| comparisons(n, Lt, 5)),
         ("ranges", sizes, &|n| comparisons(n, Lt, 100_003)),
+        ("looped", sizes, &looped),
     ];
     for (shape, sizes, function) in shapes {
         for &n in sizes {

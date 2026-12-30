@@ -82,9 +82,15 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     };
 
     // What runs is the file as it is, loaded with the options `decomp` takes.
+    // Nothing here is compared with a tree, so a position-independent image is
+    // placed as a process has it: a null dereference faults (#2952).
     let image = super::load::load_execution_image(&args.binary, &args.load)?;
-    let mut harness = fission_dir::EmulatorHarness::from_binary(image, Some(args.max_inst))
-        .context("failed to set up the emulator for this binary")?;
+    let mut harness = fission_dir::EmulatorHarness::from_binary_with_placement(
+        image,
+        Some(args.max_inst),
+        fission_emulator::os::linux::image_info::PiePlacement::Process,
+    )
+    .context("failed to set up the emulator for this binary")?;
     harness.set_host_files(args.host_files.into());
 
     let argument_order = if args.argument_order.is_empty() {
