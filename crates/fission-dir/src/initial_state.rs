@@ -221,13 +221,14 @@ impl InitialState {
         (word >> ((addr % 8) * 8)) as u8
     }
 
-    /// The register- or stack-slot word that carries argument `index` of
-    /// type `ty`, as a caller following the ABI leaves it: a `bool` is 0 or
-    /// 1, a type narrower than 32 bits arrives extended to 32 by its own
-    /// signedness (what compilers rely on for x86-64 and AArch64 callers),
-    /// and the bits above 32 of a 64-bit slot are whatever the caller had.
-    pub fn argument_word(&self, index: usize, ty: &NirType, slot_bits: u32) -> u64 {
-        let w = self.word(Stream::Argument, index as u64);
+    /// Shape an explicit raw word by `ty`, `slot_bits`, and the target's
+    /// [`Word32Extension`] (matching [`Self::argument_word_for_abi`]).
+    pub fn shape_argument_word_for_abi(
+        word: u64,
+        ty: &NirType,
+        slot_bits: u32,
+        extension: Word32Extension,
+    ) -> u64 {
         let slot_mask = if slot_bits >= 64 {
             u64::MAX
         } else {
@@ -237,19 +238,50 @@ impl InitialState {
             // The bits above the value's own byte are the caller's: nothing
             // here may depend on the tree's type for them, so a tree that
             // wrongly narrows a wider parameter to `bool` still sees them.
-            NirType::Bool => (w & !0xffff_ffff) | (w & 1),
+            NirType::Bool => (word & !0xffff_ffff) | (word & 1),
             NirType::Int { bits, signed } if *bits < 32 && *bits > 0 => {
-                let low = w & ((1u64 << bits) - 1);
+                let low = word & ((1u64 << bits) - 1);
                 let ext32 = if *signed && low >> (bits - 1) & 1 == 1 {
                     low | (0xffff_ffffu64 & !((1u64 << bits) - 1))
                 } else {
                     low
                 };
-                (w & !0xffff_ffff) | ext32
+                (word & !0xffff_ffff) | ext32
             }
-            _ => w,
+            _ => word,
         };
-        extended & slot_mask
+        let word = extended & slot_mask;
+        if slot_bits < 64 {
+            return word;
+        }
+        let signed = match (extension, ty) {
+            (Word32Extension::None, _) => return word,
+            (_, NirType::Int { bits, .. }) if *bits == 0 || *bits > 32 => return word,
+            (Word32Extension::Sign, NirType::Bool | NirType::Int { .. }) => true,
+            (Word32Extension::BySignedness, NirType::Int { signed, .. }) => *signed,
+            (Word32Extension::BySignedness, NirType::Bool) => false,
+            _ => return word,
+        };
+        if signed {
+            i64::from(word as i32) as u64
+        } else {
+            u64::from(word as u32)
+        }
+    }
+
+    /// True if `value` is already in the fixed `EDGES` table.
+    pub fn is_edge_value(value: u64) -> bool {
+        EDGES.contains(&value)
+    }
+
+    /// The register- or stack-slot word that carries argument `index` of
+    /// type `ty`, as a caller following the ABI leaves it: a `bool` is 0 or
+    /// 1, a type narrower than 32 bits arrives extended to 32 by its own
+    /// signedness (what compilers rely on for x86-64 and AArch64 callers),
+    /// and the bits above 32 of a 64-bit slot are whatever the caller had.
+    pub fn argument_word(&self, index: usize, ty: &NirType, slot_bits: u32) -> u64 {
+        let w = self.word(Stream::Argument, index as u64);
+        Self::shape_argument_word_for_abi(w, ty, slot_bits, Word32Extension::None)
     }
 
     /// The same slot word with nothing but the value's own bits shaped by
@@ -286,23 +318,8 @@ impl InitialState {
         slot_bits: u32,
         extension: Word32Extension,
     ) -> u64 {
-        let word = self.argument_word(index, ty, slot_bits);
-        if slot_bits < 64 {
-            return word;
-        }
-        let signed = match (extension, ty) {
-            (Word32Extension::None, _) => return word,
-            (_, NirType::Int { bits, .. }) if *bits == 0 || *bits > 32 => return word,
-            (Word32Extension::Sign, NirType::Bool | NirType::Int { .. }) => true,
-            (Word32Extension::BySignedness, NirType::Int { signed, .. }) => *signed,
-            (Word32Extension::BySignedness, NirType::Bool) => false,
-            _ => return word,
-        };
-        if signed {
-            i64::from(word as i32) as u64
-        } else {
-            u64::from(word as u32)
-        }
+        let w = self.word(Stream::Argument, index as u64);
+        Self::shape_argument_word_for_abi(w, ty, slot_bits, extension)
     }
 }
 
