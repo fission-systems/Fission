@@ -32,7 +32,7 @@ pub use hpet::Hpet;
 pub use ioapic::{IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, IoApic, IoApicDelivery};
 pub use lapic::{IpiCommand, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic};
 pub use nvme::{NVME_DEFAULT_BASE, NVME_MMIO_SIZE, NvmeController};
-pub use pci::{PciBus, PciDeviceConfig};
+pub use pci::{MsiTarget, PCIE_ECAM_BASE, PCIE_ECAM_SIZE, PciBus, PciDeviceConfig};
 pub use pic8259::DualPic8259;
 pub use pit8254::Pit8254;
 pub use ps2::Ps2Controller;

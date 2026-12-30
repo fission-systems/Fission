@@ -6,8 +6,9 @@ use crate::system::devices::{
     ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL, AcpiLayout, AcpiPmDevice, AhciController, AtaController,
     BlockBackend, CmosRtc, DualPic8259, FW_CFG_DATA, FW_CFG_SELECTOR, FwCfgDevice, Hpet,
     IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, IoApic, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic,
-    MemoryDisk, NVME_DEFAULT_BASE, NVME_MMIO_SIZE, NvmeController, PciBus, Pit8254, Ps2Controller,
-    Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE, VgaDevice, VirtioBlk, VirtioNet, install_acpi_tables,
+    MemoryDisk, MsiTarget, NVME_DEFAULT_BASE, NVME_MMIO_SIZE, NvmeController, PCIE_ECAM_BASE,
+    PCIE_ECAM_SIZE, PciBus, Pit8254, Ps2Controller, Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE,
+    VgaDevice, VirtioBlk, VirtioNet, install_acpi_tables,
 };
 use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
 
@@ -70,6 +71,8 @@ impl PcMachine {
         // 0xCF9 is the chipset/ACPI reset control register, so map 0xCF8 and 0xCFC..=0xCFF distinctly.
         bus.map_pio(0xCF8, 0xCF8, pci)?;
         bus.map_pio(0xCFC, 0xCFF, pci)?;
+        // PCIe ECAM MMCONFIG matching ACPI MCFG base `0xB000_0000`.
+        bus.map_mmio(PCIE_ECAM_BASE, PCIE_ECAM_SIZE, pci)?;
 
         // Modern APIC / HPET / ACPI platform.
         let lapic = bus.register_device(Box::new(LocalApic::new(0)));
@@ -137,6 +140,20 @@ impl PcMachine {
         self.bus
             .device::<VgaDevice>(self.vga)
             .map_or_else(Vec::new, VgaDevice::text_lines)
+    }
+
+    /// Deliver an x86 MSI/MSI-X message (`addr` in `0xFEE0_0000..0xFEF0_0000`)
+    /// directly into the Local APIC.
+    pub fn deliver_msi(&mut self, msi_addr: u64, msi_data: u32) -> bool {
+        let Some(target) = MsiTarget::decode(msi_addr, msi_data) else {
+            return false;
+        };
+        if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
+            lapic.raise_vector(target.vector);
+            true
+        } else {
+            false
+        }
     }
 
     /// Attach a firmware configuration (`fw_cfg`) device on PIO `0x510..=0x511`.
