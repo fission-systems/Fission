@@ -43,6 +43,14 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             for (call_idx, op) in block.ops.iter().enumerate() {
+                if op.opcode == PcodeOpcode::CallOther {
+                    let site = LoweringSite {
+                        block_idx,
+                        op_idx: call_idx,
+                    };
+                    self.plan_supervisor_call_argument_merges(site, &mut groups);
+                    continue;
+                }
                 if !matches!(
                     op.opcode,
                     PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::Branch
@@ -110,7 +118,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether the writes reaching a call in `vn` carry a value no single
     /// one of them spells, and none of the existing spellings applies.
-    fn reaching_writes_need_a_merge_variable(
+    pub(super) fn reaching_writes_need_a_merge_variable(
         &self,
         vn: &Varnode,
         defs: &[LoweringSite],
@@ -296,22 +304,27 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
         const PROMISING_ATTEMPTS: usize = 3;
-        if self.call_argument_merges.groups.is_empty() {
+        if self.call_argument_merges.groups.is_empty()
+            && !self.call_argument_merges.has_parameter_merges
+        {
             return self.lower_function_body();
         }
         let checkpoint = self.clone();
         let mut dropped = std::collections::BTreeSet::new();
+        let mut refused = std::collections::BTreeSet::new();
         for attempt in 0..PROMISING_ATTEMPTS {
             if attempt > 0 {
                 *self = checkpoint.clone();
                 self.call_argument_merges
                     .groups
                     .retain(|_, group| !dropped.contains(group));
+                self.call_argument_merges.refused_parameter_merges = refused.clone();
             }
             let lowered: Result<Option<Vec<PreHirStmt>>, MlilPreviewError> = (|| {
                 let body = self.lower_function_body()?;
                 let broken = self.broken_call_argument_promises();
-                if broken.is_empty() {
+                let broken_parameters = self.broken_parameter_merges();
+                if broken.is_empty() && broken_parameters.is_empty() {
                     return Ok(Some(body));
                 }
                 if super::super::super::debug::preview_builder_diag_enabled() {
@@ -332,10 +345,11 @@ impl<'a> PreviewBuilder<'a> {
                         .collect::<Vec<_>>();
                     eprintln!(
                         "[DIAG] call-arg merge plan: attempt={attempt} broken (group, site, \
-                         variable, emitted as)={members:?}"
+                         variable, emitted as)={members:?} parameters={broken_parameters:?}"
                     );
                 }
                 dropped.extend(broken);
+                refused.extend(broken_parameters);
                 Ok(None)
             })();
             let lowered = lowered?;

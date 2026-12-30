@@ -724,14 +724,7 @@ impl<'a> PreviewBuilder<'a> {
                             }
                             if op.output.is_none() {
                                 let recovered_args = if op.opcode == PcodeOpcode::CallOther {
-                                    if crate::midend::builder::init::op_is_supervisor_call(
-                                        this.options,
-                                        op,
-                                    ) {
-                                        this.recover_supervisor_call_args_from_block(block, op_idx)?
-                                    } else {
-                                        None
-                                    }
+                                    this.recover_supervisor_call_args(site)?
                                 } else if op.inputs.len() > 1 {
                                     None
                                 } else {

@@ -78,6 +78,20 @@ impl<'a> PreviewBuilder<'a> {
         call_block_idx: usize,
         call_idx: usize,
     ) -> Option<(Vec<LoweringSite>, bool)> {
+        self.collect_reaching_writes_until(vn, call_block_idx, call_idx, &|op| {
+            self.ends_argument_reach(vn, op)
+        })
+    }
+
+    /// [`Self::collect_reaching_writes`], with the caller's own answer to
+    /// which operations destroy the value of `vn`.
+    pub(super) fn collect_reaching_writes_until(
+        &self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        call_idx: usize,
+        ends_reach: &dyn Fn(&PcodeOp) -> bool,
+    ) -> Option<(Vec<LoweringSite>, bool)> {
         const MAX_PREDECESSOR_BLOCKS: usize = 64;
         let call_block = self.pcode.blocks.get(call_block_idx)?;
         for (op_idx, op) in call_block
@@ -103,7 +117,7 @@ impl<'a> PreviewBuilder<'a> {
                     false,
                 ));
             }
-            if self.ends_argument_reach(vn, op) {
+            if ends_reach(op) {
                 return None;
             }
         }
@@ -112,7 +126,8 @@ impl<'a> PreviewBuilder<'a> {
         if initial_preds.is_empty() {
             return Some((Vec::new(), true));
         }
-        let mut reaches_entry = false;
+        // The function can also be entered at a block its own loop returns to.
+        let mut reaches_entry = call_block_idx == 0;
         let mut queue: std::collections::VecDeque<usize> = initial_preds.iter().copied().collect();
         let mut visited = HashSet::default();
         let mut reached_defs: Vec<LoweringSite> = Vec::new();
@@ -131,7 +146,7 @@ impl<'a> PreviewBuilder<'a> {
                 if Self::is_identity_copy_def(op) {
                     continue;
                 }
-                if self.ends_argument_reach(vn, op) {
+                if ends_reach(op) {
                     return None;
                 }
                 if op
@@ -159,7 +174,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             if !defined {
                 let preds = self.predecessors.get(pred_idx)?;
-                if preds.is_empty() {
+                if preds.is_empty() || pred_pcode_idx == 0 {
                     reaches_entry = true;
                 }
                 queue.extend(preds.iter().copied());
@@ -228,6 +243,17 @@ impl<'a> PreviewBuilder<'a> {
             return Some(expr);
         }
         let reached_defs = self.collect_unclobbered_reaching_defs(vn, call_block_idx, call_idx)?;
+        self.recover_reaching_writes_arg(vn, call_block_idx, reached_defs)
+    }
+
+    /// The value of `vn` at a call every path reaches from one of
+    /// `reached_defs`, or None when nothing the builder emits is that value.
+    pub(super) fn recover_reaching_writes_arg(
+        &mut self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        reached_defs: Vec<LoweringSite>,
+    ) -> Option<PreHirExpr> {
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Some(self.normalize_recovered_call_arg(expr));
         }

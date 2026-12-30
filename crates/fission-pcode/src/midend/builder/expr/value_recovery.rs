@@ -1897,7 +1897,7 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    pub(in crate::midend::builder) fn last_alias_def_in_block(
+    fn last_alias_def_in_block(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,

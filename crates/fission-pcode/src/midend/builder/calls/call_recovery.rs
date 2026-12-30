@@ -7,6 +7,7 @@ mod passed_through;
 mod reaching_defs;
 mod stack_args;
 mod store_classification;
+mod supervisor_args;
 #[cfg(test)]
 mod tests;
 mod unwalked;
@@ -215,6 +216,16 @@ impl<'a> PreviewBuilder<'a> {
 }
 
 pub(crate) use fission_midend_core::labels::UNRECOVERED_ARGUMENT;
+
+/// The marker for an argument the call reads and the recovery cannot name.
+fn unrecovered_argument(size: u32) -> PreHirExpr {
+    PreHirExpr::Call {
+        origin: None,
+        target: UNRECOVERED_ARGUMENT.to_string(),
+        args: Vec::new(),
+        ty: type_from_size(size, false),
+    }
+}
 
 /// Whether the writes reaching a call carry more than one value, given how
 /// many writes reach it and their distinct printed expressions.
