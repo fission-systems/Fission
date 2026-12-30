@@ -90,6 +90,11 @@ impl<'a> PreviewBuilder<'a> {
                 if self.ssa_emission_owns(output) {
                     continue;
                 }
+                // A global merges in memory. A select standing for it is a copy
+                // that a call or a store through a pointer leaves behind.
+                if self.output_is_mapped_global_memory(output) {
+                    continue;
+                }
                 if !matches!(
                     Self::classify_merge_binding_candidate_incoming_kind(op),
                     MergeBindingCandidateIncomingKind::VarOrConst
@@ -274,6 +279,9 @@ impl<'a> PreviewBuilder<'a> {
                     is_constant: false,
                     constant_val: 0,
                 };
+                if self.output_is_mapped_global_memory(&varnode) {
+                    continue;
+                }
                 let key = VarnodeKey::from(&varnode);
                 let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
                     entry.predecessor_blocks.len() == 2
