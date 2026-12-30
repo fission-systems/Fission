@@ -769,32 +769,33 @@ fn run_concrete(
     param_vals: &[(&str, i64)],
     init_mem: &[(i64, u8)],
 ) -> (Option<i64>, BTreeMap<i64, u8>) {
-    let mut frame_addrs = HashMap::new();
     let frame_base: i64 = 0x7fff_0000;
-    for l in &func.locals {
-        if let Some(NirBindingOrigin::StackOffset(off)) = l.origin {
-            frame_addrs.insert(l.name.clone(), frame_base + off);
-        }
-    }
-    let mut vars = HashMap::new();
-    for &(name, val) in param_vals {
-        vars.insert(name.to_string(), val);
-    }
-    let mut mem = BTreeMap::new();
-    for &(addr, byte) in init_mem {
-        mem.insert(addr, byte);
-    }
+    let frame_addrs = func
+        .locals
+        .iter()
+        .filter_map(|local| match local.origin {
+            Some(NirBindingOrigin::StackOffset(off)) => {
+                Some((local.name.clone(), frame_base + off))
+            }
+            _ => None,
+        })
+        .collect();
     let mut state = ConcreteState {
-        vars,
-        mem,
+        vars: param_vals
+            .iter()
+            .map(|&(name, val)| (name.to_string(), val))
+            .collect(),
+        mem: init_mem.iter().copied().collect(),
         frame_addrs,
     };
     // A binding's initializer is a declaration: it runs before the body.
-    for local in &func.locals {
-        if let Some(init) = &local.initializer {
-            let value = state.eval(init);
-            state.vars.insert(local.name.clone(), value);
-        }
+    let declarations = func
+        .locals
+        .iter()
+        .filter_map(|local| Some((&local.name, local.initializer.as_ref()?)));
+    for (name, init) in declarations {
+        let value = state.eval(init);
+        state.vars.insert(name.clone(), value);
     }
     let ret = state.exec_stmts(&func.body);
     (ret, state.mem)
