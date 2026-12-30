@@ -1,5 +1,6 @@
 //! A jump-table switch is on the value that indexes the table, with the
-//! table's slot numbers as its case values.
+//! table's slot numbers as its case values, or on the value that index was
+//! taken from, with the values the source compares.
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -38,30 +39,42 @@ fn the_switch_is_on_the_table_index_not_on_the_loaded_target() {
 }
 
 /// Position-independent code stores the table as offsets from its own base, so
-/// the dispatch is `base + table[c - 43]`. The switch is on `c - 43`, with the
-/// table's slot numbers as case values; naming the target a variable must not
-/// leave the switch on that variable, and the case values must not carry the
-/// `- 43` a second time.
+/// the dispatch is `base + table[c - 43]`. The index is taken from a copy of
+/// `c`, which still holds its value at the dispatch: the switch is on `c`, and
+/// the slot numbers come back as the characters the source compares. The labels
+/// must not carry the `- 43`, as they would with the index's slot numbers, nor
+/// may the switch be on the variable the target was computed in.
 #[test]
-fn a_relative_table_switches_on_the_index_with_slot_numbers() {
+fn a_relative_table_switches_on_the_value_its_index_was_taken_from() {
     // See `x64_pie_relative_switch.c`: `switch (c)` over '+'..'0'.
     let code = decompile_fixture("x64_pie_relative_switch.elf", "0x1000");
-    let selector = code
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("switch ("))
-        .and_then(|rest| rest.strip_suffix(") {"))
-        .unwrap_or_else(|| panic!("no switch recovered:\n{code}"));
+    let (selector, cases) = switch_selector_and_cases(&code);
+    // Nothing assigns the argument register, whose parameter is not recovered.
+    let [argument] = unassigned_locals(&code)[..] else {
+        panic!("only the argument is read unassigned:\n{code}");
+    };
     assert!(
-        unassigned_locals(&code).len() == 1
-            && code.contains(&format!(
-                "{selector} = {} - 43;",
-                unassigned_locals(&code)[0]
-            )),
-        "the selector must be the index `c - 43`:\n{code}"
+        code.contains(&format!("{selector} = {argument};"))
+            && code.contains(&format!("{argument} - 43;")),
+        "the selector must be `c`, not the index `c - 43`:\n{code}"
     );
-    // Slot 1 is ',' (22), slot 5 is '0' (66).
-    assert!(code.contains("case 1:\n            return 22;"), "{code}");
-    assert!(code.contains("case 5:\n            return 66;"), "{code}");
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(label, body)| (label.as_str(), body.as_str()))
+        .collect();
+    // ',' to '0'; '+' is slot 0, the `default:` arm behind the range check.
+    assert_eq!(
+        cases,
+        [
+            ("44", "22"),
+            ("45", "33"),
+            ("46", "44"),
+            ("47", "55"),
+            ("48", "66"),
+        ],
+        "{code}"
+    );
+    assert!(code.contains("default:\n            return 11;"), "{code}");
     // The table load is the dispatch, not a value the switch reads.
     assert!(!code.contains("8192"), "{code}");
 }
