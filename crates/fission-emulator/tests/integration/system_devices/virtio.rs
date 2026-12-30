@@ -194,6 +194,24 @@ fn virtio_blk_bad_requests_fail_without_moving_data() {
     assert_eq!(blk_request(&mut m, 0, 63, &[(BUF, 512)]), 0);
 }
 
+/// The end of the range is checked before the part that is on the disk moves.
+#[test]
+fn virtio_blk_writes_nothing_of_a_request_that_ends_past_the_disk() {
+    let mut m = machine();
+    // Larger than one service call moves.
+    let disk = Box::new(MemoryDisk::new(4096));
+    m.attach_virtio_blk(BASE, disk, IRQ).expect("attach");
+    init_pic(&mut m, &[IRQ]);
+    start(&mut m, 0, 1);
+    m.bus.write_phys_bytes(BUF, &[0x5A; 512]).unwrap();
+    let whole_disk_and_a_sector = [(BUF, 0x10_0000), (BUF, 0x10_0000), (BUF, 512)];
+    assert_eq!(blk_request(&mut m, 1, 0, &whole_disk_and_a_sector), 1);
+    assert_eq!(blk_request(&mut m, 0, 0, &[(BUF, 512)]), 0);
+    let mut sector = [0xEE; 512];
+    m.bus.read_phys_bytes(BUF, &mut sector).unwrap();
+    assert_eq!(sector, [0; 512]);
+}
+
 #[test]
 fn virtqueue_protocol_errors_stop_the_device_until_it_is_reset() {
     let mut m = blk();
