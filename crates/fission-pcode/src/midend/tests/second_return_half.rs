@@ -506,31 +506,33 @@ fn each_way_into_a_shared_return_carries_both_halves() {
     assert_eq!(code.matches("<< 64").count(), returns, "{code}");
 }
 
-/// `movsxd rax, ecx; movsxd rdx, r8d; ret`, which two ways lead to. A copy of
-/// it for one of them widened the unsigned view of `ecx` and `r8d`:
-/// `(unsigned __int128)(uint)v1` for `(long long)(int)v1`.
+/// `mov ebx, esi; mov eax, esi; if (x) call g; movsxd rcx, ebx; mov edx, eax;
+/// mov rax, rcx; ret`. The way past the call has a copy of the `ret`, and there
+/// `ebx` read as all of `rbx`: a cast of that to 64 bits extended nothing, and
+/// `(long long)(int)param_2` came out as `param_2`.
 #[test]
-fn a_shared_return_extends_its_halves_as_it_does_for_every_way() {
-    let extend = |to, extension, from| set(reg(to, 8), extension, vec![reg(from, 4)]);
-    for (extension, as_signed) in [(PcodeOpcode::IntSExt, 2), (PcodeOpcode::IntZExt, 0)] {
+fn a_shared_return_extends_its_halves_on_every_way() {
+    let mov_32 = |to, from| {
+        let mut ops = set(reg(to, 4), PcodeOpcode::Copy, vec![reg(from, 4)]);
+        ops.extend(set(reg(to, 8), PcodeOpcode::IntZExt, vec![reg(to, 4)]));
+        ops
+    };
+    for (extension, by_sign) in [(PcodeOpcode::IntSExt, true), (PcodeOpcode::IntZExt, false)] {
+        let widen = set(reg(RCX, 8), extension, vec![reg(RBX, 4)]);
         let code = render_flow(
             &[
-                (vec![mov(RCX, RDI), mov(R8, RSI)], End::IfZero(2)),
-                (
-                    vec![load(RCX, reg(RSI, 8)), load(R8, reg(RDI, 8))],
-                    End::Next,
-                ),
-                (
-                    vec![extend(RAX, extension, RCX), extend(RDX, extension, R8)],
-                    End::Return,
-                ),
+                (vec![mov_32(RBX, RSI), mov_32(RAX, RSI)], End::IfZero(2)),
+                (vec![call()], End::Next),
+                (vec![widen, mov_32(RDX, RAX), mov(RAX, RCX)], End::Return),
             ],
             None,
         );
         assert!(returns_two_halves(&code), "{code}");
-        for line in code.lines().filter(|line| line.contains("return ")) {
-            assert!(line.contains("<< 64"), "{code}");
-            assert_eq!(line.matches("(int)").count(), as_signed, "{code}");
+        let returns: Vec<_> = code.lines().filter(|line| line.contains("<< 64")).collect();
+        assert_eq!(returns.len(), 2, "{code}");
+        for line in returns {
+            let (_, low) = line.split_once("<< 64").unwrap();
+            assert_eq!(low.contains("(int)"), by_sign, "{code}");
         }
     }
 }
