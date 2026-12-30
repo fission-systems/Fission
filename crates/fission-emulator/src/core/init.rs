@@ -467,7 +467,8 @@ impl Emulator {
         &mut self,
         info: crate::os::linux::image_info::ImageInfo,
     ) -> Result<()> {
-        self.pc = info.entry;
+        // An ARM ELF marks a Thumb entry point with the address's low bit.
+        self.pc = self.normalize_low_bit_code_entry(info.entry);
         crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
         self.state.page_map.brk = info.brk;
         self.state.page_map.brk_base = info.brk;

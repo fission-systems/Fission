@@ -4335,9 +4335,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips64Instructions.sinc",
-      "sha256": "f987996e07171a9db696588e22a017864ff7f3a8fce337c76629f7cf6fb4d34d",
-      "size": 16010,
-      "source_path": "crates/fission-sleigh/specs/languages/MIPS/mips64Instructions.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
+      "sha256": "5b5b0c16c3857dc5568529ecb9a2c53a92ce190f1e2bd97d28288887a7637f90",
+      "size": 16037,
+      "source_path": "crates/fission-sleigh/specs/languages/MIPS/mips64Instructions.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py, scripts/sleigh/apply_mips64_variable_shift_amount.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips64R6.pspec",

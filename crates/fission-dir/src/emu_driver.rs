@@ -2624,7 +2624,15 @@ impl EmulatorHarness {
                 .cc
                 .stack_arg_offset(0)
                 .saturating_sub(ptr_size);
-            let new_sp = call_frame_sp(sp, ptr_size, shadow_space, stack_args);
+            let mut new_sp = call_frame_sp(sp, ptr_size, shadow_space, stack_args);
+            // An ELF process entry point is not called: the kernel enters it
+            // with sp 16-byte aligned, and `_start` code relies on that. The
+            // sentinel stays at `new_sp` so a returning run is still seen.
+            let is_process_entry =
+                self.emu.binary.format.starts_with("ELF") && address == self.emu.binary.entry_point;
+            if is_process_entry {
+                new_sp &= !0xF;
+            }
             let ram = self.emu.state.ram_space();
             let bytes = encode_word(SENTINEL_RET, ptr_size_u8, endian);
             self.emu.state.write_space(ram, new_sp, &bytes)?;
