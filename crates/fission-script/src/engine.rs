@@ -36,6 +36,10 @@ pub struct ScriptOptions {
     /// Only meaningful with `machine`; it costs memory in proportion to the
     /// writes the program makes.
     pub record_interval: u64,
+    /// Build the canonical disassembly-backed xref index and call graph for
+    /// `binary.callers`, `binary.callees`, `binary.xrefs_to`, and related
+    /// methods. Disabled by default because it decodes the whole binary.
+    pub static_relations: bool,
 }
 
 pub fn run_script(
@@ -106,7 +110,6 @@ fn run_script_inner(
     #[cfg(feature = "emulator")] existing: Option<crate::api::machine::MachineHost>,
     #[cfg(not(feature = "emulator"))] _existing: Option<()>,
 ) -> ScriptRunResult {
-    let _ = options;
     let meta = host::script_meta(script_path_display.to_string());
 
     let findings = Arc::new(Mutex::new(Vec::new()));
@@ -178,7 +181,7 @@ fn run_script_inner(
         }
     };
 
-    let host_bin = BinaryHost(bin);
+    let host_bin = BinaryHost::new(bin, options.static_relations);
     let timeout_duration = Duration::from_millis(limits.max_runtime_ms.max(1));
 
     // A live machine, if the caller asked for one. Launching costs a real

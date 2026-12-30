@@ -173,6 +173,90 @@ fn signed_compare_against_an_unsigned_peer_is_not_widened() {
     assert_eq!(func.locals.len(), 2);
 }
 
+/// The assignment of `value` to a signed `bits`-wide temporary that a signed
+/// compare reads, after the temporary was widened.
+fn widened_signed_value(bits: u32, value: PreHirExpr) -> PreHirExpr {
+    let mut func = function_with_reader(int(32, true), |narrow, _| {
+        compare(
+            PreHirBinaryOp::SLt,
+            narrow,
+            PreHirExpr::Const(0, int(bits, true)),
+        )
+    });
+    func.locals[1].ty = int(bits, true);
+    func.body[2] = assign("temp_narrow", value);
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1);
+    // Pruning drops casts that restate a node's own type.
+    crate::idioms::apply_subflow_pruning(&mut func);
+    narrow_assign(&func).clone()
+}
+
+/// `lhs + param_1`, tagged signed.
+fn signed_sum(bits: u32, lhs: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(lhs),
+        rhs: Box::new(var("param_1")),
+        ty: int(bits, true),
+    }
+}
+
+fn unsigned_param() -> PreHirExpr {
+    PreHirExpr::Cast {
+        ty: int(32, false),
+        expr: Box::new(var("param_1")),
+    }
+}
+
+/// Whether `rhs` is an unsigned 32-bit operation reinterpreted as signed.
+fn is_reinterpreted(rhs: &PreHirExpr) -> bool {
+    let PreHirExpr::Cast { ty, expr } = rhs else {
+        return false;
+    };
+    *ty == int(32, true)
+        && matches!(
+            &**expr,
+            PreHirExpr::Binary { ty, .. } | PreHirExpr::Select { ty, .. }
+                if *ty == int(32, false)
+        )
+}
+
+#[test]
+fn signed_arithmetic_over_an_unsigned_operand_keeps_its_sign_extension() {
+    // The sum is tagged signed, but C adds `uint + int` as `uint` and would
+    // zero-extend it into the wide storage, where `< 0` never holds.
+    let rhs = widened_signed_value(32, signed_sum(32, unsigned_param()));
+    assert!(is_reinterpreted(&rhs), "{rhs:?}");
+}
+
+#[test]
+fn a_signed_ternary_over_an_unsigned_arm_keeps_its_sign_extension() {
+    let rhs = widened_signed_value(
+        32,
+        PreHirExpr::Select {
+            cond: Box::new(var("param_1")),
+            then_expr: Box::new(unsigned_param()),
+            else_expr: Box::new(var("param_1")),
+            ty: int(32, true),
+        },
+    );
+    assert!(is_reinterpreted(&rhs), "{rhs:?}");
+}
+
+#[test]
+fn signed_arithmetic_over_signed_operands_merges_without_a_cast() {
+    let rhs = widened_signed_value(32, signed_sum(32, var("param_1")));
+    assert!(matches!(rhs, PreHirExpr::Binary { .. }), "{rhs:?}");
+}
+
+#[test]
+fn a_sixteen_bit_sum_is_left_for_the_printer_to_cut() {
+    // C computes it as `int`, and it is printed cut to the node's signed type.
+    let rhs = widened_signed_value(16, signed_sum(16, unsigned_param()));
+    assert!(matches!(rhs, PreHirExpr::Binary { .. }), "{rhs:?}");
+}
+
 #[test]
 fn conflicting_extensions_are_not_widened() {
     // One read needs the sign extension, another the zero extension.

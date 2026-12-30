@@ -13,6 +13,10 @@ default = []
 ## `src/softfloat.rs` (#1930); the host FPU is never used for guest values.
 ## Kept so `--features softfloat` and the CI check that names it still build.
 softfloat = []
+## Opt-in zero-dependency lightweight p-code JIT backend (ADR 0044).
+## Strictly gated off when shadow analysis or observers are active; keeps
+## `fission-emulator` 100% `forbid(unsafe_code)` and `wasm32`-clean by default.
+jit = ["dep:fission-jit"]
 
 [dependencies]
 fission-sleigh = { path = "../fission-sleigh" }
@@ -20,6 +24,7 @@ fission-pcode-ir = { path = "../fission-pcode-ir" }
 fission-loader = { path = "../fission-loader" }
 fission-ttd = { path = "../fission-ttd" }
 fission-solver = { path = "../fission-solver" }
+fission-jit = { path = "../fission-jit", optional = true }
 anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"

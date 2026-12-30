@@ -555,6 +555,70 @@ fn already_extended(rhs: &PreHirExpr, bits: u32, requirement: Requirement) -> bo
     }
 }
 
+/// Re-express a 32-bit operation tagged signed as the same operation tagged
+/// unsigned and reinterpreted as signed: `(int)(a + b)`. The low bits of these
+/// operations do not depend on the tag, and pruning keeps a cast that changes
+/// the signedness, unlike one to the node's own type.
+fn spell_sign_extension(rhs: &mut PreHirExpr, bits: u32) -> bool {
+    use PreHirBinaryOp as Op;
+    // A narrower result is cut to its signed type where it is printed.
+    if bits != 32 {
+        return false;
+    }
+    let ty = match rhs {
+        PreHirExpr::Binary {
+            op: Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Shl | Op::Shr,
+            ty,
+            ..
+        }
+        | PreHirExpr::Unary { ty, .. }
+        | PreHirExpr::Select { ty, .. } => ty,
+        _ => return false,
+    };
+    if *ty != (NirType::Int { bits, signed: true }) {
+        return false;
+    }
+    *ty = NirType::Int {
+        bits,
+        signed: false,
+    };
+    let inner = std::mem::replace(rhs, PreHirExpr::Const(0, NirType::Unknown));
+    *rhs = PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed: true },
+        expr: Box::new(inner),
+    };
+    true
+}
+
+/// Whether C reads `expr` as a signed value of `bits` bits without a cast. The
+/// `signed` tag of an arithmetic node does not make C compute it signed: C
+/// takes that from the operands, and the printer adds no cast where such a
+/// node is only widened.
+fn c_reads_signed(expr: &PreHirExpr, bits: u32, types: &HashMap<String, NirType>) -> bool {
+    use PreHirBinaryOp as Op;
+    match expr {
+        PreHirExpr::Binary { op, lhs, rhs, .. } => match op {
+            Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor => {
+                c_reads_signed(lhs, bits, types) && c_reads_signed(rhs, bits, types)
+            }
+            Op::Shl => c_reads_signed(lhs, bits, types),
+            // These read their operands in the signedness the node names.
+            Op::Div | Op::Mod | Op::Sar => true,
+            _ => false,
+        },
+        PreHirExpr::Unary { expr, .. } => c_reads_signed(expr, bits, types),
+        PreHirExpr::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => c_reads_signed(then_expr, bits, types) && c_reads_signed(else_expr, bits, types),
+        PreHirExpr::Const(..) => true,
+        // An unsigned operand narrower than `int` is promoted to `int`.
+        other => matches!(source_kind(other, types), Some((width, signed))
+            if if signed { width <= bits } else { width < bits && width < 32 }),
+    }
+}
+
 /// The integer width and signedness `expr` is converted from when it is cast.
 /// A constant carries its value and needs no source view.
 fn source_kind(expr: &PreHirExpr, types: &HashMap<String, NirType>) -> Option<(u32, bool)> {
@@ -639,6 +703,13 @@ fn plan_extension_casts(
                 else {
                     continue;
                 };
+                if requirement == Requirement::Extension(Ext::Sign)
+                    && !c_reads_signed(rhs, bits, types)
+                    && spell_sign_extension(rhs, bits)
+                {
+                    changed = true;
+                    continue;
+                }
                 if already_extended(rhs, bits, requirement) {
                     continue;
                 }
