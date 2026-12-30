@@ -291,12 +291,17 @@ pub fn load_pe32_plus_image(
                 image[dir_off + 6],
                 image[dir_off + 7],
             ]) as usize;
-            if reloc_rva != 0 && reloc_size >= 8 {
+            const MAX_RELOC_BYTES: usize = 4 * 1024 * 1024;
+            if reloc_rva != 0
+                && reloc_size >= 8
+                && reloc_size <= MAX_RELOC_BYTES
+                && reloc_rva
+                    .checked_add(reloc_size as u64)
+                    .is_some_and(|e| e <= u64::from(entry.size_of_image))
+                && let Some(reloc_addr) = load_base.checked_add(reloc_rva)
+            {
                 let mut reloc_buf = vec![0u8; reloc_size];
-                if bus
-                    .read_phys_bytes(load_base + reloc_rva, &mut reloc_buf)
-                    .is_ok()
-                {
+                if bus.read_phys_bytes(reloc_addr, &mut reloc_buf).is_ok() {
                     let mut pos = 0usize;
                     while pos + 8 <= reloc_buf.len() {
                         let page_rva = u32::from_le_bytes([
@@ -3262,5 +3267,34 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             ),
             EFI_UNSUPPORTED
         );
+    }
+
+    #[test]
+    fn pe32_plus_loader_ignores_oversized_reloc_directory_without_oom() {
+        let mut img = vec![0u8; 0x400];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        let pe = 0x40usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        let coff = pe + 4;
+        img[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // x86-64
+        img[coff + 2..coff + 4].copy_from_slice(&0u16.to_le_bytes()); // 0 sections
+        img[coff + 16..coff + 18].copy_from_slice(&0xF0u16.to_le_bytes()); // opt size
+        let opt = coff + 20;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        img[opt + 16..opt + 20].copy_from_slice(&0x100u32.to_le_bytes()); // EntryRVA
+        img[opt + 24..opt + 32].copy_from_slice(&0x14000_0000u64.to_le_bytes()); // ImageBase
+        img[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+        img[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+        img[opt + 108..opt + 112].copy_from_slice(&6u32.to_le_bytes()); // NumberOfRvaAndSizes
+        // IMAGE_DIRECTORY_ENTRY_BASERELOC with adversarial reloc_size = u32::MAX.
+        let dir = opt + 112 + 5 * 8;
+        img[dir..dir + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[dir + 4..dir + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let loaded = load_pe32_plus_image(&mut bus, &img, 0x10_0000).unwrap();
+        assert_eq!(loaded.entry_point, 0x10_0100);
     }
 }
