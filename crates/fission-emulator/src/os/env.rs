@@ -1,5 +1,6 @@
 use crate::core::Emulator;
 use crate::pcode::state::MachineState;
+use crate::softfloat::{Format, remainder};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
 
@@ -382,10 +383,16 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 ///   that follows it, so there is nothing for the userop itself to do.
 /// - JVM and Dalvik `fremOp`/`dremOp`: `frem`/`drem` and `rem-float`/
 ///   `rem-double`, the remainder of the truncating quotient with the sign of
-///   the dividend (JVMS 6.5 frem; JLS 15.17.3), which is what Rust's `%` on
-///   floats computes. A NaN result is Java's canonical one.
+///   the dividend (JVMS 6.5 frem; JLS 15.17.3), which is C's `fmod`. A NaN
+///   result is Java's canonical one.
+/// - Memory ordering, prefetch and cache maintenance compiled code uses
+///   ([`orders_or_hints`]).
 fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     if emu.arch.name.starts_with("21264:") && answer_alpha_userop(emu, name, inputs) {
+        return true;
+    }
+    if orders_or_hints(emu.arch.name, name) {
+        emu.callother_result = 0;
         return true;
     }
     if name == "stop" && emu.arch.name.starts_with("EVM:") {
@@ -397,24 +404,44 @@ fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u
     {
         match name {
             "fremOp" => {
-                let r = f32::from_bits(dividend as u32) % f32::from_bits(divisor as u32);
-                let bits = if r.is_nan() { 0x7fc0_0000 } else { r.to_bits() };
-                emu.callother_result = u64::from(bits);
+                let rest = remainder(Format::Single, dividend.into(), divisor.into());
+                emu.callother_result = rest.map_or(0x7fc0_0000, |bits| bits as u64);
                 return true;
             }
             "dremOp" => {
-                let r = f64::from_bits(dividend) % f64::from_bits(divisor);
-                emu.callother_result = if r.is_nan() {
-                    0x7ff8_0000_0000_0000
-                } else {
-                    r.to_bits()
-                };
+                let rest = remainder(Format::Double, dividend.into(), divisor.into());
+                emu.callother_result = rest.map_or(0x7ff8_0000_0000_0000, |bits| bits as u64);
                 return true;
             }
             _ => {}
         }
     }
     false
+}
+
+/// Whether `name` is, on the language `arch`, an operation that orders memory
+/// accesses, hints at them, or writes back or drops a cache line. One processor
+/// running in program order has nothing to order, there is no cache to see, and
+/// a write to code drops its translation by itself.
+fn orders_or_hints(arch: &str, name: &str) -> bool {
+    match arch.split(':').next() {
+        Some("x86") => matches!(name, "clflush" | "clflushopt" | "clwb"),
+        Some("AARCH64") => matches!(name, "Hint_Prefetch" | "Yield"),
+        Some("MIPS") => matches!(name, "SYNC" | "synch" | "prefetch"),
+        Some("PowerPC") => matches!(
+            name,
+            "sync"
+                | "instructionSynchronize"
+                | "enforceInOrderExecutionIO"
+                | "dataCacheBlockTouch"
+                | "dataCacheBlockTouchForStore"
+                | "dataCacheBlockStore"
+                | "dataCacheBlockFlush"
+                | "instructionCacheBlockInvalidate"
+        ),
+        Some("RISCV") => matches!(name, "fence" | "fence.i"),
+        _ => false,
+    }
 }
 
 /// The Alpha userops (`alpha.sinc`), per the Alpha Architecture Handbook.

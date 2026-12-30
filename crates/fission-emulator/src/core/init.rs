@@ -290,6 +290,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
+            made_up: Default::default(),
             symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,

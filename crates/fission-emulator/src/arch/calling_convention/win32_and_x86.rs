@@ -51,6 +51,9 @@ impl CallingConvention for SysV64Cc {
 /// x86-32 cdecl (all args on stack, caller cleans up)
 pub struct Cdecl32Cc;
 impl CallingConvention for Cdecl32Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["ST0"])
+    }
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         // System V i386 / MS x86: a 64-bit integer returns in edx:eax.
         Some(["eax", "edx"])
@@ -75,6 +78,9 @@ impl CallingConvention for Cdecl32Cc {
 /// x86-32 stdcall (args on stack, callee cleans up — Win32 API default)
 pub struct Stdcall32Cc;
 impl CallingConvention for Stdcall32Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["ST0"])
+    }
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         Some(["eax", "edx"])
     }

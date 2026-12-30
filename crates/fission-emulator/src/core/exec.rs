@@ -754,7 +754,9 @@ impl Emulator {
                 // A seek settling on this stub ends at its step whatever the
                 // stub touches, as a block's hit does not end it either.
                 let settling = self.seek_is_settling();
+                let dispatched = self.before_import();
                 let result = self.dispatch_hle_observed(magic, &func_name)?;
+                self.vary_import(dispatched, &result)?;
 
                 match result {
                     HleResult::Deadlock => {

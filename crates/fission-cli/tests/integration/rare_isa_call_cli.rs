@@ -183,3 +183,98 @@ fn call_refuses_arguments_a_virtual_machine_would_not_see() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("\"return_value\": \"0x5\""), "{stdout}");
 }
+
+/// x86-64 code whose system call nothing answers. What it returns afterwards
+/// is reported, with the call named, only when no answer could change it.
+#[test]
+fn call_reports_a_result_an_unanswered_operation_does_not_decide() {
+    let language = "x86:LE:64:default";
+    // syscall; mov eax, 7; ret
+    let output = call_raw(
+        language,
+        &[0x0f, 0x05, 0xb8, 0x07, 0x00, 0x00, 0x00, 0xc3],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(report["return_value"], "0x7");
+    assert_eq!(report["unanswered"].as_array().map(Vec::len), Some(1));
+
+    // syscall; ret, and mov rdi, rsp; syscall; mov eax, 7; ret: the first
+    // returns the answer, the second hands the kernel memory to write.
+    let handed = [
+        0x48, 0x89, 0xe7, 0x0f, 0x05, 0xb8, 0x07, 0x00, 0x00, 0x00, 0xc3,
+    ];
+    for (code, reason) in [
+        (&[0x0f, 0x05, 0xc3][..], "depends on their values"),
+        (&handed[..], "is unknown"),
+    ] {
+        let output = call_raw(language, code, &[]);
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let words: Vec<&str> = stderr
+            .split_whitespace()
+            .filter(|&w| w != "\u{2502}")
+            .collect();
+        assert!(words.join(" ").contains(reason), "{stderr}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+}
+
+/// Barriers, prefetches and cache-line writebacks leave nothing unanswered:
+/// `call` reported the result of code that has one before it refused what
+/// follows an unanswered operation.
+#[test]
+fn call_runs_past_ordering_and_hint_instructions() {
+    let words = |words: &[u32], big_endian: bool| -> Vec<u8> {
+        let bytes = |word: &u32| match big_endian {
+            true => word.to_be_bytes(),
+            false => word.to_le_bytes(),
+        };
+        words.iter().flat_map(bytes).collect()
+    };
+    for (language, code) in [
+        // clflush [rsp]; mov eax, 7; ret
+        (
+            "x86:LE:64:default",
+            vec![0x0f, 0xae, 0x3c, 0x24, 0xb8, 7, 0, 0, 0, 0xc3],
+        ),
+        // prfm pldl1keep, [sp]; yield; mov w0, #7; ret
+        (
+            "AARCH64:LE:64:v8A",
+            words(&[0xf980_03e0, 0xd503_203f, 0x5280_00e0, 0xd65f_03c0], false),
+        ),
+        // sync; pref 0, 0(sp); jr ra; li v0, 7
+        (
+            "MIPS:BE:32:default",
+            words(&[0x0000_000f, 0xcfa0_0000, 0x03e0_0008, 0x2402_0007], true),
+        ),
+        // sync; isync; dcbt 0, r1; dcbst 0, r1; icbi 0, r1; li r3, 7; blr
+        (
+            "PowerPC:BE:32:default",
+            words(
+                &[
+                    0x7c00_04ac,
+                    0x4c00_012c,
+                    0x7c00_0a2c,
+                    0x7c00_086c,
+                    0x7c00_0fac,
+                    0x3860_0007,
+                    0x4e80_0020,
+                ],
+                true,
+            ),
+        ),
+        // fence; fence.i; li a0, 7; ret
+        (
+            "RISCV:LE:64:default",
+            words(&[0x0ff0_000f, 0x0000_100f, 0x0070_0513, 0x0000_8067], false),
+        ),
+    ] {
+        let output = call_raw(language, &code, &[]);
+        assert!(output.status.success(), "{language}: {output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+        assert_eq!(report["return_value"], "0x7", "{language}: {report}");
+        assert_eq!(report.get("unanswered"), None, "{language}: {report}");
+    }
+}

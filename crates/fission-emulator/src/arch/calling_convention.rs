@@ -75,6 +75,12 @@ pub trait CallingConvention: Send + Sync {
         None
     }
 
+    /// The registers a floating-point or vector result can come back in, `None` where this table
+    /// does not know them.
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        self.typed_abi().map(TypedAbi::fp_return_registers)
+    }
+
     /// The integer registers a callee may leave holding anything: the ABI's
     /// caller-saved set, the return register included. A caller that needs
     /// one of them after a call saves it first, so a stand-in for the callee

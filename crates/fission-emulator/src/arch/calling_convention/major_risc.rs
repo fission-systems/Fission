@@ -31,6 +31,9 @@ impl CallingConvention for Aarch64Cc {
 /// Integer args: R0–R3; return address in LR (R14)
 pub struct Arm32Cc;
 impl CallingConvention for Arm32Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["d0", "d1", "d2", "d3"])
+    }
     fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
         // AAPCS: a 64-bit integer returns in r0:r1 as if loaded by LDM, so the
         // low word is r0 on little-endian and r1 on big-endian.
@@ -217,6 +220,9 @@ impl CallingConvention for AlphaUnixCc {
 /// and the ft*/fa* registers are not listed as killed by a call.
 pub struct Riscv64Cc;
 impl CallingConvention for Riscv64Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["fa0", "fa1"])
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "ra", "t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t3", "t4",
@@ -244,6 +250,9 @@ impl CallingConvention for Riscv64Cc {
 /// modeled, and the ft*/fa* registers are not listed as killed by a call.
 pub struct Riscv32Cc;
 impl CallingConvention for Riscv32Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["fa0", "fa1"])
+    }
     fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
         match endian {
             Endianness::Little => Some(["a0", "a1"]),
@@ -298,6 +307,9 @@ impl CallingConvention for Mips64Cc {
 /// Integer args: a0–a7; return value in a0; link register in ra.
 pub struct LoongArch64Cc;
 impl CallingConvention for LoongArch64Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["fa0", "fa1"])
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
@@ -321,6 +333,9 @@ impl CallingConvention for LoongArch64Cc {
 /// LoongArch 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
 pub struct LoongArch32Cc;
 impl CallingConvention for LoongArch32Cc {
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        Some(&["fa0", "fa1"])
+    }
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         // LoongArch procedure call standard (la-abi-specs `lapcs.adoc`, which
         // covers LA32): a value returns as the first named argument of its

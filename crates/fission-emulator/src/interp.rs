@@ -1330,6 +1330,7 @@ impl Emulator {
             }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
+                self.vary_unimplemented(op)?;
             }
             if let Some((addr, size)) = smc_write {
                 for page in self.state.exec_pages_written(addr, size as usize) {
@@ -1551,6 +1552,7 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
+                    let dispatched = self.before_userop(userop_id, &input_vals);
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
@@ -1561,6 +1563,7 @@ impl Emulator {
                                 .unwrap_or_else(|| format!("userop_{userop_id}"));
                             self.note_unanswered_userop(&name);
                             self.settle_unanswered_userop()?;
+                            self.vary_userop(dispatched, &op)?;
                         }
                         idx += 1;
                         continue;
@@ -1588,6 +1591,7 @@ impl Emulator {
                             );
                         }
                     }
+                    self.vary_userop(dispatched, &flat[idx])?;
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1879,7 +1883,7 @@ impl Emulator {
     /// Any other `svc`/`ta` stays an unanswered userop.
     ///
     /// [`is_syscall_userop`]: crate::os::env::is_syscall_userop
-    fn is_syscall_entry(&self, name: &str, input_vals: &[u64]) -> bool {
+    pub(crate) fn is_syscall_entry(&self, name: &str, input_vals: &[u64]) -> bool {
         if crate::os::env::is_syscall_userop(name) {
             return true;
         }

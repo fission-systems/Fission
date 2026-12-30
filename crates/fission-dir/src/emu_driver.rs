@@ -1380,27 +1380,61 @@ impl EmulatorHarness {
             .collect()
     }
 
+    /// What `run` (one or more calls, each from the baseline) reports, with
+    /// the operations it ran past that nothing answers: userops, HLE stubs and
+    /// syscalls nothing implements, and p-code opcodes the evaluator does not
+    /// execute.
+    ///
+    /// Each of those gave a zero nothing vouches for, so with any the run is
+    /// repeated with other answers in their place, and this is an error unless
+    /// it reports the same every time. That is a test, not a proof: a run that
+    /// compares an answer with one particular value passes it, and so does one
+    /// that depends on a side effect the operation should have had, except
+    /// where the operation has no value to vary or was handed memory it could
+    /// have written. The operations are returned for the caller to report.
+    pub fn run_past_unanswered<T: PartialEq>(
+        &mut self,
+        run: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<(T, Vec<String>)> {
+        const OTHER_ANSWERS: [u64; 4] = [1, 2, u64::MAX, 0x5a5a_5a5a_5a5a_5a5a];
+        let before = self.unanswered_operations();
+        let reported = run(self);
+        let unanswered = unanswered_since(&before, &self.unanswered_operations());
+        let names: Vec<String> = unanswered.into_keys().collect();
+        if names.is_empty() {
+            return Ok((reported?, names));
+        }
+        let reached = || {
+            format!(
+                "the call reached operations the emulator does not answer ({})",
+                names.join(", ")
+            )
+        };
+        let reported = reported.with_context(reached)?;
+        for answer in OTHER_ANSWERS {
+            let before = self.emu.metrics.unanswered_total();
+            self.emu.set_made_up_answer(Some(answer));
+            let other = run(self);
+            let varied = self.emu.varied_answers();
+            self.emu.set_made_up_answer(None);
+            if varied != self.emu.metrics.unanswered_total() - before {
+                bail!("{}; what they would have done is unknown", reached());
+            }
+            if other.ok().as_ref() != Some(&reported) {
+                bail!("{}; its result depends on their values", reached());
+            }
+        }
+        Ok((reported, names))
+    }
+
     /// Everything the machine has run past without an answer since it was
-    /// built: userops, HLE stubs and syscalls nothing implements, and p-code
-    /// opcodes the evaluator does not execute. A value computed after one of
-    /// these is made up, so a caller that reports a result takes this before a
-    /// run and refuses the result when [`Self::unanswered_operations_since`]
-    /// says the run added to it.
-    pub fn unanswered_operations(&self) -> BTreeMap<String, u64> {
+    /// built.
+    fn unanswered_operations(&self) -> BTreeMap<String, u64> {
         let mut all = unanswered_counts(&self.emu.metrics);
         for (opcode, &count) in &self.emu.metrics.unimplemented_opcodes {
             all.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
         }
         all
-    }
-
-    /// What the machine has run past since `before`, a result of
-    /// [`Self::unanswered_operations`].
-    pub fn unanswered_operations_since(
-        &self,
-        before: &BTreeMap<String, u64>,
-    ) -> BTreeMap<String, u64> {
-        unanswered_since(before, &self.unanswered_operations())
     }
 
     /// Call `address` with `args` (in declared-parameter order, restricted

@@ -1052,3 +1052,61 @@ fn a_256_bit_word_multiplies_and_divides_whole() {
     assert_eq!(run(Op::IntSBorrow, (0, 0), (0, 1), 1), (0, 0));
     assert_eq!(run(Op::IntSBorrow, (0, 0), min, 1), (0, 1));
 }
+
+/// Operands and results as Python's integers have them, at 17, 32 and 64 bytes
+/// and in both byte orders (an EVM word is big-endian).
+#[test]
+#[rustfmt::skip]
+fn wide_arithmetic_matches_python_integers() {
+    use PcodeOpcode as Op;
+    let cases = [
+        (Op::IntMult, "cb5bc8fbbcbde5c0994164d8399f767c45", "00000000000000d76df1446beab0c11fde", "770eef258312dab2a9cc47981cc1d11ed6"),
+        (Op::IntDiv, "cb5bc8fbbcbde5c0994164d8399f767c45", "00000000000000d76df1446beab0c11fde", "00000000000000000000f1a7e450d3da2f"),
+        (Op::IntRem, "cb5bc8fbbcbde5c0994164d8399f767c45", "00000000000000d76df1446beab0c11fde", "00000000000000bab5007af0c412e49683"),
+        (Op::IntSDiv, "cb5bc8fbbcbde5c0994164d8399f767c45", "00000000000000d76df1446beab0c11fde", "ffffffffffffffffffffc171e3f44edf47"),
+        (Op::IntSRem, "cb5bc8fbbcbde5c0994164d8399f767c45", "00000000000000d76df1446beab0c11fde", "ffffffffffffffb8a308c14d19118043b3"),
+        (Op::IntSDiv, "8000000000000000000000000000000000", "ffffffffffffffffffffffffffffffffff", "8000000000000000000000000000000000"),
+        (Op::IntSRem, "8000000000000000000000000000000000", "ffffffffffffffffffffffffffffffffff", "0000000000000000000000000000000000"),
+        (Op::IntSRem, "cb5bc8fbbcbde5c0994164d8399f767c45", "0000000000000000000000000000000000", "0000000000000000000000000000000000"),
+        (Op::IntCarry, "cb5bc8fbbcbde5c0994164d8399f767c45", "8000000000000000000000000000000000", "01"),
+        (Op::IntSCarry, "7fffffffffffffffffffffffffffffffff", "0000000000000000000000000000000001", "01"),
+        (Op::IntSBorrow, "8000000000000000000000000000000000", "0000000000000000000000000000000001", "01"),
+        (Op::IntSBorrow, "0000000000000000000000000000000001", "8000000000000000000000000000000000", "01"),
+        (Op::IntMult, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "bacaa293d7ddabc285da6251b82fa4c6c77517b09e4e10b37ab69b7420260a6c"),
+        (Op::IntDiv, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "0000000000000000000000000000000000000000000000000000000000000000"),
+        (Op::IntRem, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29"),
+        (Op::IntSDiv, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "00000000000000000000000000000000000000fea794205eb48ca295df80704f"),
+        (Op::IntSRem, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "ffffffffffffffffffffffffffe95de6445975bf20854bc9c8b770daf65efef5"),
+        (Op::IntMult, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe", "0000000000000000000000000000000000000000000000000000000000000020", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc0"),
+        (Op::IntSCarry, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "00"),
+        (Op::IntCarry, "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "01"),
+        (Op::IntSBorrow, "ffffffffffffffffffffffffffc657a5f2b9bec759dccdaac03e15c90e802c8c", "c6a5387777330bdbd7210dff076ce2ef87b0b125ec1d7da0a6eb8c9ebd69fe29", "00"),
+        (Op::IntMult, "23c6140eb43e4b361bbdcd515d976d9001adb9cc9fea11acc976e7a28d0d7f43c599f4b430bcace71f8fb2d46f2938803c0a74512f96ecbf8e7d887b1413b446", "fffffffffffffffffffffffffffffffffffffffffffffffffffffdc7ed95e1b733ee2ca83cf27489d7242da19c4dd60e3bf96aba21ee3362156a63ded1637d4f", "e875b2f40db97d004a482814b84f21fad3143866362b7150721323ed080087f6950b3bde3273611cebf330a30dc52ae8cd03c5dd465e04e5f2277748ae2ccf9a"),
+        (Op::IntSDiv, "23c6140eb43e4b361bbdcd515d976d9001adb9cc9fea11acc976e7a28d0d7f43c599f4b430bcace71f8fb2d46f2938803c0a74512f96ecbf8e7d887b1413b446", "fffffffffffffffffffffffffffffffffffffffffffffffffffffdc7ed95e1b733ee2ca83cf27489d7242da19c4dd60e3bf96aba21ee3362156a63ded1637d4f", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffefe0f023afcad2e18eb324421930beaa7ce422a39343ffc19113d5"),
+        (Op::IntSRem, "23c6140eb43e4b361bbdcd515d976d9001adb9cc9fea11acc976e7a28d0d7f43c599f4b430bcace71f8fb2d46f2938803c0a74512f96ecbf8e7d887b1413b446", "fffffffffffffffffffffffffffffffffffffffffffffffffffffdc7ed95e1b733ee2ca83cf27489d7242da19c4dd60e3bf96aba21ee3362156a63ded1637d4f", "000000000000000000000000000000000000000000000000000001227b8af8a308706df276b063b5ca7a29fe2662d1f958d0222c416c2cd76d3bcd08f140948b"),
+    ];
+    let bytes = |hex: &str| -> Vec<u8> {
+        let digits = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+        (0..hex.len()).step_by(2).map(digits).collect()
+    };
+    for big_endian in [true, false] {
+        for (opcode, a, b, expected) in cases {
+            let mut bench = Bench::new();
+            bench.state.spaces_layout.big_endian = big_endian;
+            let order = |hex| {
+                let mut bytes = bytes(hex);
+                if !big_endian { bytes.reverse(); }
+                bytes
+            };
+            let vn = |offset, hex: &str| slot(offset, hex.len() as u32 / 2);
+            let (va, vb, out) = (vn(0, a), vn(0x40, b), vn(0x80, expected));
+            put_bytes(&mut bench.state, &va, &order(a));
+            put_bytes(&mut bench.state, &vb, &order(b));
+            bench.run(opcode, &[va, vb], &out);
+            assert_eq!(
+                get_bytes(&mut bench.state, &out), order(expected),
+                "{opcode:?} {a} {b} big_endian={big_endian}"
+            );
+        }
+    }
+}

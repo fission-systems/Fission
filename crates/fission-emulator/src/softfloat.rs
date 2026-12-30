@@ -680,6 +680,27 @@ fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContex
     }
 }
 
+/// `a - q * b` with `q` the quotient truncated toward zero (C `fmod`, the JVM's `frem`): exact,
+/// smaller than `b` in magnitude and with the sign of `a`. `None` where IEEE 754 gives a NaN (a NaN
+/// operand, an infinite `a`, a zero `b`), which the guest's own rule then names.
+pub fn remainder(fmt: Format, a: u128, b: u128) -> Option<u128> {
+    use Class::{Finite, Inf, Nan, Zero};
+    let (ua, ub) = (unpack(fmt, a), unpack(fmt, b));
+    match (ua.class, ub.class) {
+        (Nan(_) | Inf, _) | (_, Nan(_) | Zero) => None,
+        (Zero, _) | (_, Inf) => Some(a),
+        // Both significands have their top bit set, so the smaller exponent is the smaller value.
+        (Finite { e: ea, .. }, Finite { e: eb, .. }) if ea < eb => Some(a),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            let rest = (eb..ea).fold(ma % mb, |rest, _| (rest << 1) % mb);
+            Some(match rest {
+                0 => zero(fmt, ua.sign),
+                _ => round_pack(fmt, ua.sign, eb, rest),
+            })
+        }
+    }
+}
+
 fn isqrt(n: u128) -> u128 {
     if n < 2 {
         return n;
@@ -1537,6 +1558,28 @@ mod tests {
                     "{op:?} {a:#018x} {b:#018x}"
                 );
             }
+        }
+    }
+
+    /// `fmod` is exact, so the host's `%` is an oracle for every bit of a non-NaN result.
+    #[test]
+    fn remainder_matches_ieee_and_leaves_nan_to_the_caller() {
+        let mut rng = Rng(3);
+        for _ in 0..200_000 {
+            let (a, b) = (rng.bits32(), rng.bits32());
+            let want = f32::from_bits(a) % f32::from_bits(b);
+            assert_eq!(
+                remainder(Format::Single, u128::from(a), u128::from(b)),
+                (!want.is_nan()).then(|| f32_bits(want)),
+                "{a:#010x} {b:#010x}"
+            );
+            let (a, b) = (rng.bits64(), rng.bits64());
+            let want = f64::from_bits(a) % f64::from_bits(b);
+            assert_eq!(
+                remainder(Format::Double, u128::from(a), u128::from(b)),
+                (!want.is_nan()).then(|| f64_bits(want)),
+                "{a:#018x} {b:#018x}"
+            );
         }
     }
 
