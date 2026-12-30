@@ -232,7 +232,11 @@ impl BlockCompiler {
             ops_compiled += 1;
             if matches!(
                 op.opcode,
-                PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
+                PcodeOpcode::Branch
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::Return
             ) {
                 terminated = true;
                 break;
@@ -1072,7 +1076,7 @@ impl BlockCompiler {
                 self.emitter.patch_rel32(done_patch, done_pos);
                 true
             }
-            PcodeOpcode::Branch => {
+            PcodeOpcode::Branch | PcodeOpcode::Call => {
                 let Some(target) = op.inputs.first() else {
                     return false;
                 };
@@ -1117,7 +1121,7 @@ impl BlockCompiler {
                 self.emitter.patch_rel32(not_taken, next_pos);
                 true
             }
-            PcodeOpcode::BranchInd | PcodeOpcode::Return => {
+            PcodeOpcode::BranchInd | PcodeOpcode::CallInd | PcodeOpcode::Return => {
                 let Some(target) = op.inputs.first() else {
                     return false;
                 };

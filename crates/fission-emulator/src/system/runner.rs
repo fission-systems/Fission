@@ -472,16 +472,16 @@ impl SystemRunner {
                                     let unsafe_for_tb = ops.iter().any(|op| {
                                         matches!(
                                             op.opcode,
-                                            fission_pcode_ir::ir::PcodeOpcode::BranchInd
-                                                | fission_pcode_ir::ir::PcodeOpcode::Return
-                                                | fission_pcode_ir::ir::PcodeOpcode::Call
-                                                | fission_pcode_ir::ir::PcodeOpcode::CallInd
-                                                | fission_pcode_ir::ir::PcodeOpcode::CallOther
+                                            fission_pcode_ir::ir::PcodeOpcode::CallOther
                                         ) || (!allow_bus_mem
                                             && matches!(
                                                 op.opcode,
                                                 fission_pcode_ir::ir::PcodeOpcode::Load
                                                     | fission_pcode_ir::ir::PcodeOpcode::Store
+                                                    | fission_pcode_ir::ir::PcodeOpcode::BranchInd
+                                                    | fission_pcode_ir::ir::PcodeOpcode::Return
+                                                    | fission_pcode_ir::ir::PcodeOpcode::Call
+                                                    | fission_pcode_ir::ir::PcodeOpcode::CallInd
                                             ))
                                             || op.output.as_ref().is_some_and(|out| {
                                                 ctrl_reg_locs.contains(&(out.space_id, out.offset))
@@ -495,6 +495,10 @@ impl SystemRunner {
                                             op.opcode,
                                             fission_pcode_ir::ir::PcodeOpcode::Branch
                                                 | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                                | fission_pcode_ir::ir::PcodeOpcode::BranchInd
+                                                | fission_pcode_ir::ir::PcodeOpcode::Call
+                                                | fission_pcode_ir::ir::PcodeOpcode::CallInd
+                                                | fission_pcode_ir::ir::PcodeOpcode::Return
                                         )
                                     });
                                     let branch_ok = ops.iter().all(|op| {
@@ -502,6 +506,7 @@ impl SystemRunner {
                                             op.opcode,
                                             fission_pcode_ir::ir::PcodeOpcode::Branch
                                                 | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                                | fission_pcode_ir::ir::PcodeOpcode::Call
                                         ) {
                                             op.inputs.first().is_some_and(|t| !t.is_constant)
                                         } else {
@@ -2488,6 +2493,114 @@ mod tests {
         assert!(
             session.lock().unwrap().smc_flushes >= 1,
             "expected physical SMC guard to flush TB on higher-half aliased write"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_chains_call_callind_and_ret_via_ibtc() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Real 64-bit x86-64 program under 4-level PML4 paging (CR0.PG=1):
+        //   loop (1000 iterations):
+        //     call rel32 fn_add3   (direct chain patch!)
+        //     call r11             (indirect IBTC dispatch!)
+        //     dec rcx; jnz loop
+        //   poweroff via ACPI PM1a (0x604 = 0x2000); hlt
+        const FN_ADD3: u64 = CODE_BASE + 0x100;
+        const FN_ADD7: u64 = CODE_BASE + 0x120;
+
+        let mut code = vec![
+            0x49, 0xBB, 0, 0, 0, 0, 0, 0, 0, 0, // +0:  mov r11, FN_ADD7
+            0xB9, 0xE8, 0x03, 0x00, 0x00, // +10: mov ecx, 1000
+            0x45, 0x31, 0xC0, // +15: xor r8d, r8d
+            // loop @ +18:
+            0xE8, 0, 0, 0, 0, // +18: call FN_ADD3 (next RIP = CODE_BASE + 23)
+            0x41, 0xFF, 0xD3, // +23: call r11 (indirect -> FN_ADD7)
+            0x48, 0xFF, 0xC9, // +26: dec rcx
+            0x75, 0xF3, // +29: jnz -13 (back to +18)
+            0x66, 0xBA, 0x04, 0x06, // +31: mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20, // +35: mov ax, 0x2000
+            0x66, 0xEF, // +39: out dx, ax
+            0xF4, // +41: hlt
+        ];
+        code[2..10].copy_from_slice(&FN_ADD7.to_le_bytes());
+        let rel = (FN_ADD3 as i64 - (CODE_BASE + 23) as i64) as i32;
+        code[19..23].copy_from_slice(&rel.to_le_bytes());
+
+        // fn_add3: add r8, 3; ret
+        let fn_add3: &[u8] = &[0x49, 0x83, 0xC0, 0x03, 0xC3];
+        // fn_add7: add r8, 7; ret
+        let fn_add7: &[u8] = &[0x49, 0x83, 0xC0, 0x07, 0xC3];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        for i in 0..8u64 {
+            machine
+                .bus
+                .write_phys_u64(pd + i * 8, (i * 0x20_0000) | 0x83);
+        }
+        machine.cpu.cr3 = pml4;
+        machine.cpu.cr0 |= cr0::PG | cr0::PE;
+        machine.cpu.msrs.efer |= crate::system::x86::efer::LME | crate::system::x86::efer::LMA;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+        machine.bus.load_phys_bytes(FN_ADD3, fn_add3).unwrap();
+        machine.bus.load_phys_bytes(FN_ADD7, fn_add7).unwrap();
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("callret.bin".into(), DataBuffer::Heap(code.clone()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: 0x200,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        emu.write_register_u64("RSP", 0x1F_0000).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 2).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 10_000);
+        assert_eq!(emu.read_register_u64("RSP").unwrap(), 0x1F_0000);
+        assert!(
+            stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 25,
+            "expected native Call/CallInd/Return IBTC chaining in <=25 bursts (got {})",
+            stats.jit_blocks_run
         );
     }
 }
