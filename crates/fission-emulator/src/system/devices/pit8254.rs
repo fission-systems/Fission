@@ -231,7 +231,8 @@ pub struct Pit8254 {
     port_61: u8,
     /// Accumulated CPU cycles waiting to convert into PIT ticks.
     cycle_acc: u64,
-    /// Nominal simulated CPU cycles per PIT tick (default: 1000 ≈ 1.19 GHz).
+    /// Cycles (nanoseconds) per PIT tick. The default, 838, is the nearest to
+    /// the 838.1 of the 1.193182 MHz input clock.
     cycles_per_tick: u64,
     pending_irqs: Vec<IrqEvent>,
     /// Level of OUT0 last reported on IRQ0. Starts high, like OUT0, so that
@@ -259,7 +260,7 @@ impl Pit8254 {
             ],
             port_61: 0,
             cycle_acc: 0,
-            cycles_per_tick: 1000,
+            cycles_per_tick: 838,
             pending_irqs: Vec::new(),
             irq0_level: true,
             irq0_pulses: 0,

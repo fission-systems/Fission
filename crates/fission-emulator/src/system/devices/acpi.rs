@@ -17,6 +17,11 @@ pub const ACPI_PM_TIMER_PORT: u16 = 0x608;
 pub const ACPI_PM1A_CNT_PORT: u16 = 0x604;
 pub const ACPI_RESET_PORT: u16 = 0xCF9;
 
+/// The rate of the power management timer (ACPI 6.5, 4.8.2.1), and that of the
+/// cycles it is derived from.
+const PM_TIMER_HZ: u64 = 3_579_545;
+const CYCLES_PER_SECOND: u64 = 1_000_000_000;
+
 /// Guest physical addresses where generated ACPI tables were written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AcpiLayout {
@@ -208,7 +213,8 @@ pub fn install_acpi_tables(
 pub struct AcpiPmDevice {
     pm_timer: u32,
     pm1a_cnt: u16,
-    cycle_acc: u64,
+    /// Part of the next timer tick, in units of 1 / `CYCLES_PER_SECOND`.
+    tick_fraction: u64,
     reset_requested: bool,
     poweroff_requested: bool,
 }
@@ -224,7 +230,7 @@ impl AcpiPmDevice {
         Self {
             pm_timer: 0,
             pm1a_cnt: 1, // SCI_EN=1
-            cycle_acc: 0,
+            tick_fraction: 0,
             reset_requested: false,
             poweroff_requested: false,
         }
@@ -272,13 +278,11 @@ impl IoDevice for AcpiPmDevice {
     }
 
     fn tick(&mut self, cycles: u64) {
-        // Approximate 3.579545 MHz timer from ~1 GHz cycle count (div 280).
-        self.cycle_acc = self.cycle_acc.saturating_add(cycles);
-        let ticks = self.cycle_acc / 280;
-        if ticks > 0 {
-            self.cycle_acc %= 280;
-            self.pm_timer = self.pm_timer.wrapping_add(ticks as u32) & 0x00FF_FFFF;
-        }
+        let part = cycles % CYCLES_PER_SECOND * PM_TIMER_HZ + self.tick_fraction;
+        self.tick_fraction = part % CYCLES_PER_SECOND;
+        let ticks = (cycles / CYCLES_PER_SECOND * PM_TIMER_HZ) + part / CYCLES_PER_SECOND;
+        // The counter has 24 bits, so the low bits are enough.
+        self.pm_timer = self.pm_timer.wrapping_add(ticks as u32) & 0x00FF_FFFF;
     }
 
     fn reset(&mut self) {

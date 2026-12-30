@@ -432,9 +432,8 @@ fn call_with_status(
         // ---- the rest of the boot services
         UefiServiceId::BsExitBootServices => fw.exit_boot_services(a, b)?,
         UefiServiceId::BsStall => {
-            // At least the requested time on every clock of the machine: the
-            // PIT counts 1193.182 cycles to a microsecond, the HPET 1000.
-            const CYCLES_PER_MICROSECOND: u64 = 1200;
+            // A cycle is a nanosecond on every clock of the machine.
+            const CYCLES_PER_MICROSECOND: u64 = 1000;
             mem.machine
                 .tick_and_route(a.saturating_mul(CYCLES_PER_MICROSECOND));
         }

@@ -4,6 +4,10 @@
 //! device checks it before use and reports the error the way its driver looks
 //! for it (a status bit, a completion code, a fault interrupt). Bus masters do
 //! their work in `IoDevice::service_dma`, a bounded amount per bus tick.
+//!
+//! The clocks share one time base, because an operating system measures one
+//! with another: a cycle given to `IoDevice::tick` is one nanosecond of
+//! machine time.
 
 pub mod acpi;
 pub mod ahci;

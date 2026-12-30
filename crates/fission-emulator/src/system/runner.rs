@@ -35,6 +35,11 @@ pub struct SystemRunStats {
 /// acceleration (`--features jit`), and power/reset handling.
 pub struct SystemRunner {
     pub machine: Arc<Mutex<PcMachine>>,
+    /// Machine time that passes with one instruction, in nanoseconds (1000 by
+    /// default). It decides how many instructions the guest gets between two
+    /// timer interrupts: a 1 kHz tick leaves 1,000 at the default. Linux spends
+    /// all of those on the interrupt itself and needs a smaller value, such as
+    /// 50.
     pub cycles_per_instruction: u64,
     pub uefi: Option<Arc<Mutex<UefiFirmware>>>,
     #[cfg(feature = "jit")]

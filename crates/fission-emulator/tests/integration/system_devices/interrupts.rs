@@ -26,6 +26,41 @@ fn start_pit(m: &mut PcMachine, mode: u8, count: u16) {
     m.bus.write_pio(0x40, 1, u64::from(high));
 }
 
+/// An operating system calibrates one clock with another, so they have to run
+/// at the rates of their specifications: 8254 1.193182 MHz, PM timer 3.579545
+/// MHz, HPET the period in its capability register.
+#[test]
+fn the_clocks_of_the_machine_agree() {
+    let mut m = machine();
+    m.bus.write_phys_u64(HPET + 0x10, 1); // main counter on
+    m.bus.write_pio(0x43, 1, 0x34); // channel 0, both bytes, mode 2
+    m.bus.write_pio(0x40, 1, 0);
+    m.bus.write_pio(0x40, 1, 0);
+    let pm = |m: &mut PcMachine| m.bus.read_pio(0x608, 4);
+    let pit = |m: &mut PcMachine| {
+        m.bus.write_pio(0x43, 1, 0); // latch channel 0
+        let low = m.bus.read_pio(0x40, 1);
+        low | (m.bus.read_pio(0x40, 1) << 8)
+    };
+    m.tick_and_route(1_000_000);
+    let (hpet_start, pm_start, pit_start) =
+        (m.bus.read_phys_u64(HPET + 0xF0), pm(&mut m), pit(&mut m));
+    // 50 ms in steps that no clock divides evenly.
+    for _ in 0..50_000 {
+        m.tick_and_route(997);
+    }
+    let period_fs = m.bus.read_phys_u64(HPET) >> 32;
+    let hpet_ns = (m.bus.read_phys_u64(HPET + 0xF0) - hpet_start) * period_fs / 1_000_000;
+    let pm_ns = (pm(&mut m) - pm_start) * 1_000_000_000 / 3_579_545;
+    let pit_ns = (pit_start - pit(&mut m)) * 1_000_000_000 / 1_193_182;
+    for (clock, ns) in [("PM timer", pm_ns), ("PIT", pit_ns)] {
+        assert!(
+            ns.abs_diff(hpet_ns) < hpet_ns / 1000,
+            "{clock}: {ns} ns, HPET: {hpet_ns} ns"
+        );
+    }
+}
+
 #[test]
 fn pit_interrupts_once_per_period_through_the_pic() {
     let mut m = machine();
