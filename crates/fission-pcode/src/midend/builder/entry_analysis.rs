@@ -525,26 +525,107 @@ fn is_frame_pointer(namer: &RegisterNamer, vn: &Varnode) -> bool {
 /// some write copies the stack pointer into it, and every other write is a
 /// reload of the saved value. A callee-saved register (PowerPC `r31`) holds
 /// any value in a function that does not set it up this way.
+///
+/// The copy stands for the stack pointer only while the stack pointer stays.
+/// `alloca` moves it down past the copy, the two then name different
+/// addresses, and one frame cannot describe both.
 fn frame_pointer_is_stack_pointer_copy(pcode: &PcodeFunction, namer: &RegisterNamer) -> bool {
-    let mut copied = false;
-    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
-        if !op
-            .output
-            .as_ref()
-            .is_some_and(|out| is_frame_pointer(namer, out))
-        {
-            continue;
-        }
-        if op
-            .identity_copy_input()
-            .is_some_and(|input| is_stack_pointer(namer, &op.inputs[input]))
-        {
-            copied = true;
-        } else if op.opcode != PcodeOpcode::Load {
-            return false;
+    let mut copies = Vec::new();
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            if !op
+                .output
+                .as_ref()
+                .is_some_and(|out| is_frame_pointer(namer, out))
+            {
+                continue;
+            }
+            if op
+                .identity_copy_input()
+                .is_some_and(|input| is_stack_pointer(namer, &op.inputs[input]))
+            {
+                copies.push((block_idx, op_idx));
+            } else if op.opcode != PcodeOpcode::Load {
+                return false;
+            }
         }
     }
-    copied
+    !copies.is_empty()
+        && !copies
+            .into_iter()
+            .any(|copy| stack_grows_after(pcode, namer, copy))
+}
+
+/// Whether some path from the operation at `(block, op)` moves the stack
+/// pointer down.
+fn stack_grows_after(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    (block_idx, op_idx): (usize, usize),
+) -> bool {
+    let grows_from = |block: &crate::pcode::PcodeBasicBlock, start: usize| {
+        (start..block.ops.len()).any(|at| {
+            block.ops[at]
+                .output
+                .as_ref()
+                .is_some_and(|out| is_stack_pointer(namer, out))
+                && may_grow_stack(&block.ops[..=at], namer)
+        })
+    };
+    let start = &pcode.blocks[block_idx];
+    if grows_from(start, op_idx + 1) {
+        return true;
+    }
+    let mut seen = vec![false; pcode.blocks.len()];
+    let mut work: Vec<usize> = start.successors.iter().map(|&next| next as usize).collect();
+    while let Some(next) = work.pop() {
+        let Some(block) = pcode.blocks.get(next) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[next], true) {
+            continue;
+        }
+        if grows_from(block, 0) {
+            return true;
+        }
+        work.extend(block.successors.iter().map(|&next| next as usize));
+    }
+    false
+}
+
+/// Whether the last of `ops`, which writes the stack pointer, may move it
+/// down. An epilogue does not: it adds a constant to the stack or frame
+/// pointer, copies the frame pointer back or loads the caller's value. Any
+/// other value counts as growth.
+fn may_grow_stack(ops: &[PcodeOp], namer: &RegisterNamer) -> bool {
+    let is_frame = |vn: &Varnode| is_stack_pointer(namer, vn) || is_frame_pointer(namer, vn);
+    let mut end = ops.len();
+    while let Some((op, before)) = ops[..end].split_last() {
+        if op.opcode == PcodeOpcode::Load {
+            return false;
+        }
+        if let (PcodeOpcode::IntAdd, [base, amount]) = (op.opcode, op.inputs.as_slice()) {
+            let raises = signed_const_displacement(amount).is_some_and(|amount| amount >= 0);
+            return !(is_frame(base) && raises);
+        }
+        let Some(source) = op.identity_copy_input().map(|input| &op.inputs[input]) else {
+            return true;
+        };
+        if is_frame_pointer(namer, source) {
+            return false;
+        }
+        let definition = before.iter().rposition(|earlier| {
+            earlier
+                .output
+                .as_ref()
+                .is_some_and(|output| VarnodeKey::from(output) == VarnodeKey::from(source))
+        });
+        let Some(definition) = definition else {
+            return true;
+        };
+        end = definition + 1;
+    }
+    true
 }
 
 /// Whether the x86 frame pointer holds this function's frame wherever it is
@@ -3713,6 +3794,98 @@ mod tests {
         assert!(holds(vec![set_up.clone(), restore.clone()]));
         assert!(!holds(vec![pointer.clone(), restore.clone()]));
         assert!(!holds(vec![set_up, pointer, restore]));
+    }
+
+    /// `stdux r9,r1,r10` after `mr r31,r1` is an `alloca`: `r31` keeps the
+    /// frame from before it. The frame the prologue makes before the copy and
+    /// the one an epilogue drops leave the two registers one address.
+    #[test]
+    fn powerpc_r31_does_not_describe_a_stack_that_grows_after_the_copy() {
+        let r1 = reg(0x8, 8);
+        let r31 = reg(0xf8, 8);
+        let r10 = reg(0x50, 8);
+        let r11 = reg(0x58, 8);
+        // The updating forms compute the address first and copy it last.
+        let step = |address: u64, base: &Varnode, amount: Varnode| {
+            at_address(
+                address,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntAdd,
+                        Some(tmp(0x100, 8)),
+                        vec![base.clone(), amount],
+                    ),
+                    op(1, PcodeOpcode::Copy, Some(r1.clone()), vec![tmp(0x100, 8)]),
+                ],
+            )
+        };
+        let copy = |address: u64, to: &Varnode, from: &Varnode| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(to.clone()),
+                    vec![from.clone()],
+                )],
+            )
+        };
+        let load = |address: u64, to: &Varnode| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Load,
+                    Some(to.clone()),
+                    vec![imm(3, 8), r1.clone()],
+                )],
+            )
+        };
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::PowerPc64,
+            is_64bit: true,
+            is_big_endian: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        // The prologue probes a large frame page by page before it copies.
+        let holds = |body: Vec<Vec<PcodeOp>>, epilogue: Vec<Vec<PcodeOp>>| {
+            let prologue = vec![
+                step(0x1000, &r1, imm(-4096, 8)),
+                step(0x1004, &r1, imm(-64, 8)),
+                copy(0x1008, &r31, &r1),
+            ]
+            .concat();
+            frame_pointer_holds_frame(
+                &function(
+                    vec![prologue, body.concat(), epilogue.concat()],
+                    &[vec![1], vec![1, 2], vec![]],
+                ),
+                &options,
+            )
+        };
+        let epilogues = [
+            vec![step(0x1200, &r31, imm(64, 8))],
+            vec![step(0x1200, &r1, imm(64, 8))],
+            vec![copy(0x1200, &r1, &r31), step(0x1204, &r1, imm(64, 8))],
+            vec![load(0x1200, &r1)],
+            vec![load(0x1200, &r11), copy(0x1204, &r1, &r11)],
+        ];
+        for epilogue in epilogues {
+            assert!(holds(vec![], epilogue.clone()), "{epilogue:?}");
+            for growth in [
+                step(0x1100, &r1, r10.clone()),
+                step(0x1100, &r1, imm(-4096, 8)),
+                copy(0x1100, &r1, &r10),
+            ] {
+                assert!(
+                    !holds(vec![growth.clone()], epilogue.clone()),
+                    "{growth:?} {epilogue:?}"
+                );
+            }
+        }
     }
 
     #[test]

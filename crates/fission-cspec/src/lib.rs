@@ -505,6 +505,11 @@ fn resolve_prototype(
         !grouped_floats.is_empty() && grouped_floats.iter().all(|(g, _, _)| g.is_some());
     if float_shares_int_slots {
         grouped_floats.sort_by_key(|(g, _, _)| g.unwrap_or(usize::MAX));
+    } else {
+        // A register listed once per width (s390x `f0s`, then `f0`) takes one
+        // argument; its entry already knows the other widths as aliases.
+        let mut listed = std::collections::HashSet::new();
+        grouped_floats.retain(|(_, off, _)| listed.insert(*off));
     }
     let mut float_param_offsets = Vec::with_capacity(grouped_floats.len());
     let mut float_param_regs = Vec::with_capacity(grouped_floats.len());
@@ -1386,6 +1391,34 @@ mod tests {
             entry,
             CspecPentry::OutputJoin { register_names } if register_names == &["r28", "r29"]
         )));
+    }
+
+    /// `f0s` and `f0` are one argument register at two widths: `f(double a,
+    /// double b)` has two parameters, not a third between them.
+    #[test]
+    fn a_float_register_listed_at_two_widths_is_one_argument_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-sleigh/specs/languages/s390x/s390x.cspec");
+        let doc = CspecDocument::parse_file(&path).expect("parse s390x.cspec");
+        let proto = doc.default_proto.expect("default prototype");
+        let mut registers = SlaRegisterMap::default();
+        for number in 0..8u64 {
+            registers.insert(format!("f{number}"), (0x1000 + 16 * number, 8));
+            registers.insert(format!("f{number}s"), (0x1000 + 16 * number, 4));
+        }
+
+        let resolved = resolve_prototype(&proto, None, None, &registers);
+
+        assert!(!resolved.float_shares_int_slots);
+        assert_eq!(
+            resolved.float_param_offsets,
+            [0x1000, 0x1020, 0x1040, 0x1060]
+        );
+        for (position, widths) in resolved.float_param_regs.iter().enumerate() {
+            let names: Vec<&str> = widths.iter().map(|reg| reg.name.as_str()).collect();
+            let number = 2 * position;
+            assert_eq!(names, [format!("f{number}s"), format!("f{number}")]);
+        }
     }
 
     #[test]

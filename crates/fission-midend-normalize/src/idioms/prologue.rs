@@ -208,7 +208,13 @@ fn is_entry_stack_slot_callee_saved_store(stmt: &PreHirStmt, names: &AbiRegister
 /// only when the destination pointer is a synthetic stack scaffold name, so
 /// ordinary early stores through parameters or globals are left intact.
 pub fn remove_entry_stack_scaffold_stores(func: &mut PreHirFunction) -> bool {
-    remove_entry_stack_scaffold_stores_from_body(&mut func.body, &[], &func.abi_register_names)
+    let exposed = crate::analysis::exposure::exposed_locals(func);
+    remove_entry_stack_scaffold_stores_from_body(
+        &mut func.body,
+        &[],
+        &func.abi_register_names,
+        &exposed,
+    )
 }
 
 struct EntryStackScaffoldRemovalPlan {
@@ -227,10 +233,15 @@ impl EntryStackScaffoldRemovalPlan {
     /// assigned -- observed on ARM Thumb, where `push {lr}` supplies the
     /// scaffold evidence and the two parameter spills follow it in the same
     /// block.
+    ///
+    /// `exposed` are the slots some address in the function reaches. Their
+    /// readers need not name them: `va_arg` walks from `&local_a8` over the
+    /// saved argument registers after it.
     fn prove(
         body: &[PreHirStmt],
         outer: &[&[PreHirStmt]],
         names: &AbiRegisterNames,
+        exposed: &HashSet<String>,
     ) -> Option<Self> {
         // The prefix has to be walked with state, not filtered statement by
         // statement: a pointer only counts as scaffold because an earlier
@@ -299,7 +310,12 @@ impl EntryStackScaffoldRemovalPlan {
                 if let Some(slot) = entry_stack_slot_scaffold_name(stmt) {
                     // A stack-looking binding read by the function body is a
                     // semantic home/local initializer, not removable ABI noise.
-                    return (uses_after(slot) == 0).then_some(index);
+                    // So is one read through an address, unless it holds a
+                    // saved register: nothing reads the caller's value there.
+                    let unread = uses_after(slot) == 0
+                        && (!exposed.contains(slot)
+                            || is_entry_stack_slot_callee_saved_store(stmt, names));
+                    return unread.then_some(index);
                 }
                 Some(index)
             })
@@ -329,8 +345,9 @@ fn remove_entry_stack_scaffold_stores_from_body(
     body: &mut Vec<PreHirStmt>,
     outer: &[&[PreHirStmt]],
     names: &AbiRegisterNames,
+    exposed: &HashSet<String>,
 ) -> bool {
-    if let Some(plan) = EntryStackScaffoldRemovalPlan::prove(body, outer, names)
+    if let Some(plan) = EntryStackScaffoldRemovalPlan::prove(body, outer, names, exposed)
         && plan.apply(body)
     {
         return true;
@@ -351,6 +368,7 @@ fn remove_entry_stack_scaffold_stores_from_body(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(inner),
             &nested,
             names,
+            exposed,
         );
     }
 
@@ -2075,6 +2093,57 @@ mod tests {
                 lhs: PreHirLValue::Var(lhs),
                 rhs: PreHirExpr::Var(rhs), .. } if lhs == "local_8" && rhs == "param_1"
         ));
+    }
+
+    /// `std r31,-8(r1); std r4,104(r31); std r5,112(r31); addi r9,r31,104`: a
+    /// variadic function saves its argument registers in a row and reads them
+    /// through a pointer to the first. No statement names the later slots.
+    #[test]
+    fn keeps_argument_saves_that_an_address_reaches() {
+        let slot = |name: &str, offset: i64| PreHirBinding {
+            name: name.to_owned(),
+            ty: u64_ty(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::StackOffset(offset)),
+            initializer: None,
+        };
+        let variadic = |read: PreHirExpr| PreHirFunction {
+            abi_register_names: facts_for(CallingConvention::PowerPc64, None),
+            name: "sum".to_owned(),
+            int_param_offsets: Vec::new(),
+            locals: vec![
+                slot("local_18", 40),
+                slot("local_48", 56),
+                slot("local_a8", 104),
+                slot("local_b0", 112),
+            ],
+            body: vec![
+                spill_assign("local_48", PreHirExpr::Var("r31".to_owned())),
+                spill_assign("local_a8", PreHirExpr::Var("param_2".to_owned())),
+                spill_assign("local_b0", PreHirExpr::Var("param_3".to_owned())),
+                spill_assign("local_18", read),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("local_18".to_owned())),
+                    Default::default(),
+                ),
+            ],
+            ..Default::default()
+        };
+        let written = |func: &PreHirFunction| -> Vec<String> {
+            func.body
+                .iter()
+                .filter_map(|stmt| entry_stack_slot_scaffold_name(stmt).map(str::to_owned))
+                .collect()
+        };
+
+        let mut func = variadic(PreHirExpr::AddressOfLocal("local_a8".to_owned()));
+        assert!(remove_entry_stack_scaffold_stores(&mut func));
+        assert_eq!(written(&func), ["local_a8", "local_b0", "local_18"]);
+
+        // With no address taken the same saves are read by nothing.
+        let mut func = variadic(PreHirExpr::Var("param_1".to_owned()));
+        assert!(remove_entry_stack_scaffold_stores(&mut func));
+        assert_eq!(written(&func), ["local_18"]);
     }
 
     #[test]

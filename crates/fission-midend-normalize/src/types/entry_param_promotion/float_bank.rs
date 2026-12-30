@@ -56,9 +56,13 @@ pub(super) fn promote_independent_float_param_registers(func: &mut PreHirFunctio
         (lhs.positions.start, rhs.bits, &lhs.name).cmp(&(rhs.positions.start, lhs.bits, &rhs.name))
     });
 
-    let mut formals = existing_formals(func, &abi);
+    // The reads of the whole bank are named in one go, so a float formal the
+    // function already has came in elsewhere: in an integer register or on
+    // the stack, where the arguments the bank has no room for go. It takes no
+    // position here.
+    let mut formals: Vec<BankFormal> = Vec::new();
     let mut slot = next_formal_param_slot(func);
-    let mut next_position = formals.last().map_or(0, |formal| formal.positions.end);
+    let mut next_position = 0usize;
     let mut promotions = 0usize;
     for read in &reads {
         while next_position <= read.positions.start {
@@ -170,35 +174,6 @@ fn formal_width_at(abi: &AbiState, position: usize, read: &EntryRead) -> u32 {
     } else {
         32
     }
-}
-
-/// The float formals the function already has, in bank order.
-fn existing_formals(func: &PreHirFunction, abi: &AbiState) -> Vec<BankFormal> {
-    let mut slots: Vec<(usize, u32)> = func
-        .params
-        .iter()
-        .filter_map(|param| match (&param.ty, param.origin) {
-            (NirType::Float { bits }, Some(NirBindingOrigin::ParamIndex(slot))) => {
-                Some((slot, *bits))
-            }
-            _ => None,
-        })
-        .collect();
-    slots.sort_unstable();
-    let mut position = 0usize;
-    slots
-        .into_iter()
-        .map(|(slot, bits)| {
-            let span = abi.independent_float_bank_span(bits);
-            let start = position.next_multiple_of(span);
-            position = start + span;
-            BankFormal {
-                slot,
-                bits,
-                positions: start..position,
-            }
-        })
-        .collect()
 }
 
 /// `*(ty *)&param`, addressing the bytes the register read shares with it.
@@ -445,6 +420,37 @@ mod tests {
         assert_eq!(stored_name(&func.body[2]), "param_1");
         assert_eq!(func.locals.len(), 1);
         assert_eq!(func.locals[0].origin, Some(NirBindingOrigin::Temp));
+    }
+
+    /// The bank has room for so many; the rest of the float arguments arrive
+    /// on the stack, and the builder has bound them by then.
+    #[test]
+    fn a_float_argument_on_the_stack_takes_no_bank_position() {
+        let mut func = arm_function(vec![
+            entry_float("in_d0", 0, 64),
+            entry_float("in_d1", 2, 64),
+        ]);
+        func.params.push(PreHirBinding {
+            name: "param_5".to_string(),
+            ty: DOUBLE,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(4)),
+            initializer: None,
+        });
+        func.body.insert(0, store_from("param_5"));
+
+        assert!(apply_entry_param_promotion_pass(&mut func));
+
+        let stored: Vec<&str> = func.body[..3].iter().map(stored_name).collect();
+        assert_eq!(stored, ["param_5", "param_6", "param_7"]);
+        assert_eq!(
+            signature(&func),
+            [
+                ("param_5", DOUBLE),
+                ("param_6", DOUBLE),
+                ("param_7", DOUBLE)
+            ]
+        );
     }
 
     /// The low half of a double is not the double's value converted.
