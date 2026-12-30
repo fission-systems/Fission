@@ -1,0 +1,18 @@
+[package]
+name = "fission-jit"
+version = "1.2.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+license = "Apache-2.0"
+description = "Opt-in zero-dependency lightweight p-code to native x86-64 JIT backend (ADR 0044)"
+readme = "README.md"
+
+[features]
+default = []
+
+[dependencies]
+fission-pcode-ir = { path = "../fission-pcode-ir" }
+thiserror = "2.0"
+
+[lints]
+workspace = true
