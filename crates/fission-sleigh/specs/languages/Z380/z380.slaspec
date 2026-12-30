@@ -96,7 +96,6 @@ define pcodeop halt;
 define pcodeop disableInterrupts;
 define pcodeop enableInterrupts;
 define pcodeop setInterruptMode;
-define pcodeop decimalAdjust;
 define pcodeop softwareInterrupt;
 define pcodeop setLock;
 define pcodeop clearLock;
@@ -122,8 +121,41 @@ macro subFlags(a, b) {
   N_flag = 1;
 }
 macro logicFlags(r) { setResultFlags(r); setParity(r); C_flag = 0; N_flag = 0; }
+# ADC and SBC take the carry-in separately: `operand + C` in the operand width wraps to zero.
+macro adc8(v) {
+  local c = C_flag; local o = A; local t = o + v;
+  H_flag = (((o & 0xf) + (v & 0xf) + c) & 0x10) != 0;
+  C_flag = carry(o, v) || carry(t, c);
+  PV_flag = scarry(o, v) ^^ scarry(t, c);
+  A = t + c; N_flag = 0; setResultFlags(A);
+}
+macro sbc8(v) {
+  local c = C_flag; local o = A; local t = o - v;
+  H_flag = (((o & 0xf) - (v & 0xf) - c) & 0x10) != 0;
+  C_flag = (o < v) || (t < c);
+  PV_flag = sborrow(o, v) ^^ sborrow(t, c);
+  A = t - c; N_flag = 1; setResultFlags(A);
+}
+macro adcHL(v) {
+  local c = zext(C_flag); local o = HL; local t = o + v;
+  H_flag = (((o & 0xfff) + (v & 0xfff) + c) & 0x1000) != 0;
+  C_flag = carry(o, v) || carry(t, c);
+  PV_flag = scarry(o, v) ^^ scarry(t, c);
+  HL = t + c; N_flag = 0; setResultFlags(HL);
+}
+macro sbcHL(v) {
+  local c = zext(C_flag); local o = HL; local t = o - v;
+  H_flag = (((o & 0xfff) - (v & 0xfff) - c) & 0x1000) != 0;
+  C_flag = (o < v) || (t < c);
+  PV_flag = sborrow(o, v) ^^ sborrow(t, c);
+  HL = t - c; N_flag = 1; setResultFlags(HL);
+}
+macro addXY(x, v) {
+  H_flag = (((x & 0xfff) + (v & 0xfff)) & 0x1000) != 0;
+  C_flag = carry(x, v); x = x + v; N_flag = 0;
+}
 macro packF() {
-  F = (S_flag << 7) | (Z_flag << 6) | (H_flag << 4) | (PV_flag << 2) | (N_flag << 1) | C_flag;
+  F = (F & 0x28) | (S_flag << 7) | (Z_flag << 6) | (H_flag << 4) | (PV_flag << 2) | (N_flag << 1) | C_flag;
 }
 macro unpackF() {
   S_flag = (F & 0x80) != 0; Z_flag = (F & 0x40) != 0; H_flag = (F & 0x10) != 0;
@@ -223,17 +255,17 @@ with : phase=0 | phase=1 {
 :EX "(SP)","HL" is op0_8=0xE3 & ((ddw=0 & lw=1) | ddw=2) { t:4 = *:4 SPX; *:4 SPX = HLX; HLX = t; }
 
 :ADD "A",src8 is op6_2=2 & op3_3=0 & src8 { local v = src8; addFlags(A, v); A = A + v; setResultFlags(A); }
-:ADC "A",src8 is op6_2=2 & op3_3=1 & src8 { local v = src8 + C_flag; addFlags(A, v); A = A + v; setResultFlags(A); }
+:ADC "A",src8 is op6_2=2 & op3_3=1 & src8 { local v = src8; adc8(v); }
 :SUB src8 is op6_2=2 & op3_3=2 & src8 { local v = src8; subFlags(A, v); A = A - v; setResultFlags(A); }
-:SBC "A",src8 is op6_2=2 & op3_3=3 & src8 { local v = src8 + C_flag; subFlags(A, v); A = A - v; setResultFlags(A); }
+:SBC "A",src8 is op6_2=2 & op3_3=3 & src8 { local v = src8; sbc8(v); }
 :AND src8 is op6_2=2 & op3_3=4 & src8 { A = A & src8; logicFlags(A); H_flag = 1; }
 :XOR src8 is op6_2=2 & op3_3=5 & src8 { A = A ^ src8; logicFlags(A); H_flag = 0; }
 :OR src8 is op6_2=2 & op3_3=6 & src8 { A = A | src8; logicFlags(A); H_flag = 0; }
 :CP src8 is op6_2=2 & op3_3=7 & src8 { local v = src8; subFlags(A, v); local r = A - v; setResultFlags(r); }
 :ADD "A",imm8 is op0_8=0xC6; imm8 { addFlags(A, imm8:1); A = A + imm8; setResultFlags(A); }
-:ADC "A",imm8 is op0_8=0xCE; imm8 { local v:1 = imm8 + C_flag; addFlags(A, v); A = A + v; setResultFlags(A); }
+:ADC "A",imm8 is op0_8=0xCE; imm8 { adc8(imm8:1); }
 :SUB imm8 is op0_8=0xD6; imm8 { subFlags(A, imm8:1); A = A - imm8; setResultFlags(A); }
-:SBC "A",imm8 is op0_8=0xDE; imm8 { local v:1 = imm8 + C_flag; subFlags(A, v); A = A - v; setResultFlags(A); }
+:SBC "A",imm8 is op0_8=0xDE; imm8 { sbc8(imm8:1); }
 :AND imm8 is op0_8=0xE6; imm8 { A = A & imm8; logicFlags(A); H_flag = 1; }
 :XOR imm8 is op0_8=0xEE; imm8 { A = A ^ imm8; logicFlags(A); H_flag = 0; }
 :OR imm8 is op0_8=0xF6; imm8 { A = A | imm8; logicFlags(A); H_flag = 0; }
@@ -245,7 +277,17 @@ with : phase=0 | phase=1 {
 :DEC dd4 is op6_2=0 & dd4 & op0_4=11 { dd4 = dd4 - 1; }
 :ADD "HL",dd4 is op6_2=0 & dd4 & op0_4=9 { local v = dd4; H_flag = (((HL & 0xfff) + (v & 0xfff)) & 0x1000) != 0; C_flag = carry(HL, v); HL = HL + v; N_flag = 0; }
 
-:DAA is op0_8=0x27 { A = decimalAdjust(A, C_flag, H_flag, N_flag); setResultFlags(A); setParity(A); }
+:DAA is op0_8=0x27 {
+  local low:1 = A & 0xf;
+  local lowadj:1 = H_flag | (low > 9);
+  local highadj:1 = C_flag | (A > 0x99);
+  local adj:1 = (lowadj * 0x06) | (highadj * 0x60);
+  local sub:1 = N_flag;
+  H_flag = (sub & H_flag & (low < 6)) | ((sub == 0) & (low > 9));
+  C_flag = highadj;
+  A = A + adj - ((adj * sub) * 2);
+  setResultFlags(A); setParity(A);
+}
 :CPL is op0_8=0x2F { A = ~A; H_flag = 1; N_flag = 1; }
 :SCF is op0_8=0x37 { C_flag = 1; H_flag = 0; N_flag = 0; }
 :CCF is op0_8=0x3F { H_flag = C_flag; C_flag = !C_flag; N_flag = 0; }
@@ -258,7 +300,7 @@ with : phase=0 | phase=1 {
 :JP cc,jt is op6_2=3 & cc & op0_3=2; jt { if (cc) goto jt; }
 :JP "(HL)" is op0_8=0xE9 { goto [HLX]; }
 :JR rel is op0_8=0x18; rel { goto rel; }
-:JR jcc,rel is op5_3=1 & jcc; rel { if (jcc) goto rel; }
+:JR jcc,rel is op5_3=1 & op0_3=0 & jcc; rel { if (jcc) goto rel; }
 :DJNZ rel is op0_8=0x10; rel { B = B - 1; if (B != 0) goto rel; }
 
 :CALL jt is op0_8=0xCD & xm=0; jt { local r:2 = inst_next; push16(r); call jt; }
@@ -291,6 +333,24 @@ with : phase=0 | phase=1 {
 :DEC XY is XY; op0_8=0x2B { XY = XY - 1; }
 :JP "("^XYX^")" is XYX; op0_8=0xE9 { goto [XYX]; }
 
+# Base Z80 IX/IY instructions. ADD IX/IY is 16-bit here, so it does not decode in Extended mode.
+:ADD XY,dd4 is XY; op6_2=0 & dd4 & op0_4=9 & (dd4=0 | dd4=1 | dd4=3) & xm=0 { local v = dd4; addXY(XY, v); }
+:ADD "IX","IX" is op0_8=0xDD; op0_8=0x29 & xm=0 { local v = IX; addXY(IX, v); }
+:ADD "IY","IY" is op0_8=0xFD; op0_8=0x29 & xm=0 { local v = IY; addXY(IY, v); }
+:LD mem16,XY is XY; op0_8=0x22 & ((ddw=0 & lw=0) | ddw=1); mem16 { mem16 = XY; }
+:LD mem32,XYX is XYX; op0_8=0x22 & ((ddw=0 & lw=1) | ddw=2); mem32 { mem32 = XYX; }
+:LD XY,mem16 is XY; op0_8=0x2A & ((ddw=0 & lw=0) | ddw=1); mem16 { XY = mem16; }
+:LD XYX,mem32 is XYX; op0_8=0x2A & ((ddw=0 & lw=1) | ddw=2); mem32 { XYX = mem32; }
+:LD "SP",XY is XY; op0_8=0xF9 & ((ddw=0 & lw=0) | ddw=1) { SP = XY; }
+:EX "(SP)",XY is XY; op0_8=0xE3 & ((ddw=0 & lw=0) | ddw=1) { local t = *:2 SPX; *:2 SPX = XY; XY = t; }
+:INC "("^XYX^simm8^")" is XYX; op0_8=0x34; simm8 { local a = XYX + simm8; local v = *:1 a; H_flag = (v & 0xf) == 0xf; PV_flag = v == 0x7f; v = v + 1; *:1 a = v; setResultFlags(v); N_flag = 0; }
+:DEC "("^XYX^simm8^")" is XYX; op0_8=0x35; simm8 { local a = XYX + simm8; local v = *:1 a; H_flag = (v & 0xf) == 0; PV_flag = v == 0x80; v = v - 1; *:1 a = v; setResultFlags(v); N_flag = 1; }
+:ADC "A","("^XYX^simm8^")" is XYX; op0_8=0x8E; simm8 { local v = *:1 (XYX + simm8); adc8(v); }
+:SBC "A","("^XYX^simm8^")" is XYX; op0_8=0x9E; simm8 { local v = *:1 (XYX + simm8); sbc8(v); }
+:AND "("^XYX^simm8^")" is XYX; op0_8=0xA6; simm8 { A = A & *:1 (XYX + simm8); logicFlags(A); H_flag = 1; }
+:XOR "("^XYX^simm8^")" is XYX; op0_8=0xAE; simm8 { A = A ^ *:1 (XYX + simm8); logicFlags(A); H_flag = 0; }
+:OR "("^XYX^simm8^")" is XYX; op0_8=0xB6; simm8 { A = A | *:1 (XYX + simm8); logicFlags(A); H_flag = 0; }
+
 # Z380 mode control.
 :SETC "LW" is op0_8=0xDD; op0_8=0xF7 [ lw=1; globalset(inst_next, lw); ] { SR = SR | 0x0100; }
 :RESC "LW" is op0_8=0xDD; op0_8=0xFF [ lw=0; globalset(inst_next, lw); ] { SR = SR & ~0x0100; }
@@ -305,12 +365,12 @@ with : phase=0 | phase=1 {
 :RETN is op0_8=0xED; op0_8=0x45 & xm=0 { local t:2 = 0; pop16(t); local a:4 = zext(t); return [a]; }
 :LD dd4,mem16 is op0_8=0xED; op6_2=1 & dd4 & op0_4=11; mem16 { dd4 = mem16; }
 :LD mem16,dd4 is op0_8=0xED; op6_2=1 & dd4 & op0_4=3; mem16 { mem16 = dd4; }
-:SBC "HL",dd4 is op0_8=0xED; op6_2=1 & dd4 & op0_4=2 { local v = dd4 + zext(C_flag); C_flag = HL < v; PV_flag = sborrow(HL, v); HL = HL - v; Z_flag = HL == 0; S_flag = HL s< 0; N_flag = 1; }
-:ADC "HL",dd4 is op0_8=0xED; op6_2=1 & dd4 & op0_4=10 { local v = dd4 + zext(C_flag); C_flag = carry(HL, v); PV_flag = scarry(HL, v); HL = HL + v; Z_flag = HL == 0; S_flag = HL s< 0; N_flag = 0; }
+:SBC "HL",dd4 is op0_8=0xED; op6_2=1 & dd4 & op0_4=2 { local v = dd4; sbcHL(v); }
+:ADC "HL",dd4 is op0_8=0xED; op6_2=1 & dd4 & op0_4=10 { local v = dd4; adcHL(v); }
 :LDIR is op0_8=0xED; op0_8=0xB0 { *:1 DEX = *:1 HLX; DEX = DEX + 1; HLX = HLX + 1; BC = BC - 1; PV_flag = BC != 0; H_flag = 0; N_flag = 0; if (BC != 0) goto inst_start; }
 
 # CB page: rotates, shifts, bit operations.
-:RLC src8 is op0_8=0xCB; op6_2=0 & op3_3=0 & src8 { local v = src8; C_flag = (v >> 7) != 0; v = (v << 1) | (v >> 7); src8 = v; logicFlags(v); C_flag = (v & 1) != 0; }
+:RLC src8 is op0_8=0xCB; op6_2=0 & op3_3=0 & src8 { local v = src8; C_flag = (v >> 7) != 0; v = (v << 1) | (v >> 7); src8 = v; logicFlags(v); C_flag = (v & 1) != 0; H_flag = 0; }
 :RRC src8 is op0_8=0xCB; op6_2=0 & op3_3=1 & src8 { local v = src8; C_flag = (v & 1) != 0; v = (v >> 1) | (v << 7); src8 = v; setResultFlags(v); setParity(v); H_flag = 0; N_flag = 0; }
 :RL src8 is op0_8=0xCB; op6_2=0 & op3_3=2 & src8 { local v = src8; local c = C_flag; C_flag = (v >> 7) != 0; v = (v << 1) | zext(c); src8 = v; setResultFlags(v); setParity(v); H_flag = 0; N_flag = 0; }
 :RR src8 is op0_8=0xCB; op6_2=0 & op3_3=3 & src8 { local v = src8; local c = C_flag; C_flag = (v & 1) != 0; v = (v >> 1) | (zext(c) << 7); src8 = v; setResultFlags(v); setParity(v); H_flag = 0; N_flag = 0; }
@@ -436,8 +496,8 @@ rel16: dest is simm16 [ dest = inst_next + simm16; ] { export *[ram]:1 dest; }
 rel24: dest is simm24 [ dest = inst_next + simm24; ] { export *[ram]:1 dest; }
 :JR rel16 is op0_8=0xDD; op0_8=0x18; rel16 { goto rel16; }
 :JR rel24 is op0_8=0xFD; op0_8=0x18; rel24 { goto rel24; }
-:JR jcc,rel16 is op0_8=0xDD; op5_3=1 & jcc; rel16 { if (jcc) goto rel16; }
-:JR jcc,rel24 is op0_8=0xFD; op5_3=1 & jcc; rel24 { if (jcc) goto rel24; }
+:JR jcc,rel16 is op0_8=0xDD; op5_3=1 & op0_3=0 & jcc; rel16 { if (jcc) goto rel16; }
+:JR jcc,rel24 is op0_8=0xFD; op5_3=1 & op0_3=0 & jcc; rel24 { if (jcc) goto rel24; }
 :DJNZ rel16 is op0_8=0xDD; op0_8=0x10; rel16 { B = B - 1; if (B != 0) goto rel16; }
 :DJNZ rel24 is op0_8=0xFD; op0_8=0x10; rel24 { B = B - 1; if (B != 0) goto rel24; }
 

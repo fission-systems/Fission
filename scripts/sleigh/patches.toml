@@ -25,6 +25,18 @@ base_path = "utils/sleigh-specs/languages"
 rev = "8776018f973273504368431e6362ab9f22594b51"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.Rabbit]
+rev = "129b1025d251ca9c76b4b91e6ffd091e56765d42"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.Z380]
+rev = "129b1025d251ca9c76b4b91e6ffd091e56765d42"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.eZ80]
+rev = "129b1025d251ca9c76b4b91e6ffd091e56765d42"
+path = "crates/fission-sleigh/specs/languages"
+
 [series.imported.Alpha]
 rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
 path = "crates/fission-sleigh/specs/languages"
@@ -360,3 +372,28 @@ args = ["MIPS/mips64Instructions.sinc"]
 id = "alpha_store_conditional"
 form = "in-place"
 args = ["Alpha/alpha.sinc"]
+
+[[patch]]
+id = "z80_carry_daa_cpir"
+form = "in-place"
+args = ["Z80/z80.slaspec"]
+
+[[patch]]
+id = "8085_flags_psw_daa"
+form = "in-place"
+args = ["8085/8085.slaspec"]
+
+[[patch]]
+id = "rabbit_f_register"
+form = "in-place"
+args = ["Rabbit/rabbit.sinc"]
+
+[[patch]]
+id = "z380_decode_flags"
+form = "in-place"
+args = ["Z380/z380.slaspec"]
+
+[[patch]]
+id = "ez80_hl_half_carry_daa"
+form = "in-place"
+args = ["eZ80"]

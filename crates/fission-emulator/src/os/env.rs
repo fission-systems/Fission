@@ -388,6 +388,30 @@ fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u
         emu.callother_result = 0;
         return true;
     }
+    if emu.arch.name.starts_with("SM83:") {
+        match name {
+            // A load or store that may reach a switchable RAM bank. Memory
+            // here is flat, so the value passes through (the identity its
+            // specification documents).
+            "bank_ram" => {
+                emu.callother_result = inputs.first().copied().unwrap_or(0);
+                return true;
+            }
+            // A cartridge mapper register. An image that fits the 32 KiB ROM
+            // window has no other bank to switch in, so the write has no
+            // effect; a larger one needs a mapper model and stays unanswered.
+            "mbc_write"
+                if emu
+                    .binary
+                    .sections
+                    .iter()
+                    .all(|s| s.virtual_address + s.virtual_size <= 0x8000) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
     false
 }
 

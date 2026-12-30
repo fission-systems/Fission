@@ -61,6 +61,47 @@ impl ArchInfo {
         }
     }
 
+    /// Zilog Z80 and its relatives (Z180, Z182, Z8401x), one register file.
+    pub fn z80(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "F", "B", "C", "D", "E", "H", "L", "AF", "BC", "DE", "HL", "IX", "IY", "SP",
+                "I", "R",
+            ],
+            cc: Box::new(Z80Cc),
+        }
+    }
+
+    /// Intel 8085. The flags are separate registers; `F` is only the byte
+    /// `PUSH PSW` / `POP PSW` exchange with them.
+    pub fn i8085() -> Self {
+        Self {
+            name: "8085:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "C", "D", "E", "H", "L", "BC", "DE", "HL", "SP", "S_flag", "Z_flag",
+                "AC_flag", "P_flag", "CY_flag",
+            ],
+            cc: Box::new(I8085Cc),
+        }
+    }
+
     /// Sharp SM83 (Game Boy CPU).
     pub fn sm83() -> Self {
         Self {

@@ -359,6 +359,19 @@ impl Emulator {
             .saturating_sub(emu.arch.cc.stack_bias());
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
+        // A flat image (raw, Intel HEX, S-record, UF2) on a 16-bit address
+        // space carries only its own bytes, so a part's RAM would be missing
+        // and the first stack push would fault. Without a memory map, the
+        // whole 64 KiB around the image is RAM. The Z380 has 32-bit registers
+        // but resets into Native mode, with that same 64 KiB space.
+        if (emu.arch.pointer_size == 2 || emu.arch.name.starts_with("Z380:"))
+            && crate::os::is_flat_image_format(&emu.binary.inner().format)
+        {
+            emu.state
+                .page_map
+                .map_region(0, 0x1_0000, crate::pcode::page_map::prot::RWX, true);
+        }
+
         // Architectural reset values for ordinary x86 floating-point state.
         // Some minimal language variants do not expose these registers.
         if emu.arch.name.starts_with("x86:") {
