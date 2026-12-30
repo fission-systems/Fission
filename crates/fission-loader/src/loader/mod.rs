@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub mod analyzers;
 pub mod code_mode;
 pub mod coff;
+pub mod companions;
 pub mod containers;
 pub mod cpool;
 pub mod demangle;

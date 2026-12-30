@@ -45,6 +45,10 @@ impl NirBuildStats {
             &mut self.presentation_violation_counts,
             &other.presentation_violation_counts,
         );
+        merge_count_map(
+            &mut self.fcs_only_outcome_counts,
+            &other.fcs_only_outcome_counts,
+        );
         merge_pass_metrics(&mut self.pass_metrics, &other.pass_metrics);
         merge_fixpoint_metrics(&mut self.fixpoint_metrics, &other.fixpoint_metrics);
     }
@@ -565,6 +569,10 @@ mod tests {
                     "locals_reduced": 2
                 }
             }),
+        );
+        object.insert(
+            "fcs_only_outcome_counts".to_string(),
+            serde_json::json!({ "emitted": 1, "cyclic": 2 }),
         );
         object.insert(
             "presentation_violation_counts".to_string(),

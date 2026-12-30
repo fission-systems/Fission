@@ -915,6 +915,21 @@ impl MachineState {
         Ok(())
     }
 
+    /// Read a guest-endian scalar of at most eight bytes without allocating a return buffer.
+    pub fn read_space_u64(&mut self, space_id: u64, addr: u64, size: usize) -> Result<u64> {
+        if size > 8 {
+            bail!("guest scalar read of {size} bytes does not fit in u64");
+        }
+        let big_endian = self.spaces_layout.big_endian;
+        let mut bytes = [0u8; 8];
+        if big_endian {
+            self.read_into(space_id, addr, &mut bytes[8 - size..])?;
+        } else {
+            self.read_into(space_id, addr, &mut bytes[..size])?;
+        }
+        Ok(decode_u64(&bytes, big_endian))
+    }
+
     /// Map every unmapped page `[addr, addr + size)` touches, filled from
     /// [`Self::lazy_memory`]. A page already mapped is left as it is --
     /// including its protection, so a write to read-only memory still
@@ -1353,6 +1368,36 @@ mod tests {
             .spaces
             .get(&state.ram_space())
             .map_or(0, |space| space.pages.len())
+    }
+
+    #[test]
+    fn read_space_u64_matches_guest_endian_reads_without_widening_bytes() {
+        for big_endian in [false, true] {
+            for size in 0..=8 {
+                let mut state = MachineState::new();
+                state.spaces_layout.big_endian = big_endian;
+                let space = state.register_space();
+                let bytes = encode_u64(0x1234_5678_9abc_def0, size, big_endian);
+                state
+                    .write_space(space, 0x20, &bytes[..size])
+                    .expect("write test register");
+
+                let expected = decode_u64(&bytes[..size], big_endian);
+                assert_eq!(
+                    state
+                        .read_space_u64(space, 0x20, size)
+                        .expect("read scalar"),
+                    expected,
+                    "big_endian={big_endian}, size={size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_space_u64_rejects_values_wider_than_eight_bytes() {
+        let mut state = MachineState::new();
+        assert!(state.read_space_u64(state.register_space(), 0, 9).is_err());
     }
 
     /// The RAM TLB against no TLB at all: the same random run -- maps,
