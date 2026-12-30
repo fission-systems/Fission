@@ -189,13 +189,53 @@ fn pointer_arithmetic_scales_by_the_pointee_like_c() {
     let text = go(vec![HirStmt::Assign {
         origin: Default::default(),
         lhs: HirLValue::Deref {
-            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false))),
+            ptr: Box::new(bin(
+                HirBinaryOp::Add,
+                var("p"),
+                var("n"),
+                NirType::Ptr(Box::new(int(32, true))),
+            )),
             ty: int(32, true),
         },
         rhs: c32(7),
     }]);
     assert!(
         text.contains("*(*int32)(unsafe.Add(p, int64(n)*4)) = 7"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_integer_node_steps_a_pointer_by_bytes() {
+    // p + n under an integer node counts bytes, as the C print casts p.
+    let text = go(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false))),
+            ty: int(32, true),
+        },
+        rhs: c32(7),
+    }]);
+    assert!(
+        text.contains("*(*int32)(unsafe.Add(p, int64(n))) = 7"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    // p + n under a `void *` node counts bytes, as the C print casts p.
+    let step = NirType::Ptr(Box::new(NirType::Unknown));
+    let text = go(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), step)),
+            ty: int(32, true),
+        },
+        rhs: c32(7),
+    }]);
+    assert!(
+        text.contains("*(*int32)(unsafe.Add(p, int64(n))) = 7"),
         "{text}"
     );
 }
@@ -464,4 +504,23 @@ fn go_keywords_and_spelled_names_are_renamed() {
     assert_eq!(go::ident("unsafe"), "unsafe_");
     assert_eq!(go::ident("int32"), "int32_");
     assert_eq!(go::ident("counter"), "counter");
+}
+
+#[test]
+fn a_signed_division_reads_a_pointer_signed() {
+    let quotient = bin(
+        HirBinaryOp::Div,
+        var("p"),
+        HirExpr::Const(4, int(64, true)),
+        int(64, true),
+    );
+    let text = go(vec![assign("x", quotient)]);
+    let line = text
+        .lines()
+        .find(|line| line.contains("x = "))
+        .unwrap_or("");
+    assert!(
+        line.contains("int64(") && !line.contains("uint64("),
+        "{text}"
+    );
 }

@@ -33,6 +33,7 @@ EXEMPT = {
     "fission-analysis-protocol": "protocol types; nothing but serde",
     "fission-evidence": "leaf (tests/integration/leaf.rs)",
     "fission-mcp": "no Fission crate dependency but fission-util on Windows (docs/PROJECT_MAP.md)",
+    "fission-model": "leaf contract",
     "fission-pcode-ir": "workspace leaf (fission-fuzz dependency_boundary.rs)",
     "fission-slacomp": "no third-party dependency but flate2, for its tests",
     "fission-sleigh-specs": "data only, built under fission-core",

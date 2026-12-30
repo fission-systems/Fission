@@ -179,7 +179,7 @@ impl LocalApic {
         let reg = u64::from((msr - 0x800) << 4);
         if reg == REG_ICR_LO {
             self.icr_hi = (value >> 32) as u32;
-            self.write_reg(REG_ICR_LO, value as u32);
+            self.write_icr_lo(value as u32, self.icr_hi);
             return true;
         }
         self.write_reg(reg, value as u32);
@@ -250,24 +250,7 @@ impl LocalApic {
             REG_DFR => self.dfr = value,
             REG_SVR => self.svr = value,
             REG_ESR => self.esr = 0,
-            REG_ICR_LO => {
-                // Bit 12 (delivery status) always clears immediately (idle).
-                self.icr_lo = value & !(1 << 12);
-                let vec = (value & 0xFF) as u8;
-                let delivery_mode = ((value >> 8) & 0x07) as u8;
-                let shorthand = ((value >> 18) & 0x03) as u8;
-                let dest = self.icr_hi >> 24;
-                if shorthand == 1 || (shorthand == 0 && dest == self.id && delivery_mode == 0) {
-                    self.raise_vector(vec);
-                } else {
-                    self.pending_ipis.push(IpiCommand {
-                        dest,
-                        vector: vec,
-                        delivery_mode,
-                        shorthand,
-                    });
-                }
-            }
+            REG_ICR_LO => self.write_icr_lo(value, self.icr_hi >> 24),
             REG_ICR_HI => self.icr_hi = value,
             REG_LVT_TIMER => self.lvt_timer = value,
             REG_LVT_THERMAL => self.lvt_thermal = value,
@@ -282,6 +265,24 @@ impl LocalApic {
             }
             REG_TIMER_DIV => self.timer_div_conf = value & 0x0B,
             _ => {}
+        }
+    }
+
+    fn write_icr_lo(&mut self, value: u32, dest: u32) {
+        // Bit 12 (delivery status) always clears immediately (idle).
+        self.icr_lo = value & !(1 << 12);
+        let vec = (value & 0xFF) as u8;
+        let delivery_mode = ((value >> 8) & 0x07) as u8;
+        let shorthand = ((value >> 18) & 0x03) as u8;
+        if shorthand == 1 || (shorthand == 0 && dest == self.id && delivery_mode == 0) {
+            self.raise_vector(vec);
+        } else {
+            self.pending_ipis.push(IpiCommand {
+                dest,
+                vector: vec,
+                delivery_mode,
+                shorthand,
+            });
         }
     }
 }
@@ -386,5 +387,28 @@ mod tests {
         assert_eq!(apic.eoi_count(), 1);
         assert_eq!(apic.processor_priority(), 0);
         assert_eq!(apic.read_x2apic_msr(0x802), Some(0));
+    }
+
+    #[test]
+    fn x2apic_icr_uses_full_32bit_dest_field() {
+        let mut apic = LocalApic::new(0);
+        apic.mmio_write(REG_SVR, 4, 0x1FF);
+
+        // Send Fixed IPI vector 0x52 to APIC ID 1 via x2APIC MSR 0x830.
+        // Previously `icr_hi >> 24` collapsed dest 1 -> 0 and self-delivered to BSP.
+        assert!(apic.write_x2apic_msr(0x830, (1u64 << 32) | 0x52));
+        assert_eq!(apic.highest_pending_vector(), None);
+        let ipis = apic.drain_ipis();
+        assert_eq!(ipis.len(), 1);
+        assert_eq!(ipis[0].dest, 1);
+        assert_eq!(ipis[0].vector, 0x52);
+        assert_eq!(ipis[0].delivery_mode, 0);
+
+        // Full 32-bit x2APIC destination IDs (> 255) are preserved intact.
+        assert!(apic.write_x2apic_msr(0x830, (0x0001_0005u64 << 32) | 0x61));
+        let ipis = apic.drain_ipis();
+        assert_eq!(ipis.len(), 1);
+        assert_eq!(ipis[0].dest, 0x0001_0005);
+        assert_eq!(ipis[0].vector, 0x61);
     }
 }

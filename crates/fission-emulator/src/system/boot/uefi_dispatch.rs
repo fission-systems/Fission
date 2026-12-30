@@ -291,12 +291,17 @@ pub fn load_pe32_plus_image(
                 image[dir_off + 6],
                 image[dir_off + 7],
             ]) as usize;
-            if reloc_rva != 0 && reloc_size >= 8 {
+            const MAX_RELOC_BYTES: usize = 4 * 1024 * 1024;
+            if reloc_rva != 0
+                && reloc_size >= 8
+                && reloc_size <= MAX_RELOC_BYTES
+                && reloc_rva
+                    .checked_add(reloc_size as u64)
+                    .is_some_and(|e| e <= u64::from(entry.size_of_image))
+                && let Some(reloc_addr) = load_base.checked_add(reloc_rva)
+            {
                 let mut reloc_buf = vec![0u8; reloc_size];
-                if bus
-                    .read_phys_bytes(load_base + reloc_rva, &mut reloc_buf)
-                    .is_ok()
-                {
+                if bus.read_phys_bytes(reloc_addr, &mut reloc_buf).is_ok() {
                     let mut pos = 0usize;
                     while pos + 8 <= reloc_buf.len() {
                         let page_rva = u32::from_le_bytes([
@@ -776,7 +781,11 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(rdx, &mut guid).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            const MAX_NVRAM_VALUE_BYTES: usize = 1024 * 1024;
             let data_size = r9 as usize;
+            if data_size > MAX_NVRAM_VALUE_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let data_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let mut data = vec![0u8; data_size];
             if data_size > 0 && bus.read_phys_bytes(data_ptr, &mut data).is_err() {
@@ -898,10 +907,17 @@ pub fn dispatch_uefi_call(
             }
         }
         UefiServiceId::BlockIoWriteBlocks => {
+            const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
             let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let len = r9 as usize;
+            if len == 0 || !len.is_multiple_of(512) {
+                return crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+            }
+            if len > MAX_BLOCK_IO_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let mut data = vec![0u8; len];
-            if len > 0 && bus.read_phys_bytes(buf_addr, &mut data).is_err() {
+            if bus.read_phys_bytes(buf_addr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
             fw.block_write(rdx as u32, r8, &data)
@@ -3261,6 +3277,99 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
                 0x18_0000
             ),
             EFI_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn pe32_plus_loader_ignores_oversized_reloc_directory_without_oom() {
+        let mut img = vec![0u8; 0x400];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        let pe = 0x40usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        let coff = pe + 4;
+        img[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes()); // x86-64
+        img[coff + 2..coff + 4].copy_from_slice(&0u16.to_le_bytes()); // 0 sections
+        img[coff + 16..coff + 18].copy_from_slice(&0xF0u16.to_le_bytes()); // opt size
+        let opt = coff + 20;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        img[opt + 16..opt + 20].copy_from_slice(&0x100u32.to_le_bytes()); // EntryRVA
+        img[opt + 24..opt + 32].copy_from_slice(&0x14000_0000u64.to_le_bytes()); // ImageBase
+        img[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+        img[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+        img[opt + 108..opt + 112].copy_from_slice(&6u32.to_le_bytes()); // NumberOfRvaAndSizes
+        // IMAGE_DIRECTORY_ENTRY_BASERELOC with adversarial reloc_size = u32::MAX.
+        let dir = opt + 112 + 5 * 8;
+        img[dir..dir + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[dir + 4..dir + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let loaded = load_pe32_plus_image(&mut bus, &img, 0x10_0000).unwrap();
+        assert_eq!(loaded.entry_point, 0x10_0100);
+    }
+
+    #[test]
+    fn uefi_set_variable_and_block_write_reject_oversized_buffers_without_oom() {
+        use crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (_env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        let name: Vec<u8> = "Var\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bus.write_phys_bytes(0x19_0000, &name).unwrap();
+        bus.write_phys_bytes(0x19_0100, &[0u8; 16]).unwrap();
+
+        // SetVariable with huge data_size fails cleanly before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVariable,
+                0x19_0000,
+                0x19_0100,
+                0,
+                usize::MAX as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // BlockIoWriteBlocks rejects unaligned/zero and oversized lengths before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                513,
+                0x18_0000,
+            ),
+            EFI_BAD_BUFFER_SIZE
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                (usize::MAX & !511) as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
         );
     }
 }

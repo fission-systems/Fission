@@ -506,7 +506,7 @@ pub(super) fn collect_copy_sources(stmts: &[PreHirStmt], out: &mut HashMap<Strin
 /// wraps every extracted string constant in, or `None` if `name` isn't
 /// one (e.g. an ordinary symbol/global name, or a non-constant argument
 /// [`arg_var_name`] captured by variable name instead).
-fn quoted_string_literal_text(name: &str) -> Option<&str> {
+pub(super) fn quoted_string_literal_text(name: &str) -> Option<&str> {
     name.strip_prefix('"')?.strip_suffix('"')
 }
 

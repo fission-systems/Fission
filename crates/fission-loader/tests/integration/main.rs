@@ -43,6 +43,7 @@ mod macho_kext_filetype;
 mod mbn_loader;
 mod mclf_loader;
 mod mdt_loader;
+mod model_refusal;
 mod mz_loader;
 mod nes_loader;
 mod nro_loader;

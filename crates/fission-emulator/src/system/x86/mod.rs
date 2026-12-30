@@ -8,7 +8,7 @@ pub mod regs;
 pub use cpuid::{CpuidProfile, CpuidResult, query_cpuid};
 pub use interrupts::{
     InterruptError, InterruptOutcome, InterruptRegs, IretOutcome, deliver_interrupt,
-    exception_has_error_code, iret_64, iret_real, vector,
+    exception_has_error_code, iret_32, iret_64, iret_real, vector,
 };
 pub use mmu::{AccessType, PageWalkFault, Translation, X86Mmu};
 pub use regs::{

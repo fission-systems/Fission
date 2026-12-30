@@ -597,6 +597,7 @@ dependencies = [
  "fission-kb",
  "fission-loader",
  "fission-mcp",
+ "fission-model",
  "fission-plugin-protocol",
  "fission-project",
  "fission-provider",
@@ -834,6 +835,7 @@ dependencies = [
  "cpp_demangle",
  "crc32fast",
  "fission-core",
+ "fission-model",
  "fission-signatures",
  "fission-util",
  "gimli 0.34.1",
@@ -916,6 +918,15 @@ dependencies = [
  "fission-midend-core",
  "fission-midend-prehir",
  "rustc-hash",
+]
+
+[[package]]
+name = "fission-model"
+version = "1.2.0"
+dependencies = [
+ "fission-util",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
