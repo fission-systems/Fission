@@ -676,6 +676,7 @@ pub(super) fn drop_void_call_receivers(
 pub(super) fn prune_known_api_call_args_stmts(
     stmts: &mut [PreHirStmt],
     summaries: &indexmap::IndexMap<String, CallSummary>,
+    formats: &FormatArguments,
 ) -> usize {
     let mut pruned = 0usize;
     for stmt in stmts {
@@ -683,10 +684,10 @@ pub(super) fn prune_known_api_call_args_stmts(
             PreHirStmt::Assign { rhs, .. }
             | PreHirStmt::Expr(rhs, _)
             | PreHirStmt::Return(Some(rhs), _) => {
-                pruned += prune_known_api_call_args_expr(rhs, summaries);
+                pruned += prune_known_api_call_args_expr(rhs, summaries, formats);
             }
             PreHirStmt::VaStart { va_list, .. } => {
-                pruned += prune_known_api_call_args_expr(va_list, summaries);
+                pruned += prune_known_api_call_args_expr(va_list, summaries, formats);
             }
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
@@ -695,6 +696,7 @@ pub(super) fn prune_known_api_call_args_stmts(
                 pruned += prune_known_api_call_args_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     summaries,
+                    formats,
                 );
             }
             PreHirStmt::Switch {
@@ -703,16 +705,18 @@ pub(super) fn prune_known_api_call_args_stmts(
                 default,
                 ..
             } => {
-                pruned += prune_known_api_call_args_expr(expr, summaries);
+                pruned += prune_known_api_call_args_expr(expr, summaries, formats);
                 for case in cases {
                     pruned += prune_known_api_call_args_stmts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         summaries,
+                        formats,
                     );
                 }
                 pruned += prune_known_api_call_args_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     summaries,
+                    formats,
                 );
             }
             PreHirStmt::If {
@@ -721,14 +725,16 @@ pub(super) fn prune_known_api_call_args_stmts(
                 else_body,
                 ..
             } => {
-                pruned += prune_known_api_call_args_expr(cond, summaries);
+                pruned += prune_known_api_call_args_expr(cond, summaries, formats);
                 pruned += prune_known_api_call_args_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     summaries,
+                    formats,
                 );
                 pruned += prune_known_api_call_args_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     summaries,
+                    formats,
                 );
             }
             PreHirStmt::Label(_)
@@ -744,24 +750,27 @@ pub(super) fn prune_known_api_call_args_stmts(
 fn prune_known_api_call_args_expr(
     expr: &mut PreHirExpr,
     summaries: &indexmap::IndexMap<String, CallSummary>,
+    formats: &FormatArguments,
 ) -> usize {
     let mut pruned = 0usize;
     match expr {
         PreHirExpr::Call { target, args, .. } => {
             for arg in args.iter_mut() {
-                pruned += prune_known_api_call_args_expr(arg, summaries);
+                pruned += prune_known_api_call_args_expr(arg, summaries, formats);
             }
-            if let Some(exact_arity) = exact_arity_for_target(target, summaries)
-                && args.len() > exact_arity
+            let arity = exact_arity_for_target(target, summaries)
+                .or_else(|| formats.most_arguments(target, args, summaries));
+            if let Some(arity) = arity
+                && args.len() > arity
             {
-                let removed = args.len() - exact_arity;
-                args.truncate(exact_arity);
+                let removed = args.len() - arity;
+                args.truncate(arity);
                 pruned += removed;
             }
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            pruned += prune_known_api_call_args_expr(lhs, summaries);
-            pruned += prune_known_api_call_args_expr(rhs, summaries);
+            pruned += prune_known_api_call_args_expr(lhs, summaries, formats);
+            pruned += prune_known_api_call_args_expr(rhs, summaries, formats);
         }
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
@@ -769,11 +778,11 @@ fn prune_known_api_call_args_expr(
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. } => {
-            pruned += prune_known_api_call_args_expr(expr, summaries);
+            pruned += prune_known_api_call_args_expr(expr, summaries, formats);
         }
         PreHirExpr::Index { base, index, .. } => {
-            pruned += prune_known_api_call_args_expr(base, summaries);
-            pruned += prune_known_api_call_args_expr(index, summaries);
+            pruned += prune_known_api_call_args_expr(base, summaries, formats);
+            pruned += prune_known_api_call_args_expr(index, summaries, formats);
         }
         PreHirExpr::Select {
             cond,
@@ -781,9 +790,9 @@ fn prune_known_api_call_args_expr(
             else_expr,
             ..
         } => {
-            pruned += prune_known_api_call_args_expr(cond, summaries);
-            pruned += prune_known_api_call_args_expr(then_expr, summaries);
-            pruned += prune_known_api_call_args_expr(else_expr, summaries);
+            pruned += prune_known_api_call_args_expr(cond, summaries, formats);
+            pruned += prune_known_api_call_args_expr(then_expr, summaries, formats);
+            pruned += prune_known_api_call_args_expr(else_expr, summaries, formats);
         }
         PreHirExpr::Var(_)
         | PreHirExpr::AddressOfGlobal(_)
@@ -968,7 +977,10 @@ mod variadic_arity_tests {
             Default::default(),
         )];
 
-        assert_eq!(prune_known_api_call_args_stmts(&mut stmts, &summaries), 0);
+        assert_eq!(
+            prune_known_api_call_args_stmts(&mut stmts, &summaries, &FormatArguments::default()),
+            0
+        );
         let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &stmts[0] else {
             panic!("expected call expression");
         };
@@ -977,7 +989,10 @@ mod variadic_arity_tests {
         let mut fixed = summary(None);
         fixed.prototype.locked_exact_arity = Some(1);
         summaries.insert("defined_helper".to_string(), fixed);
-        assert_eq!(prune_known_api_call_args_stmts(&mut stmts, &summaries), 3);
+        assert_eq!(
+            prune_known_api_call_args_stmts(&mut stmts, &summaries, &FormatArguments::default()),
+            3
+        );
         let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &stmts[0] else {
             panic!("expected call expression");
         };
@@ -1009,7 +1024,11 @@ mod variadic_arity_tests {
             )];
 
             assert_eq!(
-                prune_known_api_call_args_stmts(&mut stmts, &summaries),
+                prune_known_api_call_args_stmts(
+                    &mut stmts,
+                    &summaries,
+                    &FormatArguments::default()
+                ),
                 0,
                 "variadic target {target} should not prune arguments"
             );

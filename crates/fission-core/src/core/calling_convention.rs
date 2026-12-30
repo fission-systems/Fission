@@ -95,6 +95,34 @@ impl CallingConvention {
         )
     }
 
+    /// The most argument slots one variadic argument of `bytes` takes, a slot
+    /// being an argument register or a stack word. None for a convention
+    /// without an ABI table.
+    ///
+    /// A value wider than a slot takes several and may first skip one to
+    /// start on an even register or its own alignment; x86-32 pushes without
+    /// skipping, and Windows x64 passes it by reference. A convention that
+    /// has separate floating-point registers uses them first, so this is a
+    /// bound on the integer slots and not their number.
+    pub fn max_variadic_argument_slots(self, bytes: u32, is_64bit: bool) -> Option<usize> {
+        let slot: u32 = if is_64bit { 8 } else { 4 };
+        match self {
+            CallingConvention::Generic => None,
+            CallingConvention::WindowsX64 => Some(1),
+            _ if bytes <= slot => Some(1),
+            CallingConvention::X86_32 => Some(bytes.div_ceil(slot) as usize),
+            _ => Some(bytes.div_ceil(slot) as usize + 1),
+        }
+    }
+
+    /// The number of argument registers a variadic tail may pass over for the
+    /// stack while they are free. Apple's AArch64 ABI puts the whole tail on
+    /// the stack, and the convention does not say which platform it is for:
+    /// what the registers hold after the named arguments may be leftovers.
+    pub fn argument_registers_a_variadic_tail_may_skip(self) -> Option<usize> {
+        (self == CallingConvention::AArch64).then_some(8)
+    }
+
     /// Registers a callee must preserve under this convention, as lower-case
     /// SLEIGH register names with every sub-register spelling listed, so a
     /// narrow read of a preserved register (`ebx`, `bl`) is recognised too.
@@ -210,6 +238,33 @@ mod tests {
     #[test]
     fn the_default_convention_is_generic() {
         assert_eq!(CallingConvention::default(), CallingConvention::Generic);
+    }
+
+    #[test]
+    fn a_wide_variadic_argument_takes_the_slots_of_its_words() {
+        use CallingConvention as Cc;
+        // `long long` or `double`, then `long double`.
+        for (cc, is_64bit, eight, sixteen) in [
+            (Cc::X86_32, false, 2, 4),
+            (Cc::Arm32, false, 3, 5),
+            (Cc::Mips32, false, 3, 5),
+            (Cc::SystemVAmd64, true, 1, 3),
+            (Cc::AArch64, true, 1, 3),
+            (Cc::WindowsX64, true, 1, 1),
+        ] {
+            assert_eq!(cc.max_variadic_argument_slots(4, is_64bit), Some(1));
+            assert_eq!(
+                cc.max_variadic_argument_slots(8, is_64bit),
+                Some(eight),
+                "{cc:?}"
+            );
+            assert_eq!(
+                cc.max_variadic_argument_slots(16, is_64bit),
+                Some(sixteen),
+                "{cc:?}"
+            );
+        }
+        assert_eq!(Cc::Generic.max_variadic_argument_slots(4, true), None);
     }
 
     #[test]
