@@ -365,7 +365,7 @@ impl<'a> PreviewBuilder<'a> {
         self.ensure_register_param_binding_with(vn, param_index, true)
     }
 
-    fn ensure_register_param_binding_with(
+    pub(in crate::midend::builder) fn ensure_register_param_binding_with(
         &mut self,
         vn: &Varnode,
         param_index: usize,
