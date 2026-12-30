@@ -66,11 +66,15 @@ pub fn parse_gpt(disk: &dyn BlockBackend) -> Result<Vec<GptPartition>, EspError>
     let entry_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
     let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
     let entry_size = u32::from_le_bytes(hdr[84..88].try_into().unwrap()) as usize;
-    if entry_size < 128 || num_entries > 4096 {
+    const MAX_GPT_TABLE_BYTES: usize = 4 * 1024 * 1024;
+    if entry_size < 128 || entry_size > 4096 || num_entries > 4096 {
         return Err(EspError::BadFat32("invalid GPT entry geometry"));
     }
 
-    let total_bytes = num_entries.saturating_mul(entry_size);
+    let total_bytes = num_entries
+        .checked_mul(entry_size)
+        .filter(|&n| n <= MAX_GPT_TABLE_BYTES)
+        .ok_or(EspError::BadFat32("invalid GPT entry geometry"))?;
     let sectors = total_bytes.div_ceil(SECTOR_SIZE);
     let mut table = vec![0u8; sectors * SECTOR_SIZE];
     disk.read_sectors(entry_lba, &mut table)
@@ -848,5 +852,17 @@ mod tests {
             vol.read_chain(&mem, 1, Some(16)),
             Err(EspError::BadClusterChain)
         ));
+    }
+
+    #[test]
+    fn parse_gpt_rejects_oversized_entry_size_without_oom() {
+        let mut disk = vec![0u8; 4 * SECTOR_SIZE];
+        let hdr = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+        hdr[0..8].copy_from_slice(&GPT_SIGNATURE.to_le_bytes());
+        hdr[72..80].copy_from_slice(&2u64.to_le_bytes());
+        hdr[80..84].copy_from_slice(&128u32.to_le_bytes());
+        hdr[84..88].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mem = MemoryDisk::from_bytes(disk);
+        assert!(matches!(parse_gpt(&mem), Err(EspError::BadFat32(_))));
     }
 }
