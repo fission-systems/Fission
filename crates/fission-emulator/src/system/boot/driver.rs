@@ -249,6 +249,7 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
         SystemBootKind::Multiboot1 => {
             let plan = load_multiboot1(&mut machine.bus, image, &cfg.cmdline, ram_bytes)?;
             machine.cpu.cr0 = cr0::PE | cr0::ET;
+            machine.cpu.cr4 = 0;
             machine.cpu.msrs.efer = 0;
             machine.cpu.cs = crate::system::x86::SegmentCache {
                 selector: 0x08,
@@ -256,6 +257,17 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                 limit: 0xFFFF_FFFF,
                 access: 0xC09A,
             };
+            let data = crate::system::x86::SegmentCache {
+                selector: 0x10,
+                base: 0,
+                limit: 0xFFFF_FFFF,
+                access: 0xC092,
+            };
+            machine.cpu.ds = data;
+            machine.cpu.es = data;
+            machine.cpu.fs = data;
+            machine.cpu.gs = data;
+            machine.cpu.ss = data;
             (
                 u64::from(plan.entry_eip),
                 "x86:LE:32:default",
