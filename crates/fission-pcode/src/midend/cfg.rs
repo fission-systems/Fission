@@ -287,257 +287,6 @@ pub(super) fn fold_abi_proven_local_branches(
     fold_proven_local_branches(pcode, &analysis)
 }
 
-/// Drop complete instructions immediately preceding `RETURN` whose outputs are
-/// not live-out under the active calling convention and are not read before the
-/// return.
-///
-/// Epilogue zeroing (`-fzero-call-used-regs`: caller-saved GPR and vector
-/// clears) writes registers that no caller reads after `RETURN`. A register
-/// that can carry a result is live here for every function, `ST0` included: a
-/// `long double` comes back in it, and nothing at this point says whether this
-/// function returns one.
-///
-/// Runs before `split_complex_instruction_local_cfg`, when every instruction's
-/// ops are still contiguous in one block. Only removes instructions with no
-/// memory access, no calls/userops, no indirect/non-local branches, and only
-/// strictly-forward internal branches (so no loop is ever deleted).
-pub(super) fn prune_dead_return_tail_instructions(
-    pcode: &PcodeFunction,
-    binary: Option<&LoadedBinary>,
-    options: &MlilPreviewOptions,
-) -> Option<PcodeFunction> {
-    if options.sla_register_map.is_none() {
-        return None;
-    }
-    let entry_address = pcode.blocks.first()?.start_address;
-    if binary.is_some_and(|binary| binary.eh_lsda.contains_key(&entry_address)) {
-        return None;
-    }
-    let has_return_block = pcode
-        .blocks
-        .iter()
-        .any(|block| block.ops.iter().any(|op| op.opcode == PcodeOpcode::Return));
-    if !has_return_block {
-        return None;
-    }
-
-    let abi_live = return_live_ranges(pcode, options)?;
-    let numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
-    // Any instruction address targeted by a Branch/CBranch from another block
-    // (or from a non-adjacent op) must not be deleted.
-    let external_targets: HashSet<u64> = pcode
-        .blocks
-        .iter()
-        .flat_map(|b| &b.ops)
-        .filter_map(|op| {
-            if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-                return None;
-            }
-            branch_target_address(op.inputs.first()?, numbering).filter(|addr| *addr != op.address)
-        })
-        .collect();
-
-    let mut modified = false;
-    let mut out = pcode.clone();
-    for block in &mut out.blocks {
-        if prune_return_block(block, &abi_live, &external_targets, numbering) {
-            modified = true;
-        }
-    }
-    modified.then_some(out)
-}
-
-fn return_live_ranges(
-    pcode: &PcodeFunction,
-    options: &MlilPreviewOptions,
-) -> Option<Vec<(u64, u64, u64)>> {
-    // Collect register spaces used in this function so ABI live-out ranges
-    // match the exact numbering this lift uses.
-    let reg_spaces = register_spaces(pcode);
-    if reg_spaces.is_empty() {
-        return None;
-    }
-
-    // Build conservative ABI live-out byte ranges: `(space_id, start, end)`.
-    let namer = crate::midend::cspec::RegisterNamer::from_options(options);
-    let mut abi_live: Vec<(u64, u64, u64)> = Vec::new();
-    let push_reg_all_spaces = |live: &mut Vec<(u64, u64, u64)>, offset: u64, size: u32| {
-        for &space_id in &reg_spaces {
-            push_range(live, space_id, offset, size);
-        }
-    };
-
-    // Every register a result can be in, whatever this function returns: its
-    // type is not known yet. A spec that names none proves nothing dead.
-    for (offset, size) in crate::midend::cspec::apply::return_output_registers(options)? {
-        push_reg_all_spaces(&mut abi_live, offset, size);
-    }
-    let word = options.pointer_size.max(1);
-    let max_reg_size = |offset: u64| {
-        options
-            .sla_register_map
-            .as_ref()
-            .and_then(|map| {
-                map.keys()
-                    .filter(|&&(off, _)| off == offset)
-                    .map(|&(_, sz)| sz)
-                    .max()
-            })
-            .unwrap_or(word)
-    };
-    for &offset in &options.cspec_unaffected_offsets {
-        push_reg_all_spaces(&mut abi_live, offset, max_reg_size(offset));
-    }
-    if let Some(map) = options.sla_register_map.as_ref() {
-        for (&(offset, size), name) in map {
-            if namer
-                .stack_pointer_names()
-                .iter()
-                .any(|sp| name.eq_ignore_ascii_case(sp))
-            {
-                push_reg_all_spaces(&mut abi_live, offset, size);
-            }
-        }
-    }
-
-    Some(abi_live)
-}
-fn push_range(live: &mut Vec<(u64, u64, u64)>, space_id: u64, offset: u64, size: u32) {
-    let end = offset.saturating_add(u64::from(size.max(1)));
-    let entry = (space_id, offset, end);
-    if !live.contains(&entry) {
-        live.push(entry);
-    }
-}
-fn overlaps_live(live: &[(u64, u64, u64)], vn: &Varnode) -> bool {
-    if vn.is_constant {
-        return false;
-    }
-    let end = vn.offset.saturating_add(u64::from(vn.size.max(1)));
-    live.iter()
-        .any(|&(s, lo, hi)| s == vn.space_id && vn.offset < hi && end > lo)
-}
-fn add_inputs(live: &mut Vec<(u64, u64, u64)>, ops: &[PcodeOp]) {
-    for input in ops
-        .iter()
-        .flat_map(|op| &op.inputs)
-        .filter(|vn| !vn.is_constant)
-    {
-        push_range(live, input.space_id, input.offset, input.size);
-    }
-}
-
-fn prune_return_block(
-    block: &mut crate::pcode::PcodeBasicBlock,
-    abi_live: &[(u64, u64, u64)],
-    external_targets: &HashSet<u64>,
-    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
-) -> bool {
-    let Some(cursor) = return_instruction_start(&block.ops) else {
-        return false;
-    };
-    let mut live = abi_live.to_vec();
-    add_inputs(&mut live, &block.ops[cursor..]);
-
-    let mut remove_flags = vec![false; block.ops.len()];
-    let mut removed_seqs: HashSet<u32> = HashSet::default();
-    let mut end = cursor;
-    for slice in block.ops[..cursor]
-        .chunk_by(|a, b| a.address == b.address)
-        .rev()
-    {
-        let instr_addr = slice[0].address;
-        let start = end - slice.len();
-        if instr_addr == block.start_address || external_targets.contains(&instr_addr) {
-            break;
-        }
-        if !removable_tail_effects(slice, block.ops.get(end), numbering) {
-            break;
-        }
-        if !slice
-            .iter()
-            .filter_map(|op| op.output.as_ref())
-            .any(|vn| overlaps_live(&live, vn))
-        {
-            remove_flags[start..end].fill(true);
-            removed_seqs.extend(slice.iter().map(|op| op.seq_num));
-        } else if slice
-            .iter()
-            .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
-        {
-            break;
-        } else {
-            add_inputs(&mut live, slice);
-        }
-        end = start;
-    }
-
-    if !removed_seqs.is_empty() {
-        let mut idx = 0;
-        block.ops.retain(|_| {
-            let keep = !remove_flags[idx];
-            idx += 1;
-            keep
-        });
-        retarget_branches_past_removed_ops(block, &removed_seqs);
-    }
-    !removed_seqs.is_empty()
-}
-
-fn return_instruction_start(ops: &[PcodeOp]) -> Option<usize> {
-    let tail = ops.chunk_by(|a, b| a.address == b.address).next_back()?;
-    tail.iter()
-        .any(|op| op.opcode == PcodeOpcode::Return)
-        .then_some(ops.len() - tail.len())
-}
-
-fn removable_tail_effects(
-    slice: &[PcodeOp],
-    next: Option<&PcodeOp>,
-    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
-) -> bool {
-    let has_hard_effect = slice.iter().any(|op| {
-        matches!(
-            op.opcode,
-            PcodeOpcode::Store
-                | PcodeOpcode::Load
-                | PcodeOpcode::Call
-                | PcodeOpcode::CallInd
-                | PcodeOpcode::CallOther
-                | PcodeOpcode::ValueUserOp
-                | PcodeOpcode::Return
-                | PcodeOpcode::BranchInd
-        ) || op.output.as_ref().is_some_and(|out| {
-            !out.is_constant
-                && !numbering.is_register_space(out.space_id)
-                && !numbering.is_temporary_space(out.space_id)
-        })
-    });
-    if has_hard_effect {
-        return false;
-    }
-    let next_op_seq = next.map(|op| op.seq_num);
-    let next_op_addr = next.map(|op| op.address);
-    let last_seq = slice.last().map(|op| op.seq_num).unwrap_or(0);
-    let branches_all_forward_local = slice.iter().all(|op| {
-        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-            return true;
-        }
-        let Some(target) = op.inputs.first() else {
-            return false;
-        };
-        if let Some(target_seq) = instruction_local_branch_target_seq(op, target) {
-            return target_seq > op.seq_num
-                && (target_seq <= last_seq || next_op_seq == Some(target_seq));
-        }
-        if let Some(addr) = branch_target_address(target, numbering) {
-            return next_op_addr == Some(addr);
-        }
-        false
-    });
-    branches_all_forward_local
-}
-
 /// Give each C++ landing pad of `pcode` its entry state.
 ///
 /// A landing pad is entered by the personality routine unwinding into it, which
@@ -604,10 +353,6 @@ pub(super) fn with_landing_pad_entry_definitions(
     Some((prepared, options))
 }
 
-fn is_conditional_noreturn_symbol(name: &str) -> bool {
-    matches!(name, "error" | "error_at_line")
-}
-
 /// Whether the address `call` goes to is the import named `target`.
 ///
 /// Decided by that address alone. Another address in the same binary carrying
@@ -630,6 +375,58 @@ fn is_import_locked_call_target(
         .get(&addr)
         .or_else(|| ctx.iat_target_refs.get(&addr))
         .is_some_and(|target_ref| target_ref.symbol == target && target_ref.is_import_locked())
+}
+
+fn status_constant(
+    op: &PcodeOp,
+    output: &Varnode,
+    consts: &HashMap<(u64, u32), u64>,
+) -> Option<u64> {
+    let value = |vn: &Varnode| status_operand(vn, consts);
+    match (op.opcode, op.inputs.as_slice()) {
+        (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [src]) => {
+            Some(status_width(value(src)?, output.size))
+        }
+        (PcodeOpcode::IntSExt, [src]) => {
+            let raw = value(src)?;
+            let signed = match src.size {
+                1..=7 => {
+                    let shift = 64 - src.size * 8;
+                    (((raw << shift) as i64) >> shift) as u64
+                }
+                _ => raw,
+            };
+            Some(status_width(signed, output.size))
+        }
+        (PcodeOpcode::IntXor, [lhs, rhs])
+            if !lhs.is_constant
+                && lhs.space_id == rhs.space_id
+                && lhs.offset == rhs.offset
+                && lhs.size == rhs.size =>
+        {
+            Some(0)
+        }
+        (PcodeOpcode::IntXor, [lhs, rhs]) => Some(value(lhs)? ^ value(rhs)?),
+        _ => None,
+    }
+}
+
+fn status_operand(vn: &Varnode, consts: &HashMap<(u64, u32), u64>) -> Option<u64> {
+    if vn.is_constant {
+        return Some(vn.constant_val as u64);
+    }
+    if !crate::midend::is_register_space_id(vn.space_id) {
+        return None;
+    }
+    consts.get(&(vn.offset, vn.size)).copied()
+}
+
+fn status_width(value: u64, size: u32) -> u64 {
+    if size < 8 {
+        value & ((1u64 << (size * 8)) - 1)
+    } else {
+        value
+    }
 }
 
 fn register_int_status_arg_constant_before_call(
@@ -696,10 +493,14 @@ fn register_int_status_arg_constant_before_call(
 /// True when `block.ops[call_idx]` is a direct call to an imported glibc
 /// conditional-noreturn function (`error`, `error_at_line`) whose `int status`
 /// argument (ABI slot 0) is proven constant non-zero earlier in the same block.
+///
+/// `binary` says which library the import is bound to. Without it nothing is
+/// proven: another library's `error` may return.
 pub(super) fn block_op_proven_conditional_noreturn_call(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> bool {
     let Some(call) = block.ops.get(call_idx) else {
@@ -713,7 +514,7 @@ pub(super) fn block_op_proven_conditional_noreturn_call(
     else {
         return false;
     };
-    if !is_conditional_noreturn_symbol(&target)
+    if !binary.is_some_and(|binary| binary.import_exits_on_nonzero_status(&target))
         || !is_import_locked_call_target(call, &target, type_context)
     {
         return false;
@@ -736,12 +537,13 @@ pub(super) fn block_op_proven_conditional_noreturn_call(
 pub(super) fn proven_conditional_noreturn_call_sites(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> HashSet<u64> {
     let mut sites = HashSet::default();
     for block in &pcode.blocks {
         sites.extend((0..block.ops.len()).filter_map(|idx| {
-            block_op_proven_conditional_noreturn_call(block, idx, options, type_context)
+            block_op_proven_conditional_noreturn_call(block, idx, options, binary, type_context)
                 .then(|| block.ops[idx].address)
         }));
     }
@@ -753,12 +555,13 @@ pub(super) fn proven_conditional_noreturn_call_sites(
 pub(super) fn truncate_blocks_at_proven_conditional_noreturn_calls(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> Option<PcodeFunction> {
     let mut out: Option<PcodeFunction> = None;
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         let Some(call_idx) = (0..block.ops.len()).find(|&idx| {
-            block_op_proven_conditional_noreturn_call(block, idx, options, type_context)
+            block_op_proven_conditional_noreturn_call(block, idx, options, binary, type_context)
         }) else {
             continue;
         };
@@ -779,6 +582,7 @@ pub(super) fn truncate_blocks_at_proven_conditional_noreturn_calls(
 pub(super) fn block_ends_in_proven_noreturn_call(
     block: &crate::pcode::PcodeBasicBlock,
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> bool {
     // This repairs only the builder's synthetic lexical fallthrough. If the
@@ -802,7 +606,7 @@ pub(super) fn block_ends_in_proven_noreturn_call(
     else {
         return false;
     };
-    if block_op_proven_conditional_noreturn_call(block, call_idx, options, type_context) {
+    if block_op_proven_conditional_noreturn_call(block, call_idx, options, binary, type_context) {
         return true;
     }
     let Some(target) =
@@ -822,10 +626,11 @@ pub(super) fn prune_proven_noreturn_successors(
     pcode: &PcodeFunction,
     successors: &mut [Vec<usize>],
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) {
     for (idx, block) in pcode.blocks.iter().enumerate() {
-        if block_ends_in_proven_noreturn_call(block, options, type_context)
+        if block_ends_in_proven_noreturn_call(block, options, binary, type_context)
             && let Some(block_successors) = successors.get_mut(idx)
         {
             block_successors.clear();
@@ -1970,9 +1775,10 @@ mod lsda_extra_edges_tests {
         assert!(block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![Vec::<usize>::new(), Vec::<usize>::new()]);
     }
@@ -1994,9 +1800,10 @@ mod lsda_extra_edges_tests {
         assert!(!block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![vec![1], vec![]]);
     }
@@ -2021,9 +1828,10 @@ mod lsda_extra_edges_tests {
         assert!(!block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![vec![1], vec![]]);
     }
@@ -2135,10 +1943,23 @@ mod lsda_extra_edges_tests {
             },
         );
 
+        let importing = |version: Option<&str>| {
+            let names = version.map(|version| ("error".to_string(), version.to_string()));
+            LoadedBinaryBuilder::new("status_exit".to_string(), DataBuffer::Heap(vec![]))
+                .format("ELF64")
+                .arch_spec("x86:LE:64:default")
+                .is_64bit(true)
+                .add_symbol_version_names(names.into_iter().collect())
+                .build()
+                .expect("build test LoadedBinary")
+        };
+        let glibc = importing(Some("GLIBC_2.2.5"));
+
         let nonzero = make_fn(Some(1));
         let truncated = truncate_blocks_at_proven_conditional_noreturn_calls(
             &nonzero,
             &options,
+            Some(&glibc),
             Some(&import_ctx),
         )
         .expect("error(1, ...) must truncate dead fallthrough");
@@ -2150,6 +1971,7 @@ mod lsda_extra_edges_tests {
         assert!(block_ends_in_proven_noreturn_call(
             &truncated.blocks[0],
             &options,
+            Some(&glibc),
             Some(&import_ctx),
         ));
 
@@ -2158,6 +1980,7 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &zero,
                 &options,
+                Some(&glibc),
                 Some(&import_ctx)
             )
             .is_none(),
@@ -2169,11 +1992,27 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &dynamic,
                 &options,
+                Some(&glibc),
                 Some(&import_ctx)
             )
             .is_none(),
             "error(status, ...) with unknown status must not be truncated"
         );
+
+        // Another library may export an `error` that returns. An unversioned
+        // import, or one bound to that library's version, is no glibc `error`.
+        for other in [importing(None), importing(Some("LIBERR_1.0"))] {
+            assert!(
+                truncate_blocks_at_proven_conditional_noreturn_calls(
+                    &nonzero,
+                    &options,
+                    Some(&other),
+                    Some(&import_ctx)
+                )
+                .is_none(),
+                "an import not bound to glibc must not be treated as its error()"
+            );
+        }
 
         let mut local_ctx = import_ctx.clone();
         local_ctx
@@ -2185,6 +2024,7 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &nonzero,
                 &options,
+                Some(&glibc),
                 Some(&local_ctx)
             )
             .is_none(),
@@ -2201,6 +2041,7 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &nonzero,
                 &options,
+                Some(&glibc),
                 Some(&both_ctx)
             )
             .is_none(),
@@ -2235,6 +2076,7 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &selected,
                 &options,
+                Some(&glibc),
                 Some(&import_ctx)
             )
             .is_none(),
@@ -2255,6 +2097,7 @@ mod lsda_extra_edges_tests {
             truncate_blocks_at_proven_conditional_noreturn_calls(
                 &predicated,
                 &options,
+                Some(&glibc),
                 Some(&import_ctx)
             )
             .is_none(),
@@ -2768,347 +2611,6 @@ mod abi_register_state_fold_tests {
             "the op after the removed userop"
         );
     }
-
-    #[test]
-    fn dead_return_tail_instruction_with_forward_local_branch_is_pruned() {
-        let reg = |offset, size| Varnode {
-            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
-            offset,
-            size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let cst = |value: u64, size| Varnode {
-            space_id: 0,
-            offset: value,
-            size,
-            is_constant: true,
-            constant_val: value as i64,
-        };
-        let rax = reg(0x00, 8);
-        let fpu_status = reg(0x1002, 2);
-        let fpu_tag = reg(0x1004, 2);
-        let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
-            seq_num,
-            address,
-            opcode,
-            output,
-            inputs,
-            asm_mnemonic: None,
-        };
-        let func = PcodeFunction {
-            blocks: vec![PcodeBasicBlock {
-                index: 0,
-                start_address: 0x1000,
-                successors: vec![],
-                ops: vec![
-                    // Entry instruction writes the live return register RAX.
-                    mk_op(
-                        0,
-                        0x1000,
-                        PcodeOpcode::Copy,
-                        Some(rax.clone()),
-                        vec![cst(7, 8)],
-                    ),
-                    // Dead x87-like epilogue instruction with a strictly forward
-                    // instruction-local branch writing only non-live-out regs.
-                    mk_op(
-                        1,
-                        0x1004,
-                        PcodeOpcode::CBranch,
-                        None,
-                        vec![cst(2, 4), cst(1, 1)],
-                    ),
-                    mk_op(
-                        2,
-                        0x1004,
-                        PcodeOpcode::Copy,
-                        Some(fpu_status.clone()),
-                        vec![cst(0x41, 2)],
-                    ),
-                    mk_op(
-                        3,
-                        0x1004,
-                        PcodeOpcode::Copy,
-                        Some(fpu_tag),
-                        vec![cst(0xffff, 2)],
-                    ),
-                    // Return instruction.
-                    mk_op(4, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
-                ],
-            }],
-        };
-
-        let mut options = MlilPreviewOptions::default();
-        options.sla_register_map = Some(
-            [
-                ((0x00, 8), "RAX".to_string()),
-                ((0x1002, 2), "FPUStatusWord".to_string()),
-                ((0x1004, 2), "FPUTagWord".to_string()),
-            ]
-            .into_iter()
-            .collect(),
-        );
-        options.cspec_return_offset = Some(0x00);
-        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
-
-        let pruned = prune_dead_return_tail_instructions(&func, None, &options)
-            .expect("dead return-tail instruction should be pruned");
-        let ops = &pruned.blocks[0].ops;
-        assert!(ops.iter().any(|op| op.output.as_ref() == Some(&rax)));
-        assert!(ops.iter().all(|op| op.output.as_ref() != Some(&fpu_status)));
-        assert_eq!(ops.last().unwrap().opcode, PcodeOpcode::Return);
-    }
-
-    #[test]
-    fn return_tail_instruction_writing_live_return_register_is_kept() {
-        let reg = |offset, size| Varnode {
-            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
-            offset,
-            size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let cst = |value: u64, size| Varnode {
-            space_id: 0,
-            offset: value,
-            size,
-            is_constant: true,
-            constant_val: value as i64,
-        };
-        let rax = reg(0x00, 8);
-        let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
-            seq_num,
-            address,
-            opcode,
-            output,
-            inputs,
-            asm_mnemonic: None,
-        };
-        let func = PcodeFunction {
-            blocks: vec![PcodeBasicBlock {
-                index: 0,
-                start_address: 0x1000,
-                successors: vec![],
-                ops: vec![
-                    mk_op(
-                        0,
-                        0x1000,
-                        PcodeOpcode::Copy,
-                        Some(rax.clone()),
-                        vec![cst(1, 8)],
-                    ),
-                    mk_op(1, 0x1004, PcodeOpcode::Copy, Some(rax), vec![cst(42, 8)]),
-                    mk_op(2, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
-                ],
-            }],
-        };
-
-        let mut options = MlilPreviewOptions::default();
-        options.sla_register_map = Some([((0x00, 8), "RAX".to_string())].into_iter().collect());
-        options.cspec_return_offset = Some(0x00);
-        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
-
-        assert!(prune_dead_return_tail_instructions(&func, None, &options).is_none());
-    }
-
-    /// `fldt 8(%rsp); fabs; ret` returns through `ST0`, which the x86-64 spec's
-    /// output list does not name; `%xmm1` carries the second half of a
-    /// `struct { double, double }` and only its upper lane may be written.
-    #[test]
-    fn return_tail_keeps_every_register_that_can_carry_a_result() {
-        let reg = |offset, size| Varnode {
-            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
-            offset,
-            size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let cst = |value: u64, size| Varnode {
-            space_id: 0,
-            offset: value,
-            size,
-            is_constant: true,
-            constant_val: value as i64,
-        };
-        let rax = reg(0x00, 8);
-        let rdx = reg(0x10, 8);
-        let st0 = reg(0x1100, 10);
-        let xmm1_high = reg(0x1248, 8);
-        let rcx = reg(0x08, 8);
-        let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
-            seq_num,
-            address,
-            opcode,
-            output,
-            inputs,
-            asm_mnemonic: None,
-        };
-        let func = PcodeFunction {
-            blocks: vec![PcodeBasicBlock {
-                index: 0,
-                start_address: 0x1000,
-                successors: vec![],
-                ops: vec![
-                    mk_op(0, 0x1000, PcodeOpcode::Copy, Some(rax), vec![cst(1, 8)]),
-                    mk_op(
-                        1,
-                        0x1004,
-                        PcodeOpcode::Copy,
-                        Some(rdx.clone()),
-                        vec![cst(2, 8)],
-                    ),
-                    mk_op(
-                        2,
-                        0x1008,
-                        PcodeOpcode::Copy,
-                        Some(st0.clone()),
-                        vec![cst(0, 10)],
-                    ),
-                    mk_op(
-                        3,
-                        0x100c,
-                        PcodeOpcode::Copy,
-                        Some(xmm1_high.clone()),
-                        vec![cst(0, 8)],
-                    ),
-                    mk_op(
-                        4,
-                        0x1010,
-                        PcodeOpcode::Copy,
-                        Some(rcx.clone()),
-                        vec![cst(0, 8)],
-                    ),
-                    mk_op(5, 0x1014, PcodeOpcode::Return, None, vec![cst(0, 8)]),
-                ],
-            }],
-        };
-
-        let mut options = MlilPreviewOptions::default();
-        options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
-        options.sla_register_map = Some(
-            [
-                ((0x00, 8), "RAX".to_string()),
-                ((0x10, 8), "RDX".to_string()),
-                ((0x1100, 10), "ST0".to_string()),
-                ((0x1240, 16), "XMM1".to_string()),
-                ((0x08, 8), "RCX".to_string()),
-            ]
-            .into_iter()
-            .collect(),
-        );
-        options.cspec_return_offset = Some(0x00);
-        options.cspec_return_live_outs = Some(vec![(0x00, 8), (0x10, 8), (0x1240, 8)]);
-
-        let pruned = prune_dead_return_tail_instructions(&func, None, &options)
-            .expect("RCX carries no result and is not read before the return");
-        let writes = |vn: &Varnode| {
-            pruned.blocks[0]
-                .ops
-                .iter()
-                .any(|op| op.output.as_ref() == Some(vn))
-        };
-        assert!(writes(&rdx));
-        assert!(writes(&st0));
-        assert!(writes(&xmm1_high));
-        assert!(!writes(&rcx));
-
-        // A spec that does not say where results go proves nothing dead.
-        options.cspec_return_live_outs = None;
-        assert!(prune_dead_return_tail_instructions(&func, None, &options).is_none());
-    }
-
-    #[test]
-    fn return_tail_keeps_direct_ram_write_and_value_userop() {
-        let reg = |offset, size| Varnode {
-            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
-            offset,
-            size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let ram = |offset, size| Varnode {
-            // Space 3 is RAM in Rust-Sleigh numbering (collides with legacy UNIQUE_SPACE_ID).
-            space_id: 3,
-            offset,
-            size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        let cst = |value: u64, size| Varnode {
-            space_id: 0,
-            offset: value,
-            size,
-            is_constant: true,
-            constant_val: value as i64,
-        };
-        let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
-            seq_num,
-            address,
-            opcode,
-            output,
-            inputs,
-            asm_mnemonic: None,
-        };
-        let ram_func = PcodeFunction {
-            blocks: vec![PcodeBasicBlock {
-                index: 0,
-                start_address: 0x1000,
-                successors: vec![],
-                ops: vec![
-                    mk_op(
-                        0,
-                        0x1000,
-                        PcodeOpcode::Copy,
-                        Some(reg(0x00, 8)),
-                        vec![cst(1, 8)],
-                    ),
-                    // Direct RAM-space write (x86 RIP-relative `mov [rip+disp], 5`).
-                    mk_op(
-                        1,
-                        0x1004,
-                        PcodeOpcode::Copy,
-                        Some(ram(0x202458, 4)),
-                        vec![cst(5, 4)],
-                    ),
-                    mk_op(2, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
-                ],
-            }],
-        };
-        let userop_func = PcodeFunction {
-            blocks: vec![PcodeBasicBlock {
-                index: 0,
-                start_address: 0x1000,
-                successors: vec![],
-                ops: vec![
-                    mk_op(
-                        0,
-                        0x1000,
-                        PcodeOpcode::Copy,
-                        Some(reg(0x00, 8)),
-                        vec![cst(1, 8)],
-                    ),
-                    // Pure userop (`vsetvl`) that sets stateful side registers.
-                    mk_op(
-                        1,
-                        0x1004,
-                        PcodeOpcode::ValueUserOp,
-                        Some(reg(0x400, 8)),
-                        vec![cst(1, 4), reg(0x08, 8)],
-                    ),
-                    mk_op(2, 0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
-                ],
-            }],
-        };
-
-        let mut options = MlilPreviewOptions::default();
-        options.sla_register_map = Some([((0x00, 8), "RAX".to_string())].into_iter().collect());
-        options.cspec_return_offset = Some(0x00);
-        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
-
-        assert!(prune_dead_return_tail_instructions(&ram_func, None, &options).is_none());
-        assert!(prune_dead_return_tail_instructions(&userop_func, None, &options).is_none());
-    }
 }
 
 #[cfg(test)]
@@ -3191,71 +2693,5 @@ mod return_thunk_tests {
             )
             .is_none()
         );
-    }
-}
-
-fn register_spaces(pcode: &PcodeFunction) -> Vec<u64> {
-    let mut reg_spaces: Vec<u64> = Vec::new();
-    let registers = pcode
-        .blocks
-        .iter()
-        .flat_map(|block| &block.ops)
-        .flat_map(|op| op.output.iter().chain(&op.inputs))
-        .filter(|vn| !vn.is_constant && fission_pcode_ir::space::is_register_space_id(vn.space_id));
-    for vn in registers {
-        if !reg_spaces.contains(&vn.space_id) {
-            reg_spaces.push(vn.space_id);
-        }
-    }
-    reg_spaces
-}
-fn status_constant(
-    op: &PcodeOp,
-    output: &Varnode,
-    consts: &HashMap<(u64, u32), u64>,
-) -> Option<u64> {
-    let value = |vn: &Varnode| status_operand(vn, consts);
-    match (op.opcode, op.inputs.as_slice()) {
-        (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [src]) => {
-            Some(status_width(value(src)?, output.size))
-        }
-        (PcodeOpcode::IntSExt, [src]) => {
-            let raw = value(src)?;
-            let signed = match src.size {
-                1..=7 => {
-                    let shift = 64 - src.size * 8;
-                    (((raw << shift) as i64) >> shift) as u64
-                }
-                _ => raw,
-            };
-            Some(status_width(signed, output.size))
-        }
-        (PcodeOpcode::IntXor, [lhs, rhs])
-            if !lhs.is_constant
-                && lhs.space_id == rhs.space_id
-                && lhs.offset == rhs.offset
-                && lhs.size == rhs.size =>
-        {
-            Some(0)
-        }
-        (PcodeOpcode::IntXor, [lhs, rhs]) => Some(value(lhs)? ^ value(rhs)?),
-        _ => None,
-    }
-}
-
-fn status_operand(vn: &Varnode, consts: &HashMap<(u64, u32), u64>) -> Option<u64> {
-    if vn.is_constant {
-        return Some(vn.constant_val as u64);
-    }
-    if !crate::midend::is_register_space_id(vn.space_id) {
-        return None;
-    }
-    consts.get(&(vn.offset, vn.size)).copied()
-}
-fn status_width(value: u64, size: u32) -> u64 {
-    if size < 8 {
-        value & ((1u64 << (size * 8)) - 1)
-    } else {
-        value
     }
 }

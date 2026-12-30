@@ -273,11 +273,10 @@ pub fn build_raw_hir(
     let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
     let pcode = folded.as_ref().unwrap_or(pcode);
-    let pruned = super::cfg::prune_dead_return_tail_instructions(pcode, binary, options);
-    let pcode = pruned.as_ref().unwrap_or(pcode);
     let cond_noreturn = super::cfg::truncate_blocks_at_proven_conditional_noreturn_calls(
         pcode,
         options,
+        binary,
         type_context,
     );
     let pcode = cond_noreturn.as_ref().unwrap_or(pcode);
@@ -427,16 +426,19 @@ fn render_mlil_preview_with_binary_and_context_output(
     let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
     let pcode = folded.as_ref().unwrap_or(pcode);
-    let pruned = super::cfg::prune_dead_return_tail_instructions(pcode, binary, &effective_options);
-    let pcode = pruned.as_ref().unwrap_or(pcode);
     let cond_noreturn = super::cfg::truncate_blocks_at_proven_conditional_noreturn_calls(
         pcode,
         &effective_options,
+        binary,
         type_context,
     );
     let pcode = cond_noreturn.as_ref().unwrap_or(pcode);
-    let noreturn_call_sites =
-        super::cfg::proven_conditional_noreturn_call_sites(pcode, &effective_options, type_context);
+    let noreturn_call_sites = super::cfg::proven_conditional_noreturn_call_sites(
+        pcode,
+        &effective_options,
+        binary,
+        type_context,
+    );
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
