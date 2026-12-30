@@ -1380,18 +1380,7 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
 /// Runs `run` as for a body FCS nested, with `g` known as file-scope storage
 /// or as nothing in particular.
 fn in_decided_body<T>(g_is_global: bool, run: impl FnOnce() -> T) -> T {
-    use crate::pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
-    let storage_names = g_is_global.then(|| "g".to_string());
-    let context = NormalizeContext {
-        global_symbols: Some(GlobalSymbolContext {
-            storage_names: storage_names.into_iter().collect(),
-            ..Default::default()
-        }),
-        calls_change_storage: true,
-        ..Default::default()
-    };
-    let _guard = NormalizeContextGuard::install(&context);
-    run()
+    crate::pipeline::with_storage_context(g_is_global, true, run)
 }
 
 fn guard_on_g(body: Vec<PreHirStmt>) -> PreHirStmt {
@@ -1464,4 +1453,40 @@ fn a_diamond_that_writes_a_global_is_kept() {
         let changed = in_decided_body(g_is_global, || apply_iblock_phi_elimination(&mut stmts));
         assert_eq!(changed, folded, "g is a global: {g_is_global}; {stmts:#?}");
     }
+}
+
+/// `if (c) x = v; else x = (uchar)w;` with a 64-bit `v`: the ternary takes the
+/// wider arm's type, or the cast's `u8` would cut `v`.
+#[test]
+fn a_ternary_fold_takes_the_width_of_its_wider_arm() {
+    let assign = |rhs: PreHirExpr| {
+        vec![PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("x".to_string()),
+            rhs,
+        }]
+    };
+    let narrow = PreHirExpr::Cast {
+        ty: int(8),
+        expr: Box::new(PreHirExpr::Var("w".to_string())),
+    };
+    let mut stmts = vec![PreHirStmt::If {
+        origin: Default::default(),
+        cond: PreHirExpr::Var("c".to_string()),
+        then_body: assign(PreHirExpr::Var("v".to_string())).into(),
+        else_body: assign(narrow).into(),
+    }];
+
+    let types = ["v", "w", "x"]
+        .into_iter()
+        .map(|name| (name.to_string(), int(64)))
+        .collect();
+    assert!(conditional_select_pass(&mut stmts, Some(&types)));
+    assert!(
+        matches!(
+            &stmts[..],
+            [PreHirStmt::Assign { rhs: PreHirExpr::Select { ty, .. }, .. }] if *ty == int(64)
+        ),
+        "{stmts:?}"
+    );
 }

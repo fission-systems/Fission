@@ -354,6 +354,20 @@ fn should_drop_inner_scalar_cast(
         return false;
     }
 
+    // Until `canonicalize_extension_binding_casts` runs, a widening cast also
+    // names its extension by its destination (`INT_SEXT` is lowered to a
+    // signed cast, `INT_ZEXT` to an unsigned one). A fold must mean the same
+    // under that reading as under C's: when `(outer)x` widens a source that
+    // `inner` had already extended, `outer` must have the source's signedness,
+    // or `(u64)(i32)(i8)x` becomes `(u64)(i8)x` and prints as `(u64)(u8)x`.
+    if let Some((source_bits, source_signed)) = scalar_cast_signature(source_ty)
+        && outer_bits > source_bits
+        && inner_bits > source_bits
+        && (outer_signed != source_signed || inner_signed != source_signed)
+    {
+        return false;
+    }
+
     if outer_bits < inner_bits {
         return true;
     }
@@ -374,6 +388,13 @@ fn should_drop_inner_scalar_cast(
         return false;
     };
     if source_bits > inner_bits {
+        return false;
+    }
+    // Dropping `inner` changes the width at which the sign/zero extension
+    // stops when `source_bits < inner_bits`: `(u64)(i32)(i8)x` sign-extends
+    // to 32 bits and then zero-extends to 64 (`0x0000_0000_FFFF_FF80`),
+    // whereas `(u64)(i8)x` sign-extends all the way to 64 bits.
+    if source_bits < inner_bits && outer_signed != inner_signed {
         return false;
     }
     source_signed == inner_signed
@@ -427,6 +448,10 @@ mod tests {
             };
             v & mask(to)
         }
+        // The builder's reading: a widening cast extends by its destination.
+        fn ir_cast(v: u64, from: u32, to: u32, to_signed: bool) -> u64 {
+            cast(v, from, to_signed, to)
+        }
         let (mut folded, mut refused) = (0, 0);
         for sb in [2u32, 4, 8] {
             for ss in [false, true] {
@@ -448,6 +473,18 @@ mod tests {
                                 assert!(
                                     !drop || preserved,
                                     "unsound fold: source=({sb},{ss}) inner=({ib},{is}) outer=({ob},{os})"
+                                );
+                                let preserved_by_destination = (0..(1u64 << sb)).all(|x| {
+                                    ir_cast(ir_cast(x, sb, ib, is), ib, ob, os)
+                                        == ir_cast(x, sb, ob, os)
+                                });
+                                // An extension that disagrees with its source is
+                                // already two readings before any fold.
+                                let one_reading = ib <= sb || is == ss;
+                                assert!(
+                                    !drop || !one_reading || preserved_by_destination,
+                                    "fold changes the destination reading: source=({sb},{ss}) \
+                                     inner=({ib},{is}) outer=({ob},{os})"
                                 );
                                 if drop {
                                     folded += 1;
@@ -481,6 +518,11 @@ mod tests {
         // Outer narrower than inner: only the low bits of the source remain.
         assert!(drop((32, false), (16, false), (8, false)));
         assert!(drop((32, false), (64, true), (8, false)));
+        // An extended source under an outer cast of the other signedness:
+        // `(u64)(i8)x` would be read back as a zero extension of the byte.
+        assert!(!drop((8, true), (32, true), (64, false)));
+        assert!(!drop((8, false), (32, false), (64, true)));
+        assert!(!drop((8, true), (64, true), (32, false)));
         // A truncating intermediate under a widening cast: refused.
         assert!(!drop((32, false), (16, false), (64, false)));
         assert!(!drop((32, true), (16, true), (64, true)));
@@ -488,6 +530,10 @@ mod tests {
         assert!(!drop((32, true), (8, true), (16, true)));
         // A signedness-changing intermediate: refused.
         assert!(!drop((32, true), (32, false), (64, false)));
+        // A widening intermediate whose signedness differs from the outer
+        // widening cast: refused so destination-signedness IR keeps both
+        // extensions (e.g. `(u64)(i32)(i8)x` != `(u64)(i8)x`).
+        assert!(!drop((8, true), (32, true), (64, false)));
         // An unknown source proves nothing about the intermediate.
         assert!(!should_drop_inner_scalar_cast(
             &int_ty(64, false),

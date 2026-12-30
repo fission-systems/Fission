@@ -145,7 +145,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             ..
         } => {
             out.push_str(&pad);
-            out.push_str(&format!("switch ({}) {{\n", print_expr_with_ctx(expr, ctx)));
+            out.push_str(&format!("switch ({}) {{\n", print_tested_expr(expr, ctx)));
             for (c_idx, case) in cases.iter().enumerate() {
                 let next_label = if c_idx + 1 < cases.len() {
                     let next_case_body = &cases[c_idx + 1].body;
@@ -229,16 +229,13 @@ pub(super) fn print_stmt_with_indent_ctx(
                     out.push_str(&pad);
                     out.push_str(&format!(
                         "if ({}) goto {label};\n",
-                        print_expr_prec_ctx(cond, 0, 0, ctx)
+                        print_tested_expr(cond, ctx)
                     ));
                     return;
                 }
             }
             out.push_str(&pad);
-            out.push_str(&format!(
-                "if ({}) {{\n",
-                print_expr_prec_ctx(cond, 0, 0, ctx)
-            ));
+            out.push_str(&format!("if ({}) {{\n", print_tested_expr(cond, ctx)));
             for s in then_body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
@@ -259,10 +256,7 @@ pub(super) fn print_stmt_with_indent_ctx(
         }
         HirStmt::While { cond, body, .. } => {
             out.push_str(&pad);
-            out.push_str(&format!(
-                "while ({}) {{\n",
-                print_expr_prec_ctx(cond, 0, 0, ctx)
-            ));
+            out.push_str(&format!("while ({}) {{\n", print_tested_expr(cond, ctx)));
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
@@ -281,10 +275,7 @@ pub(super) fn print_stmt_with_indent_ctx(
                 trace.origins(stmt.origin().address().as_slice(), out);
             }
             out.push_str(&pad);
-            out.push_str(&format!(
-                "}} while ({});\n",
-                print_expr_prec_ctx(cond, 0, 0, ctx)
-            ));
+            out.push_str(&format!("}} while ({});\n", print_tested_expr(cond, ctx)));
         }
         HirStmt::For {
             init,
@@ -301,7 +292,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             }
             out.push_str("; ");
             if let Some(c) = cond {
-                out.push_str(&print_expr_prec_ctx(c, 0, 0, ctx));
+                out.push_str(&print_tested_expr(c, ctx));
             }
             out.push_str("; ");
             if let Some(u) = update {

@@ -587,6 +587,12 @@ jobs:
       os: macos-latest
       crates: "fission-midend-structuring,fission-midend-ssa,fission-pcode,fission-loader"
       profile: debug
+      # Split by package: part 1 runs fission-pcode alone (and saves the macOS
+      # rust-cache, since it depends on all three others); part 2 runs the
+      # other three in parallel instead of waiting behind fission-pcode.
+      parallel_lanes: true
+      partitions: 2
+      partition_by_package: true
       evidence_name: macos
 
   platform-debugger:

@@ -410,12 +410,9 @@ impl<'a> PreviewBuilder<'a> {
         let has_named_load = self.has_a_named_load();
         for admitted in [every, temporary] {
             let mut trial = self.clone();
-            let result = with_isolated_register_origins(|| {
-                let planned = trial.try_prepare_ssa_emission(checked, admitted)
-                    && (!has_named_load || self.plans_without_named_loads(checked, admitted));
-                Ok::<_, MlilPreviewError>(planned.then_some(trial))
-            });
-            if let Ok(Some(trial)) = result {
+            let planned = trial.try_prepare_ssa_emission(checked, admitted)
+                && (!has_named_load || self.plans_without_named_loads(checked, admitted));
+            if planned {
                 *self = trial;
                 return;
             }
@@ -435,12 +432,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let mut trial = self.clone();
         trial.ssa_emission.without_named_loads = true;
-        matches!(
-            with_discarded_register_origins(|| Ok::<_, MlilPreviewError>(
-                trial.try_prepare_ssa_emission(checked, admitted)
-            )),
-            Ok(true)
-        )
+        trial.try_prepare_ssa_emission(checked, admitted)
     }
 
     /// How many storages the plan of this function emits.
@@ -670,10 +662,21 @@ impl<'a> PreviewBuilder<'a> {
                 return false;
             }};
         }
-        if !self.irreducible_edges.is_empty()
-            || !self.virtual_block_map.is_empty()
-            || self.successors != self.heritage_successors
-        {
+        let only_irreducible_pruned = self
+            .successors
+            .iter()
+            .zip(self.heritage_successors.iter())
+            .enumerate()
+            .all(|(src, (succs, h_succs))| {
+                h_succs
+                    .iter()
+                    .filter(|&&dst| !self.irreducible_edges.contains(&(src, dst)))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    == *succs
+            })
+            && self.successors.len() == self.heritage_successors.len();
+        if !self.virtual_block_map.is_empty() || !only_irreducible_pruned {
             discard!();
         }
         #[cfg(any(test, debug_assertions))]
@@ -758,7 +761,7 @@ impl<'a> PreviewBuilder<'a> {
                         },
                     );
                     if is_register {
-                        record_register_origin(&name, storage.offset, storage.size);
+                        self.record_register_origin(&name, storage.offset, storage.size);
                     }
                     group_bindings.insert(high, name.clone());
                     name
@@ -835,7 +838,7 @@ impl<'a> PreviewBuilder<'a> {
         // escape as a partially applied naming/copy plan.
         let mut probe = self.clone();
         let pcode = self.pcode;
-        let valid = with_discarded_register_origins(|| {
+        let valid: Result<Option<_>, MlilPreviewError> = (|| {
             let mut bodies = Vec::new();
             let mut terminators = Vec::new();
             for block in &pcode.blocks {
@@ -843,10 +846,8 @@ impl<'a> PreviewBuilder<'a> {
                 terminators.push(probe.lower_block_terminator(block.index as usize)?);
             }
             let initialized = probe.ssa_emitted_bindings_are_initialized(&bodies, &terminators);
-            Ok::<_, MlilPreviewError>(
-                initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)),
-            )
-        });
+            Ok(initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)))
+        })();
         let Ok(Some(dead_pieces)) = valid else {
             discard!();
         };
@@ -1109,8 +1110,15 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    /// Whether the operation replaces the registers a call clobbers. The
-    /// scalar SSA has no definition for that.
+    /// Whether emission takes the operation for one that replaces the
+    /// registers a call clobbers, which the scalar SSA has no definition for.
+    ///
+    /// Every `CALLOTHER` counts, an ordered user operation too although it
+    /// keeps the registers: with storages live across one admitted, a loop
+    /// around it prints through the plan, with copies of its parameters and
+    /// split or zero-extended values
+    /// (docs/proposals/2026-12-25-userop-effect-classes.md). Admission across
+    /// them is `values_crossing_barriers`, which counts every one as well.
     fn ssa_op_is_call_barrier(&self, block: &crate::PcodeBasicBlock, op_idx: usize) -> bool {
         match block.ops[op_idx].opcode {
             PcodeOpcode::Call | PcodeOpcode::CallInd => true,
@@ -1285,7 +1293,7 @@ impl<'a> PreviewBuilder<'a> {
                 initializer: Some(ssa_piece_view(upper, storage.size)),
             },
         );
-        record_register_origin(&name, storage.offset, storage.size);
+        self.record_register_origin(&name, storage.offset, storage.size);
         Some(name)
     }
 
@@ -1693,7 +1701,7 @@ impl<'a> PreviewBuilder<'a> {
                 use_site,
                 &mut HashSet::default(),
             ),
-            Some((StackBase::Rsp, offset)) if offset > self.stack_frame_size
+            Some((StackBase::Rsp, offset)) if offset > self.frame.stack_frame_size
         )
     }
 
@@ -1748,10 +1756,12 @@ impl<'a> PreviewBuilder<'a> {
         {
             return true;
         }
+        let value_size = self.scalar_ssa.values[value.0 as usize].storage.size;
         let mut judged = None;
-        let observable = uses.readers(value).iter().any(|(site, _)| {
-            // An input holding the value in two pieces is listed twice.
-            if judged.replace(*site) == Some(*site) {
+        let observable = uses.readers(value).iter().any(|(site, byte_offset)| {
+            // An input holding the value in two pieces is listed twice; keep
+            // the piece offset so distinct slices are checked independently.
+            if judged.replace((*site, *byte_offset)) == Some((*site, *byte_offset)) {
                 return false;
             }
             let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
@@ -1769,6 +1779,12 @@ impl<'a> PreviewBuilder<'a> {
             if binary_op_folds_to_constant_zero(op) {
                 return false;
             }
+            // An `IntAnd` whose constant mask zeroes every bit of this piece
+            // does not observe the piece (e.g. `andi a0, a0, 7` zeroes the
+            // upper 32-bit lane of a 64-bit parameter register).
+            if self.int_and_masks_out_piece(*site, *byte_offset, value_size) {
+                return false;
+            }
             if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
                 if let Some(outputs) = self.scalar_ssa.operation_outputs.get(&SsaOpSite {
                     block: site.block,
@@ -1782,6 +1798,103 @@ impl<'a> PreviewBuilder<'a> {
             true
         });
         observable
+    }
+
+    fn int_and_masks_out_piece(&self, site: SsaUseSite, byte_offset: u32, piece_size: u32) -> bool {
+        let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+        if op.opcode != PcodeOpcode::IntAnd || op.inputs.len() != 2 {
+            return false;
+        }
+        let other_idx = match site.input {
+            0 => 1,
+            1 => 0,
+            _ => return false,
+        };
+        let input_vn = &op.inputs[site.input as usize];
+        let other_vn = &op.inputs[other_idx];
+        if input_vn.size == 0
+            || input_vn.size > 8
+            || other_vn.size != input_vn.size
+            || piece_size == 0
+            || piece_size > 8
+        {
+            return false;
+        }
+        let Some(mask) = self.resolve_unsigned_const_bits_at(
+            other_vn,
+            Some(LoweringSite {
+                block_idx: site.block as usize,
+                op_idx: site.op as usize,
+            }),
+            &mut HashSet::default(),
+        ) else {
+            return false;
+        };
+        let shift = self.ssa_piece_shift(input_vn.size, byte_offset, piece_size);
+        let width_bits = piece_size.saturating_mul(8);
+        if shift >= 64 {
+            return false;
+        }
+        let lane_mask = if width_bits >= 64 {
+            u64::MAX
+        } else {
+            ((1u64 << width_bits) - 1) << shift
+        };
+        mask & lane_mask == 0
+    }
+
+    fn resolve_unsigned_const_bits_at(
+        &self,
+        vn: &Varnode,
+        use_site: Option<LoweringSite>,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Option<u64> {
+        let bits = vn.size.checked_mul(8)?;
+        if bits == 0 || bits > 64 {
+            return None;
+        }
+        let width_mask = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        if vn.is_constant {
+            return Some((vn.constant_val as u64) & width_mask);
+        }
+        if !is_register_space_id(vn.space_id) && !is_unique_space_id(vn.space_id) {
+            return None;
+        }
+        let key = VarnodeKey::from(vn);
+        if !visiting.insert(key.clone()) {
+            return None;
+        }
+        let resolved = self.lookup_def_site_at(vn, use_site).and_then(|(def, op)| {
+            let input = op.inputs.first()?;
+            match op.opcode {
+                PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => self
+                    .resolve_unsigned_const_bits_at(input, Some(def), visiting)
+                    .map(|val| val & width_mask),
+                PcodeOpcode::IntSExt => {
+                    let src_bits = input.size.checked_mul(8)?;
+                    if src_bits == 0 || src_bits > 64 {
+                        return None;
+                    }
+                    let val = self.resolve_unsigned_const_bits_at(input, Some(def), visiting)?;
+                    let sign_bit = 1u64 << (src_bits - 1);
+                    let extended = if val & sign_bit == 0 {
+                        val
+                    } else if src_bits == 64 {
+                        val
+                    } else {
+                        val | !((1u64 << src_bits) - 1)
+                    };
+                    Some(extended & width_mask)
+                }
+                _ => None,
+            }
+        });
+        visiting.remove(&key);
+        resolved
     }
 
     /// The value each block leaves in each emitted storage it writes: the
@@ -3065,8 +3178,12 @@ mod tests {
         }) {
             return true;
         }
+        let value_size = ssa.values[value.0 as usize].storage.size;
         ssa.operation_inputs.iter().any(|(site, pieces)| {
-            if !pieces.iter().any(|piece| piece.value == value) {
+            if !pieces.iter().any(|piece| {
+                piece.value == value
+                    && !builder.int_and_masks_out_piece(*site, piece.byte_offset, value_size)
+            }) {
                 return false;
             }
             let op = &builder.pcode.blocks[site.block as usize].ops[site.op as usize];
@@ -4275,5 +4392,100 @@ mod call_clobbered_admission_tests {
                 "{label}: the mismatch exit's `sbb | 1` must reach the join:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn int_and_with_constant_mask_does_not_observe_zeroed_upper_lane() {
+        let mk_vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mk_const = |val: u64, size| Varnode {
+            space_id: 0,
+            offset: val,
+            size,
+            is_constant: true,
+            constant_val: val as i64,
+        };
+        let mk_op = |seq_num, opcode, output, inputs| PcodeOp {
+            address: 0x1000 + u64::from(seq_num),
+            seq_num,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let reg_lo = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x2050, 4);
+        let reg_wide = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x2050, 8);
+        let tmp_mask = mk_vn(2, 0x11c00, 8);
+        let make_func = |mask: u64| PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    mk_op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(tmp_mask.clone()),
+                        vec![mk_const(mask, 8)],
+                    ),
+                    mk_op(
+                        1,
+                        PcodeOpcode::IntAnd,
+                        Some(reg_wide.clone()),
+                        vec![reg_wide.clone(), tmp_mask.clone()],
+                    ),
+                    // Split the register into 32-bit low/high lanes for scalar_ssa.
+                    mk_op(
+                        2,
+                        PcodeOpcode::Copy,
+                        Some(reg_lo.clone()),
+                        vec![mk_const(1, 4)],
+                    ),
+                ],
+            }],
+        };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            ..Default::default()
+        };
+        let upper_storage = SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x2054,
+            size: 4,
+        };
+        let lower_storage = SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x2050,
+            size: 4,
+        };
+
+        // Mask 0x7 zeroes bits 32..63, so only the low lane is observed.
+        let masked_pcode = make_func(0x7);
+        let masked_builder = PreviewBuilder::new(&masked_pcode, &options, None);
+        let upper_in = masked_builder.scalar_ssa.inputs[&upper_storage];
+        let lower_in = masked_builder.scalar_ssa.inputs[&lower_storage];
+        assert!(
+            !masked_builder.ssa_value_has_observable_use(upper_in),
+            "upper lane masked to zero by IntAnd must not be treated as observed"
+        );
+        assert!(
+            masked_builder.ssa_value_has_observable_use(lower_in),
+            "lower lane retained by mask 0x7 must remain observed"
+        );
+
+        // Negative control: mask 0x1_0000_0007 keeps bit 32, so upper lane IS observed.
+        let unmasked_pcode = make_func(0x1_0000_0007);
+        let unmasked_builder = PreviewBuilder::new(&unmasked_pcode, &options, None);
+        let upper_in = unmasked_builder.scalar_ssa.inputs[&upper_storage];
+        assert!(
+            unmasked_builder.ssa_value_has_observable_use(upper_in),
+            "upper lane kept by mask 0x1_0000_0007 must stay observed"
+        );
     }
 }

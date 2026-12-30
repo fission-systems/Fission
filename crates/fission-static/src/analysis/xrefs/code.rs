@@ -44,6 +44,32 @@ pub(in crate::analysis) fn visit_code_flow_xrefs_reusing(
     });
 }
 
+/// The references the full index takes from the executable sections, read by
+/// the sweep that projects the flow edges, for
+/// [`super::XrefDatabase::from_collected`].
+pub(in crate::analysis) struct CollectedReferences {
+    /// In the order the index adds them.
+    pub(super) xrefs: Vec<Xref>,
+    pub(super) scanned: CodeScanCoverage,
+}
+
+/// [`visit_code_flow_xrefs_reusing`], also keeping what the full index reads
+/// from the same instructions, so that building it needs no second decode.
+pub(in crate::analysis) fn visit_code_flow_xrefs_collecting(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    reuse: Option<&InstructionReuse>,
+    mut visit: impl FnMut(Xref),
+) -> CollectedReferences {
+    let scope = IndexScope::of(binary);
+    let mut xrefs = Vec::new();
+    let scanned = scan_executable_code_reusing(binary, frontend, reuse, |instruction| {
+        visit_instruction_xrefs(&instruction, None, None, &mut visit);
+        scope.visit(&instruction, |xref| xrefs.push(xref));
+    });
+    CollectedReferences { xrefs, scanned }
+}
+
 /// What the full index judges an instruction's references by.
 pub(super) struct IndexScope {
     /// Every address the image maps, so a data reference can be judged by
@@ -89,6 +115,9 @@ thread_local! {
     /// Lifted instructions the last sweep this thread started was offered.
     pub(in crate::analysis) static SWEEP_OFFERED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// Sweeps of the executable sections this thread started.
+    pub(super) static SWEEPS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn scan_executable_code_reusing(
@@ -99,6 +128,8 @@ pub(super) fn scan_executable_code_reusing(
 ) -> CodeScanCoverage {
     #[cfg(test)]
     SWEEP_OFFERED.with(|offered| offered.set(reuse.map_or(0, InstructionReuse::len)));
+    #[cfg(test)]
+    SWEEPS.with(|sweeps| sweeps.set(sweeps.get() + 1));
     let mut coverage = CodeScanCoverage::default();
     for section in binary.executable_sections() {
         if section.file_size == 0 {

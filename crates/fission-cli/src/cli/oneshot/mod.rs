@@ -7,6 +7,7 @@ mod assessment;
 mod binary_info;
 mod call;
 mod callgraph;
+mod compile;
 #[cfg(feature = "debugger")]
 mod debug;
 mod debug_bundle_extra;
@@ -15,6 +16,7 @@ mod debug_decomp;
 mod debug_provider;
 #[cfg(feature = "debugger")]
 mod debug_session;
+mod decomp_dir;
 mod disasm;
 pub mod embed;
 mod evidence;
@@ -65,6 +67,7 @@ use patch::run_patch;
 use pcode_stages::emit_pcode_stages;
 use pcode_topology::emit_pcode_topology;
 use raw_pcode::emit_raw_pcode;
+use rust_decomp::hooks::{Hooks, Phase, say};
 use rust_decomp::run_decompilation_rust_sleigh;
 pub use search::SearchQuery;
 use search::run_search;
@@ -109,7 +112,10 @@ fn command_needs_packer_warning(cli: &OneShotArgs) -> bool {
     true
 }
 
-fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::DetectionResult {
+fn warn_if_packed_or_protected(
+    binary: &LoadedBinary,
+    hooks: &Hooks,
+) -> fission_loader::DetectionResult {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
         .detections
@@ -133,9 +139,12 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::Detecti
             None => d.name.clone(),
         })
         .collect();
-    eprintln!(
-        "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
-        names.join(", ")
+    say(
+        hooks,
+        &format!(
+            "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
+            names.join(", ")
+        ),
     );
     let statically_unpackable = binary
         .packing
@@ -145,8 +154,9 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) -> fission_loader::Detecti
             p.unpack_support == fission_loader::loader::packers::UnpackSupport::Static
         });
     if statically_unpackable && binary.unpacked_from.is_none() {
-        eprintln!(
-            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
+        say(
+            hooks,
+            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program.",
         );
     }
     detection
@@ -190,6 +200,30 @@ fn run() -> Result<()> {
     result
 }
 
+fn dispatch_resource_status(json: bool, verbose: bool, verify: bool) -> Result<()> {
+    if verbose || std::env::var_os("RUST_LOG").is_some() {
+        let mut logging_options =
+            fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
+        logging_options.level = if verbose { "info" } else { "warn" }.to_string();
+        logging_options.include_span_events = verbose;
+        fission_core::logging::init_with_options(logging_options);
+    }
+
+    let Err(error) = crate::cli::resources::print_resources_status(json, verify) else {
+        return Ok(());
+    };
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+    {
+        return Ok(());
+    }
+    Err(match fission_core::logging::span_trace_context() {
+        Some(context) => error.context(context),
+        None => error,
+    })
+}
+
 fn dispatch(parsed: ParsedInvocation) -> Result<()> {
     match parsed {
         ParsedInvocation::ResourcesNotices { json } => {
@@ -204,30 +238,11 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
                 other => other,
             }
         }
-        ParsedInvocation::ResourcesStatus { json, verbose } => {
-            if verbose || std::env::var_os("RUST_LOG").is_some() {
-                let mut logging_options = fission_core::logging::LoggingOptions::from_config(
-                    &fission_core::CONFIG.logging,
-                );
-                logging_options.level = if verbose { "info" } else { "warn" }.to_string();
-                logging_options.include_span_events = verbose;
-                fission_core::logging::init_with_options(logging_options);
-            }
-
-            if let Err(error) = crate::cli::resources::print_resources_status(json) {
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
-                {
-                    return Ok(());
-                }
-                return Err(match fission_core::logging::span_trace_context() {
-                    Some(context) => error.context(context),
-                    None => error,
-                });
-            }
-            Ok(())
-        }
+        ParsedInvocation::ResourcesStatus {
+            json,
+            verbose,
+            verify,
+        } => dispatch_resource_status(json, verbose, verify),
         #[cfg(not(feature = "script"))]
         ParsedInvocation::Script(invocation) => {
             let _ = invocation;
@@ -275,6 +290,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         }
         ParsedInvocation::Sandbox(args) => run_sandbox(args),
         ParsedInvocation::Verify(args) => run_verify(args),
+        ParsedInvocation::DecompDir(args) => decomp_dir::run_decomp_dir(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
@@ -284,6 +300,7 @@ fn dispatch(parsed: ParsedInvocation) -> Result<()> {
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
+        ParsedInvocation::Compile(args) => compile::run(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
 }
@@ -1459,6 +1476,51 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+fn emit_sandbox_report(
+    report: &fission_emulator::SandboxMetricsReport,
+    metrics_out: Option<std::path::PathBuf>,
+    json: bool,
+    termination: Option<String>,
+) -> Result<()> {
+    // On stderr in every mode: after the guest's own console output for a
+    // person, and beside the JSON document (which carries the same warnings)
+    // for a program.
+    for warning in &report.warnings {
+        eprintln!(
+            "warning [{}]: the verdict may be wrong: {}",
+            warning.code, warning.message
+        );
+    }
+
+    if let Some(path) = metrics_out {
+        let json = report
+            .to_json_pretty()
+            .context("serialize sandbox metrics report")?;
+        std::fs::write(&path, json)
+            .with_context(|| format!("write metrics to {}", path.display()))?;
+        tracing::info!("Wrote sandbox metrics to {}", path.display());
+    }
+    if json {
+        println!(
+            "{}",
+            report
+                .to_json_pretty()
+                .context("serialize sandbox metrics report")?
+        );
+    } else if let Some(message) = termination {
+        eprintln!("{message}");
+    }
+    Ok(())
+}
+
+fn guest_termination(signal: Option<i32>, code: Option<u32>) -> Option<String> {
+    match (signal, code) {
+        (Some(sig), _) => Some(format!("guest terminated by signal {sig}")),
+        (_, Some(code)) => Some(format!("guest exited with status {code}")),
+        _ => None,
+    }
+}
+
 /// Mark Linux ELF `argv[1..]` strings symbolic on the initial guest stack.
 fn symbolize_argv(emu: &mut fission_emulator::core::Emulator) -> Result<()> {
     let info = emu
@@ -1624,7 +1686,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 )?);
             }
         }
-        "ELF" | "ELF64" => {
+        "ELF" | "ELF32" | "ELF64" => {
             // argv[0] mirrors what a real `execve` gives the guest when
             // invoked as `./binary`: the path as named on the command line,
             // not the loader's placeholder "fission-guest". Without a real
@@ -1667,7 +1729,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Choose OS environment based on binary format
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
         "PE" => Box::new(fission_emulator::WindowsEnv::new()),
-        "ELF" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
+        "ELF" | "ELF32" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
         fmt if fission_emulator::os::is_flat_image_format(fmt) => {
             Box::new(fission_emulator::os::BareMetalEnv::new())
         }
@@ -1758,7 +1820,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting Emulator Execution Loop at PC=0x{:X}", emu.pc);
 
     let mut symbolic_report = None;
-    if args.sym_explore {
+    let run_outcome = if args.sym_explore {
         let mut sym_runner =
             fission_sym::SymbolicExecutor::new(emu).with_max_steps(args.sym_max_steps);
         if let Some(target) = args.find {
@@ -1767,31 +1829,34 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 args.avoid.clone(),
             )));
         }
-        sym_runner.explore()?;
+        let outcome = sym_runner.explore();
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
+        outcome
     } else {
-        let outcome = emu.run().map(|_| ());
-        // A run that failed still observed something; the trace says it is
-        // incomplete.
-        if let Some(path) = &args.indirect_trace_out {
-            let inputs = fission_analysis_kernel::record::inputs_digest(
-                &args.args,
-                trace_stdin.as_deref(),
-                args.max_inst,
-            );
-            let error = outcome.as_ref().err().map(|error| format!("{error:#}"));
-            evidence::write_indirect_trace(&emu, path, inputs, error.as_deref())?;
-        }
-        outcome?;
-    }
+        evidence::run_with_indirect_trace(
+            &mut emu,
+            args.indirect_trace_out.as_deref(),
+            &args.args,
+            trace_stdin.as_deref(),
+            args.max_inst,
+        )
+    };
+
+    evidence::dump_run_trace(&emu, args.dump_trace.as_deref(), run_outcome.is_err())?;
+    run_outcome?;
 
     // How the run ended. A seek restores the machine to an earlier step,
     // exit and halt state and the guest's output included, but the report's
     // top-level `exit_code`, `halt_requested` and `guest_output` describe the
     // run; the machine at the sought step is `ttd_state`.
+    let run_exit_signal = emu.exit_signal;
     let run_halt_requested = emu.halt_requested;
     let run_exit_code = emu.exit_code;
+    let run_fault = emu
+        .exit_signal
+        .zip(emu.last_fault)
+        .filter(|_| emu.metrics.exit_reason.as_deref() == Some("memory_fault"));
     let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
 
     let mut ttd_state = None;
@@ -1813,20 +1878,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             .save_to_disk(path)
             .with_context(|| format!("write snapshot to {}", path.display()))?;
         tracing::info!("Wrote snapshot to {}", path.display());
-    }
-
-    if let Some(trace_path) = args.dump_trace {
-        tracing::info!("Dumping execution trace to {}", trace_path.display());
-        let f = std::fs::File::create(&trace_path)
-            .with_context(|| format!("Failed to create trace file {}", trace_path.display()))?;
-        let mut writer = std::io::BufWriter::new(f);
-        // Writing each entry as a separate JSON object per line (JSONL) is better for large traces,
-        // but for simplicity, we serialize the array if it's small enough, or serialize entry by entry.
-        for entry in &emu.trace.entries {
-            serde_json::to_writer(&mut writer, entry)?;
-            use std::io::Write;
-            writer.write_all(b"\n")?;
-        }
     }
 
     // Metrics JSON + optional quality budget (opcodes + HLE misses + unknown syscalls).
@@ -1878,11 +1929,13 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = run_exit_code {
-        tracing::info!("Guest exited with code {code}");
+    let termination = guest_termination(run_exit_signal, run_exit_code);
+    if let Some(message) = &termination {
+        tracing::info!("{message}");
     }
     let report = report
         .with_exit_code(run_exit_code)
+        .with_exit_signal(run_exit_signal)
         .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
@@ -1893,32 +1946,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         None => report,
     };
 
-    // On stderr in every mode: after the guest's own console output for a
-    // person, and beside the JSON document (which carries the same warnings)
-    // for a program.
-    for warning in &report.warnings {
-        eprintln!(
-            "warning [{}]: the verdict may be wrong: {}",
-            warning.code, warning.message
-        );
-    }
-
-    if let Some(path) = args.metrics_out {
-        let json = report
-            .to_json_pretty()
-            .context("serialize sandbox metrics report")?;
-        std::fs::write(&path, json)
-            .with_context(|| format!("write metrics to {}", path.display()))?;
-        tracing::info!("Wrote sandbox metrics to {}", path.display());
-    }
-    if args.json {
-        println!(
-            "{}",
-            report
-                .to_json_pretty()
-                .context("serialize sandbox metrics report")?
-        );
-    }
+    emit_sandbox_report(&report, args.metrics_out, args.json, termination)?;
     if args.fail_on_budget && !report.budget_ok() {
         let err = report
             .budget
@@ -1930,19 +1958,38 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         ));
     }
 
-    if let Some(path) = args.srd_out {
-        let label = args.srd_label.clone().unwrap_or_else(|| {
+    write_run_snapshot(
+        &mut emu,
+        args.srd_out,
+        args.srd_label,
+        binary_path,
+        binary_label,
+        args.srd_mallocng,
+    )?;
+    report_guest_fault(run_fault, args.json)
+}
+
+fn write_run_snapshot(
+    emu: &mut fission_emulator::core::Emulator,
+    out: Option<std::path::PathBuf>,
+    label: Option<String>,
+    binary_path: &std::path::Path,
+    binary_label: String,
+    probe_mallocng: bool,
+) -> Result<()> {
+    if let Some(path) = out {
+        let label = label.unwrap_or_else(|| {
             binary_path
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "run".into())
         });
         let snap = fission_emulator::SemanticReplaySnapshot::capture(
-            &mut emu,
+            emu,
             fission_emulator::CaptureOpts {
                 label,
                 binary: binary_label,
-                probe_mallocng: args.srd_mallocng,
+                probe_mallocng,
                 ..Default::default()
             },
         );
@@ -1952,6 +1999,34 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn report_guest_fault(
+    fault: Option<(i32, fission_emulator::core::GuestFault)>,
+    json: bool,
+) -> Result<()> {
+    let Some((signal, fault)) = fault else {
+        return Ok(());
+    };
+    let message = format_unhandled_guest_fault(signal, fault);
+    // Contract consumers must still receive the machine-readable report.
+    if !json {
+        anyhow::bail!("{message}");
+    }
+    eprintln!("{message}");
+    Ok(())
+}
+
+fn format_unhandled_guest_fault(sig: i32, fault: fission_emulator::core::GuestFault) -> String {
+    let reason = if fault.mapped {
+        "permission violation"
+    } else {
+        "page not mapped"
+    };
+    format!(
+        "memory access failed at guest PC 0x{:X}: {reason} at 0x{:X} ({:?}), terminated by signal {sig}",
+        fault.pc, fault.addr, fault.access
+    )
 }
 
 /// Returns whether this one-shot command reads `binary.functions` or
@@ -2007,6 +2082,11 @@ fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
 }
 
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
+    execute_command_with(cli, None)
+}
+
+/// [`execute_command`] inside a process that runs several of them.
+fn execute_command_with(cli: &OneShotArgs, hooks: Hooks) -> Result<()> {
     if cli.verbose {
         eprintln!(
             "[*] Analysis cache: {}",
@@ -2016,6 +2096,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     }
 
     let needs_discovery = command_needs_function_discovery(cli);
+    let loading = hooks.as_ref().map(|hooks| hooks.phase(Phase::Load));
     let program = match load::load_program(&load::LoadRequest {
         path: &cli.binary,
         flags: &cli.load_flags(),
@@ -2049,6 +2130,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         archive_member,
         loaded_bytes_are_the_file,
     } = program;
+    drop(loading);
 
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
@@ -2070,7 +2152,9 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             );
         }
     } else {
+        let discovering = hooks.as_ref().map(|hooks| hooks.phase(Phase::Discover));
         let report = discover_functions_with_runtime(&mut binary);
+        drop(discovering);
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
@@ -2093,14 +2177,31 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         );
     }
 
+    // Reading what is beside the program and checking it can hang or die like
+    // loading it, so a host hears of this stage too.
+    let preparing = hooks.as_ref().map(|hooks| hooks.phase(Phase::Load));
+
     // Decisions someone made about this binary, put back onto it before
     // anything reads it. Everything downstream -- listing, decompiling,
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
     load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
+    // Caches that outlive one binary are keyed by its content hash, but what
+    // is beside a file (saved decisions, a debug companion) also changes what
+    // is recovered. A process that loads several gives each file entries of
+    // its own. Set only now: the database is matched against the unchanged
+    // hash.
+    if let Some(tag) = hooks.as_ref().and_then(|hooks| hooks.cache_tag()) {
+        binary.hash = rust_decomp::hooks::tagged_hash(&binary.hash, &tag);
+    }
+
+    if let Some(hooks) = &hooks {
+        hooks.loaded(&binary);
+    }
 
     let cached_detection =
-        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary));
+        command_needs_packer_warning(cli).then(|| warn_if_packed_or_protected(&binary, &hooks));
+    drop(preparing);
 
     if cli.info {
         return Ok(print_binary_info(
@@ -2312,7 +2413,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             );
         }
 
-        run_decompilation_rust_sleigh(cli, &binary, &binary_data)?;
+        run_decompilation_rust_sleigh(cli, &binary, &binary_data, hooks)?;
         return Ok(());
     }
 
@@ -2953,5 +3054,26 @@ mod disasm_discovery_tests {
             before, after,
             "discovery must change the decode context here"
         );
+    }
+
+    #[test]
+    fn format_unhandled_guest_fault_reports_pc_address_and_reason() {
+        let fault = fission_emulator::core::GuestFault {
+            pc: 0x401027,
+            addr: 0x8,
+            access: fission_emulator::pcode::page_map::AccessKind::Write,
+            mapped: false,
+        };
+        let msg = super::format_unhandled_guest_fault(11, fault);
+        assert_eq!(
+            msg,
+            "memory access failed at guest PC 0x401027: page not mapped at 0x8 (Write), terminated by signal 11"
+        );
+
+        let prot = fission_emulator::core::GuestFault {
+            mapped: true,
+            ..fault
+        };
+        assert!(super::format_unhandled_guest_fault(11, prot).contains("permission violation"));
     }
 }

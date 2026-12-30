@@ -24,6 +24,7 @@ mod cgc_loader;
 mod clone_contract;
 mod coff_malformed_headers;
 mod coff_relocations;
+mod companions;
 mod container_members;
 mod cpool;
 mod detector_gcc_version;
