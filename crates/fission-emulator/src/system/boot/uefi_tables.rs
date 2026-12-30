@@ -8,6 +8,7 @@
 use crate::system::boot::esp::Fat32Volume;
 use crate::system::boot::memory_map::{EFI_PAGE_SIZE, PhysMemoryMap, memory_type};
 use crate::system::boot::uefi_dispatch::{UEFI_TRAP_BASE, UefiServiceId, efi_crc32};
+use crate::system::boot::uefi_events::KEY_EVENT;
 use crate::system::boot::uefi_services::{
     EFI_BLOCK_IO_GUID, EFI_GOP_GUID, EFI_HANDLE, EFI_LOADED_IMAGE_GUID,
     EFI_SIMPLE_FILE_SYSTEM_GUID, MEDIA_ID, UefiFirmware,
@@ -142,8 +143,15 @@ fn boot_services() -> [u8; BOOT_SERVICES_SIZE] {
             (0x38, S::BsGetMemoryMap),
             (0x40, S::BsAllocatePool),
             (0x48, S::BsFreePool),
+            (0x50, S::BsCreateEvent),
+            (0x58, S::BsSetTimer),
+            (0x60, S::BsWaitForEvent),
+            (0x68, S::BsSignalEvent),
+            (0x70, S::BsCloseEvent),
+            (0x78, S::BsCheckEvent),
             (0x98, S::BsHandleProtocol),
             (0xB0, S::BsLocateHandle),
+            (0xE0, S::BsGetNextMonotonicCount),
             (0xE8, S::BsExitBootServices),
             (0xF8, S::BsStall),
             (0x100, S::BsSetWatchdogTimer),
@@ -154,6 +162,7 @@ fn boot_services() -> [u8; BOOT_SERVICES_SIZE] {
             (0x158, S::BsCalculateCrc32),
             (0x160, S::BsCopyMem),
             (0x168, S::BsSetMem),
+            (0x170, S::BsCreateEventEx),
         ],
     );
     put(&mut table, BOOT_SERVICES_RESERVED, &[0; 8]);
@@ -169,15 +178,52 @@ fn runtime_services() -> [u8; RUNTIME_SERVICES_SIZE] {
         0x18..RUNTIME_SERVICES_SIZE,
         &[
             (0x18, S::RsGetTime),
+            (0x38, S::RsSetVirtualAddressMap),
+            (0x40, S::RsConvertPointer),
             (0x48, S::RsGetVariable),
             (0x50, S::RsGetNextVariableName),
             (0x58, S::RsSetVariable),
+            (0x60, S::RsGetNextHighMonotonicCount),
             (0x68, S::RsResetSystem),
             (0x80, S::RsQueryVariableInfo),
         ],
     );
     put_header(&mut table, EFI_RUNTIME_SERVICES_SIG);
     table
+}
+
+/// `SetVirtualAddressMap`: turn the pointers a runtime caller follows, those of
+/// `EFI_SYSTEM_TABLE` and the functions of `EFI_RUNTIME_SERVICES`, into virtual
+/// addresses. One that points at memory without any, such as the boot services,
+/// stays.
+pub(super) fn convert_runtime_tables(
+    bus: &mut SystemBus,
+    system_table: u64,
+    runtime_services: u64,
+    convert: impl Fn(u64) -> Option<u64>,
+) -> Result<(), BusError> {
+    // FirmwareVendor, RuntimeServices, ConfigurationTable.
+    let system_pointers = [0x18, 0x58, 0x70];
+    let functions: Vec<usize> = (0x18..RUNTIME_SERVICES_SIZE).step_by(8).collect();
+    for (table, size, pointers) in [
+        (system_table, SYSTEM_TABLE_SIZE, &system_pointers[..]),
+        (runtime_services, RUNTIME_SERVICES_SIZE, &functions[..]),
+    ] {
+        let mut raw = vec![0u8; size];
+        bus.read_phys_bytes(table, &mut raw)?;
+        for &at in pointers {
+            let mut pointer = [0u8; 8];
+            pointer.copy_from_slice(&raw[at..at + 8]);
+            if let Some(address) = convert(u64::from_le_bytes(pointer)) {
+                put(&mut raw, at, &address.to_le_bytes());
+            }
+        }
+        put(&mut raw, 16, &[0; 4]);
+        let crc = efi_crc32(&raw);
+        put(&mut raw, 16, &crc.to_le_bytes());
+        bus.load_phys_bytes(table, &raw)?;
+    }
+    Ok(())
 }
 
 /// Take `len` bytes at `start` out of the memory the guest can get.
@@ -274,7 +320,7 @@ pub fn install_uefi_dispatch_env(
     put(&mut table, 8, &7u32.to_le_bytes()); // Attribute
     bus.load_phys_bytes(con_out_mode, &table)?;
 
-    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL. WaitForKey is no event: there are none.
+    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL.
     let mut table = [0u8; 0x18];
     put_services(
         &mut table,
@@ -284,6 +330,7 @@ pub fn install_uefi_dispatch_env(
             (0x08, UefiServiceId::ConInReadKeyStroke),
         ],
     );
+    put(&mut table, 0x10, &KEY_EVENT.to_le_bytes());
     bus.load_phys_bytes(con_in, &table)?;
 
     bus.load_phys_bytes(boot_services_addr, &boot_services())?;
@@ -321,6 +368,8 @@ pub fn install_uefi_dispatch_env(
     bus.load_phys_bytes(system_table, &table)?;
 
     let mut firmware = UefiFirmware::new(memory);
+    firmware.system_table = system_table;
+    firmware.runtime_services = runtime_services_addr;
     firmware.register_protocol(EFI_GOP_GUID, gop_protocol);
     Ok((
         UefiInstalledEnv {

@@ -3,10 +3,10 @@
 //! A feature is reported only when a guest that uses it gets the architectural
 //! result. Left out on purpose, although a processor with this feature set has
 //! them: `XSAVE` and everything above SSE (no extended state is saved or
-//! restored), `SEP` (`SYSENTER`/`SYSEXIT`), `VME`, `MCE`/`MCA`, `MONITOR`,
-//! `PCID`, `INVPCID`, `FSGSBASE`, `UMIP`, 5-level paging, the TSC deadline
-//! timer, and an invariant TSC (the counter stands still while the processor
-//! is halted). There is one logical processor.
+//! restored), `VME`, `MONITOR`, `PCID`, `INVPCID`, `FSGSBASE`, `UMIP`, 5-level
+//! paging, the TSC deadline timer, and an invariant TSC (the counter stands
+//! still while the processor is halted). `MCE` and `MCA` are reported with no
+//! bank, as no machine check ever happens. There is one logical processor.
 //!
 //! **SSE stops at SSE2.** Of the later sets some instructions are missing
 //! (`LDDQU` of SSE3; `BLENDVPS`, `BLENDVPD`, `PBLENDVB` and `PCMPxSTRx` of
@@ -82,9 +82,11 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
             ecx: le_word(&profile.vendor, 8),
         },
         0x0000_0001 => {
-            // FPU, DE, PSE, TSC, MSR, PAE, CX8, APIC, MTRR, PGE, CMOV, PAT,
-            // CLFSH, MMX, FXSR, SSE, SSE2.
-            let edx = bits(&[0, 2, 3, 4, 5, 6, 8, 9, 12, 13, 15, 16, 19, 23, 24, 25, 26]);
+            // FPU, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR, PGE, MCA,
+            // CMOV, PAT, CLFSH, MMX, FXSR, SSE, SSE2.
+            let edx = bits(&[
+                0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 19, 23, 24, 25, 26,
+            ]);
             // CX16, x2APIC, POPCNT.
             let mut ecx = bits(&[13, 21, 23]);
             if profile.hypervisor_id.is_some() {
@@ -181,14 +183,11 @@ mod tests {
         ] {
             assert_eq!(leaf1.ecx & (1 << bit), 0, "{name}");
         }
-        for (name, bit) in [
-            ("VME", 1),
-            ("MCE", 7),
-            ("SEP", 11),
-            ("MCA", 14),
-            ("HTT", 28),
-        ] {
+        for (name, bit) in [("VME", 1), ("HTT", 28)] {
             assert_eq!(leaf1.edx & (1 << bit), 0, "{name}");
+        }
+        for (name, bit) in [("MCE", 7), ("SEP", 11), ("MTRR", 12), ("MCA", 14)] {
+            assert_ne!(leaf1.edx & (1 << bit), 0, "{name}");
         }
         assert_eq!((leaf1.ebx >> 16) & 0xFF, 1, "one logical processor");
         let topology = query_cpuid(&profile, 0x0B, 1);

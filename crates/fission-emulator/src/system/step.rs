@@ -152,8 +152,8 @@ impl SystemRunner {
     }
 
     /// How the code at the program counter is decoded, or an error for a
-    /// processor mode that is not run: only 64-bit mode, and real mode with
-    /// every segment at zero.
+    /// processor mode that is not run: only 64-bit mode, protected mode with
+    /// flat segments and no paging, and real mode with every segment at zero.
     pub(super) fn code_width(&self, emu: &Emulator) -> Result<CodeWidth> {
         let m = self.machine();
         let unsupported = |what| Err(UnsupportedGuest { pc: emu.pc, what }.into());
@@ -173,12 +173,25 @@ impl SystemRunner {
                 }
                 Ok(CodeWidth::Real16)
             }
+            (X86Mode::Protected32, 4) if x86 => {
+                let cpu = &m.cpu;
+                let segments = [cpu.cs, cpu.ds, cpu.es, cpu.ss, cpu.fs, cpu.gs];
+                let flat = segments.iter().all(|s| s.base == 0 && s.limit == u32::MAX);
+                if !flat || emu.pc > u64::from(u32::MAX) {
+                    return unsupported("protected mode with a segment that is not flat");
+                }
+                if (cpu.cr0 & cr0::PG) != 0 {
+                    return unsupported("32-bit paging");
+                }
+                Ok(CodeWidth::Flat32)
+            }
+            (X86Mode::Protected32, _) => {
+                unsupported("protected mode, which the emulator's SLEIGH language does not decode")
+            }
             (X86Mode::Long64 | X86Mode::Real, _) => {
                 unsupported("a processor mode the emulator's SLEIGH language does not decode")
             }
-            (X86Mode::Protected16 | X86Mode::Protected32, _) => {
-                unsupported("protected mode without long mode")
-            }
+            (X86Mode::Protected16, _) => unsupported("16-bit protected mode"),
             (X86Mode::Compatibility, _) => unsupported("compatibility mode"),
         }
     }
@@ -420,8 +433,10 @@ impl SystemRunner {
     ) -> Result<Outcome, StepError> {
         let pc = emu.pc;
         let mut next_pc = pc.wrapping_add(u64::from(len));
-        if width == CodeWidth::Real16 {
-            next_pc &= 0xFFFF;
+        match width {
+            CodeWidth::Bits64 => {}
+            CodeWidth::Flat32 => next_pc &= 0xFFFF_FFFF,
+            CodeWidth::Real16 => next_pc &= 0xFFFF,
         }
         // An observer may read guest memory, so before the machine is locked.
         emu.note_direct_instruction(pc, u32::from(len));
@@ -573,7 +588,7 @@ impl Instruction<'_> {
     fn gpr_name(&self, number: u8) -> &'static str {
         match self.width {
             CodeWidth::Bits64 => GPR64[usize::from(number & 15)],
-            CodeWidth::Real16 => GPR32[usize::from(number & 7)],
+            CodeWidth::Flat32 | CodeWidth::Real16 => GPR32[usize::from(number & 7)],
         }
     }
 
@@ -587,6 +602,11 @@ impl Instruction<'_> {
     /// Write a register as an instruction with an operand of `width` bytes
     /// does: a 4-byte result clears the upper half, a shorter one keeps it.
     fn set_gpr(&mut self, number: u8, value: u64, width: u8) {
+        // No register is wider than 4 bytes outside 64-bit mode.
+        let width = match self.width {
+            CodeWidth::Bits64 => width,
+            CodeWidth::Flat32 | CodeWidth::Real16 => width.min(4),
+        };
         let value = match width {
             4 | 8 => value & mask(width),
             _ => (self.gpr(number) & !mask(width)) | (value & mask(width)),
@@ -617,7 +637,15 @@ impl Instruction<'_> {
         if operand.narrow {
             offset &= 0xFFFF_FFFF;
         }
-        offset.wrapping_add(self.segment_base(operand.segment))
+        self.linear(offset.wrapping_add(self.segment_base(operand.segment)))
+    }
+
+    /// A linear address, which has 32 bits outside 64-bit mode.
+    fn linear(&self, address: u64) -> u64 {
+        match self.width {
+            CodeWidth::Bits64 => address,
+            CodeWidth::Flat32 | CodeWidth::Real16 => address & 0xFFFF_FFFF,
+        }
     }
 
     fn segment_base(&self, segment: Option<Segment>) -> u64 {
@@ -815,6 +843,8 @@ impl Instruction<'_> {
             }
             SystemOp::Syscall => return self.syscall(),
             SystemOp::Sysret { wide } => return self.sysret(wide),
+            SystemOp::Sysenter => return self.sysenter(),
+            SystemOp::Sysexit { wide } => return self.sysexit(wide),
             SystemOp::Iret { width } => return self.iret(width),
             SystemOp::RetFar { width, release } => return self.return_far(width, release),
             SystemOp::CallFar { width, target } => {
@@ -841,6 +871,7 @@ impl Instruction<'_> {
             SystemOp::Int1 => return Ok(Next::Interrupt(Event::int1(self.len))),
             SystemOp::Pushf { width } => {
                 let rsp = self.gpr(RSP).wrapping_sub(u64::from(width));
+                let rsp = self.linear(rsp);
                 let flags = self.rflags.to_le_bytes();
                 self.write_memory(rsp, &flags[..usize::from(width)], true)?;
                 self.set_gpr(RSP, rsp, 8);
@@ -1326,6 +1357,44 @@ impl Instruction<'_> {
         Ok(Next::Jump(target))
     }
 
+    /// `IA32_SYSENTER_CS`, unless it is null.
+    fn sysenter_selector(&self) -> Result<u16, Abort> {
+        let selector = self.m.cpu.msrs.sysenter_cs as u16 & !3;
+        if selector == 0 {
+            return Err(Exception::general_protection(0).into());
+        }
+        Ok(selector)
+    }
+
+    /// `SYSENTER`. The return address is the guest's own business.
+    fn sysenter(&mut self) -> Result<Next, Abort> {
+        let selector = self.sysenter_selector()?;
+        let cpu = self.cpu();
+        cpu.cs = SegmentCache::flat_64_code(selector, 0);
+        cpu.ss = SegmentCache::flat_64_data(selector.wrapping_add(8), 0);
+        let (target, stack) = (cpu.msrs.sysenter_eip, cpu.msrs.sysenter_esp);
+        self.set_gpr(RSP, stack, 8);
+        self.set_flag("IF", false);
+        Ok(Next::Jump(target))
+    }
+
+    fn sysexit(&mut self, wide: bool) -> Result<Next, Abort> {
+        let selector = self.sysenter_selector()?;
+        self.kernel_only()?;
+        if !wide {
+            return Err(Abort::Unsupported("SYSEXIT to compatibility mode"));
+        }
+        let (target, stack) = (self.gpr(RDX), self.gpr(RCX));
+        if !is_canonical(target) || !is_canonical(stack) {
+            return Err(Exception::general_protection(0).into());
+        }
+        let cpu = self.cpu();
+        cpu.cs = SegmentCache::flat_64_code(selector.wrapping_add(32) | 3, 3);
+        cpu.ss = SegmentCache::flat_64_data(selector.wrapping_add(40) | 3, 3);
+        self.set_gpr(RSP, stack, 8);
+        Ok(Next::Jump(target))
+    }
+
     // ── Port I/O and division ───────────────────────────────────────────────
 
     fn port(&mut self, port: Port) -> u16 {
@@ -1379,7 +1448,11 @@ impl Instruction<'_> {
         pointer: u8,
         transfer: impl FnOnce(&mut Self, u64, u16) -> Result<(), Abort>,
     ) -> Result<Next, Abort> {
-        let address_width = if narrow { 4 } else { 8 };
+        let address_width = if narrow || self.width != CodeWidth::Bits64 {
+            4
+        } else {
+            8
+        };
         let count = self.gpr(RCX) & mask(address_width);
         if repeat && count == 0 {
             return Ok(Next::FallThrough);

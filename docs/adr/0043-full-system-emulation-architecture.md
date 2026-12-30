@@ -1,7 +1,7 @@
 # Full-system emulation architecture inside `fission-emulator`
 
 **Status:** Accepted, 2026-12-30; the module is experimental  
-**Last verified:** 2026-12-30  
+**Last verified:** 2026-12-31  
 **Related:** [ADR 0044](0044-opt-in-pcode-jit-engine.md) (the opt-in JIT), [gap analysis](../plans/qemu-system-gap-analysis.md) (what is implemented, refused and tested, subsystem by subsystem)
 
 ## Title
@@ -18,7 +18,7 @@ Repository invariants constrain the design:
 - No new production dependencies; no QEMU, Unicorn, Capstone or C/C++ runtime linked, bound, shelled out to or copied (`vendor/` is reference-only).
 - One execution engine, the p-code interpreter (`crates/fission-emulator/AGENTS.md`, #1607).
 
-The first version of the module stored much of what it did not implement: an unmodelled control bit, processor mode or firmware service was accepted and then had no effect, and the emulator went on with a wrong result. A review by execution before the merge replaced that by the rule in decision 3.
+The first version of the module stored much of what it did not implement: an unmodelled control bit, processor mode or firmware service was accepted and then had no effect, and the emulator went on with a wrong result. A review by execution replaced that by the rule in decision 3.
 
 ## Decision
 
@@ -39,7 +39,7 @@ The first version of the module stored much of what it did not implement: an unm
    - `system/step.rs`: one instruction either completes or raises its exception with the machine as it was before it.
    - `system/devices/`, `system/boot/`: each module states its own limits in its documentation.
 
-5. **What the machine is.** One x86-64 processor in 64-bit mode under 4-level paging (4 KiB, 2 MiB and 1 GiB pages), or in real mode with every segment at zero, enough for a boot sector that prints and powers off. No protected mode without long mode, no compatibility mode, no switch between modes, no XSAVE, no 5-level paging, no second processor.
+5. **What the machine is.** One x86-64 processor in 64-bit mode under 4-level paging (4 KiB, 2 MiB and 1 GiB pages), or, with flat segments and without paging or interrupts, in real mode or 32-bit protected mode, enough for a boot sector or a small Multiboot program that prints and powers off. No compatibility mode, no switch between modes, no XSAVE, no 5-level paging, no second processor.
 
 6. **What we will not do.**
    - Link, embed or copy QEMU, Bochs, SeaBIOS or OVMF source code.
@@ -49,7 +49,7 @@ The first version of the module stored much of what it did not implement: an unm
 
 ## Consequences
 
-- **No operating system has been booted on it.** The tests run hand-written machine code and small programs that clang builds. A Linux kernel and a few boot managers have been started by hand and got part of the way (the [gap analysis](../plans/qemu-system-gap-analysis.md) says how far). No result has been compared with QEMU: expected values come from the Intel SDM and the device and firmware specifications, as the tests' authors read them. The module is experimental: nothing in the product surface (`fission_cli`) uses it, and its API may change in any release.
+- **No operating system has been booted on it.** The tests run hand-written machine code and small programs that clang builds. A Linux kernel and a few boot managers have been started by hand and got part of the way (the [gap analysis](../plans/qemu-system-gap-analysis.md) says how far). No result has been compared with QEMU: expected values come from the Intel SDM and the device and firmware specifications, as the tests' authors read them. The module is experimental: `fission_cli boot` is a thin front end to it, nothing else in the product uses it, and its API may change in any release.
 - A guest under system RAM runs only on the interpreter, one instruction at a time, with paging and device time for each. One run on a Linux CI runner gave 495 and 719 ns per instruction for two loops that take 114 and 88 ns in user mode. A desktop operating system is out of reach at that speed.
 - Refusing instead of guessing means that a real kernel will stop early, at a named instruction. Each such stop is the next piece of work, chosen by evidence rather than by a list of features.
 - A small UEFI 2.70 subset for boot loaders is included; services outside it return `EFI_UNSUPPORTED` (`crates/fission-emulator/src/system/boot/mod.rs`). OVMF-equivalent firmware and ACPI AML execution are outside the scope.

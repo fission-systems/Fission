@@ -31,6 +31,7 @@ fn privileged_instructions_fault_in_ring_3() {
         ("rdpmc", &[0x0F, 0x33][..]),
         ("swapgs", &[0x0F, 0x01, 0xF8][..]),
         ("sysretq", &[0x48, 0x0F, 0x07][..]),
+        ("sysexitq", &[0x48, 0x0F, 0x35][..]),
         ("in al, dx", &[0xEC][..]),
         ("in eax, 0x60", &[0xE5, 0x60][..]),
         ("out dx, al", &[0xEE][..]),
@@ -256,5 +257,88 @@ fn syscall_and_sysret_change_the_level_and_keep_the_flags() {
         let mut guest = Guest::new(code);
         guest.machine().cpu.msrs.efer &= !1;
         assert_eq!(guest.takes(UD).rip, KERNEL);
+    }
+}
+
+#[test]
+fn sysenter_and_sysexit_change_the_level_and_the_stack() {
+    const ENTRY_STACK: u64 = KERNEL_STACK - 0x100;
+    const RETURN_STACK: u64 = USER_STACK - 0x40;
+    #[rustfmt::skip]
+    let kernel: &[u8] = &[
+        0x49, 0x89, 0xE0,             // mov r8, rsp
+        0x41, 0x8C, 0xCE,             // mov r14d, cs
+        0x41, 0x8C, 0xD5,             // mov r13d, ss
+        0x9C,                         // pushfq
+        0x41, 0x5F,                   // pop r15
+        0xB9, 0xC0, 0x17, 0x40, 0x00, // mov ecx, 0x4017C0
+        0xBA, 0x03, 0x00, 0x40, 0x00, // mov edx, 0x400003
+        0x48, 0x0F, 0x35,             // sysexitq
+    ];
+    let program = |guest: &Guest, cs, eip| {
+        let mut m = guest.machine();
+        m.cpu.msrs.sysenter_cs = cs;
+        m.cpu.msrs.sysenter_esp = ENTRY_STACK;
+        m.cpu.msrs.sysenter_eip = eip;
+    };
+    let mut guest = Guest::new(kernel);
+    program(&guest, 0x10, KERNEL);
+    guest.enter_user(
+        &[0xF9, 0x0F, 0x34, 0x0F, 0x0B], /* stc; sysenter; ud2 */
+    );
+    guest.set("IF", 1);
+    let frame = guest.takes(UD);
+    assert_eq!(guest.get("R8"), ENTRY_STACK);
+    assert_eq!((guest.get("R14"), guest.get("R13")), (0x10, 0x18));
+    assert_eq!(guest.get("R15") & 0x201, 1, "IF is cleared, CF is not");
+    assert_eq!((frame.rip, frame.cs), (USER + 3, USER_CS.into()));
+    assert_eq!((frame.rsp, frame.ss), (RETURN_STACK, 0x3B));
+    assert_eq!(frame.rflags & 0x201, 1, "SYSEXIT loads no flags");
+
+    // Without IA32_SYSENTER_CS both are refused, and so is an address outside
+    // the address space.
+    for (code, cs, rcx, rdx) in [
+        (&[0x0F, 0x34][..] /* sysenter */, 3, USER, USER),
+        (&[0x48, 0x0F, 0x35][..] /* sysexitq */, 0, USER, USER),
+        (&[0x48, 0x0F, 0x35][..], 0x10, 1 << 47, USER),
+        (&[0x48, 0x0F, 0x35][..], 0x10, USER, 1 << 47),
+    ] {
+        let mut guest = Guest::new(code);
+        program(&guest, cs, KERNEL);
+        guest.set("RCX", rcx);
+        guest.set("RDX", rdx);
+        let frame = guest.takes(GP);
+        assert_eq!((frame.rip, frame.cs), (KERNEL, KERNEL_CS.into()));
+    }
+}
+
+/// The selectors are computed in 16 bits (#3365).
+#[test]
+fn entry_selectors_wrap_at_the_top_of_the_table() {
+    for (code, cs, ss) in [
+        (&[0x0F, 0x05, 0xF4][..] /* syscall; hlt */, 0xFFF8, 0),
+        (&[0x48, 0x0F, 0x07][..] /* sysretq */, 0x000B, 3),
+        (&[0x0F, 0x34, 0xF4][..] /* sysenter; hlt */, 0xFFF8, 0),
+        (&[0x48, 0x0F, 0x35][..] /* sysexitq */, 0x001B, 0x23),
+    ] {
+        let mut guest = Guest::new(code);
+        {
+            let mut m = guest.machine();
+            m.cpu.msrs.star = 0xFFF8_FFF8 << 32;
+            m.cpu.msrs.lstar = KERNEL + 2;
+            m.cpu.msrs.sysenter_cs = 0xFFF8;
+            m.cpu.msrs.sysenter_eip = KERNEL + 2;
+            m.cpu.msrs.sysenter_esp = KERNEL_STACK;
+        }
+        for register in ["RCX", "RDX"] {
+            guest.set(register, USER);
+        }
+        guest.try_run(1).unwrap();
+        let m = guest.machine();
+        assert_eq!(
+            (m.cpu.cs.selector, m.cpu.ss.selector),
+            (cs, ss),
+            "{code:X?}"
+        );
     }
 }

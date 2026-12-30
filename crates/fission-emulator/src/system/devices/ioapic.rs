@@ -212,6 +212,22 @@ mod tests {
     }
 
     #[test]
+    fn unmasking_an_entry_sends_an_asserted_level_but_not_an_old_edge() {
+        let mut ioapic = IoApic::new(0);
+        let (pin5, pin11) = (1 << 5, 1 << 11);
+        let lines = pin5 | pin11;
+        assert!(ioapic.deliveries(lines, lines).is_empty());
+
+        ioapic.mmio_write(IOREGSEL, 4, 0x10 + 11 * 2);
+        ioapic.mmio_write(IOWIN, 4, 0x8000 | 0x3B);
+        ioapic.mmio_write(IOREGSEL, 4, 0x10 + 5 * 2);
+        ioapic.mmio_write(IOWIN, 4, 0x35);
+        let sent = ioapic.deliveries(lines, 0);
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].vector, sent[0].level_triggered), (0x3B, true));
+    }
+
+    #[test]
     fn level_entry_waits_for_eoi_and_remote_irr_is_read_only() {
         let mut ioapic = IoApic::new(0);
         let pin10 = 1 << 10;

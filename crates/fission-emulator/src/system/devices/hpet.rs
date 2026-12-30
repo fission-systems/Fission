@@ -1,8 +1,9 @@
 //! High Precision Event Timer (HPET, MMIO at `0xFED0_0000`, 3 timers).
 //!
 //! Timers interrupt through I/O APIC inputs 20..=23, edge or level triggered.
-//! Legacy replacement routing (timer 0 as IRQ0) and FSB delivery are not
-//! modelled, and the capability registers say so.
+//! With legacy replacement routing timer 0 takes the place of the PIT (IRQ0)
+//! and timer 1 that of the RTC (IRQ8). FSB delivery is not modelled, and the
+//! capability registers say so.
 
 use std::any::Any;
 
@@ -17,12 +18,16 @@ const REG_GEN_INT_STATUS: u64 = 0x020;
 const REG_MAIN_COUNTER: u64 = 0x0F0;
 
 /// Low half of the capability register, repeated in the ACPI HPET table:
-/// vendor 0x8086, 64-bit counter, 3 timers, revision 1, and no legacy
-/// replacement routing (bit 15).
-pub const HPET_BLOCK_ID: u32 = (0x8086 << 16) | (1 << 13) | (2 << 8) | 1;
+/// vendor 0x8086, legacy replacement routing (bit 15), 64-bit counter, 3
+/// timers, revision 1.
+pub const HPET_BLOCK_ID: u32 = (0x8086 << 16) | (1 << 15) | (1 << 13) | (2 << 8) | 1;
 
 /// 100 ns tick period (10 MHz counter) in femtoseconds (`10^8 fs`).
 const COUNTER_CLK_PERIOD_FS: u64 = 100_000_000;
+
+/// General configuration: the counter runs, and legacy replacement routing.
+const ENABLE: u64 = 1 << 0;
+const LEGACY: u64 = 1 << 1;
 
 const REG_TIMERS: std::ops::Range<u64> = 0x100..0x160;
 
@@ -67,10 +72,12 @@ impl HpetTimer {
         }
     }
 
-    /// I/O APIC input this timer interrupts, if it is enabled and routed.
-    fn route(&self) -> Option<u8> {
+    /// The bus line this timer interrupts on, if it is enabled and routed.
+    /// `legacy` is the line legacy replacement gives it, whatever its route.
+    fn route(&self, legacy: Option<u8>) -> Option<u8> {
         let route = (self.config & TN_ROUTE) >> 9;
-        (self.has(TN_INT_ENABLE) && (ROUTE_CAP >> route) & 1 != 0).then_some(route as u8)
+        let line = legacy.or(((ROUTE_CAP >> route) & 1 != 0).then_some(route as u8));
+        line.filter(|_| self.has(TN_INT_ENABLE))
     }
 
     fn write_config(&mut self, value: u64) {
@@ -164,7 +171,22 @@ impl Hpet {
     }
 
     fn enabled(&self) -> bool {
-        (self.gen_conf & 1) != 0
+        (self.gen_conf & ENABLE) != 0
+    }
+
+    /// Whether timers 0 and 1 interrupt instead of the PIT and the RTC.
+    pub fn replaces_legacy_timers(&self) -> bool {
+        self.gen_conf == ENABLE | LEGACY
+    }
+
+    /// Bus lines of timers 0 and 1 under legacy replacement. Line 0 is IRQ0 of
+    /// the 8259A pair and, by the MADT's override, input 2 of the I/O APIC.
+    fn legacy_line(&self, timer: usize) -> Option<u8> {
+        match timer {
+            0 if self.replaces_legacy_timers() => Some(0),
+            1 if self.replaces_legacy_timers() => Some(8),
+            _ => None,
+        }
     }
 
     fn read_qword(&self, offset: u64) -> u64 {
@@ -191,7 +213,7 @@ impl Hpet {
     fn write_qword(&mut self, offset: u64, value: u64, mask: u64) {
         let merged = (self.read_qword(offset) & !mask) | (value & mask);
         match offset {
-            REG_GEN_CONF => self.gen_conf = merged & 1,
+            REG_GEN_CONF => self.gen_conf = merged & (ENABLE | LEGACY),
             // Write 1 to clear.
             REG_GEN_INT_STATUS => self.int_status &= !(value & mask),
             REG_MAIN_COUNTER => self.main_counter = merged,
@@ -214,7 +236,7 @@ impl Hpet {
         if self.enabled() {
             for (idx, timer) in self.timers.iter().enumerate() {
                 if (self.int_status & (1 << idx)) != 0
-                    && let Some(line) = timer.route()
+                    && let Some(line) = timer.route(self.legacy_line(idx))
                 {
                     wanted |= 1 << line;
                 }
@@ -264,13 +286,14 @@ impl IoDevice for Hpet {
         self.cycle_acc %= self.cycles_per_tick;
         let old = self.main_counter;
         self.main_counter = old.wrapping_add(ticks);
+        let legacy = [0, 1, 2].map(|idx| self.legacy_line(idx));
         for (idx, timer) in self.timers.iter_mut().enumerate() {
             if !timer.advance(old, ticks) {
                 continue;
             }
             if timer.has(TN_INT_LEVEL) {
                 self.int_status |= 1 << idx;
-            } else if let Some(line) = timer.route() {
+            } else if let Some(line) = timer.route(legacy[idx]) {
                 // An edge-triggered timer pulses its line and sets no status.
                 for asserted in [true, false] {
                     self.pending_irqs.push(IrqEvent { line, asserted });
@@ -336,14 +359,39 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_route_and_legacy_replacement_do_not_stick() {
+    fn unsupported_routes_do_not_stick() {
         let mut hpet = started();
         hpet.mmio_write(0x100, 8, (21 << 9) | TN_INT_ENABLE);
         hpet.mmio_write(0x100, 8, (2 << 9) | TN_INT_ENABLE);
         assert_eq!((hpet.mmio_read(0x100, 8) & TN_ROUTE) >> 9, 21);
-        assert_eq!(hpet.mmio_read(REG_GCAP_ID, 8) & (1 << 15), 0);
-        hpet.mmio_write(REG_GEN_CONF, 8, 3);
-        assert_eq!(hpet.mmio_read(REG_GEN_CONF, 8), 1);
+    }
+
+    #[test]
+    fn hpet_legacy_replacement_routing_and_val_set_auto_clear() {
+        let mut hpet = started();
+        assert_ne!(hpet.mmio_read(REG_GCAP_ID, 8) & (1 << 15), 0);
+        hpet.mmio_write(REG_GEN_CONF, 8, 0xFF);
+        assert_eq!(hpet.mmio_read(REG_GEN_CONF, 8), 3);
+
+        // Timer 0: every 20, timer 1: once at 30; their routes do not matter.
+        let config = (5 << 9) | TN_VAL_SET | TN_PERIODIC | TN_INT_ENABLE;
+        hpet.mmio_write(0x100, 8, config);
+        hpet.mmio_write(0x108, 8, 20);
+        assert!(!hpet.timers[0].has(TN_VAL_SET), "VAL_SET must clear itself");
+        hpet.mmio_write(0x120, 8, (7 << 9) | TN_INT_ENABLE);
+        hpet.mmio_write(0x128, 8, 30);
+        // Timer 2 keeps its own.
+        hpet.mmio_write(0x140, 8, (22 << 9) | TN_INT_ENABLE);
+        hpet.mmio_write(0x148, 8, 50);
+        for (ticks, line) in [(25, 0), (10, 8), (10, 0), (10, 22)] {
+            hpet.tick(ticks);
+            assert_eq!(events(&mut hpet), [(line, true), (line, false)]);
+        }
+
+        // Without it, timer 0 has no route that interrupts.
+        hpet.mmio_write(REG_GEN_CONF, 8, 1);
+        hpet.tick(10);
+        assert!(events(&mut hpet).is_empty());
     }
 
     #[test]

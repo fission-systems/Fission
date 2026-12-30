@@ -112,6 +112,8 @@ pub fn install_acpi_tables(
     // PM_TMR_BLK = 0x608 (len 4)
     fadt[76..80].copy_from_slice(&u32::from(ACPI_PM_TIMER_PORT).to_le_bytes());
     fadt[91] = 4;
+    // CENTURY: the CMOS register that `CmosRtc` keeps it in.
+    fadt[108] = 0x32;
     // IAPC_BOOT_ARCH: ISA legacy devices and an 8042 keyboard controller.
     fadt[109..111].copy_from_slice(&0b11u16.to_le_bytes());
     // Flags: WBINVD (0) | RESET_REG_SUP (10)
@@ -325,6 +327,10 @@ mod tests {
         assert_eq!(sum_bytes(&bus, layout.hpet, 56), 0);
         assert_eq!(sum_bytes(&bus, layout.dsdt, 48), 0);
         assert_eq!(bus.read_phys_u64(layout.fadt + 140), layout.dsdt);
+        let mut century_and_boot_arch = [0u8; 3];
+        bus.read_phys_bytes(layout.fadt + 108, &mut century_and_boot_arch)
+            .unwrap();
+        assert_eq!(century_and_boot_arch, [0x32, 0b11, 0]);
         assert_eq!(
             bus.read_phys_u64(layout.fadt + 176),
             u64::from(ACPI_PM1A_CNT_PORT)

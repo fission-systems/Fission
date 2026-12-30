@@ -566,6 +566,48 @@ pub fn load_efi_boot_image(
     Ok((path, load_pe32_plus_image(bus, &bytes, load_base)?))
 }
 
+/// Load the boot application `image` at `load_base` and install its
+/// `LoadedImage` protocol at the start of the page `proto_base`. Both ranges
+/// leave the memory the firmware hands out, and both must be RAM nobody uses.
+pub(super) fn load_boot_application(
+    bus: &mut SystemBus,
+    firmware: &mut UefiFirmware,
+    image: &[u8],
+    load_base: u64,
+    proto_base: u64,
+    system_table: u64,
+) -> Result<LoadedPeImage, EspError> {
+    let image_size = u64::from(Pe32PlusEntry::parse(image)?.size_of_image);
+    for (what, start, len, mem_type) in [
+        (
+            "the boot image",
+            load_base,
+            image_size,
+            memory_type::LOADER_CODE,
+        ),
+        (
+            "the boot protocols",
+            proto_base,
+            EFI_PAGE_SIZE,
+            memory_type::BOOT_SERVICES_DATA,
+        ),
+    ] {
+        if !firmware.memory.claim(start, len, mem_type) {
+            return Err(EspError::MemoryInUse { what, start, len });
+        }
+    }
+    let loaded = load_pe32_plus_image(bus, image, load_base)?;
+    install_loaded_image_protocol(
+        firmware,
+        bus,
+        proto_base,
+        system_table,
+        loaded.image_base,
+        image_size,
+    )?;
+    Ok(loaded)
+}
+
 /// Complete disk-boot plan returned by [`prepare_uefi_disk_boot`].
 pub struct EfiDiskBootPlan {
     pub boot_path: String,
@@ -594,34 +636,13 @@ pub fn prepare_uefi_disk_boot(
 ) -> Result<EfiDiskBootPlan, EspError> {
     let vol = Fat32Volume::mount(disk.as_ref(), find_esp(disk.as_ref())?.first_lba)?;
     let (boot_path, bytes) = read_boot_image(disk.as_ref(), &vol, firmware.memory.ram_bytes())?;
-    let image_size = u64::from(Pe32PlusEntry::parse(&bytes)?.size_of_image);
-    for (what, start, len, mem_type) in [
-        (
-            "the boot image",
-            load_base,
-            image_size,
-            memory_type::LOADER_CODE,
-        ),
-        (
-            "the boot protocols",
-            proto_base,
-            EFI_PAGE_SIZE,
-            memory_type::BOOT_SERVICES_DATA,
-        ),
-    ] {
-        if !firmware.memory.claim(start, len, mem_type) {
-            return Err(EspError::MemoryInUse { what, start, len });
-        }
-    }
-    let image = load_pe32_plus_image(bus, &bytes, load_base)?;
-
-    install_loaded_image_protocol(
-        &mut firmware,
+    let image = load_boot_application(
         bus,
+        &mut firmware,
+        &bytes,
+        load_base,
         proto_base,
         uefi_env.system_table,
-        image.image_base,
-        image_size,
     )?;
     install_simple_fs_protocol(
         &mut firmware,

@@ -7,11 +7,16 @@ use crate::system::boot::memory_map::{
     EFI_MEMORY_DESCRIPTOR_SIZE, EFI_MEMORY_DESCRIPTOR_VERSION, EFI_PAGE_SIZE, EfiMemoryDescriptor,
     Holder, Placement, memory_type,
 };
-use crate::system::boot::uefi_services::{
-    EFI_BUFFER_TOO_SMALL, EFI_HANDLE, EFI_INVALID_PARAMETER, EFI_NOT_FOUND, EFI_OUT_OF_RESOURCES,
-    EFI_SUCCESS, EFI_UNSUPPORTED, MAX_VARIABLE_SIZE, MAX_VARIABLE_STORAGE, UefiFirmware,
+use crate::system::boot::uefi_events::{
+    EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE, EventError, MAX_EVENTS, NewEvent,
 };
-use crate::system::boot::uefi_tables::write_file_protocol;
+use crate::system::boot::uefi_services::{
+    EFI_BUFFER_TOO_SMALL, EFI_HANDLE, EFI_INVALID_PARAMETER, EFI_NOT_FOUND, EFI_NOT_READY,
+    EFI_OUT_OF_RESOURCES, EFI_SUCCESS, EFI_UNSUPPORTED, MAX_VARIABLE_SIZE, MAX_VARIABLE_STORAGE,
+    UefiFirmware,
+};
+use crate::system::boot::uefi_tables::{convert_runtime_tables, write_file_protocol};
+use crate::system::boot::uefi_virtual_map::VirtualMap;
 use crate::system::machine::PcMachine;
 use crate::system::x86::{AccessType, X86Mode};
 
@@ -47,6 +52,14 @@ pub enum UefiServiceId {
     BsCalculateCrc32,
     BsCopyMem,
     BsSetMem,
+    BsCreateEvent,
+    BsSetTimer,
+    BsWaitForEvent,
+    BsSignalEvent,
+    BsCloseEvent,
+    BsCheckEvent,
+    BsCreateEventEx,
+    BsGetNextMonotonicCount,
     SfsOpenVolume,
     FileOpen,
     FileClose,
@@ -64,11 +77,14 @@ pub enum UefiServiceId {
     RsSetVariable,
     RsResetSystem,
     RsQueryVariableInfo,
+    RsSetVirtualAddressMap,
+    RsConvertPointer,
+    RsGetNextHighMonotonicCount,
 }
 
 impl UefiServiceId {
     /// Every service, in slot order.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 51] = [
         Self::Unsupported,
         Self::ConInReset,
         Self::ConInReadKeyStroke,
@@ -93,6 +109,14 @@ impl UefiServiceId {
         Self::BsCalculateCrc32,
         Self::BsCopyMem,
         Self::BsSetMem,
+        Self::BsCreateEvent,
+        Self::BsSetTimer,
+        Self::BsWaitForEvent,
+        Self::BsSignalEvent,
+        Self::BsCloseEvent,
+        Self::BsCheckEvent,
+        Self::BsCreateEventEx,
+        Self::BsGetNextMonotonicCount,
         Self::SfsOpenVolume,
         Self::FileOpen,
         Self::FileClose,
@@ -109,6 +133,9 @@ impl UefiServiceId {
         Self::RsSetVariable,
         Self::RsResetSystem,
         Self::RsQueryVariableInfo,
+        Self::RsSetVirtualAddressMap,
+        Self::RsConvertPointer,
+        Self::RsGetNextHighMonotonicCount,
     ];
 
     pub const fn trap_addr(self) -> u64 {
@@ -158,6 +185,9 @@ impl UefiServiceId {
                 | Self::RsSetVariable
                 | Self::RsResetSystem
                 | Self::RsQueryVariableInfo
+                | Self::RsSetVirtualAddressMap
+                | Self::RsConvertPointer
+                | Self::RsGetNextHighMonotonicCount
         )
     }
 
@@ -201,6 +231,15 @@ pub enum UefiCallError {
         service: UefiServiceId,
         fault: BadGuestAddress,
     },
+    #[error(
+        "{service:?} makes the event notification function at 0x{function:X} due, which the firmware cannot call"
+    )]
+    Notify {
+        service: UefiServiceId,
+        function: u64,
+    },
+    #[error("WaitForEvent on events that nothing is left to signal")]
+    WaitsForever,
 }
 
 /// Perform `service` with the Win64 arguments `RCX, RDX, R8, R9` and the rest
@@ -238,6 +277,20 @@ pub fn dispatch_uefi_call(
             } else {
                 set_mem(&mut mem, a, len, c as u8)
             }
+        }
+        UefiServiceId::BsSignalEvent
+        | UefiServiceId::BsCheckEvent
+        | UefiServiceId::BsWaitForEvent
+        | UefiServiceId::BsExitBootServices
+        | UefiServiceId::RsSetVirtualAddressMap => {
+            return match call_with_events(fw, &mut mem, service, args) {
+                Ok(()) => Ok(EFI_SUCCESS),
+                Err(EventError::Status(status)) => Ok(status),
+                Err(EventError::Notify { function }) => {
+                    Err(UefiCallError::Notify { service, function })
+                }
+                Err(EventError::WaitsForever) => Err(UefiCallError::WaitsForever),
+            };
         }
         _ => {
             return Ok(call_with_status(fw, &mut mem, service, args, rsp)
@@ -312,6 +365,100 @@ fn search_handles(
         // ByRegisterNotify: RegisterProtocolNotify is not implemented.
         _ => Err(EFI_INVALID_PARAMETER),
     }
+}
+
+/// The services that signal or look at events, which can make a notification
+/// function due.
+fn call_with_events(
+    fw: &mut UefiFirmware,
+    mem: &mut GuestMemory<'_>,
+    service: UefiServiceId,
+    [a, b, c, d]: [u64; 4],
+) -> Result<(), EventError> {
+    match service {
+        UefiServiceId::BsSignalEvent => fw.events.signal(a),
+        UefiServiceId::BsCheckEvent => fw.check_event(a, mem.machine.elapsed()),
+        UefiServiceId::BsWaitForEvent => wait_for_event(fw, mem, a, b, c),
+        UefiServiceId::BsExitBootServices => fw.exit_boot_services(a, b),
+        _ => set_virtual_address_map(fw, mem, a, b, c as u32, d),
+    }
+}
+
+/// `WaitForEvent`: look at the events in turn, and while none is signaled let
+/// the time pass until the next timer among them is due.
+fn wait_for_event(
+    fw: &mut UefiFirmware,
+    mem: &mut GuestMemory<'_>,
+    count: u64,
+    list: u64,
+    index: u64,
+) -> Result<(), EventError> {
+    if !fw.may_wait() {
+        return Err(EFI_UNSUPPORTED.into());
+    }
+    // A longer list names an event twice or none.
+    if count == 0 || count > MAX_EVENTS as u64 {
+        return Err(EFI_INVALID_PARAMETER.into());
+    }
+    let mut events = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let event = offset(list, i * 8).and_then(|at| mem.u64(at));
+        events.push(event.map_err(u64::from)?);
+    }
+    loop {
+        for (i, &event) in (0u64..).zip(&events) {
+            let checked = fw.check_event(event, mem.machine.elapsed());
+            if checked == Err(EFI_NOT_READY.into()) {
+                continue;
+            }
+            // For an event that cannot be waited for, too.
+            mem.write(index, &i.to_le_bytes()).map_err(u64::from)?;
+            return checked;
+        }
+        let deadline = fw
+            .events
+            .next_deadline(&events)
+            .ok_or(EventError::WaitsForever)?;
+        let left = deadline.saturating_sub(mem.machine.elapsed());
+        mem.machine.tick_and_route(left);
+    }
+}
+
+/// `SetVirtualAddressMap`.
+fn set_virtual_address_map(
+    fw: &mut UefiFirmware,
+    mem: &mut GuestMemory<'_>,
+    map_size: u64,
+    descriptor_size: u64,
+    version: u32,
+    map: u64,
+) -> Result<(), EventError> {
+    /// More than any memory map takes.
+    const MAX_MAP: u64 = 1 << 20;
+    if fw.boot_services_active || fw.virtual_map.is_some() {
+        return Err(EFI_UNSUPPORTED.into());
+    }
+    if version != EFI_MEMORY_DESCRIPTOR_VERSION
+        || map_size > MAX_MAP
+        || descriptor_size < EFI_MEMORY_DESCRIPTOR_SIZE as u64
+        || !map_size.is_multiple_of(descriptor_size)
+    {
+        return Err(EFI_INVALID_PARAMETER.into());
+    }
+    let mut raw = vec![0u8; map_size as usize];
+    mem.read(map, &mut raw).map_err(u64::from)?;
+    let virtual_map = VirtualMap::parse(&raw, descriptor_size as usize, &fw.memory.descriptors())?;
+    fw.events
+        .signal_group(&EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE)?;
+    convert_runtime_tables(
+        &mut mem.machine.bus,
+        fw.system_table,
+        fw.runtime_services,
+        |address| virtual_map.convert(address),
+    )
+    .map_err(|_| EFI_INVALID_PARAMETER)?;
+    fw.virtual_map = Some(virtual_map);
+    Ok(())
 }
 
 /// The services that return an `EFI_STATUS`; `Err` holds one that is not
@@ -430,7 +577,6 @@ fn call_with_status(
         }
 
         // ---- the rest of the boot services
-        UefiServiceId::BsExitBootServices => fw.exit_boot_services(a, b)?,
         UefiServiceId::BsStall => {
             // A cycle is a nanosecond on every clock of the machine.
             const CYCLES_PER_MICROSECOND: u64 = 1000;
@@ -442,6 +588,11 @@ fn call_with_status(
             if a != 0 {
                 return Err(EFI_UNSUPPORTED);
             }
+        }
+        UefiServiceId::BsGetNextMonotonicCount => {
+            // Not counted unless it is reported.
+            mem.write(a, &[0; 8])?;
+            mem.write(a, &fw.next_monotonic_count().to_le_bytes())?;
         }
         UefiServiceId::BsCalculateCrc32 => {
             if b == 0 || b > fw.memory.ram_bytes() {
@@ -456,6 +607,34 @@ fn call_with_status(
             }
             mem.write(c, &(!crc).to_le_bytes())?;
         }
+
+        // ---- events
+        UefiServiceId::BsCreateEvent | UefiServiceId::BsCreateEventEx => {
+            let mut out = fifth(mem)?;
+            let mut group = None;
+            if service == UefiServiceId::BsCreateEventEx {
+                if out != 0 {
+                    group = Some(mem.guid(out)?);
+                }
+                out = mem.u64(offset(rsp, 0x30)?)?;
+            }
+            let created = fw.events.create(NewEvent {
+                event_type: a as u32,
+                notify_tpl: b,
+                notify_function: c,
+                group,
+            });
+            let event = count_unsupported(fw, created)?;
+            if let Err(fault) = mem.write(out, &event.to_le_bytes()) {
+                fw.events.close(event)?;
+                return Err(fault.into());
+            }
+        }
+        UefiServiceId::BsSetTimer => {
+            let set = fw.events.set_timer(a, b as u32, c, mem.machine.elapsed());
+            count_unsupported(fw, set)?;
+        }
+        UefiServiceId::BsCloseEvent => fw.events.close(a)?,
 
         // ---- files
         UefiServiceId::SfsOpenVolume => {
@@ -564,15 +743,47 @@ fn call_with_status(
                 mem.write(pointer, &(value as u64).to_le_bytes())?;
             }
         }
+        UefiServiceId::RsConvertPointer => {
+            /// `EFI_OPTIONAL_PTR`: a NULL pointer stays NULL.
+            const OPTIONAL: u64 = 1;
+            let map = fw.virtual_map.as_ref().ok_or(EFI_UNSUPPORTED)?;
+            match mem.u64(b)? {
+                0 if a & OPTIONAL != 0 => {}
+                0 => return Err(EFI_INVALID_PARAMETER),
+                pointer => {
+                    let address = map.convert(pointer).ok_or(EFI_NOT_FOUND)?;
+                    mem.write(b, &address.to_le_bytes())?;
+                }
+            }
+        }
+        UefiServiceId::RsGetNextHighMonotonicCount => {
+            mem.write(a, &[0; 4])?;
+            mem.write(a, &fw.next_high_monotonic_count().to_le_bytes())?;
+        }
         // The runner stops on it, so this never returns to the guest.
         UefiServiceId::RsResetSystem => fw.reset_request = Some(a as u32),
 
         UefiServiceId::BsRaiseTpl
         | UefiServiceId::BsRestoreTpl
         | UefiServiceId::BsCopyMem
-        | UefiServiceId::BsSetMem => unreachable!("handled by dispatch_uefi_call"),
+        | UefiServiceId::BsSetMem
+        | UefiServiceId::BsSignalEvent
+        | UefiServiceId::BsCheckEvent
+        | UefiServiceId::BsWaitForEvent
+        | UefiServiceId::BsExitBootServices
+        | UefiServiceId::RsSetVirtualAddressMap => {
+            unreachable!("handled by dispatch_uefi_call")
+        }
     }
     Ok(())
+}
+
+/// Count a refusal of what the firmware does not implement.
+fn count_unsupported<T>(fw: &mut UefiFirmware, result: Result<T, u64>) -> Result<T, u64> {
+    if matches!(result, Err(EFI_UNSUPPORTED)) {
+        fw.unsupported_calls = fw.unsupported_calls.saturating_add(1);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -586,9 +797,13 @@ mod tests {
     use crate::system::boot::test_images::{
         ESP_LBA, build_disk, emulator, llvm_tool, run_tool, small_pe, utf16z,
     };
+    use crate::system::boot::uefi_events::{
+        EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, EVT_NOTIFY_SIGNAL, EVT_NOTIFY_WAIT,
+        EVT_SIGNAL_EXIT_BOOT_SERVICES, EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE, EVT_TIMER, KEY_EVENT,
+    };
     use crate::system::boot::uefi_services::{
         EFI_BAD_BUFFER_SIZE, EFI_BLOCK_IO_GUID, EFI_DEVICE_ERROR, EFI_GOP_GUID,
-        EFI_LOADED_IMAGE_GUID, EFI_MEDIA_CHANGED, EFI_NOT_READY, EFI_SIMPLE_FILE_SYSTEM_GUID,
+        EFI_LOADED_IMAGE_GUID, EFI_MEDIA_CHANGED, EFI_NO_MAPPING, EFI_SIMPLE_FILE_SYSTEM_GUID,
         EFI_WRITE_PROTECTED,
     };
     use crate::system::boot::uefi_tables::{
@@ -607,6 +822,8 @@ mod tests {
     /// Scratch memory of the calling program.
     const DATA: u64 = 0x12_0000;
     const RUNTIME_VARIABLE: u64 = 7;
+    /// Where test programs are.
+    const CODE: u64 = 0x10_0000;
 
     /// A machine with 4 MiB of RAM, 1 MiB of heap and paging off.
     struct Guest {
@@ -762,15 +979,15 @@ mod tests {
     fn unimplemented_services_say_so() {
         let mut guest = Guest::new();
         let (boot, runtime) = (guest.env.boot_services, guest.env.runtime_services);
-        // CreateEvent, SetTimer, WaitForEvent, LoadImage, SetVirtualAddressMap,
-        // ConvertPointer.
+        // InstallProtocolInterface, LoadImage, StartImage, ConnectController,
+        // SetTime, UpdateCapsule.
         let slots = [
-            boot + 0x50,
-            boot + 0x58,
-            boot + 0x60,
+            boot + 0x80,
             boot + 0xC8,
-            runtime + 0x38,
-            runtime + 0x40,
+            boot + 0xD0,
+            boot + 0x108,
+            runtime + 0x20,
+            runtime + 0x70,
         ];
         for slot in slots {
             assert_eq!(guest.call_slot(slot, &[]), EFI_UNSUPPORTED);
@@ -890,7 +1107,8 @@ mod tests {
         let ram = guest.machine.bus.ram_ranges();
         let ram: Vec<_> = ram.filter(|range| range.0 != 0xE000_0000).collect();
         assert_eq!(covered, ram);
-        assert_eq!(map.last().map(|d| (d.0, d.1)), Some((7, HEAP)));
+        // The heap of a machine of 32 MiB or more starts at 16 MiB.
+        assert_eq!(map.last().map(|d| (d.0, d.1)), Some((7, 16 << 20)));
         for (page, mem_type) in [
             (0xE0000, memory_type::ACPI_RECLAIM),
             (env.system_table, memory_type::RUNTIME_SERVICES_DATA),
@@ -1096,6 +1314,371 @@ mod tests {
         assert_eq!(guest.fw.reset_request, Some(2));
     }
 
+    // ---- events --------------------------------------------------------
+
+    impl Guest {
+        /// `CreateEvent`, or `CreateEventEx` with a group.
+        fn create_event(
+            &mut self,
+            event_type: u32,
+            function: u64,
+            group: Option<[u8; 16]>,
+        ) -> Result<u64, u64> {
+            const TPL_CALLBACK: u64 = 8;
+            let out = DATA + 0xE00;
+            let mut args = vec![u64::from(event_type), TPL_CALLBACK, function, 0];
+            let service = match group {
+                None => S::BsCreateEvent,
+                Some(group) => {
+                    self.put(DATA + 0xE10, &group);
+                    args.push(DATA + 0xE10);
+                    S::BsCreateEventEx
+                }
+            };
+            args.push(out);
+            match self.call(service, &args) {
+                EFI_SUCCESS => Ok(self.u64(out)),
+                status => Err(status),
+            }
+        }
+
+        /// `WaitForEvent`: the index of the event.
+        fn wait(&mut self, events: &[u64]) -> Result<u64, UefiCallError> {
+            let (list, index) = (DATA + 0xE20, DATA + 0xE18);
+            for (at, event) in (list..).step_by(8).zip(events) {
+                self.put(at, &event.to_le_bytes());
+            }
+            let status = self.try_call(S::BsWaitForEvent, &[events.len() as u64, list, index])?;
+            assert_eq!(status, EFI_SUCCESS);
+            Ok(self.u64(index))
+        }
+    }
+
+    #[test]
+    fn uefi_event_lifecycle_create_timer_signal_check_wait_close() {
+        let (cancel, periodic, relative) = (0, 1, 2);
+        let mut guest = Guest::new();
+        let check = |guest: &mut Guest, event| guest.call(S::BsCheckEvent, &[event]);
+        let plain = guest.create_event(0, 0, None).unwrap();
+        assert_eq!(check(&mut guest, plain), EFI_NOT_READY);
+        assert_eq!(
+            guest.call(S::BsSetTimer, &[plain, relative, 0]),
+            EFI_INVALID_PARAMETER
+        );
+
+        // A signal is seen once.
+        assert_eq!(guest.call(S::BsSignalEvent, &[plain]), EFI_SUCCESS);
+        assert_eq!(check(&mut guest, plain), EFI_SUCCESS);
+        assert_eq!(check(&mut guest, plain), EFI_NOT_READY);
+
+        let timer = guest.create_event(EVT_TIMER, 0, None).unwrap();
+        let set = |guest: &mut Guest, kind, time| {
+            assert_eq!(guest.call(S::BsSetTimer, &[timer, kind, time]), EFI_SUCCESS);
+        };
+        set(&mut guest, relative, 0);
+        assert_eq!(check(&mut guest, timer), EFI_SUCCESS);
+        assert_eq!(check(&mut guest, timer), EFI_NOT_READY);
+
+        // Every tick of the firmware, 10 ms.
+        set(&mut guest, periodic, 0);
+        for _ in 0..2 {
+            assert_eq!(check(&mut guest, timer), EFI_NOT_READY);
+            assert_eq!(guest.call(S::BsStall, &[10_000]), EFI_SUCCESS);
+            assert_eq!(check(&mut guest, timer), EFI_SUCCESS);
+        }
+        set(&mut guest, cancel, 0);
+        assert_eq!(guest.call(S::BsStall, &[20_000]), EFI_SUCCESS);
+        assert_eq!(check(&mut guest, timer), EFI_NOT_READY);
+
+        // Nothing is left that could signal either: real firmware would never
+        // return.
+        assert_eq!(
+            guest.wait(&[plain, timer]),
+            Err(UefiCallError::WaitsForever)
+        );
+        assert_eq!(guest.call(S::BsSignalEvent, &[timer]), EFI_SUCCESS);
+        assert_eq!(guest.wait(&[plain, timer]), Ok(1));
+
+        // A wait takes the time the timer has left, on every clock.
+        const HPET: u64 = 0xFED0_0000;
+        guest.machine.bus.write_phys_u64(HPET + 0x10, 1); // main counter on
+        let before = guest.u64(HPET + 0xF0);
+        set(&mut guest, relative, 10_000);
+        assert_eq!(check(&mut guest, timer), EFI_NOT_READY);
+        assert_eq!(guest.wait(&[plain, timer]), Ok(1));
+        assert_eq!(check(&mut guest, timer), EFI_NOT_READY);
+        let period_fs = guest.u64(HPET) >> 32;
+        let elapsed_ns = (guest.u64(HPET + 0xF0) - before) * period_fs / 1_000_000;
+        assert!(elapsed_ns.abs_diff(1_000_000) < 200, "{elapsed_ns} ns");
+
+        // An event whose function runs when it is signaled cannot be polled;
+        // WaitForEvent says which one it was.
+        let notify = guest.create_event(EVT_NOTIFY_SIGNAL, CODE, None).unwrap();
+        assert_eq!(check(&mut guest, notify), EFI_INVALID_PARAMETER);
+        for (at, event) in [(0, plain), (8, notify)] {
+            guest.put(DATA + at, &event.to_le_bytes());
+        }
+        assert_eq!(
+            guest.call(S::BsWaitForEvent, &[2, DATA, DATA + 16]),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(guest.u64(DATA + 16), 1);
+        assert_eq!(
+            guest.call(S::BsWaitForEvent, &[0, DATA, DATA + 16]),
+            EFI_INVALID_PARAMETER
+        );
+        // Only at the level of applications.
+        guest.call(S::BsRaiseTpl, &[8]);
+        assert_eq!(
+            guest.call(S::BsWaitForEvent, &[1, DATA, DATA + 16]),
+            EFI_UNSUPPORTED
+        );
+
+        assert_eq!(guest.call(S::BsCloseEvent, &[plain]), EFI_SUCCESS);
+        for service in [S::BsCloseEvent, S::BsCheckEvent, S::BsSignalEvent] {
+            assert_eq!(guest.call(service, &[plain]), EFI_INVALID_PARAMETER);
+        }
+    }
+
+    #[test]
+    fn a_key_signals_wait_for_key() {
+        let mut guest = Guest::new();
+        let con_in = guest.u64(guest.env.system_table + 0x30);
+        let key = guest.u64(con_in + 0x10);
+        assert_eq!(guest.call(S::BsCheckEvent, &[key]), EFI_NOT_READY);
+        // No key can arrive while the guest waits for one.
+        assert_eq!(guest.wait(&[key]), Err(UefiCallError::WaitsForever));
+        let timer = guest.create_event(EVT_TIMER, 0, None).unwrap();
+        assert_eq!(guest.call(S::BsSetTimer, &[timer, 2, 5]), EFI_SUCCESS);
+        assert_eq!(guest.wait(&[key, timer]), Ok(1));
+        guest.fw.push_key(0, u16::from(b'x'));
+        assert_eq!(guest.wait(&[timer, key]), Ok(1));
+        assert_eq!(
+            guest.call(S::ConInReadKeyStroke, &[con_in, DATA]),
+            EFI_SUCCESS
+        );
+        assert_eq!(guest.call(S::BsCheckEvent, &[key]), EFI_NOT_READY);
+    }
+
+    /// The firmware never calls guest code, and a guest that relies on it must
+    /// not go on as if the function had run.
+    #[test]
+    fn a_due_notification_function_stops_the_run() {
+        let notify = |service| {
+            Err(UefiCallError::Notify {
+                service,
+                function: CODE,
+            })
+        };
+        let mut guest = Guest::new();
+        let signal = guest.create_event(EVT_NOTIFY_SIGNAL, CODE, None).unwrap();
+        let wait = guest.create_event(EVT_NOTIFY_WAIT, CODE, None).unwrap();
+        for (service, event) in [(S::BsSignalEvent, signal), (S::BsCheckEvent, wait)] {
+            assert_eq!(guest.try_call(service, &[event]), notify(service));
+        }
+        assert_eq!(guest.wait(&[wait]), notify(S::BsWaitForEvent));
+
+        let timer = guest
+            .create_event(EVT_TIMER | EVT_NOTIFY_SIGNAL, CODE, None)
+            .unwrap();
+        let unsupported = guest.fw.unsupported_calls;
+        assert_eq!(guest.call(S::BsSetTimer, &[timer, 2, 5]), EFI_UNSUPPORTED);
+        assert_eq!(guest.fw.unsupported_calls, unsupported + 1);
+
+        guest
+            .create_event(EVT_SIGNAL_EXIT_BOOT_SERVICES, CODE, None)
+            .unwrap();
+        let stale = guest.fw.map_key().wrapping_add(1);
+        assert_eq!(
+            guest.call(S::BsExitBootServices, &[EFI_HANDLE, stale]),
+            EFI_INVALID_PARAMETER
+        );
+        let key = guest.fw.map_key();
+        assert_eq!(
+            guest.try_call(S::BsExitBootServices, &[EFI_HANDLE, key]),
+            notify(S::BsExitBootServices)
+        );
+
+        let mut guest = Guest::new();
+        guest
+            .create_event(EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE, CODE, None)
+            .unwrap();
+        guest.exit_boot_services();
+        let args = guest.virtual_map(|address| address);
+        assert_eq!(
+            guest.try_call(S::RsSetVirtualAddressMap, &args),
+            notify(S::RsSetVirtualAddressMap)
+        );
+    }
+
+    #[test]
+    fn uefi_create_event_ex_signals_exit_bs_and_va_change_groups() {
+        let mut guest = Guest::new();
+        // Without a function, that is: with one the run would stop.
+        let exit = guest
+            .create_event(0, 0, Some(EFI_EVENT_GROUP_EXIT_BOOT_SERVICES))
+            .unwrap();
+        let change = guest
+            .create_event(0, 0, Some(EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE))
+            .unwrap();
+        let signaled = |guest: &Guest| [exit, change].map(|e| guest.fw.is_event_signaled(e));
+
+        let stale = guest.fw.map_key().wrapping_add(1);
+        assert_eq!(
+            guest.call(S::BsExitBootServices, &[EFI_HANDLE, stale]),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(signaled(&guest), [Some(false); 2]);
+        guest.exit_boot_services();
+        assert_eq!(signaled(&guest), [Some(true), Some(false)]);
+
+        let args = guest.virtual_map(|address| address);
+        assert_eq!(guest.call(S::RsSetVirtualAddressMap, &args), EFI_SUCCESS);
+        assert_eq!(signaled(&guest), [Some(true); 2]);
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_reported_is_not_created() {
+        let mut guest = Guest::new();
+        assert_eq!(
+            guest.call(S::BsCreateEvent, &[0, 0, 0, 0, RAM]),
+            EFI_INVALID_PARAMETER
+        );
+        let event = guest.create_event(0, 0, None).unwrap();
+        assert_eq!(guest.fw.is_event_signaled(event - 0x10), None);
+    }
+
+    // ---- virtual addresses ---------------------------------------------
+
+    impl Guest {
+        /// Arguments of `SetVirtualAddressMap` that give the runtime memory
+        /// the addresses `address` says.
+        fn virtual_map(&mut self, address: impl Fn(u64) -> u64) -> [u64; 4] {
+            const MAP: u64 = 0x15_0000;
+            let raw: Vec<u8> = self
+                .fw
+                .memory
+                .descriptors()
+                .into_iter()
+                .filter(|d| d.attribute >> 63 == 1)
+                .flat_map(|mut d| {
+                    d.virtual_start = address(d.physical_start);
+                    d.encode()
+                })
+                .collect();
+            self.put(MAP, &raw);
+            [raw.len() as u64, 48, 1, MAP]
+        }
+    }
+
+    #[test]
+    fn uefi_runtime_convert_pointer_translates_virtual_map_entries() {
+        const HIGH: u64 = 0xFFFF_F800_0000_0000;
+        let mut guest = Guest::new();
+        let env = guest.env;
+        guest.put(DATA, &HEAP.to_le_bytes());
+        assert_eq!(
+            guest.call(S::BsAllocatePages, &[2, 6, 4, DATA]),
+            EFI_SUCCESS
+        );
+        let convert = |guest: &mut Guest, disposition, pointer: u64| {
+            guest.put(DATA, &pointer.to_le_bytes());
+            match guest.call(S::RsConvertPointer, &[disposition, DATA]) {
+                EFI_SUCCESS => Ok(guest.u64(DATA)),
+                status => Err(status),
+            }
+        };
+        let pointer = HEAP + 0x1234;
+        assert_eq!(convert(&mut guest, 0, pointer), Err(EFI_UNSUPPORTED));
+        let args = guest.virtual_map(|address| HIGH + address);
+        assert_eq!(
+            guest.call(S::RsSetVirtualAddressMap, &args),
+            EFI_UNSUPPORTED
+        );
+        guest.exit_boot_services();
+        assert_eq!(convert(&mut guest, 0, pointer), Err(EFI_UNSUPPORTED));
+
+        // Malformed, and one that leaves out the last region.
+        let [size, stride, version, map] = args;
+        for (args, status) in [
+            ([size, stride, 2, map], EFI_INVALID_PARAMETER),
+            ([size, 40, version, map], EFI_INVALID_PARAMETER),
+            ([size - 1, stride, version, map], EFI_INVALID_PARAMETER),
+            ([size, stride, version, 0], EFI_INVALID_PARAMETER),
+            ([size - 48, stride, version, map], EFI_NO_MAPPING),
+        ] {
+            assert_eq!(guest.call(S::RsSetVirtualAddressMap, &args), status);
+        }
+        assert_eq!(
+            guest.u64(env.system_table + 0x58),
+            env.runtime_services,
+            "a refused map must change nothing"
+        );
+        assert_eq!(guest.call(S::RsSetVirtualAddressMap, &args), EFI_SUCCESS);
+        assert_eq!(
+            guest.call(S::RsSetVirtualAddressMap, &args),
+            EFI_UNSUPPORTED
+        );
+
+        assert_eq!(convert(&mut guest, 0, pointer), Ok(HIGH + pointer));
+        assert_eq!(convert(&mut guest, 0, 0x30_0000), Err(EFI_NOT_FOUND));
+        assert_eq!(convert(&mut guest, 0, 0), Err(EFI_INVALID_PARAMETER));
+        assert_eq!(convert(&mut guest, 1, 0), Ok(0));
+
+        // The tables hold virtual addresses, under a new checksum.
+        assert_eq!(
+            guest.u64(env.system_table + 0x58),
+            HIGH + env.runtime_services
+        );
+        assert_eq!(guest.u64(env.system_table + 0x70), HIGH + env.config_table);
+        assert_eq!(
+            guest.u64(env.runtime_services + 0x18),
+            HIGH + S::RsGetTime.trap_addr()
+        );
+        for (table, len) in [
+            (env.system_table, SYSTEM_TABLE_SIZE),
+            (env.runtime_services, RUNTIME_SERVICES_SIZE),
+        ] {
+            let mut raw = guest.bytes(table, len);
+            let stored = u32::from_le_bytes(raw[16..20].try_into().unwrap());
+            raw[16..20].fill(0);
+            assert_eq!(stored, efi_crc32(&raw));
+        }
+    }
+
+    #[test]
+    fn uefi_monotonic_count_and_non_null_unsupported_table_slots() {
+        let mut guest = Guest::new();
+        let (boot, runtime) = (guest.env.boot_services, guest.env.runtime_services);
+        for (slot, service) in [
+            (boot + 0xE0, S::BsGetNextMonotonicCount),
+            (boot + 0x108, S::Unsupported),
+            (boot + 0x110, S::Unsupported),
+            (runtime + 0x20, S::Unsupported),
+            (runtime + 0x28, S::Unsupported),
+            (runtime + 0x30, S::Unsupported),
+            (runtime + 0x60, S::RsGetNextHighMonotonicCount),
+        ] {
+            let target = guest.u64(slot);
+            assert_eq!(S::from_trap_addr(target), Some(service));
+        }
+        for service in [S::BsGetNextMonotonicCount, S::RsGetNextHighMonotonicCount] {
+            assert_eq!(guest.call(service, &[0]), EFI_INVALID_PARAMETER);
+        }
+        let next = |guest: &mut Guest, service| {
+            guest.put(DATA, &[0; 8]);
+            assert_eq!(guest.call(service, &[DATA]), EFI_SUCCESS);
+            guest.u64(DATA)
+        };
+        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), 1);
+        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), 2);
+        // The count goes up by 2^32, and what follows is above all before.
+        assert_eq!(next(&mut guest, S::RsGetNextHighMonotonicCount), 1);
+        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), (1 << 32) + 1);
+        guest.exit_boot_services();
+        assert_eq!(next(&mut guest, S::RsGetNextHighMonotonicCount), 2);
+    }
+
     // ---- variables -----------------------------------------------------
 
     #[test]
@@ -1170,7 +1753,9 @@ mod tests {
     /// never a panic or a run without end.
     #[test]
     fn hostile_arguments_never_panic() {
-        const VALUES: [u64; 24] = [
+        const VALUES: [u64; 26] = [
+            KEY_EVENT,
+            KEY_EVENT + 0x10,
             0,
             1,
             2,
@@ -1208,6 +1793,12 @@ mod tests {
             let mut guest = Guest::with_disk(disk.clone());
             for _ in 0..500 {
                 guest.fw.push_key(1, 2);
+                let _ = guest.fw.events.create(NewEvent {
+                    event_type: EVT_TIMER,
+                    notify_tpl: 0,
+                    notify_function: 0,
+                    group: None,
+                });
                 let args: [u64; 6] = std::array::from_fn(|_| value());
                 guest.put(DATA, &value().to_le_bytes());
                 let _ = guest.try_call(service, &args);
@@ -1352,6 +1943,9 @@ mod tests {
                 S::RsSetVariable,
                 S::RsResetSystem,
                 S::RsQueryVariableInfo,
+                S::RsSetVirtualAddressMap,
+                S::RsConvertPointer,
+                S::RsGetNextHighMonotonicCount,
             ];
             guest.put(DATA + 0x800, &utf16z(r"\EFI\BOOT\BOOTX64.EFI"));
             let result = guest.try_call(service, &[0xE2140, DATA, DATA + 0x800, 1, 0]);
@@ -1393,7 +1987,6 @@ mod tests {
     #[test]
     fn runtime_services_take_the_callers_linear_addresses() {
         const HIGH: u64 = 0xFFFF_8000_0000_0000;
-        const CODE: u64 = 0x10_0000;
         for base in [0, HIGH] {
             let mut guest = Guest::new();
             let name = u16::from(b'X');
@@ -1450,7 +2043,6 @@ mod tests {
 
     #[test]
     fn a_call_that_cannot_be_refused_stops_the_run() {
-        const CODE: u64 = 0x10_0000;
         let mut guest = Guest::new();
         guest.exit_boot_services();
         let mut code = vec![0x48, 0xB8]; // mov rax, CopyMem

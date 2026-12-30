@@ -2,15 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
-use fission_sleigh::runtime::RuntimeSleighFrontend;
-
-use crate::arch::ArchInfo;
 use crate::core::Emulator;
-use crate::pcode::state::MachineState;
 use crate::system::boot::esp::{EFI_SYSTEM_PARTITION_GUID, GPT_SIGNATURE, short_name_checksum};
 use crate::system::devices::ata::SECTOR_SIZE;
-use crate::system::env::SystemEnv;
 use crate::system::machine::PcMachine;
 
 /// File offset of the base relocation directory entry in [`build_pe`] images.
@@ -233,37 +227,7 @@ pub(super) fn utf16z(text: &str) -> Vec<u8> {
 
 /// An x86-64 emulator that runs what is in the RAM of `machine` from `entry`.
 pub(super) fn emulator(machine: &Arc<Mutex<PcMachine>>, entry: u64) -> Emulator {
-    let binary = LoadedBinaryBuilder::new("boot".into(), DataBuffer::Heap(vec![0x90]))
-        .format("raw")
-        .is_64bit(true)
-        .image_base(entry)
-        .entry_point(entry)
-        .add_section(SectionInfo {
-            name: ".text".into(),
-            virtual_address: entry,
-            virtual_size: 1,
-            file_offset: 0,
-            file_size: 1,
-            is_executable: true,
-            is_readable: true,
-            is_writable: false,
-        })
-        .arch_spec("x86:LE:64:default")
-        .build()
-        .unwrap();
-    let load_spec = binary.load_spec().unwrap().clone();
-    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-    let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
-    let mut state = MachineState::new();
-    state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
-        Arc::clone(machine),
-    )));
-    let env = SystemEnv::from_shared(Arc::clone(machine));
-    Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap()
+    super::driver::build_emulator(machine, super::driver::LANGUAGE_64, entry).unwrap()
 }
 
 /// `name`, also with an LLVM version suffix as Linux distributions install it,

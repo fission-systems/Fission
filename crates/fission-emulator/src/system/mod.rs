@@ -1,8 +1,8 @@
 //! Cleanroom, pure-Rust full-system x86-64 emulation (ADR 0043).
 //!
 //! **Experimental.** No operating system has been booted on it, no result has
-//! been compared with QEMU, no other crate uses it, and its API may change in
-//! any release. `docs/plans/qemu-system-gap-analysis.md` lists what is
+//! been compared with QEMU, only `fission_cli boot` uses it, and its API may
+//! change in any release. `docs/plans/qemu-system-gap-analysis.md` lists what is
 //! implemented, what is refused and what has been run.
 //!
 //! A guest gets the architectural result, or [`SystemRunner::run`] stops with
@@ -23,6 +23,10 @@ pub mod runner;
 mod step;
 pub mod x86;
 
+pub use boot::{
+    SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes, boot_system_file,
+    detect_boot_kind,
+};
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
 pub use env::SystemEnv;
 pub use machine::{PcMachine, SystemBusRamAdapter};

@@ -1,7 +1,7 @@
 # Opt-in p-code JIT for register-only guest code
 
 **Status:** Accepted  
-**Last verified:** 2026-12-30  
+**Last verified:** 2026-12-31  
 **Amends:** `#1607` (single-interpreter policy, `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`), extends [ADR 0043](0043-full-system-emulation-architecture.md)
 
 ## Title
@@ -18,7 +18,7 @@ In `#1607` (2026-12-02), Fission removed its Cranelift JIT from `fission-emulato
 
 Full-system emulation ([ADR 0043](0043-full-system-emulation-architecture.md)) retires far more instructions than user-mode runs do, so interpretation alone will not boot a desktop operating system in usable time.
 
-The first version of this crate compiled blocks partly: an operation it had no code for left compiled code in the middle of a block, and the emulator finished the block on its evaluator. A review by execution before the merge found that this hand-over lost branches, swallowed errors and ran the wrong block after a link, that compiled code outlived the guest bytes it came from, and that a safe interface could make it read and write arbitrary host addresses. The decision below is what replaced it.
+The first version of this crate compiled blocks partly: an operation it had no code for left compiled code in the middle of a block, and the emulator finished the block on its evaluator. A review by execution found that this hand-over lost branches, swallowed errors and ran the wrong block after a link, that compiled code outlived the guest bytes it came from, and that a safe interface could make it read and write arbitrary host addresses. The decision below is what replaced it.
 
 ## Decision
 
@@ -35,7 +35,7 @@ The first version of this crate compiled blocks partly: an operation it had no c
 
 5. **Code is checked before it runs.** The emulator holds a reference to each copy-on-write page that compiled code was decoded from and compares it with the page there now before every run, so a write by any path (guest, debugger, loader) drops the code. Compiled code cannot store, so nothing changes during a run.
 
-6. **Off when it could be noticed.** It does not run with a shadow mode, an observer, an instruction limit or a snapshot trigger active, nor with UEFI firmware attached, nor outside 64-bit mode, nor **for a guest with system RAM**, whose fetches go through page tables. That last one is every booted operating system: see Consequences. A guest that can run compiled code therefore has no paging and takes no interrupts or exceptions either; they stop its run.
+6. **Off when it could be noticed.** It does not run with a shadow mode, an observer, an instruction limit or a snapshot trigger active, nor with UEFI firmware attached, nor outside 64-bit mode, nor **for a guest with system RAM**, whose fetches go through page tables. That last one is every guest that `boot_system_bytes` or `fission_cli boot` starts, whose `use_jit` and `--jit` therefore have no effect: see Consequences. A guest that can run compiled code therefore has no paging and takes no interrupts or exceptions either; they stop its run.
 
 7. **Hosts:** Linux and Windows x86-64 and macOS AArch64, the ones the tests run on. Elsewhere the crate builds and refuses to run.
 
@@ -45,5 +45,5 @@ The first version of this crate compiled blocks partly: an operation it had no c
 
 - `Cargo.lock` gains no third-party package, `wasm32` and `forbid(unsafe_code)` in `fission-emulator` are unaffected, and default builds contain no JIT.
 - **It does not speed up booting an operating system today.** With system RAM attached the JIT stays off, and code that touches memory is interpreted anyway. It is for register-only loops in a flat-memory guest. No speed-up over the interpreter or another emulator is claimed.
-- Running it for a paged guest needs guest-physical code tracking (writes by the CPU, by DMA and by page-table changes) and translation of every fetch, and a memory path needs loads and stores with faults that restart the instruction exactly. Each is a decision of its own, taken with a measurement of a real boot. The software TLB, indirect-branch cache and MMIO bridge of the first version were removed, not kept for that day: nothing used them correctly.
+- Running it for a paged guest needs guest-physical code tracking (writes by the CPU, by DMA and by page-table changes) and translation of every fetch, and a memory path needs loads and stores with faults that restart the instruction exactly. Each is a decision of its own, taken with a measurement of a real boot. The software TLB, indirect-branch cache and MMIO bridge of the first version were removed, not kept for that day. The version of #3300 and #3301, which ran paged guests on them, agreed with the interpreter on random programs without page faults, but ran code after the guest had overwritten it and took interrupts at other instructions than the interpreter does.
 - The backends are written by hand. An operation is added to `block.rs` and `lower.rs` for both hosts at once, and the differential tests fail until each agrees with the interpreter.

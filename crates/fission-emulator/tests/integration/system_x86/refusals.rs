@@ -55,6 +55,14 @@ fn legal_requests_that_are_not_modelled_stop_the_run() {
             5,
             "NMI",
         ),
+        (
+            &[
+                0xB9, 0x74, 0x01, 0x00, 0x00, 0x31, 0xD2, 0xB8, 0x10, 0x00, 0x00, 0x00, 0x0F, 0x30,
+                0x0F, 0x35,
+            ][..], /* mov ecx, 0x174; xor edx, edx; mov eax, 0x10; wrmsr; sysexit */
+            14,
+            "compatibility mode",
+        ),
         (&[0x0F, 0x00, 0xE1][..] /* verr cx */, 0, "VERR"),
         (&[0x0F, 0x02, 0xC1][..] /* lar eax, ecx */, 0, "LAR"),
         (

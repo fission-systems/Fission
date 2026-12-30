@@ -13,7 +13,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 
 One exception, [ADR 0044](../../docs/adr/0044-opt-in-pcode-jit-engine.md): the opt-in `jit` feature runs hot register-only code of a flat-memory full-system guest through `fission-jit`. It is off in every default build, compiles an instruction whole or leaves it to the interpreter, and must give exactly the interpreter's result. The interpreter stays the reference and the only engine for user mode, `verify`, taint, symbolic runs, observers and paged guests.
 
-**Full-system x86-64 (`src/system/`, [ADR 0043](../../docs/adr/0043-full-system-emulation-architecture.md)) is experimental.** Nothing in the CLI uses it and no operating system has been booted on it. Its rule: a guest gets the architectural result, or the run stops with `UnsupportedGuest` and says why. Never store a setting and ignore it, never advertise (CPUID, capability registers, ACPI) what does not work (the mandatory x87, MMX, SSE and SSE2 are reported with the gaps `src/system/x86/cpuid.rs` lists), and take expected values from the public specifications.
+**Full-system x86-64 (`src/system/`, [ADR 0043](../../docs/adr/0043-full-system-emulation-architecture.md)) is experimental.** `fission_cli boot` is its only user and no operating system has been booted on it. Its rule: a guest gets the architectural result, or the run stops with `UnsupportedGuest` and says why. Never store a setting and ignore it, never advertise (CPUID, capability registers, ACPI) what does not work (the mandatory x87, MMX, SSE and SSE2 are reported with the gaps `src/system/x86/cpuid.rs` lists), and take expected values from the public specifications.
 
 **QEMU reference:** `vendor/qemu-11.0.2` may be consulted for structure (TB cache, page protection, linux-user mmap/brk, SMC invalidation). Never link, bind, shell out to, or copy QEMU into production paths.
 
@@ -45,7 +45,7 @@ One exception, [ADR 0044](../../docs/adr/0044-opt-in-pcode-jit-engine.md): the o
 | Full-system runner | `src/system/{runner,step}.rs` | `SystemRunner`: interrupts, firmware calls, one instruction at a time; `step` executes system instructions and undoes one that faults |
 | x86-64 system state | `src/system/x86/` | Control registers and MSRs, CPUID, paging, segments, interrupt delivery, the decoder of system instructions |
 | PC machine | `src/system/{bus,machine}.rs`, `src/system/devices/` | Physical bus and `IoDevice`, `PcMachine`, device models |
-| Boot loaders, UEFI subset | `src/system/boot/` | bzImage, Multiboot 1, GPT/FAT32/PE32+, firmware tables and services over one memory map |
+| Boot loaders, UEFI subset | `src/system/boot/` | bzImage, Multiboot 1, GPT/FAT32/PE32+, firmware tables and services over one memory map; `driver` builds a machine for an image and runs it |
 | JIT session (feature `jit`) | `src/system/jit.rs` | Decides when `fission-jit` may run a block, and stops it where an interrupt is due |
 
 ## Key Invariants

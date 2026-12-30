@@ -138,7 +138,7 @@ fn cpuid_answers_every_time_and_promises_only_what_works() {
     let vendor = ["R8", "R9", "R10"].map(|name| (guest.get(name) as u32).to_le_bytes());
     assert_eq!(vendor.concat(), b"GenuineIntel");
     assert_eq!(guest.get("R11"), 0x00A0_2000, "CX16, x2APIC and POPCNT");
-    assert_eq!(guest.get("R13") >> 11 & 1, 0, "SYSENTER");
+    assert_eq!(guest.get("R13") >> 11 & 1, 1, "SYSENTER");
     assert_eq!(guest.get("R14"), 1 << 7 | 1 << 20, "SMEP and SMAP");
 
     // What it does not promise is undefined, and cannot be switched on.
@@ -148,7 +148,6 @@ fn cpuid_answers_every_time_and_promises_only_what_works() {
         &[0x0F, 0xAE, 0x31][..],                   /* xsaveopt [rcx] */
         &[0x0F, 0x01, 0xD0][..],                   /* xgetbv */
         &[0x0F, 0x01, 0xD1][..],                   /* xsetbv */
-        &[0x0F, 0x34][..],                         /* sysenter */
         &[0x0F, 0x01, 0xC8][..],                   /* monitor */
         &[0xF3, 0x48, 0x0F, 0xAE, 0xC0][..],       /* rdfsbase rax */
         &[0x48, 0x0F, 0xC7, 0xF0][..],             /* rdrand rax */

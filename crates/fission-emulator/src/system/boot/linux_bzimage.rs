@@ -15,9 +15,8 @@ use crate::system::bus::{BusError, SystemBus};
 pub const BOOT_PARAMS_ADDR: u64 = 0x0001_0000;
 pub const CMDLINE_ADDR: u64 = 0x0002_0000;
 pub const GDT_ADDR: u64 = 0x0000_0500;
+/// The page tables, which take this page and the two behind it.
 pub const PML4_ADDR: u64 = 0x0000_1000;
-pub const PDPT_ADDR: u64 = 0x0000_2000;
-pub const PD_ADDR: u64 = 0x0000_3000;
 /// Lowest address a kernel is loaded at; the loader's own data is below.
 pub const KERNEL_LOAD_ADDR: u64 = 0x0010_0000;
 pub const STACK_TOP_ADDR: u64 = 0x0009_0000;
@@ -37,8 +36,6 @@ const XLF_KERNEL_64: u16 = 1 << 0;
 const STARTUP_64: u64 = 0x200;
 /// Room for the command line and its NUL at [`CMDLINE_ADDR`].
 const CMDLINE_ROOM: usize = 0x1_0000;
-/// Size of the identity mapping the kernel starts with.
-const IDENTITY_MAP_SIZE: u64 = 1 << 30;
 /// The initrd is placed below this address.
 const INITRD_LIMIT: u64 = 0x2000_0000;
 
@@ -196,7 +193,7 @@ pub struct LinuxBootPlan {
 ///   loader type (`0xFF` = undefined), command-line pointer, initrd bounds,
 ///   and E820 memory map;
 /// - flat 64-bit GDT (null, 0x08 unused, 0x10 code64, 0x18 data64);
-/// - 1 GiB identity-mapped 4-level page tables (512 × 2 MiB huge pages).
+/// - page tables that map the first 4 GiB, devices included, to themselves.
 ///
 /// The caller puts the CPU in the state the plan describes. On an error
 /// nothing has been written, unless the bus refused a write.
@@ -217,7 +214,7 @@ pub fn load_linux_bzimage(
     }
     let kernel_end = header
         .kernel_end()
-        .filter(|&end| end <= ram_bytes.min(IDENTITY_MAP_SIZE))
+        .filter(|&end| end <= ram_bytes.min(super::IDENTITY_MAP_SIZE))
         .ok_or(BzImageError::DoesNotFit("kernel and its init_size"))?;
 
     let mut cmdline = cmdline.as_bytes().to_vec();
@@ -300,13 +297,7 @@ pub fn load_linux_bzimage(
         bus.write_phys_u64(GDT_ADDR + (i as u64) * 8, desc);
     }
 
-    // 64-bit identity map covering the first 1 GiB (512 × 2 MiB pages).
-    bus.write_phys_u64(PML4_ADDR, PDPT_ADDR | 0x03);
-    bus.write_phys_u64(PDPT_ADDR, PD_ADDR | 0x03);
-    for i in 0..512u64 {
-        let phys = i << 21;
-        bus.write_phys_u64(PD_ADDR + i * 8, phys | 0x83);
-    }
+    super::write_identity_map(bus, PML4_ADDR);
 
     Ok(LinuxBootPlan {
         entry_rip: kernel_addr + STARTUP_64,
@@ -413,6 +404,21 @@ mod tests {
             .unwrap();
         assert_eq!(tr.phys_addr, plan.entry_rip);
         assert_eq!(tr.page_size, 2 * 1024 * 1024);
+
+        // Verify 1..4 GiB identity map covers PCIe ECAM, GOP, IOAPIC, HPET, and LAPIC.
+        for mmio_addr in [
+            0xB000_0000u64,
+            0xE000_0000,
+            0xFEC0_0000,
+            0xFED0_0000,
+            0xFEE0_0000,
+        ] {
+            let mt = mmu
+                .translate(&cpu, &mut bus, mmio_addr, AccessType::Read, 0)
+                .unwrap();
+            assert_eq!(mt.phys_addr, mmio_addr);
+            assert_eq!(mt.page_size, 1024 * 1024 * 1024);
+        }
     }
 
     /// A 32-bit kernel was entered at `startup_64`, and `pref_address` of an

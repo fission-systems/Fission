@@ -1,8 +1,11 @@
 //! x86-64 system-mode architecture state (cleanroom, pure Rust).
 //!
-//! What runs is 64-bit long mode under 4-level paging, on one processor. Each
-//! module says what it leaves out; a guest that reaches for something left out
-//! stops the run with a [`crate::system::UnsupportedGuest`] error.
+//! What runs is 64-bit long mode under 4-level paging, on one processor. Real
+//! mode and 32-bit protected mode run with flat segments, without paging,
+//! interrupts or a way into another mode: enough for a boot sector and a small
+//! Multiboot program. Each module says what it leaves out; a guest that
+//! reaches for something left out stops the run with a
+//! [`crate::system::UnsupportedGuest`] error.
 
 pub mod cpuid;
 pub(crate) mod insn;

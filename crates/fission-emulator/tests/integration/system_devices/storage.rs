@@ -96,6 +96,12 @@ fn ata_errors_interrupt_and_device_one_is_absent() {
         assert_eq!(ata_irq(&mut m), Some(0x51));
         assert_eq!(m.bus.read_pio(DATA + 1, 1), error);
     }
+    // READ and WRITE SECTORS EXT of 65,536 sectors, which a count of 0 means.
+    for command in [0x24, 0x34] {
+        ata_command(&mut m, 0, 0, 0, command);
+        assert_eq!(ata_irq(&mut m), Some(0x51), "no data request");
+        assert_eq!(m.bus.read_pio(DATA + 1, 1), 0x10);
+    }
     // CHS addressing is not implemented.
     m.bus.write_pio(DATA + 6, 1, 0xA0);
     m.bus.write_pio(STATUS, 1, 0x20);
@@ -520,6 +526,11 @@ fn nvme_rejects_bad_commands_with_a_status() {
         (io(0x09, 0, 1, [BUF, 0]), 0x001),
     ] {
         assert_eq!(nvme.run(1, &command), status, "cdw {:x?}", command.cdw);
+    }
+    for opcode in [0x00, 0x01, 0x02] {
+        let mut command = io(opcode, 0, 1, [BUF, 0]);
+        command.nsid = 2;
+        assert_eq!(nvme.run(1, &command), 0x00B, "no namespace 2");
     }
     assert_eq!(nvme.io(0x02, 1023, 1, [BUF, 0]), 0);
 }

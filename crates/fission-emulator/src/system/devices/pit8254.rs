@@ -10,6 +10,7 @@
 //! IRQ0 follows OUT0 and the interrupt controllers see its rising edge: modes 0
 //! and 4 give one edge per count written, modes 2 and 3 one per period. Modes 1
 //! and 5 need a rising GATE, which only channel 2 has, so they never raise IRQ0.
+//! The HPET can take IRQ0 over ([`Pit8254::set_irq0_connected`]).
 //! Counts are binary: the BCD bit of the control word is accepted and ignored.
 
 use std::any::Any;
@@ -238,6 +239,7 @@ pub struct Pit8254 {
     /// Level of OUT0 last reported on IRQ0. Starts high, like OUT0, so that
     /// power-on is not reported as an edge.
     irq0_level: bool,
+    irq0_connected: bool,
     irq0_pulses: u64,
 }
 
@@ -263,12 +265,24 @@ impl Pit8254 {
             cycles_per_tick: 838,
             pending_irqs: Vec::new(),
             irq0_level: true,
+            irq0_connected: true,
             irq0_pulses: 0,
         }
     }
 
     pub fn set_cycles_per_tick(&mut self, cycles_per_tick: u64) {
         self.cycles_per_tick = cycles_per_tick.max(1);
+    }
+
+    /// Whether OUT0 drives IRQ0.
+    pub fn set_irq0_connected(&mut self, connected: bool) {
+        if connected != self.irq0_connected {
+            self.irq0_connected = connected;
+            self.pending_irqs.push(IrqEvent {
+                line: 0,
+                asserted: connected && self.irq0_level,
+            });
+        }
     }
 
     pub fn irq0_pulses(&self) -> u64 {
@@ -313,10 +327,12 @@ impl Pit8254 {
 
     fn push_irq0(&mut self, level: bool) {
         self.irq0_level = level;
-        self.pending_irqs.push(IrqEvent {
-            line: 0,
-            asserted: level,
-        });
+        if self.irq0_connected {
+            self.pending_irqs.push(IrqEvent {
+                line: 0,
+                asserted: level,
+            });
+        }
     }
 }
 

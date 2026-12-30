@@ -1,5 +1,5 @@
-//! State behind the UEFI 2.70 services: the memory map, protocol registry, open
-//! files, non-volatile variables and console capture.
+//! State behind the UEFI 2.70 services: the memory map, protocol registry,
+//! events, open files, non-volatile variables and console capture.
 //!
 //! Methods here work on values; reading and writing the guest's pointers is
 //! `uefi_dispatch`'s job. Errors are `EFI_STATUS` values. See the module
@@ -12,6 +12,10 @@ use crate::system::boot::guest_memory::PAGE;
 use crate::system::boot::memory_map::{
     EFI_PAGE_SIZE, Holder, PhysMemoryMap, Placement, memory_type,
 };
+use crate::system::boot::uefi_events::{
+    EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, EventError, Events, TPL_APPLICATION,
+};
+use crate::system::boot::uefi_virtual_map::VirtualMap;
 use crate::system::devices::BlockBackend;
 use crate::system::devices::ata::SECTOR_SIZE;
 
@@ -31,6 +35,7 @@ pub const EFI_OUT_OF_RESOURCES: u64 = error(9);
 pub const EFI_VOLUME_CORRUPTED: u64 = error(10);
 pub const EFI_MEDIA_CHANGED: u64 = error(13);
 pub const EFI_NOT_FOUND: u64 = error(14);
+pub const EFI_NO_MAPPING: u64 = error(17);
 
 /// The only `EFI_HANDLE`: the loaded image, its boot device and the console all
 /// carry their protocols on it.
@@ -102,6 +107,13 @@ pub struct UefiFirmware {
     /// `EFI_UNSUPPORTED`. When a guest gives up, this says whether to look here.
     pub unsupported_calls: u64,
     pub(super) memory: PhysMemoryMap,
+    pub(super) events: Events,
+    /// Set by `SetVirtualAddressMap`.
+    pub(super) virtual_map: Option<VirtualMap>,
+    /// Physical addresses of the tables a runtime caller uses.
+    pub(super) system_table: u64,
+    pub(super) runtime_services: u64,
+    monotonic_count: u64,
     tpl: u64,
     protocols: BTreeMap<[u8; 16], u64>,
     esp: Option<MountedEsp>,
@@ -112,12 +124,16 @@ pub struct UefiFirmware {
 
 impl UefiFirmware {
     pub(super) fn new(memory: PhysMemoryMap) -> Self {
-        const TPL_APPLICATION: u64 = 4;
         Self {
             boot_services_active: true,
             reset_request: None,
             unsupported_calls: 0,
             memory,
+            events: Events::default(),
+            virtual_map: None,
+            system_table: 0,
+            runtime_services: 0,
+            monotonic_count: 0,
             tpl: TPL_APPLICATION,
             protocols: BTreeMap::new(),
             esp: None,
@@ -134,10 +150,39 @@ impl UefiFirmware {
         self.memory.key()
     }
 
-    /// `RaiseTPL` and `RestoreTPL`: returns the previous level. No event ever
-    /// runs, so the level has no other effect.
+    /// `RaiseTPL` and `RestoreTPL`: returns the previous level. No notification
+    /// function ever runs, so the level only decides whether the guest may wait.
     pub(super) fn set_tpl(&mut self, tpl: u64) -> u64 {
         std::mem::replace(&mut self.tpl, tpl)
+    }
+
+    /// Whether the guest is at `TPL_APPLICATION`, where alone it may wait.
+    pub(super) fn may_wait(&self) -> bool {
+        self.tpl == TPL_APPLICATION
+    }
+
+    /// `CheckEvent` at machine time `now`.
+    pub(super) fn check_event(&mut self, event: u64, now: u64) -> Result<(), EventError> {
+        self.events.check(event, now, !self.key_queue.is_empty())
+    }
+
+    /// Whether `event` is signaled; `None` if there is no such event.
+    pub fn is_event_signaled(&self, event: u64) -> Option<bool> {
+        self.events.is_signaled(event)
+    }
+
+    /// `GetNextMonotonicCount`.
+    pub(super) fn next_monotonic_count(&mut self) -> u64 {
+        self.monotonic_count = self.monotonic_count.wrapping_add(1);
+        self.monotonic_count
+    }
+
+    /// `GetNextHighMonotonicCount`: the upper half goes up by one and the lower
+    /// half starts again.
+    pub(super) fn next_high_monotonic_count(&mut self) -> u32 {
+        let high = ((self.monotonic_count >> 32) as u32).wrapping_add(1);
+        self.monotonic_count = u64::from(high) << 32;
+        high
     }
 
     /// `AllocatePool`. Every allocation takes whole pages.
@@ -156,13 +201,20 @@ impl UefiFirmware {
         }
     }
 
-    /// `ExitBootServices`: requires the key of the current memory map. From
-    /// here on only the runtime services answer, and all memory that is not
-    /// runtime memory belongs to the guest.
-    pub fn exit_boot_services(&mut self, image: u64, map_key: u64) -> Result<(), u64> {
+    /// `ExitBootServices`: requires the key of the current memory map and
+    /// signals the events that wait for it. From here on only the runtime
+    /// services answer, and all memory that is not runtime memory belongs to
+    /// the guest.
+    pub(super) fn exit_boot_services(
+        &mut self,
+        image: u64,
+        map_key: u64,
+    ) -> Result<(), EventError> {
         if !self.boot_services_active || image != EFI_HANDLE || map_key != self.memory.key() {
-            return Err(EFI_INVALID_PARAMETER);
+            return Err(EFI_INVALID_PARAMETER.into());
         }
+        self.events
+            .signal_group(&EFI_EVENT_GROUP_EXIT_BOOT_SERVICES)?;
         self.boot_services_active = false;
         if let Some(esp) = &mut self.esp {
             esp.files.clear();
@@ -650,7 +702,7 @@ mod tests {
         let pool = fw.allocate_pool(memory_type::LOADER_DATA, 100).unwrap();
         assert_eq!(
             fw.exit_boot_services(EFI_HANDLE, stale),
-            Err(EFI_INVALID_PARAMETER)
+            Err(EFI_INVALID_PARAMETER.into())
         );
         assert_eq!(fw.free_pool(pool), Ok(()));
         assert_eq!(fw.free_pool(pool), Err(EFI_INVALID_PARAMETER));

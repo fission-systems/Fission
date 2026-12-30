@@ -16,7 +16,7 @@ Run `fission_cli --help` for the installed command list and
 | Compile a strict C subset to P-code, LLVM IR, or a RV64I/AArch64 object | `compile` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
-| Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Run and verify behavior | `debug`, `sandbox`, `call`, `verify`, `boot` |
 | Record runtime evidence | `evidence` |
 | Experimental | `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
@@ -1381,6 +1381,34 @@ existing host path, which dynamic-loader library search relies on; `deny`
 leaves it only the binary itself and the files the command was explicitly given
 (`fuzz --file`, `sandbox --stdin-mock`, or `sandbox --stdin-file`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
 `call` prints only its report on stdout: guest console output is not echoed.
+
+## Boot Command
+
+`boot` starts a guest on the experimental full-system x86-64 emulator
+([ADR 0043](adr/0043-full-system-emulation-architecture.md)) and prints what it
+wrote to the serial port and the firmware console:
+
+```bash
+fission_cli boot kernel.elf
+fission_cli boot bzImage --cmdline "console=ttyS0" --initrd initrd.img --max-steps 100000000
+fission_cli boot disk.img --ram-mib 256 --json
+```
+
+- **Formats** (`--format`, found from the headers by default): a GPT disk image
+  with a FAT32 EFI system partition (`uefi-disk`), a PE32+ UEFI application
+  (`uefi-pe`), a Linux `bzImage` with a 64-bit entry point (`bzimage`), and a
+  Multiboot 1 image with load addresses or as a 32-bit ELF file (`multiboot1`).
+- **No operating system has been booted on it.** The
+  [gap analysis](plans/qemu-system-gap-analysis.md) says what is implemented. A
+  guest that needs something else makes the command fail with the address and
+  the reason, and so does an image that cannot be loaded as it asks.
+- **The run ends** when the guest powers off, asks for a reset or triple
+  faults, or after `--max-steps`; the report says which.
+- `--cpus` accepts only 1. `--jit` has no effect and prints a warning
+  ([ADR 0044](adr/0044-opt-in-pcode-jit-engine.md)).
+- `--json` prints the object that
+  [`cli-boot-data.v1.schema.json`](schemas/cli-boot-data.v1.schema.json)
+  describes.
 
 ## Fuzz Command
 

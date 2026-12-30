@@ -29,6 +29,7 @@ pub mod cr4 {
     pub const DE: u64 = 1 << 3;
     pub const PSE: u64 = 1 << 4;
     pub const PAE: u64 = 1 << 5;
+    pub const MCE: u64 = 1 << 6;
     pub const PGE: u64 = 1 << 7;
     pub const PCE: u64 = 1 << 8;
     pub const OSFXSR: u64 = 1 << 9;
@@ -39,7 +40,8 @@ pub mod cr4 {
 
     /// The bits a guest may set: those whose feature `CPUID` advertises. Every
     /// other bit is reserved on this processor and raises `#GP(0)`.
-    pub const SUPPORTED: u64 = TSD | DE | PSE | PAE | PGE | PCE | OSFXSR | OSXMMEXCPT | SMEP | SMAP;
+    pub const SUPPORTED: u64 =
+        TSD | DE | PSE | PAE | MCE | PGE | PCE | OSFXSR | OSXMMEXCPT | SMEP | SMAP;
 }
 
 pub mod efer {
@@ -77,8 +79,15 @@ pub mod msr {
     pub const IA32_SYSENTER_CS: u32 = 0x0000_0174;
     pub const IA32_SYSENTER_ESP: u32 = 0x0000_0175;
     pub const IA32_SYSENTER_EIP: u32 = 0x0000_0176;
+    pub const IA32_MCG_CAP: u32 = 0x0000_0179;
+    pub const IA32_MCG_STATUS: u32 = 0x0000_017A;
     pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
     pub const IA32_DEBUGCTL: u32 = 0x0000_01D9;
+    /// The fixed-range MTRRs: 64 KiB pieces from 0, 16 KiB pieces from
+    /// 0x80000, 4 KiB pieces from 0xC0000 to 1 MiB.
+    pub const IA32_MTRR_FIXED: [u32; 11] = [
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26A, 0x26B, 0x26C, 0x26D, 0x26E, 0x26F,
+    ];
     pub const IA32_PAT: u32 = 0x0000_0277;
     pub const IA32_MTRR_DEF_TYPE: u32 = 0x0000_02FF;
     pub const IA32_X2APIC_BASE: u32 = 0x0000_0800;
@@ -167,6 +176,15 @@ impl SegmentCache {
             limit: 0xFFFF_FFFF,
             // Present=1, S=1, Type=0x2 (data rw), D/B=1, G=1.
             access: 0xC092 | (u16::from(dpl & 3) << 5),
+        }
+    }
+
+    /// A 32-bit code segment from 0 to 4 GiB for ring 0.
+    pub fn flat_32_code(selector: u16) -> Self {
+        Self {
+            // D=1, L=0.
+            access: 0xC09A,
+            ..Self::flat_64_code(selector, 0)
         }
     }
 
@@ -298,6 +316,9 @@ pub struct MsrState {
     pub misc_enable: u64,
     pub feature_control: u64,
     pub pat: u64,
+    /// In the order of [`msr::IA32_MTRR_FIXED`]. The memory types change no
+    /// result: the machine has no caches.
+    pub mtrr_fixed: [u64; 11],
     pub mtrr_def_type: u64,
     pub efer: u64,
     pub star: u64,
@@ -324,6 +345,7 @@ impl Default for MsrState {
             feature_control: 0x0000_0001,
             // Power-on PAT value per Intel SDM Vol. 3A 11.12.4.
             pat: 0x0007_0406_0007_0406,
+            mtrr_fixed: [0; 11],
             mtrr_def_type: 0,
             efer: 0,
             star: 0,
@@ -350,6 +372,16 @@ mod apic_base {
 /// `PAT` and `MTRR` memory types: UC, WC, WT, WP, WB, and for `PAT` also UC-.
 fn valid_memory_type(value: u64, pat: bool) -> bool {
     matches!(value, 0 | 1 | 4 | 5 | 6) || (pat && value == 7)
+}
+
+/// Whether each of the eight bytes of `value` is a memory type.
+fn valid_memory_types(value: u64, pat: bool) -> bool {
+    let types = value.to_le_bytes();
+    types.iter().all(|&t| valid_memory_type(u64::from(t), pat))
+}
+
+fn fixed_mtrr(index: u32) -> Option<usize> {
+    msr::IA32_MTRR_FIXED.iter().position(|&msr| msr == index)
 }
 
 /// Privileged CPU state for x86 / x86-64 full-system emulation.
@@ -447,6 +479,18 @@ impl X86SystemState {
         s
     }
 
+    /// Flat 32-bit protected mode without paging, as the Multiboot
+    /// specification (0.6.96, 3.2) has a loader enter a kernel. There is no
+    /// descriptor table, as in [`Self::long_mode_flat`].
+    pub fn protected_flat() -> Self {
+        let mut s = Self::long_mode_flat(0);
+        s.cr0 = cr0::PE | cr0::ET;
+        s.cr4 = 0;
+        s.msrs.efer = 0;
+        s.cs = SegmentCache::flat_32_code(0x10);
+        s
+    }
+
     pub fn mode(&self) -> X86Mode {
         if (self.cr0 & cr0::PE) == 0 {
             return X86Mode::Real;
@@ -524,9 +568,11 @@ impl X86SystemState {
             msr::IA32_PLATFORM_ID | msr::IA32_BIOS_SIGN_ID | msr::IA32_DEBUGCTL => 0,
             msr::IA32_APIC_BASE => msrs.apic_base,
             msr::IA32_FEATURE_CONTROL => msrs.feature_control,
-            // Write combining (bit 10); no fixed ranges (bit 8), no SMRR
+            // Write combining (bit 10) and fixed ranges (bit 8); no SMRR
             // (bit 11), no variable ranges.
-            msr::IA32_MTRRCAP => 1 << 10,
+            msr::IA32_MTRRCAP => (1 << 10) | (1 << 8),
+            // Machine checks with no bank to report one, and none ever happens.
+            msr::IA32_MCG_CAP | msr::IA32_MCG_STATUS => 0,
             msr::IA32_SYSENTER_CS => msrs.sysenter_cs,
             msr::IA32_SYSENTER_ESP => msrs.sysenter_esp,
             msr::IA32_SYSENTER_EIP => msrs.sysenter_eip,
@@ -542,7 +588,10 @@ impl X86SystemState {
             msr::IA32_GS_BASE => msrs.gs_base,
             msr::IA32_KERNEL_GS_BASE => msrs.kernel_gs_base,
             msr::IA32_TSC_AUX => msrs.tsc_aux,
-            _ => return Err(StateFault::GeneralProtection),
+            _ => match fixed_mtrr(index) {
+                Some(range) => msrs.mtrr_fixed[range],
+                None => return Err(StateFault::GeneralProtection),
+            },
         })
     }
 
@@ -575,18 +624,15 @@ impl X86SystemState {
                 }
                 self.msrs.misc_enable = value;
             }
-            // No branch records, no branch stepping.
-            msr::IA32_DEBUGCTL => {
+            // No branch records, no branch stepping. IA32_MCG_STATUS takes
+            // nothing but 0 (Vol. 3B 15.3.1.2).
+            msr::IA32_DEBUGCTL | msr::IA32_MCG_STATUS => {
                 if value != 0 {
                     return Err(StateFault::GeneralProtection);
                 }
             }
             msr::IA32_PAT => {
-                if value
-                    .to_le_bytes()
-                    .iter()
-                    .any(|&entry| !valid_memory_type(u64::from(entry), true))
-                {
+                if !valid_memory_types(value, true) {
                     return Err(StateFault::GeneralProtection);
                 }
                 self.msrs.pat = value;
@@ -625,7 +671,12 @@ impl X86SystemState {
                 }
                 self.msrs.tsc_aux = value;
             }
-            _ => return Err(StateFault::GeneralProtection),
+            _ => match fixed_mtrr(index) {
+                Some(range) if valid_memory_types(value, false) => {
+                    self.msrs.mtrr_fixed[range] = value;
+                }
+                _ => return Err(StateFault::GeneralProtection),
+            },
         }
         Ok(())
     }
@@ -711,6 +762,37 @@ mod tests {
         let tss = SegmentDescriptor::parse_entry(0x0000_8900_9000_0067).into_cache(0x40);
         assert!(tss.is_system() && !tss.is_code() && !tss.writable_data());
         assert_eq!((tss.base, tss.limit, tss.segment_type()), (0x9000, 0x67, 9));
+    }
+
+    #[test]
+    fn fixed_mtrrs_hold_memory_types_and_there_is_no_machine_check_bank() {
+        let mut cpu = X86SystemState::long_mode_flat(0x1000);
+        assert_eq!(cpu.read_msr(msr::IA32_MTRRCAP, 0), Ok(0x500));
+        // Every type there is: UC, WC, WT, WP and WB.
+        let types = 0x0605_0401_0006_0504u64;
+        for (i, index) in msr::IA32_MTRR_FIXED.into_iter().enumerate() {
+            assert_eq!(
+                cpu.write_msr(index, types.rotate_left(8 * i as u32), 0),
+                Ok(())
+            );
+            for reserved in [2u64, 3, 7, 8] {
+                let write = cpu.write_msr(index, reserved << (8 * (i % 8)), 0);
+                assert_eq!(write, Err(StateFault::GeneralProtection));
+            }
+        }
+        for (i, index) in msr::IA32_MTRR_FIXED.into_iter().enumerate() {
+            assert_eq!(cpu.read_msr(index, 0), Ok(types.rotate_left(8 * i as u32)));
+        }
+        assert!(cpu.read_msr(0x251, 0).is_err());
+        // Enabled, with the fixed ranges.
+        assert_eq!(cpu.write_msr(msr::IA32_MTRR_DEF_TYPE, 0xC06, 0), Ok(()));
+
+        assert_eq!(cpu.read_msr(msr::IA32_MCG_CAP, 0), Ok(0));
+        assert!(cpu.write_msr(msr::IA32_MCG_CAP, 0, 0).is_err());
+        assert_eq!(cpu.write_msr(msr::IA32_MCG_STATUS, 0, 0), Ok(()));
+        assert!(cpu.write_msr(msr::IA32_MCG_STATUS, 4, 0).is_err());
+        assert_eq!(cpu.read_msr(msr::IA32_MCG_STATUS, 0), Ok(0));
+        assert_eq!(cpu.write_cr4(cpu.cr4 | cr4::MCE), Ok(()));
     }
 
     #[test]

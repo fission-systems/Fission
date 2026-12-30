@@ -42,7 +42,7 @@ pub mod memory_type {
 /// `EFI_MEMORY_UC | WC | WT | WB`.
 const CACHE_ATTRIBUTES: u64 = 0x0F;
 /// `EFI_MEMORY_RUNTIME`: the region must stay mapped for runtime services.
-const RUNTIME_ATTRIBUTE: u64 = 1 << 63;
+pub(super) const RUNTIME_ATTRIBUTE: u64 = 1 << 63;
 
 /// `EFI_MEMORY_DESCRIPTOR` (UEFI 2.70 §7.2), reported as 48 bytes per entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,10 @@ pub const EFI_MEMORY_DESCRIPTOR_SIZE: usize = 48;
 pub const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
 
 impl EfiMemoryDescriptor {
+    pub(super) fn physical_end(&self) -> u64 {
+        self.physical_start + self.number_of_pages * EFI_PAGE_SIZE
+    }
+
     pub fn encode(&self) -> [u8; EFI_MEMORY_DESCRIPTOR_SIZE] {
         let mut out = [0u8; EFI_MEMORY_DESCRIPTOR_SIZE];
         out[0..4].copy_from_slice(&self.mem_type.to_le_bytes());

@@ -333,6 +333,10 @@ mod tests {
         assert_eq!(pci.mmio_read(base + 8, 8), 0x0000_FFFF_0108_0200);
         assert_eq!(pci.mmio_read(base + 0x10, 8), 0xFFFF_C000);
         assert_eq!(pci.mmio_read(base + 0x3C, 4), 0x01FF);
+        // Narrow writes change neither the flags of a BAR nor one that is not there.
+        pci.mmio_write(base + 0x10, 1, 0x0F);
+        pci.mmio_write(base + 0x14, 2, 0xFFFF);
+        assert_eq!(pci.mmio_read(base + 0x10, 8), 0xFFFF_C000);
         // An 8-byte access covers both registers.
         pci.mmio_write(base + 0x10, 8, 0xFEB1_0000);
         assert_eq!(pci.mmio_read(base + 0x10, 4), 0xFEB1_0000);

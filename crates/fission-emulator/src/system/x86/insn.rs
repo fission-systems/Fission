@@ -83,6 +83,10 @@ pub(crate) enum SystemOp {
     Wrmsr,
     Swapgs,
     Syscall,
+    Sysenter,
+    Sysexit {
+        wide: bool,
+    },
     Sysret {
         wide: bool,
     },
@@ -218,11 +222,15 @@ pub(crate) enum Decoded {
     },
 }
 
-/// How the code is decoded: 64-bit mode, or 16-bit real mode, where only the
-/// instructions that need no segmentation are accepted.
+/// How the code is decoded: 64-bit mode, or 16-bit real mode and 32-bit
+/// protected mode, where only the instructions that need no segmentation are
+/// accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeWidth {
     Bits64,
+    /// Protected mode without paging and with flat segments: what a Multiboot
+    /// loader enters a kernel in.
+    Flat32,
     Real16,
 }
 
@@ -281,10 +289,11 @@ impl Reader<'_> {
                 0x67 => self.address_override = true,
                 0xF0 => self.lock = true,
                 0xF2 | 0xF3 => self.repeat = Some(byte),
-                0x64 => self.segment = Some(Segment::Fs),
-                0x65 => self.segment = Some(Segment::Gs),
-                // In 64-bit mode these have no effect.
-                0x2E | 0x36 | 0x3E | 0x26 => {}
+                0x64 if self.width == CodeWidth::Bits64 => self.segment = Some(Segment::Fs),
+                0x65 if self.width == CodeWidth::Bits64 => self.segment = Some(Segment::Gs),
+                // In 64-bit mode four of these have no effect. Outside it every
+                // segment is at zero, so that none has.
+                0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 => {}
                 0x40..=0x4F if self.width == CodeWidth::Bits64 => {
                     self.rex = Some(byte);
                     continue;
@@ -315,12 +324,14 @@ impl Reader<'_> {
         }
     }
 
-    /// The width of a stack operand, which is 8 bytes unless `66h` makes it 2.
+    /// The width of a stack operand: that of the mode unless `66h` makes it 2.
     fn stack_width(&self) -> u8 {
         if self.operand_16 && !self.wide() {
             2
-        } else {
+        } else if self.width == CodeWidth::Bits64 {
             8
+        } else {
+            4
         }
     }
 
@@ -336,12 +347,18 @@ impl Reader<'_> {
         let register = ((byte >> 3) & 7) | (u8::from(self.rex_bit(2)) << 3);
         let low = byte & 7;
         let high_base = u8::from(self.rex_bit(0)) << 3;
+        // 16-bit addressing has other operand forms, which are not decoded.
+        let sixteen = match self.width {
+            CodeWidth::Bits64 => false,
+            CodeWidth::Flat32 => self.address_override,
+            CodeWidth::Real16 => true,
+        };
         let operand = if mode == 3 {
             Some(Operand::Register(low | high_base))
-        } else if self.width == CodeWidth::Bits64 {
-            Some(Operand::Memory(self.memory(mode, low, high_base)?))
-        } else {
+        } else if sixteen {
             None
+        } else {
+            Some(Operand::Memory(self.memory(mode, low, high_base)?))
         };
         Ok(ModRm {
             operand,
@@ -373,7 +390,7 @@ impl Reader<'_> {
             }
         } else if low == 5 && mode == 0 {
             found.base = None;
-            found.rip_relative = true;
+            found.rip_relative = self.width == CodeWidth::Bits64;
             wide_displacement = true;
         }
         if mode == 1 {
@@ -386,7 +403,7 @@ impl Reader<'_> {
 }
 
 struct ModRm {
-    /// `None` for a memory operand of 16-bit code.
+    /// `None` for a memory operand with a 16-bit address.
     operand: Option<Operand>,
     register: u8,
     /// The `/digit` of an opcode extension.
@@ -413,7 +430,7 @@ fn bit_scan(reader: &mut Reader<'_>, reverse: bool) -> Result<SystemOp, Short> {
             register: modrm.register,
             source,
         },
-        None => SystemOp::Unsupported("scanning the bits of memory in real mode"),
+        None => SystemOp::Unsupported("scanning the bits of memory at a 16-bit address"),
     })
 }
 
@@ -432,7 +449,7 @@ pub(crate) fn decode(bytes: &[u8], width: CodeWidth) -> Decoded {
     };
     let decoded = match width {
         CodeWidth::Bits64 => decode_64(&mut reader),
-        CodeWidth::Real16 => decode_real(&mut reader),
+        CodeWidth::Flat32 | CodeWidth::Real16 => decode_legacy(&mut reader),
     };
     match decoded {
         Ok(None) => Decoded::Ordinary,
@@ -449,11 +466,20 @@ pub(crate) fn decode(bytes: &[u8], width: CodeWidth) -> Decoded {
     }
 }
 
-/// Real mode: what a straight-line boot sector needs. Whatever would load a
-/// segment, use the interrupt table or change the mode is refused.
-fn decode_real(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
+/// Real mode and flat protected mode: what straight-line code needs. Whatever
+/// would load a segment that is not at zero, use the interrupt table or change
+/// the mode is refused.
+fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
     let opcode = reader.prefixes()?;
+    let protected = reader.width == CodeWidth::Flat32;
     let op = match opcode {
+        0x6C..=0x6F if protected && !reader.address_override => return one_byte(reader, opcode),
+        0x9C | 0x9D if protected => return one_byte(reader, opcode),
+        // Kernel code has no use for them, and their p-code was not compared
+        // with a processor.
+        0x06 | 0x0E | 0x16 | 0x1E if protected => {
+            SystemOp::Unsupported("a segment register on the stack in 32-bit protected mode")
+        }
         0xF4 | 0xFA | 0xFB | 0xE4..=0xE7 | 0xEC..=0xEF => return one_byte(reader, opcode),
         0xF6 | 0xF7 => {
             let modrm = reader.modrm()?;
@@ -471,9 +497,10 @@ fn decode_real(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                     source,
                     rex: false,
                 },
-                None => SystemOp::Unsupported("dividing by memory in real mode"),
+                None => SystemOp::Unsupported("dividing by memory at a 16-bit address"),
             }
         }
+        0x8E if protected => SystemOp::Unsupported("loading a segment in 32-bit protected mode"),
         // Loading zero keeps every segment where the rest of the run needs it.
         0x8E => {
             let modrm = reader.modrm()?;
@@ -489,16 +516,19 @@ fn decode_real(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
             }
         }
         0x07 | 0x17 | 0x1F | 0x9A | 0xC4 | 0xC5 | 0xCA | 0xCB | 0xEA => {
-            SystemOp::Unsupported("loading a segment in real mode")
+            SystemOp::Unsupported("loading a segment outside 64-bit mode")
         }
-        0x62 | 0x9C | 0x9D | 0xCC..=0xCF | 0xD4 | 0xF1 | 0x6C..=0x6F => {
-            SystemOp::Unsupported("interrupts, flags on the stack and string I/O in real mode")
-        }
+        0x62 | 0x9C | 0x9D | 0xCC..=0xCF | 0xD4 | 0xF1 | 0x6C..=0x6F => SystemOp::Unsupported(
+            "interrupts outside 64-bit mode, and flags on the stack and string I/O with \
+             16-bit addresses",
+        ),
         0xFF => match reader.modrm()?.opcode {
-            3 | 5 => SystemOp::Unsupported("a far transfer in real mode"),
+            3 | 5 => SystemOp::Unsupported("a far transfer outside 64-bit mode"),
             _ => return Ok(None),
         },
+        0xD9 if protected => return one_byte(reader, opcode),
         0x0F => match reader.next()? {
+            0x31 if protected => SystemOp::Rdtsc,
             0xA2 => SystemOp::Cpuid,
             opcode @ (0xBC | 0xBD) => bit_scan(reader, opcode == 0xBD)?,
             0x00..=0x03
@@ -510,7 +540,7 @@ fn decode_real(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
             | 0xAA
             | 0xB2
             | 0xB4
-            | 0xB5 => SystemOp::Unsupported("a system instruction in real mode"),
+            | 0xB5 => SystemOp::Unsupported("a system instruction outside 64-bit mode"),
             0x0B | 0xB9 | 0xFF => SystemOp::Undefined,
             _ => return Ok(None),
         },
@@ -691,8 +721,12 @@ fn two_byte(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
         },
         0x08 | 0x09 => SystemOp::CacheFlush,
         0x0B => SystemOp::Undefined,
-        // GETSEC, RSM, SYSENTER and SYSEXIT belong to features not reported.
-        0x34 | 0x35 | 0x37 | 0xAA => SystemOp::Undefined,
+        0x34 => SystemOp::Sysenter,
+        0x35 => SystemOp::Sysexit {
+            wide: reader.wide(),
+        },
+        // GETSEC and RSM belong to features not reported.
+        0x37 | 0xAA => SystemOp::Undefined,
         0xB9 | 0xFF => {
             reader.modrm()?;
             SystemOp::Undefined
@@ -965,7 +999,7 @@ mod tests {
                 for (at, byte) in bytes.iter_mut().skip(prefixes).enumerate() {
                     *byte = pair.to_le_bytes().get(at).copied().unwrap_or(0);
                 }
-                for width in [CodeWidth::Bits64, CodeWidth::Real16] {
+                for width in [CodeWidth::Bits64, CodeWidth::Flat32, CodeWidth::Real16] {
                     assert_ne!(decode(&bytes, width), Decoded::Truncated, "{bytes:02X?}");
                 }
             }
@@ -1050,7 +1084,7 @@ mod tests {
             &[0x0F, 0x01, 0xD1],             // xsetbv
             &[0xF3, 0x48, 0x0F, 0xAE, 0xC0], // rdfsbase rax
             &[0x66, 0x0F, 0x38, 0x82, 0x00], // invpcid rax, [rax]
-            &[0x0F, 0x34],                   // sysenter
+            &[0x0F, 0x37],                   // getsec
             &[0x0F, 0x01, 0xC8],             // monitor
             &[0xC5, 0xF8, 0x77],             // vzeroupper
         ] {
@@ -1092,5 +1126,63 @@ mod tests {
                 len: 1
             }
         );
+    }
+
+    #[test]
+    fn flat_protected_mode_decodes_32_bit_operands() {
+        let op = |bytes: &[u8]| match decode(bytes, CodeWidth::Flat32) {
+            Decoded::System { op, len } if usize::from(len) == bytes.len() => op,
+            other => panic!("{bytes:02X?} decoded to {other:?}"),
+        };
+        let absolute = MemoryOperand {
+            base: None,
+            index: None,
+            displacement: 0x10_0040,
+            rip_relative: false,
+            segment: None,
+            narrow: false,
+        };
+        // div dword [0x100040], which is RIP-relative in 64-bit mode; an FS
+        // override changes nothing while every segment is flat.
+        for bytes in [
+            &[0xF7, 0x35, 0x40, 0x00, 0x10, 0x00][..],
+            &[0x64, 0xF7, 0x35, 0x40, 0x00, 0x10, 0x00],
+        ] {
+            assert_eq!(
+                op(bytes),
+                SystemOp::Divide {
+                    signed: false,
+                    width: 4,
+                    source: Operand::Memory(absolute),
+                    rex: false
+                }
+            );
+        }
+        assert_eq!(op(&[0x9C]), SystemOp::Pushf { width: 4 });
+        assert_eq!(op(&[0x66, 0x9D]), SystemOp::Popf { width: 2 });
+        // 48h is DEC EAX, not REX.W.
+        assert_eq!(decode(&[0x48, 0x9C], CodeWidth::Flat32), Decoded::Ordinary);
+        for bytes in [
+            &[0x8E, 0xD8][..],               // mov ds, eax
+            &[0xEA, 0, 0, 0, 0, 8, 0],       // jmp 8:0
+            &[0x0F, 0x22, 0xC0],             // mov cr0, eax
+            &[0x0F, 0x01, 0x15, 0, 0, 0, 0], // lgdt [0]
+            &[0x0F, 0x30],                   // wrmsr
+            &[0xCD, 0x80],                   // int 0x80
+            &[0x1E],                         // push ds
+            &[0x67, 0xF7, 0x36, 0, 0],       // div dword [0] with a 16-bit address
+            &[0x67, 0x6E],                   // outsb from SI
+        ] {
+            assert!(
+                matches!(
+                    decode(bytes, CodeWidth::Flat32),
+                    Decoded::System {
+                        op: SystemOp::Unsupported(_),
+                        ..
+                    }
+                ),
+                "{bytes:02X?}"
+            );
+        }
     }
 }

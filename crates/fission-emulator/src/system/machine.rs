@@ -29,6 +29,8 @@ pub struct PcMachine {
     /// `RFLAGS` as the memory accesses of the current instruction see them;
     /// only `AC` matters to them, for `CR4.SMAP`.
     pub(crate) current_rflags: u64,
+    /// Nanoseconds since the machine was built, all clocks being 1 GHz.
+    elapsed: u64,
     pub acpi_layout: Option<AcpiLayout>,
     pub com1: DeviceId,
     pub pic: DeviceId,
@@ -125,6 +127,7 @@ impl PcMachine {
             pending_fault: None,
             journal: AccessJournal::default(),
             current_rflags: 0,
+            elapsed: 0,
             acpi_layout,
             com1,
             pic,
@@ -263,8 +266,9 @@ impl PcMachine {
     /// Build a PC with AHCI, NVMe 1.4, VirtIO-blk, VirtIO-net, xHCI 1.1,
     /// `fw_cfg`, PCIe ECAM (`0xB000_0000`), ACPI v2 tables and the part of
     /// UEFI 2.70 that [`crate::system::boot`] describes, on top of the devices
-    /// of [`Self::new`]. The firmware owns all RAM and allocates from what is
-    /// above 2 MiB.
+    /// of [`Self::new`]. The firmware owns all RAM. It allocates from what is
+    /// above 16 MiB, so that a boot manager of several megabytes fits below, or
+    /// above 2 MiB on a machine with less than 32 MiB.
     ///
     /// No operating system has been booted on it. What a driver will miss:
     /// interrupts are delivered on lines only (no MSI), the ACPI namespace has
@@ -309,7 +313,11 @@ impl PcMachine {
         }
 
         let rsdp = m.acpi_layout.map_or(0, |a| a.rsdp);
-        let heap_base = 0x20_0000u64.min(ram_bytes);
+        let heap_base = if ram_bytes >= 32 << 20 {
+            16 << 20
+        } else {
+            0x20_0000u64.min(ram_bytes)
+        };
         let heap_size = ram_bytes.saturating_sub(heap_base);
         let (uefi_env, uefi_fw) = install_uefi_dispatch_env(
             &mut m.bus,
@@ -396,6 +404,21 @@ mod tests {
         assert!(m.deliver_msi(0xFEE0_0000, 0x45));
         let lapic = m.bus.device_mut::<LocalApic>(m.lapic).unwrap();
         assert_eq!(lapic.highest_pending_vector(), Some(0x45));
+    }
+
+    #[test]
+    fn a_large_machine_allocates_above_16_mib() {
+        use crate::system::boot::{EFI_SUCCESS, UefiServiceId, dispatch_uefi_call};
+        for (ram_bytes, first) in [(64 << 20, 0x0100_0000), (16 << 20, 0x0020_0000)] {
+            let (mut m, _ids, _env, mut fw) = PcMachine::standard_modern(ram_bytes, 64).unwrap();
+            m.cpu.cr0 &= !crate::system::x86::cr0::PG;
+            // AllocateAnyPages, EfiLoaderData, 2 MiB.
+            let (service, address) = (UefiServiceId::BsAllocatePages, 0x8_0000);
+            let args = [0, 2, 512, address];
+            let status = dispatch_uefi_call(&mut fw, &mut m, service, args, 0x9_0000);
+            assert_eq!(status, Ok(EFI_SUCCESS));
+            assert_eq!(m.bus.read_phys_u64(address), first);
+        }
     }
 
     #[test]
@@ -522,8 +545,21 @@ impl PcMachine {
 
     /// Advance all attached devices by `cycles` and route resulting IRQs.
     pub fn tick_and_route(&mut self, cycles: u64) {
+        self.elapsed = self.elapsed.saturating_add(cycles);
+        let replaced = self
+            .bus
+            .device::<Hpet>(self.hpet)
+            .is_some_and(Hpet::replaces_legacy_timers);
+        if let Some(pit) = self.bus.device_mut::<Pit8254>(self.pit) {
+            pit.set_irq0_connected(!replaced);
+        }
         self.bus.tick(cycles);
         self.route_irqs();
+    }
+
+    /// The machine time that has passed, in nanoseconds.
+    pub(crate) fn elapsed(&self) -> u64 {
+        self.elapsed
     }
 
     /// Acknowledge and return the highest-priority pending interrupt vector

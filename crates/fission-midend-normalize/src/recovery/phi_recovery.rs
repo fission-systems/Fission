@@ -27,9 +27,11 @@ use super::super::analysis::preservation::{
 /// *same* set of variables and renames join-point uses to the shared variable.
 /// This models the classical SSA out-of-SSA transformation for 2-way joins.
 use super::super::cleanup::{prune_unused_dead_local_bindings, prune_unused_temp_bindings};
+use super::join_index::JoinIndex;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 use fission_midend_core::wave_stats;
+use std::collections::VecDeque;
 
 // ── Copy Propagation ─────────────────────────────────────────────────────────
 
@@ -627,27 +629,6 @@ mod tests {
         let before = func.clone();
         assert!(!join_coalescing_pass(&mut func));
         assert_eq!(func, before);
-    }
-
-    #[test]
-    fn count_uses_in_stmt_flat_covers_lvalue_block_and_va_start() {
-        let assign_lhs = PreHirStmt::Assign {
-            origin: Default::default(),
-            lhs: PreHirLValue::Deref {
-                ptr: Box::new(PreHirExpr::Var("x".to_string())),
-                ty: int(32),
-            },
-            rhs: PreHirExpr::Const(1, int(32)),
-        };
-        let block = PreHirStmt::Block(
-            vec![PreHirStmt::VaStart {
-                va_list: PreHirExpr::Var("x".to_string()),
-                last_named_param: "p".to_string(),
-            }]
-            .into(),
-        );
-        assert_eq!(count_uses_in_stmt_flat(&assign_lhs, "x"), 1);
-        assert_eq!(count_uses_in_stmt_flat(&block, "x"), 1);
     }
 }
 
@@ -1758,113 +1739,87 @@ pub fn join_coalescing_pass(func: &mut PreHirFunction) -> bool {
     changed
 }
 
-/// Walk the statement list looking for If statements that have matching
-/// last-assignments in both branches.
-fn collect_join_renames(
-    stmts: &[PreHirStmt],
+/// For every `if` with two non-empty arms, outer before inner, pair each temp
+/// last assigned in the then-arm with the first temp last assigned in the
+/// else-arm that may take its name.
+///
+/// A pair needs: two temps of one known type; the else temp read after the `if`
+/// in the same statement list and nowhere else; neither temp assigned outside
+/// its own arm; the then temp not read in the else-arm; and the else temp not
+/// yet part of another rename.
+pub(super) fn collect_join_renames(
+    body: &[PreHirStmt],
     temp_names: &HashSet<String>,
     var_types: &HashMap<String, NirType>,
     map: &DefUseMap,
     rename_map: &mut HashMap<String, String>,
 ) {
-    for (idx, stmt) in stmts.iter().enumerate() {
-        match stmt {
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } if !then_body.is_empty() && !else_body.is_empty() => {
-                // Find the last assignments in each branch.
-                let then_assigns = last_assigns(then_body, temp_names, var_types);
-                let else_assigns = last_assigns(else_body, temp_names, var_types);
+    let index = JoinIndex::build(body, temp_names);
+    // The values of `rename_map`, for a constant-time membership test.
+    let mut targets: HashSet<String> = HashSet::default();
+    let total =
+        |counts: &HashMap<String, usize>, name: &str| counts.get(name).copied().unwrap_or(0);
 
-                let mut matched_then: HashSet<String> = HashSet::default();
-                let mut matched_else: HashSet<String> = HashSet::default();
+    for site in &index.sites {
+        // Find the last assignments in each branch.
+        let then_assigns = last_assigns(site.then_body, temp_names, var_types);
+        let else_assigns = last_assigns(site.else_body, temp_names, var_types);
+        if then_assigns.is_empty() {
+            continue;
+        }
 
-                // For each (then_var, else_var) pair where both are pure temps
-                // with the exact same NirType and else_var only ever appears in the
-                // else-branch after this point (not used independently elsewhere),
-                // coalesce 1-to-1: rename else_var → then_var.
-                for (then_var, then_ty) in &then_assigns {
-                    if matched_then.contains(then_var) {
-                        continue;
-                    }
-                    for (else_var, else_ty) in &else_assigns {
-                        if matched_else.contains(else_var) {
-                            continue;
-                        }
-                        if then_var == else_var {
-                            continue;
-                        }
-                        if then_ty != else_ty || *then_ty == NirType::Unknown {
-                            continue;
-                        }
-                        if rename_map.contains_key(else_var)
-                            || rename_map.values().any(|v| v == else_var)
-                        {
-                            continue;
-                        }
-                        let else_uses_total =
-                            map.use_count.get(else_var.as_str()).copied().unwrap_or(0);
-                        let else_uses_after = count_uses_after(stmts, idx + 1, else_var);
-                        let else_uses_in_branch = else_uses_total.saturating_sub(else_uses_after);
-                        let then_defs_in_branch = count_defs_in_stmts(then_body, then_var);
-                        let then_defs_total =
-                            map.def_count.get(then_var.as_str()).copied().unwrap_or(0);
-                        let then_defined_outside = then_defs_total > then_defs_in_branch;
-                        let then_used_in_else = else_body
-                            .iter()
-                            .any(|s| count_uses_in_stmt_flat(s, then_var) > 0);
-                        let else_defs_in_branch = count_defs_in_stmts(else_body, else_var);
-                        let else_defs_total =
-                            map.def_count.get(else_var.as_str()).copied().unwrap_or(0);
-                        let else_defined_outside = else_defs_total > else_defs_in_branch;
-                        if else_uses_after > 0
-                            && else_uses_in_branch == 0
-                            && !then_defined_outside
-                            && !then_used_in_else
-                            && !else_defined_outside
-                        {
-                            rename_map.insert(else_var.clone(), then_var.clone());
-                            matched_then.insert(then_var.clone());
-                            matched_else.insert(else_var.clone());
-                            break;
-                        }
-                    }
+        // The else temps that pass the tests that do not depend on a partner,
+        // grouped by type and kept in `else_assigns` order.
+        let mut candidates: Vec<(&NirType, VecDeque<&str>)> = Vec::new();
+        for (else_var, else_ty) in &else_assigns {
+            if *else_ty == NirType::Unknown {
+                continue;
+            }
+            let else_uses_total = total(&map.use_count, else_var);
+            let else_uses_after = index.uses_in(else_var, site.after);
+            if else_uses_after == 0
+                || else_uses_total > else_uses_after
+                || total(&map.def_count, else_var) > index.defs_in(else_var, site.else_span)
+            {
+                continue;
+            }
+            match candidates.iter_mut().find(|(ty, _)| *ty == else_ty) {
+                Some((_, names)) => names.push_back(else_var),
+                None => candidates.push((else_ty, VecDeque::from([else_var.as_str()]))),
+            }
+        }
+
+        // Coalesce 1-to-1: rename else_var -> then_var.
+        for (then_var, then_ty) in &then_assigns {
+            let Some((_, names)) = candidates.iter_mut().find(|(ty, _)| *ty == then_ty) else {
+                continue;
+            };
+            if total(&map.def_count, then_var) > index.defs_in(then_var, site.then_span)
+                || index.uses_in(then_var, site.else_span) > 0
+            {
+                continue;
+            }
+            let mut at = 0;
+            while let Some(&else_var) = names.get(at) {
+                if rename_map.contains_key(else_var) || targets.contains(else_var) {
+                    // Renames are never withdrawn, so it cannot match later.
+                    names.remove(at);
+                } else if else_var == then_var.as_str() {
+                    at += 1;
+                } else {
+                    rename_map.insert(else_var.to_string(), then_var.clone());
+                    targets.insert(then_var.clone());
+                    names.remove(at);
+                    break;
                 }
-
-                // Recurse into branches.
-                collect_join_renames(then_body, temp_names, var_types, map, rename_map);
-                collect_join_renames(else_body, temp_names, var_types, map, rename_map);
             }
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                collect_join_renames(then_body, temp_names, var_types, map, rename_map);
-                collect_join_renames(else_body, temp_names, var_types, map, rename_map);
-            }
-            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                collect_join_renames(body, temp_names, var_types, map, rename_map);
-            }
-            PreHirStmt::For { init: _, body, .. } => {
-                collect_join_renames(body, temp_names, var_types, map, rename_map);
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases {
-                    collect_join_renames(&case.body, temp_names, var_types, map, rename_map);
-                }
-                collect_join_renames(default, temp_names, var_types, map, rename_map);
-            }
-            _ => {}
         }
     }
 }
 
 /// Return (name, NirType) pairs for the LAST assignment to each pure temp
 /// within a flat statement list.
-fn last_assigns(
+pub(super) fn last_assigns(
     stmts: &[PreHirStmt],
     temp_names: &HashSet<String>,
     var_types: &HashMap<String, NirType>,
@@ -1887,163 +1842,6 @@ fn last_assigns(
         }
     }
     seen.into_iter().collect()
-}
-
-/// Count uses of `name` in stmts[start_idx..].
-fn count_uses_after(stmts: &[PreHirStmt], start_idx: usize, name: &str) -> usize {
-    stmts[start_idx.min(stmts.len())..]
-        .iter()
-        .map(|s| count_uses_in_stmt_flat(s, name))
-        .sum()
-}
-
-fn count_defs_in_stmts(stmts: &[PreHirStmt], name: &str) -> usize {
-    fn in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
-        match stmt {
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(lhs),
-                ..
-            } => usize::from(lhs.as_str() == name),
-            PreHirStmt::Block(body)
-            | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. } => count_defs_in_stmts(body, name),
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => count_defs_in_stmts(then_body, name) + count_defs_in_stmts(else_body, name),
-            PreHirStmt::For {
-                init, update, body, ..
-            } => {
-                init.as_deref().map_or(0, |s| in_stmt(s, name))
-                    + update.as_deref().map_or(0, |s| in_stmt(s, name))
-                    + count_defs_in_stmts(body, name)
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                cases
-                    .iter()
-                    .map(|c| count_defs_in_stmts(&c.body, name))
-                    .sum::<usize>()
-                    + count_defs_in_stmts(default, name)
-            }
-            _ => 0,
-        }
-    }
-    stmts.iter().map(|s| in_stmt(s, name)).sum()
-}
-
-fn count_uses_in_lvalue_flat(lhs: &PreHirLValue, name: &str) -> usize {
-    match lhs {
-        PreHirLValue::Var(_) => 0,
-        PreHirLValue::Deref { ptr, .. } => count_var_in_expr(ptr, name),
-        PreHirLValue::Index { base, index, .. } => {
-            count_var_in_expr(base, name) + count_var_in_expr(index, name)
-        }
-        PreHirLValue::FieldAccess { base, .. } => count_var_in_expr(base, name),
-    }
-}
-
-fn count_uses_in_stmt_flat(stmt: &PreHirStmt, name: &str) -> usize {
-    match stmt {
-        PreHirStmt::Assign { lhs, rhs, .. } => {
-            count_uses_in_lvalue_flat(lhs, name) + count_var_in_expr(rhs, name)
-        }
-        PreHirStmt::Expr(expr, _)
-        | PreHirStmt::Return(Some(expr), _)
-        | PreHirStmt::VaStart { va_list: expr, .. } => count_var_in_expr(expr, name),
-        PreHirStmt::Block(body) => body.iter().map(|s| count_uses_in_stmt_flat(s, name)).sum(),
-        PreHirStmt::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => {
-            count_var_in_expr(cond, name)
-                + then_body
-                    .iter()
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-                + else_body
-                    .iter()
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-        }
-        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
-            count_var_in_expr(cond, name)
-                + body
-                    .iter()
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-        }
-        PreHirStmt::For {
-            init,
-            cond,
-            update,
-            body,
-            ..
-        } => {
-            init.as_deref()
-                .map_or(0, |s| count_uses_in_stmt_flat(s, name))
-                + cond.as_ref().map_or(0, |e| count_var_in_expr(e, name))
-                + update
-                    .as_deref()
-                    .map_or(0, |s| count_uses_in_stmt_flat(s, name))
-                + body
-                    .iter()
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-        }
-        PreHirStmt::Switch {
-            expr,
-            cases,
-            default,
-            ..
-        } => {
-            count_var_in_expr(expr, name)
-                + cases
-                    .iter()
-                    .flat_map(|c| c.body.iter())
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-                + default
-                    .iter()
-                    .map(|s| count_uses_in_stmt_flat(s, name))
-                    .sum::<usize>()
-        }
-        _ => 0,
-    }
-}
-
-fn count_var_in_expr(expr: &PreHirExpr, name: &str) -> usize {
-    match expr {
-        PreHirExpr::Var(n) | PreHirExpr::AddressOfGlobal(n) | PreHirExpr::AddressOfLocal(n) => {
-            usize::from(n.as_str() == name)
-        }
-        PreHirExpr::Const(_, _) => 0,
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => count_var_in_expr(expr, name),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            count_var_in_expr(lhs, name) + count_var_in_expr(rhs, name)
-        }
-        PreHirExpr::Call { args, .. } => args.iter().map(|a| count_var_in_expr(a, name)).sum(),
-        PreHirExpr::Index { base, index, .. } => {
-            count_var_in_expr(base, name) + count_var_in_expr(index, name)
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            count_var_in_expr(cond, name)
-                + count_var_in_expr(then_expr, name)
-                + count_var_in_expr(else_expr, name)
-        }
-    }
 }
 
 /// Apply renames: in the else-branch of each If, rename LHS `else_var` to

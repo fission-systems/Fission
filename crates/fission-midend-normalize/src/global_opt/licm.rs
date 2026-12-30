@@ -608,7 +608,7 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_address_taken_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
+pub(crate) fn collect_address_taken_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
     match expr {
         PreHirExpr::AddressOfLocal(name) => {
             out.insert(name.clone());

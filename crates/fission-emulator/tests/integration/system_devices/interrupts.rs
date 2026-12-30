@@ -209,6 +209,59 @@ fn hpet_timers_work_as_an_operating_system_programs_them() {
     assert_eq!(m.poll_next_interrupt(), Some(0x50));
 }
 
+/// The clock event of an operating system that finds an HPET: timer 0 in the
+/// place of the PIT, on IRQ0 and on the I/O APIC input the MADT says that is.
+#[test]
+fn an_hpet_with_legacy_replacement_takes_irq0_over_from_the_pit() {
+    const ENABLE: u64 = 1 << 2;
+    const PERIODIC: u64 = 1 << 3;
+    const VAL_SET: u64 = 1 << 6;
+    for apic in [false, true] {
+        let mut m = machine();
+        if apic {
+            enable_lapic(&mut m);
+            route_gsi(&mut m, 2, 0x30);
+        } else {
+            init_pic(&mut m, &[0]);
+        }
+        let count = |m: &mut PcMachine, ticks: u32| {
+            let mut interrupts = 0;
+            for _ in 0..ticks {
+                m.tick_and_route(1);
+                if apic {
+                    while m.poll_next_interrupt().is_some() {
+                        lapic_eoi(m);
+                        interrupts += 1;
+                    }
+                } else {
+                    while take_irq(m, |_| {}).is_some() {
+                        interrupts += 1;
+                    }
+                }
+            }
+            interrupts
+        };
+        start_pit(&mut m, 2, 100);
+        assert_eq!(count(&mut m, 1000), 10, "apic {apic}");
+
+        let hpet = m.hpet;
+        m.bus
+            .device_mut::<Hpet>(hpet)
+            .expect("HPET")
+            .set_cycles_per_tick(1);
+        let config = ENABLE | PERIODIC | VAL_SET;
+        m.bus.write_phys_u64(HPET + 0x100, config);
+        m.bus.write_phys_u64(HPET + 0x108, 500);
+        m.bus.write_phys_u64(HPET + 0x10, 3);
+        assert_eq!(count(&mut m, 5000), 10, "apic {apic}");
+
+        // And back.
+        m.bus.write_phys_u64(HPET + 0x10, 0);
+        count(&mut m, 100);
+        assert_eq!(count(&mut m, 1000), 10, "apic {apic}");
+    }
+}
+
 #[test]
 fn a_keyboard_command_acknowledgement_raises_irq1() {
     let mut m = machine();
