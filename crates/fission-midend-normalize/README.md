@@ -88,6 +88,6 @@ module per concern:
 |---|---|
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-midend-normalize`, `cargo check`; `scripts/check/owner_boundaries.sh`, `scripts/check/pass_gate_patterns.sh` |
 | L1 | unit tests in `src/`; `tests/integration/`; `fission-pcode`'s midend tests |
-| L2 | `benches/` (expression, statement and body normalization, copy runs, rule normalization on synthetic PreHIR; counting allocator) |
+| L2 | `benches/` (expression, statement and body normalization, copy runs, rule normalization, join coalescing on synthetic PreHIR; counting allocator) |
 | L3 | `unsafe` is forbidden outside tests (`#![cfg_attr(not(test), forbid(unsafe_code))]`; tests use it only to set environment variables); no fuzz target |
 | L4 | `fission_cli verify` (the verify gate) and FreshBench through `fission_cli decomp` |
