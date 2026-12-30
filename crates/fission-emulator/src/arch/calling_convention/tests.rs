@@ -162,7 +162,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 118] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 120] = [
             (&LoongArch32Cc, &[]),
             (&Sparc64Cc, &[]),
             (&Sparc32Cc, &[]),
