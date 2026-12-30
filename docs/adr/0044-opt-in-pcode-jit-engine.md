@@ -39,11 +39,11 @@ The first version of this crate compiled blocks partly: an operation it had no c
 
 7. **Hosts:** Linux and Windows x86-64 and macOS AArch64, the ones the tests run on. Elsewhere the crate builds and refuses to run.
 
-8. **Verification.** `crates/fission-jit/tests/differential.rs` compares every accepted operation, random blocks and random linked programs with a reference evaluator written from the p-code manual. `crates/fission-emulator/tests/integration/jit_differential.rs` compares with the interpreter: operations, x86 instruction forms, random x86 programs, self-modifying code, interrupts and step limits. CI runs both (`scripts/ci/feature_suite.sh emulator_jit`), the second on Linux only.
+8. **Verification.** `crates/fission-jit/tests/differential.rs` compares every accepted operation, random blocks and random linked programs with a reference evaluator written from the p-code manual. `crates/fission-emulator/tests/integration/jit_differential.rs` compares with the interpreter: operations, x86 instruction forms, random x86 programs, self-modifying code, interrupts and step limits. CI runs both, the second on Linux only (`scripts/ci/feature_suite.sh emulator_jit`).
 
 ## Consequences
 
 - No workspace dependency is added, `wasm32` and `forbid(unsafe_code)` in `fission-emulator` are unaffected, and default builds contain no JIT.
-- **It does not speed up booting an operating system today.** With system RAM attached the JIT stays off, and code that touches memory is interpreted anyway. What it speeds up is register-only loops in a flat-memory guest. No comparison of speed with the interpreter or with another emulator is claimed.
+- **It does not speed up booting an operating system today.** With system RAM attached the JIT stays off, and code that touches memory is interpreted anyway. It is for register-only loops in a flat-memory guest. No speed-up over the interpreter or another emulator is claimed.
 - Running it for a paged guest needs guest-physical code tracking (writes by the CPU, by DMA and by page-table changes) and translation of every fetch, and a memory path needs loads and stores with faults that restart the instruction exactly. Each is a decision of its own, taken with a measurement of a real boot. The software TLB, indirect-branch cache and MMIO bridge of the first version were removed, not kept for that day: nothing used them correctly.
 - The backends are written by hand. An operation is added to `block.rs` and `lower.rs` for both hosts at once, and the differential tests fail until each agrees with the interpreter.

@@ -88,8 +88,7 @@ impl SystemRunner {
     /// firmware call, or one instruction's time spent halted.
     ///
     /// Fails, with the program counter at the instruction, when the guest does
-    /// something the machine does not model
-    /// ([`UnsupportedGuest`](crate::system::UnsupportedGuest)) or when an
+    /// something the machine does not model ([`UnsupportedGuest`]) or when an
     /// instruction cannot be decoded.
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
