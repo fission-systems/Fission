@@ -126,3 +126,96 @@ fn a_loongarch_comparison_is_between_numbers() {
     let code = decompile("la64-fcmp", "Loongarch:LE:64:lp64d", &ret, &code);
     assert!(code.contains("a1 < a1 * a2 + a3"), "{code}");
 }
+
+/// Big-endian instruction words as an image's bytes.
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+fn decompile_pa_risc(test: &str, code: &[u32]) -> String {
+    // bv r0(rp); nop
+    let ret = words(&[0xe840_c000, 0x0800_0240]);
+    decompile(test, "pa-risc:BE:32:default", &ret, &words(code))
+}
+
+/// The branch of a PA-RISC compare is lifted with its delay slot. Its target is part of the
+/// function when nothing else reaches it, and a block when it is otherwise only fallen into.
+#[test]
+fn a_pa_risc_conditional_branch_reaches_its_target() {
+    // int past(int a, int b) { return a < 0 ? -1 : a + b; }
+    let past = [
+        0x8f40_6018, // cmpib,> 0,r26,1f
+        0x0819_025c, // copy r25,ret0
+        0x0b9a_061c, // add r26,ret0,ret0
+        0xe840_c000, // bv r0(rp)
+        0x0800_0240, // nop
+        0xe840_c000, // 1: bv r0(rp)
+        0x341c_3fff, // ldi -1,ret0
+    ];
+    let code = decompile_pa_risc("hppa-past", &past);
+    for part in ["a1 < 0", "return a1 + a2;", "return -1;"] {
+        assert!(code.contains(part), "{part}: {code}");
+    }
+    // int into(int a, int b) { return (a >= 0 ? a : b) + 1; }
+    let into = [
+        0x8740_6008, // cmpib,<= 0,r26,1f
+        0x081a_025c, // copy r26,ret0
+        0x0819_025c, // copy r25,ret0
+        0xe840_c000, // 1: bv r0(rp)
+        0x379c_0002, // ldo 1(ret0),ret0
+    ];
+    let code = decompile_pa_risc("hppa-into", &into);
+    assert!(code.contains("return (a1 < 0 ? a2 : a1) + 1;"), "{code}");
+}
+
+/// `b,n` and `bv,n` leave at once: the first arm does not run into the second, nor the function
+/// into the one after it, which stores.
+#[test]
+fn a_pa_risc_nullifying_branch_does_not_fall_through() {
+    // int arms(int c, int a, int b) { return c ? a + 1 : b - 1; }
+    let arms = [
+        0x9340_3000, // cmpiclr,<> 0,r26,r0
+        0xe800_000a, // b,n 1f
+        0x373c_0002, // ldo 1(r25),ret0
+        0xe840_c002, // bv,n r0(rp)
+        0x371c_3fff, // 1: ldo -1(r24),ret0
+        0xe840_c002, // bv,n r0(rp)
+        0x0f3a_1280, // stw r26,0(r25)
+        0xe840_c002, // bv,n r0(rp)
+    ];
+    let code = decompile_pa_risc("hppa-arms", &arms);
+    let both = "if (a1 == 0) { return a3 - 1; } else { return a2 + 1; } }";
+    assert!(code.contains(both), "{code}");
+    // int slot(int a) { return a ? 2 : 1; }: a nullified branch is not taken
+    let slot = [
+        0x9340_3000, // cmpiclr,<> 0,r26,r0
+        0xe800_0008, // b 1f
+        0x341c_0002, // ldi 1,ret0
+        0x341c_0004, // ldi 2,ret0
+        0xe840_c002, // 1: bv,n r0(rp)
+    ];
+    let code = decompile_pa_risc("hppa-slot", &slot);
+    for part in ["a1 == 0", "return 2;", "return 1;"] {
+        assert!(code.contains(part), "{part}: {code}");
+    }
+}
+
+/// A nullified write that is the last instruction of its block keeps its condition.
+#[test]
+fn a_pa_risc_nullified_write_before_a_join_keeps_its_condition() {
+    // int f(int a, int b) { if (a != 32 && a < 96) b += 2; return b; }, a biased by -64
+    let code = [
+        0x3415_0040, // ldi 32,r21
+        0x8355_2012, // cmpb,=,n r21,r26,1f
+        0x375a_3f81, // ldo -64(r26),r26
+        0x9340_6000, // cmpiclr,<= 0,r26,r0
+        0x3739_0004, // ldo 2(r25),r25
+        0x0819_025c, // 1: copy r25,ret0
+        0xe840_c002, // bv,n r0(rp)
+    ];
+    let code = decompile_pa_risc("hppa-nullified", &code);
+    assert!(
+        code.contains("a1 < 0") || code.contains("a1 < 64"),
+        "{code}"
+    );
+}

@@ -194,6 +194,7 @@ and logged here.
 | 2026-12-31 | `Loongarch/*` (4), `MIPS/*` (6) | The negated fused forms (`fnmadd`, `fnmsub`, `vf`/`xvf`, `nmadd`, `nmsub`, `msubf`) name their sign change `negate_unless_nan` instead of testing for a NaN and flipping the sign bit, so the decompiler reads `-(a * b + c)`; control: the unchanged source reproduced these digests first | `apply_fused_negation_userop.py` |
 | 2026-12-31 | `PA-RISC/pa-risc32be` | `FTEST` in the delay slot of a taken branch nullifies the branch target; same control | `apply_pa_risc_ftest_nullify.py` |
 | 2026-12-31 | `ARM/*` (12, all but `ARM4_*` and `ARM5_*`) | `VCVT.U32.F32`, `VCVT.{S32,U32}.F64` and `VCVTR.{S32,U32}.F64` compute their result instead of calling a user op; `msr primask` and `msr faultmask` end at a label of the instruction; same control | `apply_arm_vfp_integer_conversions.py`, `apply_cortex_m_mask_exit_label.py` |
+| 2026-12-31 | `PA-RISC/pa-risc32be` | An instruction that branches ends with its branch: the conditional branch of a delay slot, and `B`, `BV`, `BE` and `B,GATE` with `,N`; before, the lift read on after them and lost targets nothing else reached. A nullified branch sets `branchExecuted` to 0, and a nullified instruction skips to the next address instead of to its own end; same control | `apply_pa_risc_branch_is_last.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

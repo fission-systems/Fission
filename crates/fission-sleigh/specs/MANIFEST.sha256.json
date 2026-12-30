@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "f630f61487adb0219b9009e64db60f0ea8cfaaa08c1f2c16aca90a44a2e8bf1b",
-      "size": 91306,
+      "sha256": "5bb1b62373d2adc2f813c8ca85dd1fa2c89d436aa7c1ed2b4522652cc5aa162b",
+      "size": 91653,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "e83e1ba80f5160abe0a88ae92f5dc9a32744dcdc986a13db6a770a74c1181196",
+      "sha256": "fb4f931400540c986f0ed53d588f4bf3a73821ba7f5a560d2308c2bf62cfdd3b",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -5001,8 +5001,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-risc.sinc",
-      "sha256": "a131d1b2754192b2a77a960213253659f526ad2e67cc52ebb3c88fad09018208",
-      "size": 87893,
+      "sha256": "a7be01e3791c7491bb710ea1a2d19c70f937a720413305e201e4cfc1def40f0a",
+      "size": 88190,
       "source_path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-risc.sinc"
     },
     {
@@ -5025,8 +5025,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-riscInstructions.sinc",
-      "sha256": "202d929f86a096b8eb392553bbe0221cfa1a73a09f1004661954ecf202158920",
-      "size": 77865,
+      "sha256": "36d0f582019291b65021d21fa22b52ef58549850d9ebc983afcec6ff52ca0433",
+      "size": 77965,
       "source_path": "crates/fission-sleigh/specs/languages/PA-RISC/pa-riscInstructions.sinc"
     },
     {

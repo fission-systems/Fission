@@ -249,6 +249,7 @@ with : phase=1 {
 # This is a special case, as we just do the branch and don't use
 # our defered branching mechanism
 :B^nullifySymForBranch branchTarget3W							is opfam=0x3A & c=0x0 & reg2=0 & nullifySymForBranch & n=1 & branchTarget3W & $(COMMON) 
+	[ leavesNow = 1; ]
 {
 	goto branchTarget3W;
 }
@@ -408,6 +409,7 @@ with : phase=1 {
 
 # vectored (offset register plus index register) unconditional indirect branch
 :BV^nullifySymForBranch RX(RB)								is opfam=0x3A & c=0x6 & RB & nullifySymForBranch & RX & IndexedTarget & bit0=0 & n=1 & $(COMMON)
+	[ leavesNow = 1; ]
 {
 	goto [branchIndDest];
 }
@@ -432,6 +434,7 @@ with : phase=1 {
 # this is the idiom for return from subroutine
 # currently we pull it out so we don't print out the R0, but we could modify this to do a return...
 :BV^nullifySymForBranch (RB)									is opfam=0x3A & c=0x6 & RB & nullifySymForBranch & reg1=0 & ReturnTarget & bit0=0 & n=1 & $(COMMON)
+	[ leavesNow = 1; ]
 {
 	return [branchIndDest];
 }
@@ -724,6 +727,7 @@ define pcodeop getCurrentSpace;
 }
 
 :BE^nullifySymForBranch externalTarget		is opfam=0x38 & nullifySymForBranch & externalTarget & SR3bit & n=1 & $(COMMON)
+	[ leavesNow = 1; ]
 {
 	iasq_front = SR3bit; # set the space ID to the new space ID
 	goto [externalTarget];
@@ -769,6 +773,7 @@ define pcodeop getCurrentSpace;
 }
 
 :B^",GATE"^nullifySymForBranch branchTarget3W,R2dst					is opfam=0x3A & c=0x1 & R2dst & nullifySymForBranch & branchTarget3W & n=1 & $(COMMON)
+	[ leavesNow = 1; ]
 {
 	R2dst = changePrivLevel();
 	goto [branchTarget3W];
