@@ -29,8 +29,11 @@ const REG_INTERRUPT_STATUS: u64 = 0x060;
 const REG_INTERRUPT_ACK: u64 = 0x064;
 const REG_STATUS: u64 = 0x070;
 const REG_QUEUE_DESC_LO: u64 = 0x080;
+const REG_QUEUE_DESC_HI: u64 = 0x084;
 const REG_QUEUE_DRIVER_LO: u64 = 0x090;
+const REG_QUEUE_DRIVER_HI: u64 = 0x094;
 const REG_QUEUE_DEVICE_LO: u64 = 0x0A0;
+const REG_QUEUE_DEVICE_HI: u64 = 0x0A4;
 const REG_CONFIG_BASE: u64 = 0x100;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -216,12 +219,39 @@ impl IoDevice for VirtioNet {
                 self.status = v;
                 if v == 0 {
                     self.queues = [NetQueue::default(); 2];
-                    self.interrupt_status = 0;
+                    if self.interrupt_status != 0 {
+                        self.interrupt_status = 0;
+                        self.pending_irqs.push(IrqEvent {
+                            line: self.irq_line,
+                            asserted: false,
+                        });
+                    }
                 }
             }
-            REG_QUEUE_DESC_LO => self.queues[self.queue_sel].desc = u64::from(v),
-            REG_QUEUE_DRIVER_LO => self.queues[self.queue_sel].driver = u64::from(v),
-            REG_QUEUE_DEVICE_LO => self.queues[self.queue_sel].device = u64::from(v),
+            REG_QUEUE_DESC_LO => {
+                let q = &mut self.queues[self.queue_sel];
+                q.desc = (q.desc & 0xFFFF_FFFF_0000_0000) | u64::from(v);
+            }
+            REG_QUEUE_DESC_HI => {
+                let q = &mut self.queues[self.queue_sel];
+                q.desc = (q.desc & 0x0000_0000_FFFF_FFFF) | (u64::from(v) << 32);
+            }
+            REG_QUEUE_DRIVER_LO => {
+                let q = &mut self.queues[self.queue_sel];
+                q.driver = (q.driver & 0xFFFF_FFFF_0000_0000) | u64::from(v);
+            }
+            REG_QUEUE_DRIVER_HI => {
+                let q = &mut self.queues[self.queue_sel];
+                q.driver = (q.driver & 0x0000_0000_FFFF_FFFF) | (u64::from(v) << 32);
+            }
+            REG_QUEUE_DEVICE_LO => {
+                let q = &mut self.queues[self.queue_sel];
+                q.device = (q.device & 0xFFFF_FFFF_0000_0000) | u64::from(v);
+            }
+            REG_QUEUE_DEVICE_HI => {
+                let q = &mut self.queues[self.queue_sel];
+                q.device = (q.device & 0x0000_0000_FFFF_FFFF) | (u64::from(v) << 32);
+            }
             _ => {}
         }
     }
@@ -285,5 +315,22 @@ mod tests {
         let mut got = vec![0u8; pkt.len()];
         bus.read_phys_bytes(rx_buf, &mut got).unwrap();
         assert_eq!(&got[VIRTIO_NET_HDR_SIZE..], b"HELLO_ETH");
+
+        // Verify 64-bit queue address HI/LO preservation and IRQ deassert on device reset.
+        let _ = net.poll_irqs();
+        net.mmio_write(REG_QUEUE_SEL, 4, 0);
+        net.mmio_write(REG_QUEUE_DESC_HI, 4, 0x0000_0002);
+        net.mmio_write(REG_QUEUE_DESC_LO, 4, 0x1234_5000);
+        net.mmio_write(REG_QUEUE_DRIVER_HI, 4, 0x0000_0003);
+        net.mmio_write(REG_QUEUE_DRIVER_LO, 4, 0x2234_5000);
+        net.mmio_write(REG_QUEUE_DEVICE_HI, 4, 0x0000_0004);
+        net.mmio_write(REG_QUEUE_DEVICE_LO, 4, 0x3234_5000);
+        assert_eq!(net.queues[0].desc, 0x0000_0002_1234_5000);
+        assert_eq!(net.queues[0].driver, 0x0000_0003_2234_5000);
+        assert_eq!(net.queues[0].device, 0x0000_0004_3234_5000);
+        net.mmio_write(REG_STATUS, 4, 0);
+        let irqs = net.poll_irqs();
+        assert_eq!(irqs.len(), 1);
+        assert!(!irqs[0].asserted);
     }
 }
