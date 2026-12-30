@@ -15,18 +15,56 @@ use crate::exec_mem::ExecMemError;
 use crate::ibtc::IbtcTable;
 use crate::tlb::{SOFT_TLB_MASK, SoftTlb, TlbEntry};
 
+/// Safe host MMIO callback invoked by [`JitEngine::run_block_with_ram_and_io`]
+/// for guest physical/virtual accesses outside the flat RAM window.
+///
+/// MMIO addresses are **never** inserted into `SoftTlb`, so every device read
+/// and write observes live hardware side effects (just like QEMU TCG `io_mem`).
+pub trait JitIoBus {
+    fn mmio_read(&mut self, addr: u64, size: u8) -> u64;
+    fn mmio_write(&mut self, addr: u64, size: u8, value: u64);
+}
+
+extern "C" fn io_trampoline_read<B: JitIoBus>(
+    io: *mut core::ffi::c_void,
+    addr: u64,
+    size: u32,
+) -> u64 {
+    // SAFETY: `io` points to a live `&mut B` exclusively scoped to
+    // `JitEngine::run_block_with_ram_and_io` and cleared by `ScopedRamGuard::drop`.
+    let bus = unsafe { &mut *(io as *mut B) };
+    bus.mmio_read(addr, size as u8)
+}
+
+extern "C" fn io_trampoline_write<B: JitIoBus>(
+    io: *mut core::ffi::c_void,
+    addr: u64,
+    value: u64,
+    size: u32,
+) {
+    // SAFETY: `io` points to a live `&mut B` exclusively scoped to
+    // `JitEngine::run_block_with_ram_and_io` and cleared by `ScopedRamGuard::drop`.
+    let bus = unsafe { &mut *(io as *mut B) };
+    bus.mmio_write(addr, size as u8, value);
+}
+
 extern "C" fn flat_ram_slow_load(ctx: *mut JitContext, addr: u64, size: u32) -> u64 {
     if ctx.is_null() || !matches!(size, 1 | 2 | 4 | 8) {
         return 0;
     }
-    // SAFETY: `ctx`, `mem_base`, and `tlb_ptr` are valid and exclusively scoped
-    // to `JitEngine::run_block_with_ram` for the duration of `call_block`.
+    // SAFETY: `ctx`, `mem_base`, `tlb_ptr`, and optional `io_ptr` are valid and
+    // exclusively scoped to `JitEngine::run_block_with_ram*` during `call_block`.
     unsafe {
         let ctx_ref = &mut *ctx;
         ctx_ref.tlb_misses = ctx_ref.tlb_misses.saturating_add(1);
         let mem_size = ctx_ref.mem_size;
         let len = u64::from(size);
         if ctx_ref.mem_base.is_null() || addr >= mem_size {
+            if let Some(io_read) = ctx_ref.io_read
+                && !ctx_ref.io_ptr.is_null()
+            {
+                return io_read(ctx_ref.io_ptr, addr, size);
+            }
             return 0;
         }
         // Auto-fill SoftTLB when the full 4 KiB page lies inside flat RAM.
@@ -56,14 +94,19 @@ extern "C" fn flat_ram_slow_store(ctx: *mut JitContext, addr: u64, value: u64, s
     if ctx.is_null() || !matches!(size, 1 | 2 | 4 | 8) {
         return;
     }
-    // SAFETY: `ctx`, `mem_base`, and `tlb_ptr` are valid and exclusively scoped
-    // to `JitEngine::run_block_with_ram` for the duration of `call_block`.
+    // SAFETY: `ctx`, `mem_base`, `tlb_ptr`, and optional `io_ptr` are valid and
+    // exclusively scoped to `JitEngine::run_block_with_ram*` during `call_block`.
     unsafe {
         let ctx_ref = &mut *ctx;
         ctx_ref.tlb_misses = ctx_ref.tlb_misses.saturating_add(1);
         let mem_size = ctx_ref.mem_size;
         let len = u64::from(size);
         if ctx_ref.mem_base.is_null() || addr >= mem_size {
+            if let Some(io_write) = ctx_ref.io_write
+                && !ctx_ref.io_ptr.is_null()
+            {
+                io_write(ctx_ref.io_ptr, addr, value, size);
+            }
             return;
         }
         let page = addr & !0x0FFFu64;
@@ -230,6 +273,42 @@ impl JitEngine {
         ctx: &mut JitContext,
         ram: &mut [u8],
     ) -> Result<JitExitReason, JitEngineError> {
+        self.run_block_with_ram_and_io_raw(guest_pc, ctx, ram, core::ptr::null_mut(), None, None)
+    }
+
+    /// Safely execute the compiled block against a flat guest RAM slice (`0..ram.len()`)
+    /// **and** a scoped [`JitIoBus`] handler for out-of-RAM MMIO addresses.
+    ///
+    /// RAM pages auto-populate [`SoftTlb`] for single-digit-cycle hits; MMIO
+    /// accesses are never cached and always route through `io`.
+    pub fn run_block_with_ram_and_io<B: JitIoBus>(
+        &mut self,
+        guest_pc: u64,
+        ctx: &mut JitContext,
+        ram: &mut [u8],
+        io: &mut B,
+    ) -> Result<JitExitReason, JitEngineError> {
+        self.run_block_with_ram_and_io_raw(
+            guest_pc,
+            ctx,
+            ram,
+            (io as *mut B).cast::<core::ffi::c_void>(),
+            Some(io_trampoline_read::<B>),
+            Some(io_trampoline_write::<B>),
+        )
+    }
+
+    fn run_block_with_ram_and_io_raw(
+        &mut self,
+        guest_pc: u64,
+        ctx: &mut JitContext,
+        ram: &mut [u8],
+        io_ptr: *mut core::ffi::c_void,
+        io_read: Option<extern "C" fn(io: *mut core::ffi::c_void, addr: u64, size: u32) -> u64>,
+        io_write: Option<
+            extern "C" fn(io: *mut core::ffi::c_void, addr: u64, value: u64, size: u32),
+        >,
+    ) -> Result<JitExitReason, JitEngineError> {
         let Some(offset) = self.registry.slab_offset(guest_pc) else {
             return Err(JitEngineError::BlockNotFound(guest_pc));
         };
@@ -248,6 +327,9 @@ impl JitEngine {
                 self.ctx.tlb_ptr = core::ptr::null_mut();
                 self.ctx.mem_base = core::ptr::null_mut();
                 self.ctx.mem_size = 0;
+                self.ctx.io_ptr = core::ptr::null_mut();
+                self.ctx.io_read = None;
+                self.ctx.io_write = None;
                 self.ctx.slow_load = self.prev_load;
                 self.ctx.slow_store = self.prev_store;
                 self.tlb.flush_all();
@@ -264,15 +346,19 @@ impl JitEngine {
         guard.ctx.tlb_ptr = guard.tlb.as_mut_ptr();
         guard.ctx.mem_base = ram.as_mut_ptr();
         guard.ctx.mem_size = ram.len() as u64;
+        guard.ctx.io_ptr = io_ptr;
+        guard.ctx.io_read = io_read;
+        guard.ctx.io_write = io_write;
         guard.ctx.slow_load = flat_ram_slow_load;
         guard.ctx.slow_store = flat_ram_slow_store;
 
         // SAFETY:
         // - `offset` was produced by `self.registry.install` for the current host ABI.
         // - `self.registry.finalize_executable()` switched the slab to RX and flushed icache.
-        // - `ram`, `self.tlb`, and `self.ibtc` remain alive and exclusively borrowed for
-        //   the entire call, and `ScopedRamGuard` clears every raw pointer and flushes
-        //   `self.tlb` on return (or unwind) so no dangling pointer can escape.
+        // - `ram`, `self.tlb`, `self.ibtc`, and optional `io` remain alive and exclusively
+        //   borrowed for the entire call (with disjoint aliasing: `io` never touches `ram`),
+        //   and `ScopedRamGuard` clears every raw pointer and flushes `self.tlb` on return
+        //   or unwind so no dangling pointer can escape.
         let res = unsafe {
             self.registry
                 .slab()
@@ -498,5 +584,85 @@ mod tests {
             dt.as_secs_f64() * 1e3,
             lctx.tlb_misses
         );
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn mmio_bus_bypasses_soft_tlb_and_observes_every_read_and_write() {
+        struct MockLapic {
+            reads: u64,
+            writes: Vec<(u64, u8, u64)>,
+        }
+        impl JitIoBus for MockLapic {
+            fn mmio_read(&mut self, addr: u64, _size: u8) -> u64 {
+                self.reads += 1;
+                0xFEE0_0000 | (self.reads << 4) | (addr & 0xF)
+            }
+            fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
+                self.writes.push((addr, size, value));
+            }
+        }
+
+        let mut engine = JitEngine::new(128 * 1024, 2, 1, 3).unwrap();
+        let ram_space = Varnode::constant(3, 8);
+        let mk = |opcode, inputs, output| PcodeOp {
+            opcode,
+            inputs,
+            output,
+            address: 0x3000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+        let ops = vec![
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_space.clone(), reg_vn(0, 8)],
+                Some(reg_vn(8, 8)),
+            ),
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_space.clone(), reg_vn(0, 8)],
+                Some(reg_vn(16, 8)),
+            ),
+            mk(
+                PcodeOpcode::Store,
+                vec![
+                    ram_space.clone(),
+                    reg_vn(24, 8),
+                    Varnode::constant(0x1FF, 4),
+                ],
+                None,
+            ),
+            mk(
+                PcodeOpcode::Load,
+                vec![ram_space, Varnode::constant(0, 8)],
+                Some(reg_vn(32, 8)),
+            ),
+        ];
+        engine.compile_and_install(0x3000, &ops, 0x3010, 4).unwrap();
+        let mut ram = vec![0x42u8; 4096];
+        let mut io = MockLapic {
+            reads: 0,
+            writes: Vec::new(),
+        };
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = 16;
+        ctx.regs[0] = 0xFEE0_0020;
+        ctx.regs[3] = 0xFEE0_00F0;
+
+        assert_eq!(
+            engine
+                .run_block_with_ram_and_io(0x3000, &mut ctx, &mut ram, &mut io)
+                .unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(io.reads, 2);
+        assert_eq!(ctx.regs[1], 0xFEE0_0010);
+        assert_eq!(ctx.regs[2], 0xFEE0_0020);
+        assert_eq!(io.writes, vec![(0xFEE0_00F0, 4, 0x1FF)]);
+        assert_eq!(ctx.regs[4], 0x4242_4242_4242_4242);
+        assert!(ctx.io_ptr.is_null());
+        assert!(ctx.io_read.is_none());
+        assert!(ctx.io_write.is_none());
     }
 }

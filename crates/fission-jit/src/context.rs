@@ -67,6 +67,12 @@ pub struct JitContext {
     /// Optional pointer to the active [`crate::tlb::SoftTlb`] backing slice.
     /// Scoped to a single `JitEngine::run_block*` call and cleared on return.
     pub tlb_ptr: *mut TlbEntry,
+    /// Optional opaque pointer to a scoped MMIO bus handler (`JitEngine::run_block_with_ram_and_io`).
+    /// Always null outside an active call.
+    pub io_ptr: *mut core::ffi::c_void,
+    pub io_read: Option<extern "C" fn(io: *mut core::ffi::c_void, addr: u64, size: u32) -> u64>,
+    pub io_write:
+        Option<extern "C" fn(io: *mut core::ffi::c_void, addr: u64, value: u64, size: u32)>,
 }
 
 // Compile-time layout offsets used by the x86-64 emitter.
@@ -112,6 +118,9 @@ impl JitContext {
             mem_size: 0,
             ibtc_ptr: core::ptr::null_mut(),
             tlb_ptr: core::ptr::null_mut(),
+            io_ptr: core::ptr::null_mut(),
+            io_read: None,
+            io_write: None,
         }
     }
 
