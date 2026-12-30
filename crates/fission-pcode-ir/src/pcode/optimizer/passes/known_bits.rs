@@ -135,6 +135,9 @@ struct OpFact {
     taken: bool,
     /// A `CBranch` was seen to fall through.
     fallthrough: bool,
+    /// The bits of a `ValueUserOp`'s last operand that are the same on every
+    /// execution, and their values.
+    last_operand: (u64, u64),
 }
 
 /// Published result of one analysis run.
@@ -199,14 +202,26 @@ impl KnownBitsFacts {
                 reached: true,
                 taken: true,
                 fallthrough: false,
+                ..
             }) => BranchFact::AlwaysTaken,
             Some(OpFact {
                 reached: true,
                 taken: false,
                 fallthrough: true,
+                ..
             }) => BranchFact::NeverTaken,
             _ => BranchFact::Unknown,
         }
+    }
+
+    /// The bits of the last operand of the `ValueUserOp` at `(block, op)` that
+    /// are proven the same on every execution, as a mask, and their values. A
+    /// user operation takes its control word (a rounding mode) there. The mask
+    /// is 0 when nothing is proven and for every other op.
+    #[must_use]
+    pub fn last_operand_bits(&self, block: usize, op: usize) -> (u64, u64) {
+        self.op_fact(block, op)
+            .map_or((0, 0), |fact| fact.last_operand)
     }
 }
 
@@ -1481,6 +1496,12 @@ impl KnownBitsAnalysis {
                 continue;
             }
 
+            if op.opcode == PcodeOpcode::ValueUserOp
+                && let Some(operand) = op.inputs.last()
+            {
+                facts[i].last_operand = self.common_bits(&state.envs, operand);
+            }
+
             if let Some(target) = plan.local[i] {
                 if op.opcode == PcodeOpcode::Branch {
                     merge(&mut pending[target], &state.envs);
@@ -1538,6 +1559,21 @@ impl KnownBitsAnalysis {
             exit.fall = state.envs;
         }
         Some((exit, facts))
+    }
+
+    /// The bits of `operand` known in every one of `envs` and the same in all
+    /// of them, and their values.
+    fn common_bits(&self, envs: &[Env], operand: &Varnode) -> (u64, u64) {
+        let values = envs.iter().map(|env| {
+            let value = env.read(operand, self.config.byte_order);
+            value.map_or((0, 0), |value| (value.mask, value.val))
+        });
+        values
+            .reduce(|(mask, val), (other, bits)| {
+                let mask = mask & other & !(val ^ bits);
+                (mask, val & mask)
+            })
+            .unwrap_or((0, 0))
     }
 
     /// A user op declared to have no effect, with no output.

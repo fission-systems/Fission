@@ -1,6 +1,6 @@
 use crate::{HashMap, HashSet};
 use fission_midend_core::ir::NirType;
-use fission_midend_core::is_pure_intrinsic_call;
+use fission_midend_core::{is_pure_intrinsic_call, rounds_to_integral};
 use fission_midend_prehir::{PreHirBinaryOp, PreHirBinding, PreHirExpr, PreHirLValue, PreHirStmt};
 
 pub(super) fn is_trivial_temp_name(name: &str) -> bool {
@@ -64,12 +64,15 @@ pub fn expr_has_side_effects(expr: &PreHirExpr) -> bool {
                 || expr_has_side_effects(then_expr)
                 || expr_has_side_effects(else_expr)
         }
-        PreHirExpr::Call { target, args, .. } => {
-            if is_pure_intrinsic_call(target) {
-                args.iter().any(expr_has_side_effects)
-            } else {
-                true
-            }
+        PreHirExpr::Call {
+            origin,
+            target,
+            args,
+            ..
+        } => {
+            let only_a_value =
+                is_pure_intrinsic_call(target) || (origin.is_none() && rounds_to_integral(target));
+            !only_a_value || args.iter().any(expr_has_side_effects)
         }
     }
 }

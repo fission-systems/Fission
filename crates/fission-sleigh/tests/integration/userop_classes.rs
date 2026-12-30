@@ -189,6 +189,32 @@ fn operations_that_act_like_calls_are_not_classed() {
     }
 }
 
+/// `LDS` to FPSCR is not a call to a callee's analyses. Its use has no output,
+/// so a `.cspec` no-op may drop it.
+#[test]
+fn the_superh_bank_exchange_is_not_a_call() {
+    let language = "SuperH4:LE:32:default";
+    let table = userops(language);
+    let (index, _) = table
+        .iter()
+        .find(|(_, name)| *name == "exchangeFPRbanks")
+        .expect("the spec declares the exchange");
+    assert_eq!(
+        userop_classes(language, &table),
+        HashMap::from([(*index, UseropClass::Ordered)])
+    );
+    let frontend = RuntimeSleighFrontend::new_for_language(language).expect(language);
+    let compiled = frontend.compiled_frontend().expect("a compiled frontend");
+    let uses: Vec<_> = all_constructors(compiled)
+        .into_iter()
+        .flat_map(|(_, constructor)| constructor.constructor_template.ops.clone())
+        .filter(|op| op.opcode == CompiledOpTplOpcode::CallOther)
+        .filter(|op| userop_index(op, language, "") == u64::from(*index))
+        .collect();
+    assert_eq!(uses.len(), 2, "LDS and LDS.L to FPSCR");
+    assert!(uses.iter().all(|op| op.output.is_none()));
+}
+
 /// A list applies to its own family only: other specs declare the same names
 /// for other semantics.
 #[test]

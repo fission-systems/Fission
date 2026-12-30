@@ -7,11 +7,12 @@
 //! rows marked as following the manual. The snippets start with every register,
 //! the memory at `DATA` and the condition codes zero.
 
-use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
-use fission_emulator::core::Emulator;
+use fission_emulator::core::{Emulator, RunOutcome};
+use fission_emulator::observe::ShadowMode;
 use fission_emulator::os::BareMetalEnv;
 use fission_emulator::pcode::page_map::prot;
+use fission_emulator::{MachineState, TaintSource};
 use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
@@ -25,10 +26,11 @@ struct Case {
     d: [u32; 8],
 }
 
-fn run(case: &Case) -> Result<[u32; 8], String> {
-    let mut code: Vec<u8> = (0..case.code.len())
+/// A machine about to run `code`, and the address after it.
+fn machine(code: &str) -> (Emulator, u64) {
+    let mut code: Vec<u8> = (0..code.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&case.code[i..i + 2], 16).unwrap())
+        .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
         .collect();
     let end = CODE + code.len() as u64;
     // bra.s to itself, where the run stops.
@@ -71,6 +73,11 @@ fn run(case: &Case) -> Result<[u32; 8], String> {
     emu.state.page_map.map_region(DATA, 0x1000, prot::RW, true);
     emu.state.write_space(ram, CODE, &code).unwrap();
     emu.pc = CODE;
+    (emu, end)
+}
+
+fn run(case: &Case) -> Result<[u32; 8], String> {
+    let (mut emu, end) = machine(case.code);
     let outcome = emu.run_until_pc(end).map_err(|e| format!("{e:#}"))?;
     if emu.pc != end {
         return Err(format!("stopped at {:#x}: {outcome:?}", emu.pc));
@@ -103,6 +110,116 @@ fn m68k_instructions_match_the_hardware() {
         CASES.len(),
         wrong.join("\n")
     );
+}
+
+/// The space and offset of register `name`.
+fn storage(emu: &Emulator, name: &str) -> (u64, u64) {
+    let mut registers = emu.register_map.iter();
+    let found = registers.find(|(register, _)| register.eq_ignore_ascii_case(name));
+    let &(space, offset, _) = found.expect(name).1;
+    (space, offset)
+}
+
+fn taint_source(emu: &mut Emulator, label: &str) -> u32 {
+    emu.taint.add_source(TaintSource {
+        label: label.into(),
+        pc: 0,
+        addr: 0,
+        len: 1,
+    })
+}
+
+/// `FMOVEM.X` moves the two parts of a register to the parts of its memory
+/// format and back, with their shadow; the two bytes between them are zero.
+/// A tainted store gives every byte the labels of the whole value.
+#[test]
+fn saving_and_restoring_a_float_register_keeps_the_shadow_of_each_part() {
+    for mode in [ShadowMode::Symbolic, ShadowMode::Taint] {
+        // lea 0x500040,a0 ; fmovem.x fp0-fp1,-(a0) ; fmovem.x (a0)+,fp2-fp3
+        let (mut emu, end) = machine("41f900500040f220e003f218d030");
+        emu.set_shadow_mode(mode);
+        let source = |emu: &mut Emulator, label: &str, bits| match mode {
+            ShadowMode::Taint => taint_source(emu, label),
+            _ => emu.solver.register_var(label.into(), bits),
+        };
+        let exponent = source(&mut emu, "exponent", 16);
+        let mantissa = source(&mut emu, "mantissa", 64);
+        let (space, fp0) = storage(&emu, "FP0");
+        let (_, fp2) = storage(&emu, "FP2");
+        let bytes = [0x40, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        emu.state.write_space(space, fp0, &bytes).unwrap();
+        for at in 0..10 {
+            let node = if at < 2 { exponent } else { mantissa };
+            emu.state.set_shadow_memory(space, fp0 + at, node);
+        }
+        // What the memory held before the save is gone.
+        let ram = emu.state.ram_space();
+        let old = source(&mut emu, "old", 192);
+        for at in 0..24 {
+            emu.state.set_shadow_memory(ram, DATA + 0x28 + at, old);
+        }
+        emu.run_until_pc(end).unwrap();
+        assert_eq!(emu.pc, end);
+
+        assert_eq!(emu.state.read_space(space, fp2, 10).unwrap(), bytes);
+        let saved = emu.state.read_space(ram, DATA + 0x28, 12).unwrap();
+        assert_eq!(saved, [0x40, 1, 0, 0, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let shadow = |emu: &Emulator, space, at, len| -> Vec<Option<u32>> {
+            let byte = |i| emu.state.get_shadow_memory(space, at + i);
+            (0..len).map(byte).collect()
+        };
+        let in_memory = shadow(&emu, ram, DATA + 0x28, 12);
+        let restored = shadow(&emu, space, fp2, 10);
+        if mode == ShadowMode::Symbolic {
+            let (e, m) = (Some(exponent), Some(mantissa));
+            assert_eq!(in_memory, [e, e, None, None, m, m, m, m, m, m, m, m]);
+            assert_eq!(restored, [e, e, m, m, m, m, m, m, m, m]);
+        } else {
+            for set in in_memory.into_iter().chain(restored) {
+                let labels = emu.taint.labels(set.expect("tainted"));
+                assert_eq!(labels, ["exponent", "mantissa"]);
+            }
+        }
+        let dropped = &emu.metrics.shadow_dependencies_dropped;
+        assert!(dropped.is_empty(), "{mode:?}: {dropped:?}");
+    }
+}
+
+/// The quotient depends on the operands of the divide, and so does a branch on
+/// it: `divsl.l d1,d2:d0 ; tst.l d0 ; beq.s .+4 ; nop ; nop` with D0 shadowed.
+#[test]
+fn a_quotient_keeps_the_dependency_on_its_operands() {
+    for mode in [ShadowMode::Taint, ShadowMode::Symbolic] {
+        let (mut emu, end) = machine("4c4108024a8067024e714e71");
+        emu.set_shadow_mode(mode);
+        emu.write_register_u64("D0", 45).unwrap();
+        emu.write_register_u64("D1", 7).unwrap();
+        let source = if mode == ShadowMode::Taint {
+            taint_source(&mut emu, "d0")
+        } else {
+            emu.solver.register_var("d0".into(), 32)
+        };
+        let (space, d0) = storage(&emu, "D0");
+        for at in 0..4 {
+            emu.state.set_shadow_memory(space, d0 + at, source);
+        }
+        let outcome = emu.run_until_pc(end).unwrap();
+        assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+        assert_eq!(emu.read_register_u64("D0").unwrap(), 6);
+        assert_eq!(emu.read_register_u64("D2").unwrap(), 3);
+        if mode == ShadowMode::Taint {
+            for register in ["D0", "D2"] {
+                let set = emu.register_taint(register).expect(register);
+                assert_eq!(emu.taint.labels(set), ["d0"]);
+            }
+        } else {
+            let events = emu.sym_events.iter();
+            let branches = events.filter(|event| event.condition_node.is_some());
+            assert_eq!(branches.count(), 1, "the branch on the quotient");
+        }
+        let dropped = &emu.metrics.shadow_dependencies_dropped;
+        assert!(dropped.is_empty(), "{mode:?}: {dropped:?}");
+    }
 }
 
 const CASES: &[Case] = &[

@@ -1477,6 +1477,11 @@ macro swapFPRbanks() {
 	bankTemp = dr14;	dr14 = xd14;	xd14 = bankTemp;
 }
 
+# exchangeFPRbanks(changed): the exchange of swapFPRbanks when `changed` is not 0. LDS to
+# FPSCR calls it, because the loaded value is only known when it runs. The .cspec files give
+# it an empty <callotherfixup>: the ABI keeps FPSCR.FR 0, so compiled code never exchanges.
+define pcodeop exchangeFPRbanks;
+
 # FR Bit Inversion
 # pattern 1111101111111101
 # text    frchg
@@ -1849,9 +1854,7 @@ define pcodeop InvalidateCacheBlock;
 :lds N_0t_fpscr             is OP_0=0x4 & N_0t_fpscr & OP_4=0x6a {
 
 	local loaded:4 = N_0t_fpscr & 0x003FFFFF;
-	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
-	swapFPRbanks();
-	<sameBank>
+	exchangeFPRbanks((FPSCR ^ loaded) & 0x00200000);
 	FPSCR = loaded;
 	splitFPSCRregister();
 }
@@ -1865,9 +1868,7 @@ define pcodeop InvalidateCacheBlock;
 :lds.l N_0t_fpscr1          is OP_0=0x4 & N_0t_fpscr1 & OP_4=0x66 {
 
 	local loaded:4 = (*:4 ( N_0t_fpscr1 )) & 0x003FFFFF;
-	if (((FPSCR ^ loaded) & 0x00200000) == 0) goto <sameBank>;
-	swapFPRbanks();
-	<sameBank>
+	exchangeFPRbanks((FPSCR ^ loaded) & 0x00200000);
 	FPSCR = loaded;
 	splitFPSCRregister();
 	N_0t_fpscr1 = N_0t_fpscr1 + 4;
@@ -2078,6 +2079,12 @@ define pcodeop LoadTranslationLookasideBuffer;
 # arch    arch_sh_up
 :mov.b M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x4 {
 
+	N_0t_at_neg = N_0t_at_neg - 1;
+	*:1 ( N_0t_at_neg ) = M_0t:1;
+}
+
+:mov.b M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x4 & M_0=N_0 {
+
 	local stored:1 = M_0t:1;
 	N_0t_at_neg = N_0t_at_neg - 1;
 	*:1 ( N_0t_at_neg ) = stored;
@@ -2089,6 +2096,12 @@ define pcodeop LoadTranslationLookasideBuffer;
 # text    mov.w <REG_M>,@-<REG_N>
 # arch    arch_sh_up
 :mov.w M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x5 {
+
+	N_0t_at_neg = N_0t_at_neg - 2;
+	*:2 ( N_0t_at_neg ) = M_0t:2;
+}
+
+:mov.w M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x5 & M_0=N_0 {
 
 	local stored:2 = M_0t:2;
 	N_0t_at_neg = N_0t_at_neg - 2;
@@ -2102,6 +2115,12 @@ define pcodeop LoadTranslationLookasideBuffer;
 # arch    arch_sh_up
 :mov.l M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x6 {
 
+	N_0t_at_neg = N_0t_at_neg - 4;
+	*:4 ( N_0t_at_neg ) = M_0t;
+}
+
+:mov.l M_0t,N_0t_at_neg     is OP_0=0x2 & N_0t_at_neg & M_0t & OP_1=0x6 & M_0=N_0 {
+
 	local stored:4 = M_0t;
 	N_0t_at_neg = N_0t_at_neg - 4;
 	*:4 ( N_0t_at_neg ) = stored;
@@ -2114,9 +2133,13 @@ define pcodeop LoadTranslationLookasideBuffer;
 # arch    arch_sh_up
 :mov.b M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x4 {
 
-	local loaded:4 = sext( *:1 ( M_0t_at ) );
+	N_0t = sext( *:1 ( M_0t_at ) );
 	M_0t_at = M_0t_at + 1;
-	N_0t = loaded;
+}
+
+:mov.b M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x4 & M_0=N_0 {
+
+	N_0t = sext( *:1 ( M_0t_at ) );
 }
 
 
@@ -2126,9 +2149,13 @@ define pcodeop LoadTranslationLookasideBuffer;
 # arch    arch_sh_up
 :mov.w M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x5 {
 
-	local loaded:4 = sext( *:2 ( M_0t_at ) );
+	N_0t = sext( *:2 ( M_0t_at ) );
 	M_0t_at = M_0t_at + 2;
-	N_0t = loaded;
+}
+
+:mov.w M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x5 & M_0=N_0 {
+
+	N_0t = sext( *:2 ( M_0t_at ) );
 }
 
 
@@ -2138,9 +2165,13 @@ define pcodeop LoadTranslationLookasideBuffer;
 # arch    arch_sh_up
 :mov.l M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x6 {
 
-	local loaded:4 = *:4 ( M_0t_at );
+	N_0t = *:4 ( M_0t_at );
 	M_0t_at = M_0t_at + 4;
-	N_0t = loaded;
+}
+
+:mov.l M_0t_at,N_0t         is OP_0=0x6 & N_0t & M_0t_at & OP_1=0x6 & M_0=N_0 {
+
+	N_0t = *:4 ( M_0t_at );
 }
 
 

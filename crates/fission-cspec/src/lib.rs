@@ -1397,6 +1397,8 @@ mod tests {
             ("MIPS", "mips32le.cspec", "setISAMode"),
             ("Xtensa", "xtensa.cspec", "rotateRegWindow"),
             ("Xtensa", "xtensa.cspec", "restoreRegWindow"),
+            ("SuperH4", "SuperH4_le.cspec", "exchangeFPRbanks"),
+            ("SuperH4", "SuperH4_be.cspec", "exchangeFPRbanks"),
         ] {
             let path = root.join(dir).join(file);
             let doc = CspecDocument::parse_file(&path)

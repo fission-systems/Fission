@@ -1490,3 +1490,27 @@ fn a_ternary_fold_takes_the_width_of_its_wider_arm() {
         "{stmts:?}"
     );
 }
+
+#[test]
+fn a_rounding_user_operation_is_only_a_value() {
+    let call = |origin, target: &str, args| PreHirExpr::Call {
+        origin,
+        target: target.to_string(),
+        args,
+        ty: NirType::Float { bits: 64 },
+    };
+    let x = || PreHirExpr::Var("x".to_string());
+    let real = Some(fission_midend_core::ir::CallOrigin {
+        instruction_address: 0x1000,
+        pcode_sequence: 0,
+    });
+    for name in ["roundeven", "round_to_integral"] {
+        assert!(!expr_has_side_effects(&call(None, name, vec![x()])));
+        // A program's function of that name.
+        assert!(expr_has_side_effects(&call(real, name, vec![x()])));
+        // The operand is still evaluated.
+        let operand = call(real, "f", vec![]);
+        assert!(expr_has_side_effects(&call(None, name, vec![operand])));
+    }
+    assert!(expr_has_side_effects(&call(None, "f", vec![x()])));
+}
