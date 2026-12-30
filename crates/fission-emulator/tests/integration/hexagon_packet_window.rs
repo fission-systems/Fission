@@ -81,7 +81,10 @@ fn a_hexagon_packet_crossbuilds_earlier_words_while_decoding_a_block() {
 fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
     // The four-word packet starts two words before the boundary.
     const START: u64 = 0x1ff8;
-    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(PACKET.to_vec()))
+    const DONE: u64 = 0x1000;
+    let mut code = PACKET[..16].to_vec();
+    code.extend([0x00, 0xc0, 0x9f, 0x52]); // { jumpr r31 }
+    let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.clone()))
         .format("raw")
         .is_64bit(false)
         .image_base(START)
@@ -110,13 +113,14 @@ fn a_hexagon_packet_crossing_a_page_boundary_decodes() {
     emu.state
         .page_map
         .map_region(0x1000, 0x2000, prot::RWX, true);
-    emu.state.write_space(ram, START, PACKET).expect("code");
+    emu.state.write_space(ram, START, &code).expect("code");
     emu.pc = START;
     emu.write_register_u64("R0", 7).expect("R0");
     emu.write_register_u64("R1", 0).expect("R1");
+    emu.write_register_u64("LR", DONE).expect("LR");
     // The block stops at the page boundary; the next one starts at the
     // packet's third word.
-    emu.run_until_pc(START + 16)
+    emu.run_until_pc(DONE)
         .expect("a packet word decodes across the page boundary");
     assert_eq!(
         emu.read_register_u64("R1").expect("R1"),
