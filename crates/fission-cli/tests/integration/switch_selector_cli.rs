@@ -1,6 +1,5 @@
 //! A jump-table switch is on the value that indexes the table, with the
-//! table's slot numbers as its case values, or on the value that index was
-//! taken from, with the values the source compares.
+//! table's slot numbers as its case values.
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -39,42 +38,30 @@ fn the_switch_is_on_the_table_index_not_on_the_loaded_target() {
 }
 
 /// Position-independent code stores the table as offsets from its own base, so
-/// the dispatch is `base + table[c - 43]`. The index is taken from a copy of
-/// `c`, which still holds its value at the dispatch: the switch is on `c`, and
-/// the slot numbers come back as the characters the source compares. The labels
-/// must not carry the `- 43`, as they would with the index's slot numbers, nor
-/// may the switch be on the variable the target was computed in.
+/// the dispatch is `base + table[c - 43]`. The switch is on `c - 43`, with the
+/// table's slot numbers as case values; naming the target a variable must not
+/// leave the switch on that variable, and the case values must not carry the
+/// `- 43` a second time.
 #[test]
-fn a_relative_table_switches_on_the_value_its_index_was_taken_from() {
+fn a_relative_table_switches_on_the_index_with_slot_numbers() {
     // See `x64_pie_relative_switch.c`: `switch (c)` over '+'..'0'.
     let code = decompile_fixture("x64_pie_relative_switch.elf", "0x1000");
-    let (selector, cases) = switch_selector_and_cases(&code);
-    // Nothing assigns the argument register, whose parameter is not recovered.
-    let [argument] = unassigned_locals(&code)[..] else {
-        panic!("only the argument is read unassigned:\n{code}");
-    };
+    let selector = code
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("switch ("))
+        .and_then(|rest| rest.strip_suffix(") {"))
+        .unwrap_or_else(|| panic!("no switch recovered:\n{code}"));
     assert!(
-        code.contains(&format!("{selector} = {argument};"))
-            && code.contains(&format!("{argument} - 43;")),
-        "the selector must be `c`, not the index `c - 43`:\n{code}"
+        unassigned_locals(&code).len() == 1
+            && code.contains(&format!(
+                "{selector} = {} - 43;",
+                unassigned_locals(&code)[0]
+            )),
+        "the selector must be the index `c - 43`:\n{code}"
     );
-    let cases: Vec<_> = cases
-        .iter()
-        .map(|(label, body)| (label.as_str(), body.as_str()))
-        .collect();
-    // ',' to '0'; '+' is slot 0, the `default:` arm behind the range check.
-    assert_eq!(
-        cases,
-        [
-            ("44", "22"),
-            ("45", "33"),
-            ("46", "44"),
-            ("47", "55"),
-            ("48", "66"),
-        ],
-        "{code}"
-    );
-    assert!(code.contains("default:\n            return 11;"), "{code}");
+    // Slot 1 is ',' (22), slot 5 is '0' (66).
+    assert!(code.contains("case 1:\n            return 22;"), "{code}");
+    assert!(code.contains("case 5:\n            return 66;"), "{code}");
     // The table load is the dispatch, not a value the switch reads.
     assert!(!code.contains("8192"), "{code}");
 }
@@ -250,4 +237,58 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     // Slot 0 is the `default:` arm (11); the out-of-range guard returns -7.
     assert!(code.contains("default:\n            return 11;"), "{code}");
     assert!(code.contains("return -7;"), "{code}");
+}
+
+/// gcc -O0 reloads the index and sign-extends it in the low half of the
+/// register it reloaded it to (`mov eax, [rbp-4]; cdqe`) before the add that
+/// forms the target. The switch is on the index its guard tests, not on the
+/// target: every label would then be a small number compared with an address.
+#[test]
+fn a_relative_table_indexed_through_a_sign_extension_switches_on_the_index() {
+    // See `x64_gcc_dispatch_index.c`: `switch (a % 11)` over 0..=5.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x260");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert!(
+        code.contains(&format!("if ({selector} > 5) {{\n        return 7;")),
+        "the switch must be on the value the range check tests:\n{code}"
+    );
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(label, body)| (label.as_str(), body.as_str()))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            ("1", "(a2 << 1) + a2"),
+            ("2", "a2 ^ 5"),
+            ("3", "a2 - 9"),
+            ("4", "a1"),
+            ("5", "a2 + a1"),
+        ],
+        "{code}"
+    );
+    assert!(code.contains("default:\n            return a2;"), "{code}");
+}
+
+/// gcc -O2 computes the target in the register that indexes the table
+/// (`movslq rax, [rbx + rax*4]; add rax, rbx; jmp rax`), inside a loop that
+/// carries the register around. The statements that compute the target must
+/// not take the index's name: the switch after them would be on the target.
+#[test]
+fn a_target_computed_in_the_index_register_does_not_replace_the_index() {
+    // See `x64_gcc_dispatch_index.c`: `switch (c)` over 'a'..='g'.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x330");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    let assigned: Vec<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&format!("{selector} = ")))
+        .collect();
+    assert!(
+        matches!(assigned[..], [index] if index.ends_with(" - 97;")),
+        "the selector must be the index alone, not the loaded target:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    // Slot 5 ('f') is not a case of the source; it shares the `default:` arm.
+    assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
 }
