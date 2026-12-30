@@ -325,6 +325,10 @@
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0043-full-system-emulation-architecture/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>
@@ -630,6 +634,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/plans/native-jit-emulator/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/plans/qemu-system-gap-analysis/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>
