@@ -248,7 +248,14 @@ impl A64BlockCompiler {
 
     fn load_vn(&mut self, vn: &Varnode, dst: A64Reg) -> bool {
         if vn.is_constant {
-            self.emitter.mov_r64_imm64(dst, vn.constant_val as u64);
+            let raw = vn.constant_val as u64;
+            let val = match vn.size {
+                1 => raw & 0xFF,
+                2 => raw & 0xFFFF,
+                4 => raw & 0xFFFF_FFFF,
+                _ => raw,
+            };
+            self.emitter.mov_r64_imm64(dst, val);
             return true;
         }
         let Some(off) = self.slot_offset(vn) else {
@@ -643,13 +650,50 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if !skip.is_constant || !self.load_vn(a, A64Reg::X9) {
+                if !skip.is_constant
+                    || !matches!(a.size, 1 | 2 | 4 | 8)
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
                     return false;
                 }
-                let shift = ((skip.constant_val as u64).saturating_mul(8) & 0x3F) as u32;
+                let raw_skip = skip.constant_val as u64;
+                let skip_bytes = match skip.size {
+                    1 => raw_skip & 0xFF,
+                    2 => raw_skip & 0xFFFF,
+                    4 => raw_skip & 0xFFFF_FFFF,
+                    _ => raw_skip,
+                };
+                if skip_bytes >= u64::from(a.size) {
+                    self.emitter.mov_r64_imm64(A64Reg::X9, 0);
+                    return self.store_vn(out, A64Reg::X9);
+                }
+                if !self.load_vn(a, A64Reg::X9) {
+                    return false;
+                }
+                let shift = (skip_bytes * 8) as u32;
                 if shift > 0 {
                     self.emitter.lsr_imm(A64Reg::X9, A64Reg::X9, shift);
                 }
+                self.store_vn(out, A64Reg::X9)
+            }
+            PcodeOpcode::Piece => {
+                let (Some(out), Some(hi), Some(lo)) =
+                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+                else {
+                    return false;
+                };
+                if !matches!(hi.size, 1 | 2 | 4)
+                    || !matches!(lo.size, 1 | 2 | 4)
+                    || hi.size + lo.size > 8
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
+                    return false;
+                }
+                if !self.load_vn(hi, A64Reg::X9) || !self.load_vn(lo, A64Reg::X10) {
+                    return false;
+                }
+                self.emitter.lsl_imm(A64Reg::X9, A64Reg::X9, lo.size * 8);
+                self.emitter.orr_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
                 self.store_vn(out, A64Reg::X9)
             }
             PcodeOpcode::Load => {
@@ -1356,5 +1400,74 @@ mod tests {
         assert_eq!(ctx.regs[5], u64::MAX);
         assert_eq!(ctx.regs[6], 0);
         assert_eq!(ctx.regs[7], u64::MAX);
+    }
+
+    #[test]
+    fn live_aarch64_subpiece_piece_and_narrow_const_cmp() {
+        let mut engine = crate::JitEngine::new(256 * 1024, 2, 1, 3).unwrap();
+        let reg = |off: u64, size: u32| Varnode {
+            space_id: 2,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |opcode, inputs, output| PcodeOp {
+            opcode,
+            inputs,
+            output,
+            address: 0x7000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+
+        let ops = vec![
+            // SubPiece skip >= a.size returns 0 (no & 0x3F wraparound).
+            op(
+                PcodeOpcode::SubPiece,
+                vec![reg(64, 8), Varnode::constant(8, 4)],
+                Some(reg(0, 8)),
+            ),
+            // SubPiece on narrow dirty negative constant masks to a.size first.
+            op(
+                PcodeOpcode::SubPiece,
+                vec![Varnode::constant(-1i64, 4), Varnode::constant(2, 4)],
+                Some(reg(8, 4)),
+            ),
+            // Piece(hi=0x12345678, lo=0x9ABCDEF0) -> 0x123456789ABCDEF0.
+            op(
+                PcodeOpcode::Piece,
+                vec![reg(72, 4), reg(80, 4)],
+                Some(reg(16, 8)),
+            ),
+            // Narrow IntEqual against negative constant must mask constant to 4 bytes.
+            op(
+                PcodeOpcode::IntEqual,
+                vec![reg(88, 4), Varnode::constant(-1i64, 4)],
+                Some(reg(24, 1)),
+            ),
+            op(
+                PcodeOpcode::IntLess,
+                vec![Varnode::constant(1, 4), Varnode::constant(-1i64, 4)],
+                Some(reg(32, 1)),
+            ),
+        ];
+
+        engine.compile_and_install(0x7000, &ops, 0x7040, 5).unwrap();
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 100;
+        ctx.regs[8] = 0xDEAD_BEEF_CAFE_BABE; // offset 64
+        ctx.regs[9] = 0x1234_5678; // offset 72
+        ctx.regs[10] = 0x9ABC_DEF0; // offset 80
+        ctx.regs[11] = u64::from(u32::MAX); // offset 88
+        assert_eq!(
+            engine.run_block(0x7000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[0], 0);
+        assert_eq!(ctx.regs[1] as u32, 0xFFFF);
+        assert_eq!(ctx.regs[2], 0x1234_5678_9ABC_DEF0);
+        assert_eq!(ctx.regs[3] & 0xFF, 1);
+        assert_eq!(ctx.regs[4] & 0xFF, 1);
     }
 }

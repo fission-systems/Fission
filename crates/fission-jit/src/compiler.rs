@@ -490,7 +490,8 @@ impl BlockCompiler {
 
     fn emit_load_vn(&mut self, vn: &Varnode, dst: Gpr) -> bool {
         if vn.is_constant {
-            self.emitter.mov_r64_imm64(dst, vn.constant_val as u64);
+            self.emitter
+                .mov_r64_imm64(dst, mask_const(vn.constant_val, vn.size));
             return true;
         }
         let Some(off) = self.slot_offset(vn) else {
@@ -1026,13 +1027,44 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !skip.is_constant || !self.emit_load_vn(a, Gpr::Rax) {
+                if !skip.is_constant
+                    || !matches!(a.size, 1 | 2 | 4 | 8)
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
                     return false;
                 }
-                let shift = ((skip.constant_val as u64).saturating_mul(8) & 0x3F) as u8;
+                let skip_bytes = mask_const(skip.constant_val, skip.size);
+                if skip_bytes >= u64::from(a.size) {
+                    self.emitter.xor_r32_r32(Gpr::Rax, Gpr::Rax);
+                    return self.emit_store_vn(out, Gpr::Rax);
+                }
+                if !self.emit_load_vn(a, Gpr::Rax) {
+                    return false;
+                }
+                let shift = (skip_bytes * 8) as u8;
                 if shift > 0 {
                     self.emitter.shr_r64_imm8(Gpr::Rax, shift);
                 }
+                self.emit_store_vn(out, Gpr::Rax)
+            }
+            PcodeOpcode::Piece => {
+                let (Some(out), Some(hi), Some(lo)) =
+                    (op.output.as_ref(), op.inputs.first(), op.inputs.get(1))
+                else {
+                    return false;
+                };
+                if !matches!(hi.size, 1 | 2 | 4)
+                    || !matches!(lo.size, 1 | 2 | 4)
+                    || hi.size + lo.size > 8
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                {
+                    return false;
+                }
+                if !self.emit_load_vn(hi, Gpr::Rax) || !self.emit_load_vn(lo, Gpr::Rcx) {
+                    return false;
+                }
+                self.emitter.shl_r64_imm8(Gpr::Rax, (lo.size * 8) as u8);
+                self.emitter.or_r64_r64(Gpr::Rax, Gpr::Rcx);
                 self.emit_store_vn(out, Gpr::Rax)
             }
             PcodeOpcode::Load => {
@@ -1285,6 +1317,18 @@ impl BlockCompiler {
             }
             _ => false,
         }
+    }
+}
+
+/// Zero-extend a p-code constant to its declared varnode byte width.
+#[inline]
+fn mask_const(val: i64, size: u32) -> u64 {
+    let raw = val as u64;
+    match size {
+        1 => raw & 0xFF,
+        2 => raw & 0xFFFF,
+        4 => raw & 0xFFFF_FFFF,
+        _ => raw,
     }
 }
 
@@ -1601,6 +1645,43 @@ mod tests {
         assert!(
             ov_compiled.code.windows(2).any(|w| w == [0x31, 0xC0]),
             "expected xor eax, eax for constant IntLeft >= 64"
+        );
+        // SubPiece skip >= a.size must emit zero (no & 0x3F wraparound).
+        let sub_oob = vec![op(
+            PcodeOpcode::SubPiece,
+            vec![reg_vn(0, 8), const_vn(8, 4)],
+            Some(reg_vn(8, 8)),
+        )];
+        let sp_compiled = compiler.compile(0x6050, &sub_oob, 0x6054, 1).unwrap();
+        assert_eq!(sp_compiled.fell_back_at, None);
+        assert!(
+            sp_compiled.code.windows(2).any(|w| w == [0x31, 0xC0]),
+            "expected xor eax, eax for SubPiece skip >= a.size"
+        );
+        // Piece(hi:4, lo:4) -> 8 compiles natively; oversized Piece falls back.
+        let piece_ok = vec![op(
+            PcodeOpcode::Piece,
+            vec![reg_vn(0, 4), reg_vn(8, 4)],
+            Some(reg_vn(16, 8)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6060, &piece_ok, 0x6064, 1)
+                .unwrap()
+                .fell_back_at,
+            None
+        );
+        let piece_wide = vec![op(
+            PcodeOpcode::Piece,
+            vec![reg_vn(0, 8), reg_vn(8, 8)],
+            Some(reg_vn(16, 16)),
+        )];
+        assert_eq!(
+            compiler
+                .compile(0x6070, &piece_wide, 0x6074, 1)
+                .unwrap()
+                .fell_back_at,
+            Some(0)
         );
         // 32-bit carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
         // (matching AArch64 backend parity).
