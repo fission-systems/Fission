@@ -2,6 +2,7 @@
 
 pub mod linux_bzimage;
 pub mod multiboot;
+pub mod uefi_dispatch;
 pub mod uefi_services;
 pub mod uefi_stub;
 
@@ -11,6 +12,10 @@ pub use linux_bzimage::{
 pub use multiboot::{
     MULTIBOOT1_BOOTLOADER_MAGIC, MULTIBOOT1_HEADER_MAGIC, MultibootError, MultibootHeader,
     MultibootPlan, load_multiboot1,
+};
+pub use uefi_dispatch::{
+    LoadedPeImage, UEFI_TRAP_BASE, UefiInstalledEnv, UefiServiceId, dispatch_uefi_call,
+    install_uefi_dispatch_env, load_pe32_plus_image,
 };
 pub use uefi_services::{
     EFI_BUFFER_TOO_SMALL, EFI_GOP_GUID, EFI_INVALID_PARAMETER, EFI_MEMORY_DESCRIPTOR_SIZE,
