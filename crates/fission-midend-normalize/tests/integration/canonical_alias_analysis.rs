@@ -6,7 +6,8 @@ use fission_midend_core::ir::{
 use fission_midend_normalize::{
     AliasAnalysisContext, AliasQueryStats, AliasResult, ByteInterval, EscapeStatus,
     MemoryAddressSpace, MemoryObjectId, OffsetPrecision, PreHirFunction, PreHirStmt,
-    apply_redundant_load_elimination,
+    apply_redundant_load_elimination, global_opt::apply_dead_store_elimination,
+    memory::apply_memory_heritage,
 };
 use fission_midend_prehir::ir::{PreHirBinaryOp, PreHirBinding, PreHirExpr, PreHirLValue};
 use std::collections::{BTreeMap, HashMap};
@@ -768,26 +769,34 @@ fn run_concrete(
     param_vals: &[(&str, i64)],
     init_mem: &[(i64, u8)],
 ) -> (Option<i64>, BTreeMap<i64, u8>) {
-    let mut frame_addrs = HashMap::new();
     let frame_base: i64 = 0x7fff_0000;
-    for l in &func.locals {
-        if let Some(NirBindingOrigin::StackOffset(off)) = l.origin {
-            frame_addrs.insert(l.name.clone(), frame_base + off);
-        }
-    }
-    let mut vars = HashMap::new();
-    for &(name, val) in param_vals {
-        vars.insert(name.to_string(), val);
-    }
-    let mut mem = BTreeMap::new();
-    for &(addr, byte) in init_mem {
-        mem.insert(addr, byte);
-    }
+    let frame_addrs = func
+        .locals
+        .iter()
+        .filter_map(|local| match local.origin {
+            Some(NirBindingOrigin::StackOffset(off)) => {
+                Some((local.name.clone(), frame_base + off))
+            }
+            _ => None,
+        })
+        .collect();
     let mut state = ConcreteState {
-        vars,
-        mem,
+        vars: param_vals
+            .iter()
+            .map(|&(name, val)| (name.to_string(), val))
+            .collect(),
+        mem: init_mem.iter().copied().collect(),
         frame_addrs,
     };
+    // A binding's initializer is a declaration: it runs before the body.
+    let declarations = func
+        .locals
+        .iter()
+        .filter_map(|local| Some((&local.name, local.initializer.as_ref()?)));
+    for (name, init) in declarations {
+        let value = state.eval(init);
+        state.vars.insert(name.clone(), value);
+    }
     let ret = state.exec_stmts(&func.body);
     (ret, state.mem)
 }
@@ -1236,4 +1245,161 @@ fn overlapping_stack_locals_propagate_escape_status_deterministically() {
     assert_eq!(d_c.escape, EscapeStatus::Escaped);
     assert_eq!(d_10.escape, EscapeStatus::Escaped);
     assert_eq!(d_18.escape, EscapeStatus::NonEscaping);
+}
+
+// ── An address held in a binding initializer ────────────────────────────────
+
+/// The slot pass rewrites `*(&buf + 16)` to `*slot` and leaves the address in
+/// the declaration of `slot`. From then on the body names that address nowhere,
+/// while every access through `slot` still reaches `buf`.
+fn frame_with_alias(alias_offset: i64, body: Vec<PreHirStmt>) -> PreHirFunction {
+    let frame = NirType::Aggregate {
+        size: 40,
+        fields: vec![],
+    };
+    let address = PreHirExpr::Cast {
+        ty: ptr_to(u64_ty()),
+        expr: Box::new(PreHirExpr::PtrOffset {
+            base: Box::new(PreHirExpr::AddressOfLocal("buf".into())),
+            offset: alias_offset,
+        }),
+    };
+    base_func(
+        true,
+        vec![
+            binding("p", u64_ty(), None, None),
+            binding("i", u64_ty(), None, None),
+        ],
+        vec![
+            binding(
+                "buf",
+                frame,
+                Some(NirBindingOrigin::StackOffset(-0x30)),
+                None,
+            ),
+            binding("slot", ptr_to(u64_ty()), None, Some(address)),
+        ],
+        body,
+    )
+}
+
+fn buf_at(offset: i64) -> PreHirExpr {
+    PreHirExpr::PtrOffset {
+        base: Box::new(PreHirExpr::AddressOfLocal("buf".into())),
+        offset,
+    }
+}
+
+fn var(name: &str) -> PreHirExpr {
+    PreHirExpr::Var(name.to_string())
+}
+
+fn returns(expr: PreHirExpr) -> PreHirStmt {
+    PreHirStmt::Return(Some(expr), Default::default())
+}
+
+fn load_through_slot() -> PreHirExpr {
+    PreHirExpr::Load {
+        ptr: Box::new(var("slot")),
+        ty: u64_ty(),
+    }
+}
+
+const PARAMS: [(&str, i64); 2] = [("p", 0x1122_3344_5566_7788), ("i", 1)];
+
+fn assert_heritage_preserves_the_result(mut func: PreHirFunction, expected: i64) {
+    assert_eq!(run_concrete(&func, &PARAMS, &[]).0, Some(expected), "input");
+    apply_memory_heritage(&mut func);
+    assert_eq!(
+        run_concrete(&func, &PARAMS, &[]).0,
+        Some(expected),
+        "after heritage: {:#?}",
+        func.body
+    );
+}
+
+#[test]
+fn heritage_keeps_a_narrow_store_read_through_an_initializer_alias() {
+    // *slot = p; *(u32 *)(&buf + 20) = 0; return *slot;
+    let func = frame_with_alias(
+        16,
+        vec![
+            deref_store(var("slot"), u64_ty(), var("p")),
+            deref_store(buf_at(20), u32_ty(), PreHirExpr::Const(0, u32_ty())),
+            returns(load_through_slot()),
+        ],
+    );
+    assert_heritage_preserves_the_result(func, 0x5566_7788);
+}
+
+#[test]
+fn heritage_keeps_a_store_read_by_indexing_an_initializer_alias() {
+    // *(u64 *)(&buf + 8) = p; return slot[i];
+    let func = frame_with_alias(
+        0,
+        vec![
+            deref_store(buf_at(8), u64_ty(), var("p")),
+            returns(PreHirExpr::Index {
+                base: Box::new(var("slot")),
+                index: Box::new(var("i")),
+                elem_ty: u64_ty(),
+            }),
+        ],
+    );
+    assert_heritage_preserves_the_result(func, PARAMS[0].1);
+}
+
+#[test]
+fn dead_store_elimination_keeps_a_store_a_callee_reads_through_an_initializer_alias() {
+    // *(u32 *)(&buf + 20) = 0; use(slot);
+    let store = deref_store(buf_at(20), u32_ty(), PreHirExpr::Const(0, u32_ty()));
+    let mut func = frame_with_alias(
+        16,
+        vec![
+            store.clone(),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "use".into(),
+                    args: vec![var("slot")],
+                    ty: u32_ty(),
+                },
+                Default::default(),
+            ),
+        ],
+    );
+    apply_dead_store_elimination(&mut func);
+    assert_eq!(func.body.first(), Some(&store), "{:#?}", func.body);
+}
+
+#[test]
+fn heritage_still_promotes_a_slot_no_initializer_addresses() {
+    // `slot` holds the address of another object: *(u64 *)(&buf + 8) = p;
+    let mut func = frame_with_alias(
+        0,
+        vec![
+            deref_store(buf_at(8), u64_ty(), var("p")),
+            returns(var("p")),
+        ],
+    );
+    func.locals.push(binding(
+        "other",
+        u64_ty(),
+        // Above `buf`, so its address reaches nothing of `buf`.
+        Some(NirBindingOrigin::StackOffset(-0x08)),
+        None,
+    ));
+    func.locals[1].initializer = Some(PreHirExpr::AddressOfLocal("other".into()));
+    assert!(apply_memory_heritage(&mut func), "{:#?}", func.body);
+    assert!(
+        matches!(
+            func.body.first(),
+            Some(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(_),
+                ..
+            })
+        ),
+        "{:#?}",
+        func.body
+    );
 }

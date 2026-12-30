@@ -6,7 +6,9 @@
 //!   (`AliasAnalysisContext`) and redundant-load elimination on hand-built
 //!   PreHIR: identity that survives renaming, frame-slot overlap, escapes,
 //!   width wraparound, SSA memory facts, a concrete-execution oracle for
-//!   redundant-load elimination, and a precision and timing report.
+//!   redundant-load elimination, addresses held in binding initializers under
+//!   memory heritage and dead-store elimination, and a precision and timing
+//!   report.
 //! - `invariants`: normalize's pure bit-vector rewrite rules, run on their
 //!   own patterns and proved with `fission-solver` at every width they admit,
 //!   with the DRAT/RUP certificate check on (issue #1685).
