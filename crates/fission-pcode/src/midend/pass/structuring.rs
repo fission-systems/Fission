@@ -1,17 +1,118 @@
 use crate::midend::ir::MlilPreviewError;
-use crate::midend::pass::{AnalysisStore, InvariantBasis, NirFunc, NirPass, PassResult};
+use crate::midend::pass::{
+    AnalysisStore, InvariantBasis, NirFunc, NirPass, PassManager, PassResult,
+};
 use crate::midend::structuring::irreducible::{compute_fas_virtual_gotos, compute_node_splits};
 use fission_midend_core::ir::{IrInvariant, IrInvariantSet, PassContract};
 use fission_midend_prehir::{PreHirStmt, pre_hir_body_expr_nodes_fit_budget};
 // ADR 0012: admission / SESE / collapse free-fns owned by midend-structuring.
 use fission_midend_structuring::cleanup::BlockLayout;
+use fission_midend_structuring::fcs::host::{
+    HostOutcome, fcs_only_enabled, host_config, structure_by_fcs_detailed,
+};
 use fission_midend_structuring::{
     StructuringAdmissionInput, StructuringAdmissionReason, StructuringHost,
     apply_blockgraph_collapse_admission_gate, blockgraph_collapse_admission_enabled,
-    build_linear_multiblock_body, build_sese_region_body, collapse_loop_admission_enabled,
-    decide_structuring_admission, structure_cfg_via_sese, structuring_diag_enabled,
-    try_repair_orphan_gotos,
+    build_goto_body, build_linear_multiblock_body, build_sese_region_body,
+    collapse_loop_admission_enabled, decide_structuring_admission, structure_cfg_via_sese,
+    structuring_diag_enabled, try_repair_orphan_gotos,
 };
+
+/// The passes that structure a body of several blocks.
+///
+/// Under `FISSION_FCS=only` FCS is the only structurer: no SESE baseline, no
+/// alternative driver and so no preview, none of the graph rewrites that exist
+/// for those, and no repair of their output.
+pub(crate) fn add_structuring_passes(pm: &mut PassManager) {
+    pm.add_pass(Box::new(EarlyReturnPass));
+    if fcs_only_enabled() {
+        pm.add_pass(Box::new(FcsOnlyPass));
+        return;
+    }
+    pm.add_pass(Box::new(IrreducibleReductionPass));
+    pm.add_pass(Box::new(SeseStructuringPass));
+    pm.add_pass(Box::new(OrphanGotoRepairPass));
+}
+
+/// `FISSION_FCS=only`: FCS's body, or the gotos when it emits none, counted
+/// either way in `fcs_only_outcome_counts`.
+struct FcsOnlyPass;
+
+impl NirPass for FcsOnlyPass {
+    fn name(&self) -> &str {
+        "FcsOnlyPass"
+    }
+
+    /// Basis: [`InvariantBasis::DominatorTree`]
+    ///
+    /// FCS's planner nests code by the dominator tree, and its checker accepts
+    /// the body by the graph's edges alone.
+    fn invariant_basis(&self) -> InvariantBasis {
+        InvariantBasis::DominatorTree
+    }
+
+    fn contract(&self) -> PassContract {
+        PassContract::new(
+            IrInvariantSet::STRUCTURING_CFG,
+            IrInvariantSet::STRUCTURING_OUTPUT,
+            true,
+        )
+    }
+
+    fn run(
+        &mut self,
+        ir: &mut NirFunc<'_, '_>,
+        _store: &mut AnalysisStore,
+    ) -> Result<PassResult, String> {
+        // Whichever body is printed, the cleanup after normalize must not move,
+        // copy or nest its blocks: that is structuring too.
+        ir.builder.structuring.block_layout = BlockLayout::Decided;
+        let outcome = if ir.structured_body().is_some() {
+            "early-return"
+        } else {
+            let (outcome, body) = fcs_or_gotos(ir.builder)?;
+            ir.set_structured_body(body);
+            outcome
+        };
+        *(ir.builder.telemetry.structuring.fcs_only_outcome_counts)
+            .entry(outcome)
+            .or_default() += 1;
+        if structuring_diag_enabled() {
+            eprintln!("[DIAG] FCS only: {outcome}");
+        }
+        Ok(PassResult::Changed)
+    }
+}
+
+/// FCS's body if the checker accepted one, with `emitted`; else every block
+/// with its gotos, with the reason.
+///
+/// No budget of the other drivers is asked: FCS has no size limit, and the
+/// option that forces a linear body is the one admission that still holds.
+fn fcs_or_gotos(
+    builder: &mut crate::midend::builder::PreviewBuilder<'_>,
+) -> Result<(&'static str, Vec<PreHirStmt>), String> {
+    let declined = if builder.options.force_linear_structuring {
+        "forced-linear"
+    } else {
+        match structure_by_fcs_detailed(builder, &host_config()) {
+            Ok(HostOutcome::Emitted { body, .. }) => {
+                let protected = builder.lsda_landing_pad_labels();
+                let body = crate::midend::structuring::finalize_structured_body(&protected, body);
+                return Ok(("emitted", body));
+            }
+            Ok(outcome) => outcome.reason(),
+            Err(err) => {
+                if structuring_diag_enabled() {
+                    eprintln!("[DIAG] FCS failed ({err:?})");
+                }
+                "host-error"
+            }
+        }
+    };
+    let body = build_goto_body(builder).map_err(|e| e.to_string())?;
+    Ok((declined, body))
+}
 
 pub(crate) struct EarlyReturnPass;
 
@@ -777,12 +878,10 @@ fn try_alternative_structurings(
     // the oracle on) its body is the one taken whenever it emits; otherwise it
     // must strictly win on quality like any other driver, with the post-layout
     // check SAILR uses.
-    let mut fcs_plans = fission_midend_structuring::fcs::LastPlan::default();
     if fission_midend_structuring::fcs::host::fcs_driver_enabled() {
         let c = fission_midend_structuring::fcs::host::preview_by_fcs(
             ir.builder,
-            &fission_midend_structuring::fcs::host::HostConfig::default(),
-            &mut fcs_plans,
+            &fission_midend_structuring::fcs::host::host_config(),
         )
         .map(|candidate| {
             candidate.map(|body| OfferedCandidate {
@@ -850,8 +949,7 @@ fn try_alternative_structurings(
             "FCS",
             fission_midend_structuring::fcs::host::commit_by_fcs(
                 ir.builder,
-                &fission_midend_structuring::fcs::host::HostConfig::default(),
-                &mut fcs_plans,
+                &fission_midend_structuring::fcs::host::host_config(),
             ),
         ),
         None => return baseline,
@@ -861,7 +959,8 @@ fn try_alternative_structurings(
             if diag {
                 eprintln!("[DIAG] {name} committed after admission");
             }
-            ir.builder.block_layout = winner.map_or_else(Default::default, |by| by.block_layout());
+            ir.builder.structuring.block_layout =
+                winner.map_or_else(Default::default, |by| by.block_layout());
             body
         }
         Ok(None) => {
@@ -981,7 +1080,8 @@ impl NirPass for SeseStructuringPass {
                 );
                 let elapsed = ir
                     .builder
-                    .structuring_start
+                    .structuring
+                    .start
                     .map(|t| t.elapsed().as_secs_f64())
                     .unwrap_or(0.0);
                 if diag {
@@ -1093,7 +1193,8 @@ impl NirPass for OrphanGotoRepairPass {
 
                 let elapsed = ir
                     .builder
-                    .structuring_start
+                    .structuring
+                    .start
                     .map(|t| t.elapsed().as_secs_f64())
                     .unwrap_or(0.0);
                 if diag {
@@ -1104,7 +1205,7 @@ impl NirPass for OrphanGotoRepairPass {
                 }
 
                 ir.set_structured_body(fallback_result);
-                ir.builder.block_layout = BlockLayout::Open;
+                ir.builder.structuring.block_layout = BlockLayout::Open;
                 return Ok(PassResult::Changed);
             } else {
                 return Ok(PassResult::NoChange);
@@ -1163,7 +1264,8 @@ impl NirPass for OrphanGotoRepairPass {
 
             let elapsed = ir
                 .builder
-                .structuring_start
+                .structuring
+                .start
                 .map(|t| t.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
             if diag {

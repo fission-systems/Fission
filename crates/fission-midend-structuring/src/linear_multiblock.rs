@@ -167,6 +167,27 @@ pub fn build_linear_multiblock_body(
     host: &mut impl StructuringHost,
     try_switch_recovery: bool,
 ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+    walk_linear_body(host, try_switch_recovery, true)
+}
+
+/// The unstructured form: the blocks in layout order, every edge a jump.
+///
+/// Nothing is recovered: no comparison chain or jump table gets arms and no
+/// guarded-tail region is promoted. The jump and label cleanup every body gets
+/// ([`finalize_structured_body`]) still runs. It is what a function FCS
+/// declines prints when FCS is the only structurer.
+pub fn build_goto_body(
+    host: &mut impl StructuringHost,
+) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+    walk_linear_body(host, false, false)
+}
+
+/// `recover` lets jump tables take their arms and guarded tails be promoted.
+fn walk_linear_body(
+    host: &mut impl StructuringHost,
+    try_switch_recovery: bool,
+    recover: bool,
+) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
     let mut body = Vec::new();
     let targeted = host.collect_jump_targets()?;
     let mut emitted_labels = HashSet::default();
@@ -297,14 +318,16 @@ pub fn build_linear_multiblock_body(
                 origin,
                 ..
             } => {
-                if let Some((switch_stmt, skip_to)) = lower_structured_switch_terminator(
-                    host,
-                    &expr,
-                    &targets,
-                    default_target,
-                    min_val,
-                    proof.as_ref(),
-                )? && switch_join_advances(idx, skip_to)
+                if recover
+                    && let Some((switch_stmt, skip_to)) = lower_structured_switch_terminator(
+                        host,
+                        &expr,
+                        &targets,
+                        default_target,
+                        min_val,
+                        proof.as_ref(),
+                    )?
+                    && switch_join_advances(idx, skip_to)
                     && crate::switch::switch_owns_what_it_skips(host, idx, skip_to, &switch_stmt)
                 {
                     body.push(switch_stmt);
@@ -345,8 +368,10 @@ pub fn build_linear_multiblock_body(
     }
     let protected = host.lsda_landing_pad_labels();
     let mut body = cleanup_redundant_labels_protecting(body, &protected);
-    promote_guarded_tail_regions_until_stable(host, &mut body);
-    discover_guarded_tail_candidates(host, &body);
+    if recover {
+        promote_guarded_tail_regions_until_stable(host, &mut body);
+        discover_guarded_tail_candidates(host, &body);
+    }
     Ok(finalize_structured_body(&protected, body))
 }
 

@@ -81,19 +81,15 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        let created_trace = if self.active_trace_id.is_none() {
-            let trace_id = self.next_trace_id();
-            self.active_trace_id = Some(trace_id);
-            true
-        } else {
-            false
-        };
-        let result = self.lower_def_op_inner(op, visiting);
-        if created_trace {
-            self.last_trace_id = self.active_trace_id;
-            self.active_trace_id = None;
-        }
-        result
+        self.with_lowering_trace(false, |this| {
+            if op.opcode == PcodeOpcode::Copy
+                && let Some(address) = this.stack_local_address_expr(op)
+            {
+                Ok(address)
+            } else {
+                this.lower_def_op_inner(op, visiting)
+            }
+        })
     }
 
     /// Lower `op` as the definition at `site`, for a use at the enclosing
@@ -239,14 +235,30 @@ impl<'a> PreviewBuilder<'a> {
                 } else if let Some(teb_expr) = self.try_teb_field_var(&op.inputs[1]) {
                     Ok(teb_expr)
                 } else if let Some(global) = self.resolve_relocated_load_pointer(op, 16) {
-                    Ok(if global.byte_offset == 0 {
-                        PreHirExpr::AddressOfGlobal(global.name)
+                    // A pointer-width load through a relocated slot (e.g. a GOT
+                    // or literal-pool entry) yields the symbol's address, but a
+                    // narrower load reads the scalar object directly (e.g. a
+                    // 4-byte TLS `R_X86_64_TPOFF32` load `%fs:[tls_b]`).
+                    if out.size == self.options.pointer_size {
+                        Ok(if global.byte_offset == 0 {
+                            PreHirExpr::AddressOfGlobal(global.name)
+                        } else {
+                            PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
+                                offset: global.byte_offset,
+                            }
+                        })
+                    } else if global.byte_offset == 0 {
+                        Ok(PreHirExpr::Var(global.name))
                     } else {
-                        PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
-                            offset: global.byte_offset,
-                        }
-                    })
+                        Ok(PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::AddressOfGlobal(global.name)),
+                                offset: global.byte_offset,
+                            }),
+                            ty: load_ty,
+                        })
+                    }
                 } else if let Some(addr) = self.resolve_global_address(&op.inputs[1], 16)
                     && let Some(value) = self.read_readonly_scalar_from_binary(addr, out.size)
                 {

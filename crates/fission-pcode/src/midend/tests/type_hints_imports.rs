@@ -31,6 +31,7 @@ fn exact_import_context(target: u64, symbol: &str, arity: usize) -> PreviewTypeC
     context.call_prototype_summaries.insert(
         symbol.to_string(),
         NirCallPrototypeSummary {
+            param_register_offsets: Vec::new(),
             param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: arity,
@@ -183,6 +184,7 @@ fn variadic_named_parameters_recover_a_dominating_predecessor_register_slot() {
         .expect("preview render should succeed")
     };
     let declaration = |variadic_fixed_arity| NirCallPrototypeSummary {
+        param_register_offsets: Vec::new(),
         param_exceeds_stack_slot: Vec::new(),
         variadic_fixed_arity,
         min_arity: 2,
@@ -976,6 +978,100 @@ fn preview_store_resolves_inline_relocation_inside_pcode_op_instruction() {
     assert!(rendered.contains("uint math_sink;"), "{rendered}");
     assert!(rendered.contains("math_sink = "), "{rendered}");
     assert!(!rendered.contains("*(uint *)(0)"), "{rendered}");
+}
+
+#[test]
+fn preview_narrow_relocated_load_reads_symbol_value_not_address() {
+    let fs_offset = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x110,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ptr = uniq(0xc900, 8);
+    let loaded = uniq(0x23d00, 4);
+    let eax = reg(0x0, 4);
+    let edi = reg(0x38, 4);
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100002,
+                    output: Some(ptr.clone()),
+                    inputs: vec![fs_offset, cst(0, 8)],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x100002,
+                    output: Some(loaded.clone()),
+                    inputs: vec![cst(3, 4), ptr.clone()],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100002,
+                    output: Some(eax.clone()),
+                    inputs: vec![edi, loaded],
+                    asm_mnemonic: Some("add".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x10000a,
+                    output: None,
+                    inputs: vec![cst(3, 4), ptr, eax.clone()],
+                    asm_mnemonic: Some("mov".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x10001a,
+                    output: None,
+                    inputs: vec![eax],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let mut options = preview_options();
+    options
+        .relocation_names
+        .insert(0x100006, "tls_b".to_string());
+    options
+        .relocation_names
+        .insert(0x10000e, "tls_b".to_string());
+
+    let rendered = render_mlil_preview_with_context(
+        &pcode,
+        "use_tls",
+        0x100000,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    assert!(
+        !rendered.contains("&tls_b"),
+        "4-byte relocated load must read value, not address:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("tls_b ="),
+        "store to tls_b must be preserved:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("return"),
+        "expected return statement:\n{rendered}"
+    );
 }
 
 #[test]
@@ -1819,6 +1915,7 @@ fn exact_iat_call_arity_recovers_entry_owned_windows_registers() {
     context.call_prototype_summaries.insert(
         "WaitForSingleObject".to_string(),
         NirCallPrototypeSummary {
+            param_register_offsets: Vec::new(),
             param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: 2,
@@ -1883,6 +1980,7 @@ fn exact_arity_of_an_unnamed_internal_callee_recovers_a_passed_through_register(
     context.call_prototype_summaries.insert(
         format!("sub_{target:x}"),
         NirCallPrototypeSummary {
+            param_register_offsets: Vec::new(),
             param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: 1,
@@ -6639,5 +6737,80 @@ fn x86_32_long_chain_without_the_stack_pointer_is_a_held_argument() {
     assert!(
         call.contains(", "),
         "a value read from no esp is no argument:\n{rendered}"
+    );
+}
+
+#[test]
+fn x86_32_call_recovers_args_from_callee_param_register_offsets() {
+    let mut options = NirRenderOptions {
+        calling_convention: CallingConvention::X86_32,
+        format: "ELF".to_string(),
+        is_64bit: false,
+        pointer_size: 4,
+        ..Default::default()
+    };
+    fission_cspec::test_maps::apply_preview_cspec(&mut options);
+    let eax = reg(0x0, 4);
+    let edx = reg(0x8, 4);
+    let target = 0x11290u64;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x112d0,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x112d0,
+                    output: Some(eax.clone()),
+                    inputs: vec![Varnode::constant(11, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x112d5,
+                    output: Some(edx.clone()),
+                    inputs: vec![Varnode::constant(29, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x112da,
+                    output: None,
+                    inputs: vec![Varnode::constant(target as i64, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x112df,
+                    output: None,
+                    inputs: vec![eax],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let mut context = PreviewTypeContext::default();
+    context.call_prototype_summaries.insert(
+        format!("sub_{target:x}"),
+        NirCallPrototypeSummary {
+            param_register_offsets: vec![0x0, 0x8],
+            min_arity: 2,
+            max_arity: 2,
+            locked_exact_arity: Some(2),
+            ..Default::default()
+        },
+    );
+    let rendered =
+        render_mlil_preview_with_context(&func, "caller", 0x112d0, &options, Some(&context))
+            .expect("x86-32 regparm call preview");
+    let call = call_line(&rendered, "sub_11290");
+    assert!(
+        call.contains("11") && call.contains("29"),
+        "expected regparm(2) args (11, 29):\n{rendered}"
     );
 }

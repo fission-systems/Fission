@@ -186,7 +186,7 @@ impl<'a> PreviewBuilder<'a> {
     /// numbering, at a mapped address -- the two lifter numberings give id 3
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
-    /// and then calls.
+    /// and then calls. An ordered user operation counts wherever it is.
     pub(in crate::midend::builder) fn call_may_write_global_between(
         &self,
         vn: &Varnode,
@@ -205,9 +205,12 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        // An ordered user operation is not a call, but it may write memory,
+        // within the defining instruction too (`lock xadd`).
         let is_call = |op: &PcodeOp| {
             matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 && op.address != def_address
+                || self.is_ordered_userop(op)
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
             return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
@@ -963,19 +966,19 @@ impl<'a> PreviewBuilder<'a> {
         };
 
         const DIAMOND_SELECT_DEPTH_CAP: u32 = 64;
-        if self.diamond_select_depth >= DIAMOND_SELECT_DEPTH_CAP {
+        if self.lowering.diamond_select_depth >= DIAMOND_SELECT_DEPTH_CAP {
             return Ok(None);
         }
 
         visiting.insert(key.clone());
-        self.diamond_select_depth += 1;
+        self.lowering.diamond_select_depth += 1;
         let true_res = self.lower_predecessor_incoming_value(true_succ_idx, vn, visiting);
         let false_res = if true_res.is_ok() {
             self.lower_predecessor_incoming_value(false_succ_idx, vn, visiting)
         } else {
             Err(MlilPreviewError::LoweringFailed)
         };
-        self.diamond_select_depth -= 1;
+        self.lowering.diamond_select_depth -= 1;
         visiting.remove(&key);
 
         let Some(true_expr) = true_res? else {
@@ -1857,7 +1860,7 @@ impl<'a> PreviewBuilder<'a> {
             && input.size < output.size
     }
 
-    fn varnode_ranges_overlap(
+    pub(in crate::midend::builder) fn varnode_ranges_overlap(
         lhs_offset: u64,
         lhs_size: u32,
         rhs_offset: u64,
@@ -2028,6 +2031,7 @@ impl<'a> PreviewBuilder<'a> {
             mask & !sub_mask
         });
 
+        let mut base_var_name: Option<String> = None;
         let mut acc: Option<PreHirExpr> = if covered_bytes == full_mask {
             None
         } else {
@@ -2061,6 +2065,9 @@ impl<'a> PreviewBuilder<'a> {
                 let name = self.ensure_live_register_binding(&raw_name, vn.size);
                 PreHirExpr::Var(name)
             };
+            if let PreHirExpr::Var(name) = &raw_base {
+                base_var_name = Some(name.clone());
+            }
             Some(PreHirExpr::Binary {
                 op: PreHirBinaryOp::And,
                 lhs: Box::new(raw_base),
@@ -2073,6 +2080,14 @@ impl<'a> PreviewBuilder<'a> {
             let op = &block.ops[idx];
             let sub_expr =
                 self.partial_definition_value(&sub_out, op, site.block_idx, idx, visiting)?;
+            // If a partial write reused the same variable as `raw_base`, that
+            // variable no longer holds the untouched upper bits of the wider
+            // register (`eax = ...; al = ...; return (uVar & ~0xff) | (u8)uVar`).
+            if let Some(base_name) = base_var_name.as_deref()
+                && matches!(strip_casts(&sub_expr), PreHirExpr::Var(name) if name == base_name)
+            {
+                return Ok(None);
+            }
             let unsigned_sub = PreHirExpr::Cast {
                 ty: type_from_size(sub_out.size, false),
                 expr: Box::new(sub_expr),

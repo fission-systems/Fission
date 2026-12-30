@@ -1,3 +1,4 @@
+use crate::os::linux::image_info::PiePlacement;
 use crate::pcode::page_map::PageMap;
 use crate::pcode::persistent_map::PersistentMap;
 use crate::pcode::spaces::SpaceLayout;
@@ -578,6 +579,12 @@ pub struct MachineState {
     #[serde(skip)]
     pub lazy_memory: Option<LazyMemory>,
 
+    /// Where the ELF loader maps a position-independent main image. A load
+    /// setting, not guest state: set it before loading. A saved snapshot does
+    /// not carry it.
+    #[serde(skip)]
+    pub pie_placement: PiePlacement,
+
     #[serde(skip)]
     pub tracing_memory: bool,
     #[serde(skip)]
@@ -668,6 +675,7 @@ impl MachineState {
             _ => false,
         };
         lazy_equal
+            && self.pie_placement == other.pie_placement
             && self.page_map.mappings() == other.page_map.mappings()
             && self.page_map.mmap_hint == other.page_map.mmap_hint
             && self.page_map.brk == other.page_map.brk
@@ -724,6 +732,7 @@ impl MachineState {
             enforce_page_faults: false,
             hooks: Vec::new(),
             lazy_memory: None,
+            pie_placement: PiePlacement::default(),
             tracing_memory: false,
             trace_mem_reads: Vec::new(),
             trace_mem_writes: Vec::new(),
@@ -760,6 +769,7 @@ impl MachineState {
             enforce_page_faults,
             hooks: _,
             lazy_memory,
+            pie_placement,
             tracing_memory,
             trace_mem_reads: _,
             trace_mem_writes: _,
@@ -781,6 +791,7 @@ impl MachineState {
         self.spaces_layout.clone_from(spaces_layout);
         self.enforce_page_faults = *enforce_page_faults;
         self.lazy_memory.clone_from(lazy_memory);
+        self.pie_placement = *pie_placement;
         self.tracing_memory = *tracing_memory;
         self.trace_mem_reads.clear();
         self.trace_mem_writes.clear();
@@ -902,6 +913,21 @@ impl MachineState {
             self.trace_mem_reads.push((addr, buf.to_vec()));
         }
         Ok(())
+    }
+
+    /// Read a guest-endian scalar of at most eight bytes without allocating a return buffer.
+    pub fn read_space_u64(&mut self, space_id: u64, addr: u64, size: usize) -> Result<u64> {
+        if size > 8 {
+            bail!("guest scalar read of {size} bytes does not fit in u64");
+        }
+        let big_endian = self.spaces_layout.big_endian;
+        let mut bytes = [0u8; 8];
+        if big_endian {
+            self.read_into(space_id, addr, &mut bytes[8 - size..])?;
+        } else {
+            self.read_into(space_id, addr, &mut bytes[..size])?;
+        }
+        Ok(decode_u64(&bytes, big_endian))
     }
 
     /// Map every unmapped page `[addr, addr + size)` touches, filled from
@@ -1342,6 +1368,36 @@ mod tests {
             .spaces
             .get(&state.ram_space())
             .map_or(0, |space| space.pages.len())
+    }
+
+    #[test]
+    fn read_space_u64_matches_guest_endian_reads_without_widening_bytes() {
+        for big_endian in [false, true] {
+            for size in 0..=8 {
+                let mut state = MachineState::new();
+                state.spaces_layout.big_endian = big_endian;
+                let space = state.register_space();
+                let bytes = encode_u64(0x1234_5678_9abc_def0, size, big_endian);
+                state
+                    .write_space(space, 0x20, &bytes[..size])
+                    .expect("write test register");
+
+                let expected = decode_u64(&bytes[..size], big_endian);
+                assert_eq!(
+                    state
+                        .read_space_u64(space, 0x20, size)
+                        .expect("read scalar"),
+                    expected,
+                    "big_endian={big_endian}, size={size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_space_u64_rejects_values_wider_than_eight_bytes() {
+        let mut state = MachineState::new();
+        assert!(state.read_space_u64(state.register_space(), 0, 9).is_err());
     }
 
     /// The RAM TLB against no TLB at all: the same random run -- maps,

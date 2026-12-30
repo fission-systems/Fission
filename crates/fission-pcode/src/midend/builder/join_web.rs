@@ -91,7 +91,7 @@ use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `(block, op, space, offset, size)` of the read that took the fallback.
-type JoinReadKey = (usize, usize, u64, u64, u32);
+pub(super) type JoinReadKey = (usize, usize, u64, u64, u32);
 
 #[derive(Debug, Clone)]
 pub(super) struct JoinWebRead {
@@ -173,6 +173,7 @@ pub(super) struct JoinWebSeedWeb {
 
 /// The first lowering's facts, handed to the rebuild.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct JoinWebSeed {
     webs: Vec<JoinWebSeedWeb>,
     /// Hardware names taken by a write in the first lowering, with the write.
@@ -234,6 +235,18 @@ pub(super) struct JoinWebState {
     /// Rebuild only: the edge copies the first lowering was missing (see
     /// `split_joins.rs`).
     pub(super) edge_copies: std::rc::Rc<Vec<super::split_joins::SplitJoinCopy>>,
+    /// Whether register reads that come out as a name are recorded, to repair
+    /// those whose name lost the value (see `stale_reads.rs`).
+    pub(super) follows_reads: bool,
+    pub(super) named_reads: super::stale_reads::NamedReads,
+    /// The p-code block whose own return value is being lowered for a `return`
+    /// that it shares.
+    pub(super) returned_from: Option<usize>,
+    /// Rebuild only: what stale reads are given.
+    pub(super) stale_reads: Option<std::rc::Rc<super::stale_reads::StaleReadRepairs>>,
+    /// The name each temporary renamed after the lowering has now. The blocks
+    /// and the definitions were lowered under the old one.
+    pub(super) renamed_temps: BTreeMap<String, String>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// The build is a pre-pass whose result is read for call arity and
@@ -280,6 +293,13 @@ pub(super) struct JoinWebState {
 }
 
 impl JoinWebState {
+    pub(super) fn new(follows_reads: bool) -> Self {
+        Self {
+            follows_reads,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn applied_is_empty(&self) -> bool {
         self.applied.is_empty()
     }
@@ -838,7 +858,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         };
         self.join_web.web_reads += 1;
-        let placed = self.join_web.pin.or(self.placement_site);
+        let placed = self.join_web.pin.or(self.lowering.placement_site);
         // The site the read belongs to for V5: the operation the call-argument
         // scan is lowering, when the read is lowered at the call's own site
         // (a read lowered at a site the lowering moved to is attributed there).
@@ -1019,7 +1039,7 @@ impl<'a> PreviewBuilder<'a> {
                     initializer: None,
                 },
             );
-            record_register_origin(&name, storage.offset, storage.size);
+            self.record_register_origin(&name, storage.offset, storage.size);
             for value in &values {
                 self.ssa_emission.bindings.insert(*value, name.clone());
             }
@@ -1040,7 +1060,7 @@ impl<'a> PreviewBuilder<'a> {
         // old name of a register a web leaf no longer writes under it. A
         // block that holds a web leaf, or whose condition mentions a variable
         // of a web's storage, is not repairable.
-        let origins = snapshot_register_origins();
+        let origins = &self.register_origins;
         for (block, condition) in self.ssa_conditional_edge_conditions() {
             // Redundant with touches_web for a valid web: each leaf writes
             // its storage. Keep the explicit check as defensive documentation,
@@ -1096,7 +1116,7 @@ impl<'a> PreviewBuilder<'a> {
         // Remembered dispatch tables were lowered by the first pass, before
         // any web was named. Only a rebuild clears them (other callers of the
         // invalidation keep the remembered table the first pass relies on).
-        self.branchind_jump_table_exprs.clear();
+        self.dispatch.jump_table_exprs.clear();
         self.join_web.leaf_sites = applied
             .iter()
             .flat_map(|web| web.leaves.iter())
@@ -1121,7 +1141,7 @@ impl<'a> PreviewBuilder<'a> {
             .collect();
         let blocks = &self.pcode.blocks;
         let mut probe = None;
-        let lowered = with_discarded_register_origins(|| {
+        let lowered: Result<bool, MlilPreviewError> = (|| {
             let mut bodies = Vec::with_capacity(blocks.len());
             let mut terminators = Vec::with_capacity(blocks.len());
             for block in blocks {
@@ -1146,8 +1166,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(|body| body.as_slice()).collect();
             let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
-            Ok::<_, MlilPreviewError>(self.ssa_names_are_initialized(&names, &bodies, &terminators))
-        });
+            Ok(self.ssa_names_are_initialized(&names, &bodies, &terminators))
+        })();
         matches!(lowered, Ok(true))
     }
 
@@ -1410,6 +1430,33 @@ impl<'a> PreviewBuilder<'a> {
 /// some path reaches unassigned counts. The web names are fresh, so nothing
 /// but an assignment initializes them.
 pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String]) -> bool {
+    let as_run = super::stale_reads::is_enabled();
+    reads_before_assignment_past(function, names, &[], as_run)
+}
+
+/// The statement of the instruction at `address` that assigns `receiver` leaves
+/// `holder` with any value, so a read of `holder` past it needs no assignment.
+pub(super) struct AnyValueAfter {
+    pub(super) address: u64,
+    pub(super) receiver: String,
+    pub(super) holder: String,
+}
+
+/// [`reads_before_assignment`], where the statements of `any_value` count as
+/// assignments too.
+///
+/// `as_run`, for FCS runs, follows only the edges the statements take: a
+/// `switch` is left only by the arms that break or run off their end, and past an
+/// empty `default`; a loop whose test is never false is left only by a `break` or
+/// a jump. Without it a case also runs into the next one, and the statement after
+/// a `switch` or a loop is always reached: default output is decided with those
+/// edges.
+pub(super) fn reads_before_assignment_past(
+    function: &PreHirFunction,
+    names: &[String],
+    any_value: &[AnyValueAfter],
+    as_run: bool,
+) -> bool {
     if names.is_empty() {
         return false;
     }
@@ -1425,6 +1472,8 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         nodes: Vec<Node>,
         labels: HashMap<String, usize>,
         names: &'n [String],
+        any_value: &'n [AnyValueAfter],
+        as_run: bool,
     }
     impl Cfg<'_> {
         fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
@@ -1445,6 +1494,16 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                 succs,
             });
             self.nodes.len() - 1
+        }
+        /// Where a loop's test goes: into the body, and past the loop unless it
+        /// is never false. `None` is the test of a `for` without one.
+        fn test_succs(&self, cond: Option<&PreHirExpr>, entry: usize, next: usize) -> Vec<usize> {
+            let never_false =
+                cond.is_none_or(|cond| matches!(cond, PreHirExpr::Const(value, _) if *value != 0));
+            match self.as_run && never_false {
+                true => vec![entry],
+                false => vec![entry, next],
+            }
         }
         fn seq(
             &mut self,
@@ -1467,12 +1526,17 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
             cont: Option<usize>,
         ) -> usize {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs, .. } => {
+                PreHirStmt::Assign { lhs, rhs, origin } => {
                     let (mut reads, mut assigns) = (self.mask(&[rhs]), 0);
                     match lhs {
                         PreHirLValue::Var(name) => {
-                            if let Some(bit) = self.names.iter().position(|n| n == name) {
-                                assigns = 1 << bit;
+                            let holders = (self.any_value.iter()).filter(|after| {
+                                after.receiver == *name && Some(after.address) == origin.address()
+                            });
+                            for target in holders.map(|after| &after.holder).chain([name]) {
+                                if let Some(bit) = self.names.iter().position(|n| n == target) {
+                                    assigns |= 1 << bit;
+                                }
                             }
                         }
                         PreHirLValue::Deref { ptr, .. } => reads |= self.mask(&[ptr]),
@@ -1510,14 +1574,14 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                     let reads = self.mask(&[cond]);
                     let head = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, head, Some(next), Some(head));
-                    self.nodes[head].succs = vec![entry, next];
+                    self.nodes[head].succs = self.test_succs(Some(cond), entry, next);
                     head
                 }
                 PreHirStmt::DoWhile { body, cond, .. } => {
                     let reads = self.mask(&[cond]);
                     let test = self.add(reads, 0, Vec::new());
                     let entry = self.seq(body, test, Some(next), Some(test));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = self.test_succs(Some(cond), entry, next);
                     entry
                 }
                 PreHirStmt::For {
@@ -1534,7 +1598,7 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                         None => test,
                     };
                     let entry = self.seq(body, after_body, Some(next), Some(after_body));
-                    self.nodes[test].succs = vec![entry, next];
+                    self.nodes[test].succs = self.test_succs(cond.as_ref(), entry, next);
                     match init {
                         Some(init) => self.stmt(init, test, None, None),
                         None => test,
@@ -1546,13 +1610,25 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
                     default,
                     ..
                 } => {
-                    let mut entry = self.seq(default, next, Some(next), cont);
-                    let mut entries = vec![entry];
-                    for case in cases.iter().rev() {
-                        entry = self.seq(&case.body, entry, Some(next), cont);
-                        entries.push(entry);
-                    }
-                    entries.push(next);
+                    let entries = if self.as_run {
+                        // One arm runs, and only one that breaks or runs off
+                        // its end goes on after the `switch`: no case falls
+                        // into the next (the printer ends such an arm with
+                        // `break`), and an empty `default` is the way past
+                        // every case.
+                        let arms = cases.iter().map(|case| &case.body).chain([default]);
+                        arms.map(|arm| self.seq(arm, next, Some(next), cont))
+                            .collect()
+                    } else {
+                        let mut entry = self.seq(default, next, Some(next), cont);
+                        let mut entries = vec![entry];
+                        for case in cases.iter().rev() {
+                            entry = self.seq(&case.body, entry, Some(next), cont);
+                            entries.push(entry);
+                        }
+                        entries.push(next);
+                        entries
+                    };
                     let reads = self.mask(&[expr]);
                     self.add(reads, 0, entries)
                 }
@@ -1606,6 +1682,8 @@ pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String
         nodes: Vec::new(),
         labels: HashMap::default(),
         names,
+        any_value,
+        as_run,
     };
     let mut label_names = Vec::new();
     labels(&function.body, &mut label_names);
@@ -1970,6 +2048,7 @@ thread_local! {
 thread_local! {
     pub(super) static FIRST_PASS_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
+    pub(super) static PRELUDE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The builder as it stood after the first lowering's prelude (heritage,
@@ -1994,7 +2073,6 @@ thread_local! {
 ///   snapshot condition names a variable of one (`prepare#6`).
 pub(super) struct JoinWebCheckpoint<'a> {
     pub(super) builder: PreviewBuilder<'a>,
-    pub(super) origins: HashMap<String, (u64, u32)>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -2035,10 +2113,12 @@ impl<'a> PreviewBuilder<'a> {
         own.conditional_checked
             .extend(theirs.conditional_checked.iter().copied());
         own.web_reads = own.web_reads.max(theirs.web_reads);
+        self.absorb_named_reads(&fork.join_web.named_reads);
     }
 
     pub(in crate::midend) fn disable_join_web_repair(&mut self) {
         self.join_web.repair_disabled = true;
+        self.join_web.follows_reads = false;
     }
 
     /// Whether the function has a phi of a register the SSA emission plan does
@@ -2051,6 +2131,73 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The join webs `first` found, for a rebuild that replaces it.
+    fn carry_join_web_counts(&mut self, first: &Self) {
+        let carried = &first.telemetry.materialization;
+        let join = &mut self.telemetry.materialization;
+        join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
+        join.join_web_inconsistent_function_count = carried.join_web_inconsistent_function_count;
+        join.join_web_declined_cfg_mismatch_count = carried.join_web_declined_cfg_mismatch_count;
+        join.join_web_declined_entry_value_count = carried.join_web_declined_entry_value_count;
+        join.join_web_declined_partial_width_count = carried.join_web_declined_partial_width_count;
+        join.join_web_declined_guarded_write_count = carried.join_web_declined_guarded_write_count;
+        join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
+        join.join_web_declined_excluded_register_count =
+            carried.join_web_declined_excluded_register_count;
+        join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
+        join.join_web_repaired_count = carried.join_web_repaired_count;
+        join.join_web_declined_validation_count = carried.join_web_declined_validation_count;
+        join.join_web_offsite_change_count = carried.join_web_offsite_change_count;
+        join.join_web_declined_reevaluation_count = carried.join_web_declined_reevaluation_count;
+        join.join_web_declined_budget_count = carried.join_web_declined_budget_count;
+        join.join_web_repaired_function_count = carried.join_web_repaired_function_count;
+    }
+
+    /// Build the function body, and rebuild it once more where a register read
+    /// came out under a name without its value (`stale_reads.rs`).
+    pub(in crate::midend) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        use fission_midend_core::wave_stats;
+        if !self.join_web.follows_reads {
+            return self.build_hir_with_join_webs(name, address, &mut None);
+        }
+        let meter = fission_core::work_budget::current_work_meter();
+        let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let wave_before = wave_stats::snapshot_normalize_wave_stats();
+        let mut resume = None;
+        let first = self.build_hir_with_join_webs(name, address, &mut resume)?;
+        if self.join_web.named_reads.is_empty() {
+            return Ok(first);
+        }
+        let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
+            return Ok(first);
+        };
+        // The structuring wave counters are a per-thread channel: they are the
+        // first lowering's again if the rebuild is discarded.
+        let wave = wave_stats::snapshot_normalize_wave_stats();
+        wave_stats::set_normalize_wave_stats(wave_before);
+        let rebuild = || self.rebuild_with_stale_read_repairs(address, resume);
+        let rebuilt = match &scratch {
+            Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
+                .filter(|_| scratch.exhausted().is_none()),
+            None => rebuild(),
+        };
+        Ok(match rebuilt {
+            Some((mut fresh, second)) => {
+                fresh.carry_join_web_counts(self);
+                *self = fresh;
+                second
+            }
+            None => {
+                wave_stats::set_normalize_wave_stats(wave);
+                first
+            }
+        })
+    }
+
     /// Build the function body, then rebuild it once when a join web was found
     /// whose last writes were emitted under another name than its readers. The
     /// rebuild names each web with one fresh name and is kept only if every
@@ -2060,46 +2207,32 @@ impl<'a> PreviewBuilder<'a> {
     /// to the budget the first lowering left, and a skipped, failed or
     /// over-budget rebuild leaves the function's budget exactly as the first
     /// lowering did.
-    pub(in crate::midend) fn build_hir(
+    fn build_hir_with_join_webs(
         &mut self,
         name: &str,
         address: u64,
+        stale_reads: &mut Option<super::stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         if self.join_web.repair_disabled {
             return self.build_hir_pass(name, address);
         }
-        let parent = take_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let mut checkpoint = None;
-        let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint);
+        let first =
+            self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint, stale_reads);
         #[cfg(test)]
         FIRST_PASS_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
                 hook();
             }
         });
-        let first_origins = take_register_origins();
-        // The names seeded from operand metatypes are a per-thread channel the
-        // lowering overwrites; a discarded rebuild must give the first
-        // lowering's back, or normalization types its output from the
-        // rebuild's names.
-        let first_metatype_names =
-            fission_midend_core::operand_metatypes::snapshot_operand_metatype_names();
-        // The structuring wave counters are a per-thread channel too: the
+        // The structuring wave counters are a per-thread channel: the
         // rebuild starts from what the first lowering started from, and a
         // discarded rebuild gives the first lowering's back, so one function
         // is counted once.
         let first_wave = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
-        let restore = |parent: &HashMap<String, (u64, u32)>, extra: HashMap<String, (u64, u32)>| {
-            for (name, origin) in parent.iter() {
-                record_register_origin(name, origin.0, origin.1);
-            }
-            for (name, origin) in extra {
-                record_register_origin(&name, origin.0, origin.1);
-            }
-        };
         let Some(seed) = (if first.is_ok() {
             self.join_web.repair.take()
         } else {
@@ -2126,22 +2259,15 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 _ => None,
             };
-            let origins = take_register_origins();
             let Some((fresh, second)) = rebuilt else {
-                restore(&parent, first_origins);
-                fission_midend_core::operand_metatypes::set_operand_metatype_names(
-                    first_metatype_names,
-                );
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 return first;
             };
-            restore(&parent, origins);
             *self = fresh;
             return Ok(second);
         };
         let webs = seed.webs.len();
         let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
-            restore(&parent, first_origins);
             self.telemetry
                 .materialization
                 .join_web_declined_budget_count += webs;
@@ -2155,10 +2281,6 @@ impl<'a> PreviewBuilder<'a> {
             fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
                 Some(checkpoint) => {
-                    take_register_origins();
-                    for (name, origin) in &checkpoint.origins {
-                        record_register_origin(name, origin.0, origin.1);
-                    }
                     let mut fresh = checkpoint.builder;
                     fresh.join_web.aborted = Default::default();
                     fresh.join_web.seed = Some(seed.clone());
@@ -2189,7 +2311,6 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 });
             }
-            let second_origins = take_register_origins();
             let verdict = if let Some(reason) = fresh.join_web.aborted.get() {
                 Err(reason)
             } else {
@@ -2245,9 +2366,9 @@ impl<'a> PreviewBuilder<'a> {
                     _ => Err(JoinWebRepairFailure::Validation),
                 }
             };
-            (fresh, second, second_origins, verdict)
+            (fresh, second, verdict)
         };
-        let (fresh, second, second_origins, verdict) = match &scratch {
+        let (fresh, second, verdict) = match &scratch {
             Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild),
             None => rebuild(),
         };
@@ -2263,24 +2384,8 @@ impl<'a> PreviewBuilder<'a> {
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {
                 let mut fresh = fresh;
-                restore(&parent, second_origins);
-                let carried = self.telemetry.materialization.clone();
+                fresh.carry_join_web_counts(self);
                 let join = &mut fresh.telemetry.materialization;
-                join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
-                join.join_web_inconsistent_function_count =
-                    carried.join_web_inconsistent_function_count;
-                join.join_web_declined_cfg_mismatch_count =
-                    carried.join_web_declined_cfg_mismatch_count;
-                join.join_web_declined_entry_value_count =
-                    carried.join_web_declined_entry_value_count;
-                join.join_web_declined_partial_width_count =
-                    carried.join_web_declined_partial_width_count;
-                join.join_web_declined_guarded_write_count =
-                    carried.join_web_declined_guarded_write_count;
-                join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
-                join.join_web_declined_excluded_register_count =
-                    carried.join_web_declined_excluded_register_count;
-                join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
                 join.join_web_repaired_count += webs;
                 join.join_web_repaired_function_count += 1;
                 if join_web_diag_enabled() {
@@ -2290,10 +2395,6 @@ impl<'a> PreviewBuilder<'a> {
                 Ok(hir)
             }
             (verdict, _) => {
-                restore(&parent, first_origins);
-                fission_midend_core::operand_metatypes::set_operand_metatype_names(
-                    first_metatype_names,
-                );
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);

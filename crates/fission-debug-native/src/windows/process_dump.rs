@@ -24,6 +24,11 @@ struct WinHandleMemoryAdapter {
     handle: HANDLE,
 }
 
+// SAFETY: This adapter only passes a process handle to Win32. Process handles
+// are process-wide, have no thread affinity and are never dereferenced or
+// closed here. The caller keeps the handle live through synchronous acquisition.
+unsafe impl Send for WinHandleMemoryAdapter {}
+
 impl PlatformMemory for WinHandleMemoryAdapter {
     fn open_process(&mut self, _pid: u32) -> Result<(), MemoryError> {
         Ok(())

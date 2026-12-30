@@ -7,11 +7,15 @@
 pub(super) use super::support::*;
 use super::*;
 use indexmap::IndexMap;
+mod frame_state;
+mod lowering_context;
 mod state;
 pub(super) use state::PreviewBuilder;
 use state::RegisterParamWidthUndo;
 
+mod callee_summaries;
 mod calls;
+use callee_summaries::seed_callee_summaries_from_type_context;
 mod control;
 mod debug;
 mod entry_analysis;
@@ -31,6 +35,8 @@ mod ssa_lane_webs;
 mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
+mod stale_reads;
+mod userop_effects;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
 use fission_midend_ssa::{scalar_ssa, ssa_live_ranges};
@@ -47,73 +53,6 @@ use self::debug::{
 use fission_midend_core::ir::sanitize_c_identifier;
 pub(in crate::midend::builder) use memory::aggregate_recovery;
 use tracing::trace_span;
-
-// Register-origin side channel: materialization (`bind_materialized_output_to_fresh_temp`,
-// `ensure_live_register_binding`) records which SLEIGH register `(offset, size)` produced
-// each binding here. Register values almost never keep their hw register name once
-// materialized -- most get a generic `uVarN`/`iVarN` name for readability, same as
-// Ghidra -- so by the time `apply_preview_type_hints` runs, matching a DWARF register
-// hint by binding *name* only catches the narrow case where the raw hw name survived
-// (call-result registers). Carrying the real `(offset, size)` alongside lets the
-// DWARF-register-local rename in `type_hints.rs` match by identity instead, without
-// adding a field to `PreHirBinding` (constructed at ~300 call sites across the workspace).
-// Explicit `take` + pass-as-parameter
-// into `apply_preview_type_hints` (rather than reading the thread-local inside
-// `type_hints.rs`) keeps that function's tests deterministic and thread-independent.
-thread_local! {
-    static REGISTER_ORIGINS: std::cell::RefCell<HashMap<String, (u64, u32)>> =
-        std::cell::RefCell::new(HashMap::default());
-}
-
-pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
-    REGISTER_ORIGINS.with(|slot| {
-        slot.borrow_mut()
-            .entry(name.to_string())
-            .or_insert((offset, size));
-    });
-}
-
-pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
-    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
-}
-
-pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
-    REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
-}
-
-/// Run lowering with a private register-origin side channel. Origins produced
-/// by a committed candidate are merged into the parent channel; rejected or
-/// failed isolated lowering is discarded without restoring builder-global
-/// state from a snapshot.
-pub(in crate::midend) fn with_isolated_register_origins<T, E>(
-    lower: impl FnOnce() -> Result<Option<T>, E>,
-) -> Result<Option<T>, E> {
-    let mut parent = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    let result = lower();
-    let isolated = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    if matches!(&result, Ok(Some(_))) {
-        for (name, origin) in isolated {
-            parent.entry(name).or_insert(origin);
-        }
-    }
-    REGISTER_ORIGINS.with(|slot| *slot.borrow_mut() = parent);
-    result
-}
-
-/// Run read-only trial lowering with a private register-origin channel and
-/// discard every origin it produces. The caller must also use a cloned host;
-/// together those two boundaries make the trial observational only.
-pub(in crate::midend) fn with_discarded_register_origins<T, E>(
-    lower: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
-    let parent = REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    let result = lower();
-    REGISTER_ORIGINS.with(|slot| {
-        let _ = std::mem::take(&mut *slot.borrow_mut());
-        *slot.borrow_mut() = parent;
-    });
-    result
-}
 
 /// Runs after structuring finishes (see `orchestrate.rs`'s call order) --
 /// operates on the real, final `HirFunction`, not `PreHirFunction`, despite
@@ -234,136 +173,6 @@ pub(super) fn apply_pre_hir_debug_array_hints_with_pointer_size(
     )
 }
 
-fn seed_callee_summaries_from_type_context(
-    context: &PreviewTypeContext,
-) -> IndexMap<String, CallSummary> {
-    // The context names every call target in the program, and a prototype is
-    // looked up by symbol. Scanning the targets once per prototype made this
-    // the product of the two on every builder; index them once instead.
-    //
-    // One symbol can name several addresses (an ARM PLT stub and the Thumb
-    // trampoline in front of it, a GOT slot). The context's maps are `HashMap`s
-    // whose order changes per process, so "the first one visited" made the
-    // summary's address, and with it every call that a later pass resolves by
-    // address, differ from run to run. Visit them in a fixed order instead:
-    // `call_target_refs` before `iat_target_refs`, each by ascending address.
-    // The first reference carrying a symbol is its `target`; every other address
-    // is kept as an alias so no call through one of them is lost.
-    let mut target_by_symbol: crate::fast_hash::FastMap<&str, &CallTargetRef> =
-        crate::fast_hash::FastMap::default();
-    let mut aliases_by_symbol: crate::fast_hash::FastMap<&str, Vec<u64>> =
-        crate::fast_hash::FastMap::default();
-    if !context.call_prototype_summaries.is_empty() {
-        fn ordered(
-            refs: &std::collections::HashMap<u64, CallTargetRef>,
-        ) -> Vec<(&u64, &CallTargetRef)> {
-            let mut refs = refs.iter().collect::<Vec<_>>();
-            refs.sort_unstable_by_key(|(address, _)| **address);
-            refs
-        }
-        target_by_symbol.reserve(context.call_target_refs.len() + context.iat_target_refs.len());
-        // An address in both maps belongs to the program-target symbol, as
-        // `resolve_call_target_by_address` reads it; an import-table entry
-        // never takes it over. (`build_nir_type_context` merges the two maps
-        // the other way round, import last, but only to key its symbol-named
-        // prototype tables; the address-to-symbol read the builder and
-        // `deindirect` share is this one, so the two are kept apart on purpose.)
-        let program_targets = ordered(&context.call_target_refs);
-        let import_targets = ordered(&context.iat_target_refs)
-            .into_iter()
-            .filter(|(address, _)| !context.call_target_refs.contains_key(address));
-        for (&address, target) in program_targets.into_iter().chain(import_targets) {
-            let first = target_by_symbol
-                .entry(target.symbol.as_str())
-                .or_insert(target);
-            if first.address.unwrap_or(address) != address {
-                aliases_by_symbol
-                    .entry(target.symbol.as_str())
-                    .or_default()
-                    .push(address);
-            }
-        }
-        for aliases in aliases_by_symbol.values_mut() {
-            aliases.sort_unstable();
-            aliases.dedup();
-        }
-    }
-    // Prototype order is the order summaries are stored and hashed in, so it is
-    // by symbol, not by whichever order the `HashMap` happens to yield.
-    let mut prototypes = context.call_prototype_summaries.iter().collect::<Vec<_>>();
-    prototypes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-    let mut summaries = IndexMap::new();
-    for (symbol, prototype) in prototypes {
-        let mut param_lattices = vec![NirType::Unknown; prototype.max_arity];
-        for (index, pointee) in prototype.param_pointer_pointees.iter().enumerate() {
-            let Some(pointee) = pointee else {
-                continue;
-            };
-            let pointee = match pointee {
-                NirCallPointerPointee::Unknown => NirType::Unknown,
-                NirCallPointerPointee::Int { bits, signed } => NirType::Int {
-                    bits: *bits,
-                    signed: *signed,
-                },
-            };
-            if let Some(slot) = param_lattices.get_mut(index) {
-                *slot = NirType::Ptr(Box::new(pointee));
-            }
-        }
-        let mut param_surface_type_names = prototype.param_surface_type_names.clone();
-        param_surface_type_names.resize(prototype.max_arity, None);
-        let mut param_pointer_contracts = prototype
-            .param_pointer_pointees
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>();
-        param_pointer_contracts.resize(prototype.max_arity, false);
-        let target = target_by_symbol
-            .get(symbol.as_str())
-            .map(|target| (*target).clone())
-            .unwrap_or_else(|| CallTargetRef {
-                address: None,
-                symbol: symbol.clone(),
-                provenance: CallTargetProvenance::Reference,
-                edge_kind: CallEdgeKind::Reference,
-                confidence: 128,
-            });
-        let effect = context.call_effect_summaries.get(symbol);
-        summaries.insert(
-            symbol.clone(),
-            CallSummary {
-                alias_addresses: aliases_by_symbol
-                    .get(symbol.as_str())
-                    .cloned()
-                    .unwrap_or_default(),
-                target,
-                prototype: PrototypeSummary {
-                    min_arity: prototype.min_arity,
-                    max_arity: prototype.max_arity,
-                    locked_exact_arity: prototype.locked_exact_arity,
-                    variadic_fixed_arity: prototype.variadic_fixed_arity,
-                    returns_void: prototype.returns_void,
-                    return_lattice: NirType::Unknown,
-                    param_lattices,
-                    param_surface_type_names,
-                    param_pointer_contracts,
-                    soundness: SummarySoundness::Optimistic,
-                },
-                effect_summary: CallEffectSummary {
-                    reads_memory: effect.and_then(|summary| summary.reads_memory),
-                    writes_memory: effect.and_then(|summary| summary.writes_memory),
-                    escapes_args: effect.and_then(|summary| summary.escapes_args),
-                    regions: Vec::new(),
-                    wrapper_class: WrapperClass::None,
-                    wrapper_of: None,
-                    confidence: 160,
-                },
-            },
-        );
-    }
-    summaries
-}
-
 /// Use the address-resolved symbol identity for a function definition when
 /// the same program context uses that identity at call sites. The original
 /// loader name remains in builder state for name-based analysis; this only
@@ -426,29 +235,10 @@ impl<'a> PreviewBuilder<'a> {
     /// this knowledge because the CFA relation depends on the entry prologue;
     /// the loader must not guess it from a raw debug offset.
     pub(super) fn debug_cfa_stack_offset_bias(&self) -> Option<i64> {
-        let pointer_size = i64::from(self.options.pointer_size);
-        match self.options.calling_convention {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => {
-                if self.entry_frame_pointer_established {
-                    // The canonical RBP/RSP coordinate is one word below
-                    // entry RSP, while the x86 CFA is one word above it.
-                    Some(pointer_size.checked_mul(2)?)
-                } else {
-                    // Without a frame pointer, bindings are relative to the
-                    // steady-state RSP established by the prologue.
-                    self.stack_frame_size.checked_add(pointer_size)
-                }
-            }
-            CallingConvention::Arm32 | CallingConvention::AArch64 => {
-                // ARM-family calls keep the return address in a link
-                // register, so CFA is entry SP rather than entry SP plus a
-                // pushed return address.
-                Some(self.stack_frame_size)
-            }
-            _ => None,
-        }
+        self.frame.debug_cfa_stack_offset_bias(
+            self.options.calling_convention,
+            i64::from(self.options.pointer_size),
+        )
     }
 
     /// Each stack slot's offset from the canonical frame address (the stack
@@ -460,25 +250,10 @@ impl<'a> PreviewBuilder<'a> {
     /// So the relation is per slot, not per function. A slot whose base has
     /// no proven relation to the CFA (an ARM frame pointer) is left out.
     pub(super) fn stack_slot_cfa_offsets(&self) -> std::collections::BTreeMap<String, i64> {
-        let pointer_size = i64::from(self.options.pointer_size);
-        let (steady_to_cfa, frame_pointer_to_cfa) = match self.options.calling_convention {
-            CallingConvention::WindowsX64
-            | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => (
-                // The steady-state stack pointer sits the frame below entry,
-                // and entry sits the pushed return address below the CFA.
-                self.stack_frame_size.checked_add(pointer_size),
-                // The frame pointer is one word (the saved one) below entry.
-                self.entry_frame_pointer_established
-                    .then(|| pointer_size.checked_mul(2))
-                    .flatten(),
-            ),
-            // The return address stays in a link register: entry is the CFA.
-            CallingConvention::Arm32 | CallingConvention::AArch64 => {
-                (Some(self.stack_frame_size), None)
-            }
-            _ => (None, None),
-        };
+        let (steady_to_cfa, frame_pointer_to_cfa) = self.frame.slot_to_cfa_biases(
+            self.options.calling_convention,
+            i64::from(self.options.pointer_size),
+        );
         self.locals
             .iter()
             .filter_map(|(offset, slot)| {
@@ -532,7 +307,7 @@ impl<'a> PreviewBuilder<'a> {
             NirBindingOrigin::Temp
         };
         if is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
         self.temps.insert(
             name.clone(),
@@ -631,7 +406,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
+            self.refined_operand_metatype_names.clear();
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -696,15 +471,11 @@ impl<'a> PreviewBuilder<'a> {
         if !renames.is_empty() {
             fission_midend_prehir::util::var_rename::rename_vars_in_stmts(body, &renames);
         }
-        // Hand the refined names to the normalizer. Without this the seed
-        // enters `type_flow` indistinguishable from a width guess and can never
-        // propagate out of the temporary it landed on -- which is where 97.8%
-        // of them land, and why seeding alone moved the type metric by one
-        // variable across 24 binaries.
-        // Always set, never conditionally: an empty set has to overwrite the
-        // previous function's names, or a function with no evidence of its own
-        // inherits them.
-        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
+        self.join_web.renamed_temps = renames.into_iter().collect();
+        // Store the refined names on this builder pass so `orchestrate.rs`
+        // passes them explicitly into `NormalizeContext::operand_metatype_names`.
+        // Always overwrite so a rebuild/empty pass clears any prior set.
+        self.refined_operand_metatype_names = refined_names;
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",
@@ -925,19 +696,20 @@ impl<'a> PreviewBuilder<'a> {
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+        self.build_hir_pass_with_checkpoint(name, address, &mut None, &mut None)
     }
 
     /// One full lowering of the function. When the function can have a join
     /// web, `checkpoint` receives the builder as it stands once the prelude is
-    /// done, so a rebuild can resume there.
+    /// done, so a rebuild can resume there; when register reads are followed,
+    /// `stale_reads` receives it too, for the repair of stale ones.
     fn build_hir_pass_with_checkpoint(
         &mut self,
         name: &str,
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
+        stale_reads: &mut Option<stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
             "preview_build_hir",
             fn_name = name,
@@ -945,6 +717,42 @@ impl<'a> PreviewBuilder<'a> {
             blocks = self.pcode.blocks.len()
         )
         .entered();
+        let meter = fission_core::work_budget::current_work_meter();
+        let units = || meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let units_before = units();
+        self.run_prelude(name, address)?;
+        if self.join_web.follows_reads {
+            let charged = units() - units_before;
+            *stale_reads = Some(stale_reads::PreludeResume::new(self, charged));
+        }
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
+            let builder = self.resume_point();
+            *checkpoint = Some(join_web::JoinWebCheckpoint { builder });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// A copy of this builder that a later lowering resumes from as a fresh
+    /// builder would.
+    fn resume_point(&self) -> Self {
+        let mut builder = self.clone();
+        // A clone shares these two with its original, so it gets its own
+        // counters at the values this builder has now.
+        builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+            self.structuring_total_work_units.get(),
+        ));
+        builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+        builder
+    }
+
+    /// Everything a lowering does before it plans join webs and lowers a body.
+    fn run_prelude(&mut self, name: &str, address: u64) -> Result<(), MlilPreviewError> {
+        #[cfg(test)]
+        join_web::PRELUDE_RUNS.with(|runs| runs.set(runs.get() + 1));
+        self.current_function_name = Some(name.to_string());
         if self.should_suppress_entry_register_params(name, address) {
             self.register_param_aliases.clear();
             self.suppress_entry_register_params = true;
@@ -965,24 +773,7 @@ impl<'a> PreviewBuilder<'a> {
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
         self.plan_composed_reads(scalar_ssa_checked);
-        if self.join_web.seed.is_none()
-            && !self.join_web.repair_disabled
-            && self.join_web_may_apply()
-        {
-            let mut builder = self.clone();
-            // A clone shares these two with its original. The rebuild
-            // resumes from here as a fresh builder would, so it gets its own
-            // counters at the values the prelude left.
-            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
-                self.structuring_total_work_units.get(),
-            ));
-            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
-            *checkpoint = Some(join_web::JoinWebCheckpoint {
-                builder,
-                origins: snapshot_register_origins(),
-            });
-        }
-        self.build_hir_after_prelude(name, address)
+        Ok(())
     }
 
     /// The part of a lowering that follows the prelude (heritage, call-result
@@ -1413,26 +1204,6 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    pub(in crate::midend) fn with_lowering_site<T>(
-        &mut self,
-        site: LoweringSite,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
-        let prev = self.current_lowering_site;
-        let prev_placement = self.placement_site;
-        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
-            self.placement_site = Some(site);
-        }
-        self.lowering_site_depth += 1;
-        self.current_lowering_site = Some(site);
-        let result = f(self);
-        self.current_lowering_site = prev;
-        self.placement_site = prev_placement;
-        self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
-        result
-    }
-
     /// Branch-target key of CFG node `idx`'s fall-through edge: the p-code
     /// body's layout successor, resolved to the CFG successor that carries
     /// that body. Without node splitting the two are the same block. After
@@ -1465,7 +1236,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
         self.terminator_cache.clear();
         self.selector_representatives.clear();
-        self.linear_body_cache.clear();
+        self.structuring.linear_body_cache.clear();
         self.x86_branch_recovery_attempts = 0;
     }
 
@@ -1473,6 +1244,20 @@ impl<'a> PreviewBuilder<'a> {
         self.terminator_cache.clear();
         self.selector_representatives.clear();
         self.x86_branch_recovery_attempts = 0;
+    }
+
+    fn temp_hardware_name(&self, output: &Varnode) -> Option<String> {
+        let namer = self.register_namer();
+        let is_param_reg = namer
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, idx)| idx.is_some());
+
+        let is_ret_reg = namer.is_primary_return_register(output);
+
+        if is_param_reg || is_ret_reg {
+            return None;
+        }
+        self.sla_hw_name(output.offset, output.size)
     }
 
     pub(super) fn ensure_temp_binding_for_output(
@@ -1511,17 +1296,7 @@ impl<'a> PreviewBuilder<'a> {
         // name (`merged_read_name_claim`).
         let mut name = self.merged_read_name_claims.get(&key).cloned();
         if name.is_none() && is_register_space_id(output.space_id) {
-            let namer = self.register_namer();
-            let is_param_reg = namer
-                .register_name_with_param_owned(output.offset, output.size)
-                .is_some_and(|(_, idx)| idx.is_some());
-
-            let is_ret_reg = namer.is_primary_return_register(output);
-
-            if !is_param_reg && !is_ret_reg {
-                let candidate = self
-                    .sla_hw_name(output.offset, output.size)
-                    .unwrap_or_else(|| "reg".to_string());
+            if let Some(candidate) = self.temp_hardware_name(output) {
                 let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
                     && (is_flag
@@ -1541,7 +1316,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         let name = name.unwrap_or_else(|| self.next_unused_temp_binding_name(&ty));
         if is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
 
         let origin = if preserve_materialization {
@@ -1701,7 +1476,7 @@ impl<'a> PreviewBuilder<'a> {
             self.next_unused_temp_binding_name(&ty)
         };
         if !output.is_constant && is_register_space_id(output.space_id) {
-            record_register_origin(&name, output.offset, output.size);
+            self.record_register_origin(&name, output.offset, output.size);
         }
         let binding = PreHirBinding {
             name: name.clone(),
@@ -1891,6 +1666,7 @@ pub(crate) fn abi_register_names(
         stack_pointer: finish(stack_pointer),
         frame_pointer: finish(frame_pointer),
         return_values: finish(return_values),
+        thread_pointer: finish(names(namer.thread_pointer_base_names())),
     }
 }
 
@@ -1922,8 +1698,8 @@ mod debug_cfa_bias_tests {
             ..Default::default()
         };
         let mut builder = PreviewBuilder::new(&pcode, &options, None);
-        builder.stack_frame_size = 0x40;
-        builder.entry_frame_pointer_established = true;
+        builder.frame.stack_frame_size = 0x40;
+        builder.frame.entry_frame_pointer_established = true;
         assert_eq!(builder.debug_cfa_stack_offset_bias(), Some(0x40));
     }
 }

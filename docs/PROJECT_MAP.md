@@ -8,6 +8,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Crate path | Role (summary) |
 |------------|----------------|
+| [`crates/fission-compiler`](../crates/fission-compiler) | Fission-owned compiler IR, strict source frontend, P-code lowering, and backend interfaces |
 | [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, BLAKE3, LRU cache, platform directories, temporary directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
 | [`crates/fission-loader`](https://github.com/fission-systems/Fission/tree/main/crates/fission-loader) | Binary loading, sections, symbols, relocations, virtual types; structured **`loader::identity`** report (entropy/overlay/PE hints + evidence) |

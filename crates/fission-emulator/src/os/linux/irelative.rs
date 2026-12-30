@@ -65,12 +65,13 @@ fn static_irelative_slots(emu: &Emulator) -> Vec<(u64, u64)> {
         name if name.starts_with("AARCH64") => R_AARCH64_IRELATIVE,
         _ => return Vec::new(),
     };
+    let bias = super::image_info::elf_load_bias(emu.binary.inner(), emu.state.pie_placement);
     emu.binary
         .inner()
         .relocations
         .iter()
         .filter(|reloc| reloc.r_type == irelative)
-        .map(|reloc| (reloc.address, reloc.addend as u64))
+        .map(|reloc| runtime_slot(reloc.address, reloc.addend, bias))
         .collect()
 }
 
@@ -87,4 +88,18 @@ fn enter(emu: &mut Emulator, address: u64) -> Result<()> {
     }
     emu.pc = address;
     Ok(())
+}
+
+fn runtime_slot(slot: u64, addend: i64, bias: u64) -> (u64, u64) {
+    (slot.wrapping_add(bias), bias.wrapping_add_signed(addend))
+}
+
+#[test]
+fn static_pie_irelative_rebases_both_slot_and_resolver() {
+    let base = super::image_info::DEFAULT_PIE_BASE_64;
+    assert_eq!(
+        runtime_slot(0x3000, 0x1200, base),
+        (base + 0x3000, base + 0x1200)
+    );
+    assert_eq!(runtime_slot(0x403000, 0x401200, 0), (0x403000, 0x401200));
 }

@@ -215,6 +215,17 @@ impl PackedContextOverride {
         Self { context, mask }
     }
 
+    /// Forget every bit that `fields` overrides; `None` when nothing is left.
+    pub fn without_fields(self, fields: Self) -> Option<Self> {
+        let mut context = self.context;
+        let mut mask = self.mask;
+        for index in 0..CONTEXT_WORD_CAP {
+            context.0[index] &= !fields.mask.0[index];
+            mask.0[index] &= !fields.mask.0[index];
+        }
+        (!mask.is_zero()).then_some(Self { context, mask })
+    }
+
     /// Keep only committed bits whose word masks appear in `flow_masks`.
     pub fn retain_flow_mask(self, flow_masks: &[u32]) -> Option<Self> {
         let mut context = ContextWords::ZERO;

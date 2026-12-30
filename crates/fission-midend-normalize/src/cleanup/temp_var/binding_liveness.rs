@@ -255,6 +255,10 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
     // rationale as `prune_unused_temp_bindings` above.
     let use_count: HashMap<&str, usize> = DefUseRefMap::build_uses(&func.body);
     let read_by_initializers = names_read_by_initializers(func);
+    // Keep stack slots reachable through a lower local's address (`FrameReach`)
+    // so `eliminate_dead_local_clobber_assigns` still sees their `StackOffset`
+    // origin and does not drop byte/field writes read through `&base + idx`.
+    let exposed = crate::analysis::exposure::exposed_locals(func);
     let mut changed = false;
     func.locals.retain(|binding| {
         // LHS assigns do not count as "uses" in `use_count`, so a
@@ -265,6 +269,7 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
         let keep = !is_dead_local_clobber_name(&binding.name)
             || param_names.contains(binding.name.as_str())
             || binding.name.starts_with("slot_")
+            || exposed.contains(binding.name.as_str())
             || matches!(binding.ty, NirType::Aggregate { .. })
             || use_count.get(binding.name.as_str()).copied().unwrap_or(0) > 0
             || read_by_initializers.contains(binding.name.as_str())
