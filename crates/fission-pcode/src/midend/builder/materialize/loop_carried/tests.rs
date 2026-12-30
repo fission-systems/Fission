@@ -2863,16 +2863,10 @@ fn carried_to_a_loop_head_by_lists(
     })
 }
 
-/// A loop-carried accumulator seeded before a loop (`r0 = 0`) and updated
-/// unconditionally before a same-block predicated write (`add r0, r0, r1;
-/// tst r0, #1; eorne r0, r0, #3`) keeps the seed binding on the add.
-///
-/// The guarded write keeps the register out of scalar SSA emission, so the
-/// seed and the loop-carried add are distinct interfering high variables on
-/// the same storage; the cover check must not count the claims of values that
-/// stay in the loop's own variable.
-#[test]
-fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
+/// `r0 = 0; do { r0 += r1; if (r0 & 1) r0 ^= 3; } while (--r2); return r0;`,
+/// the guarded write a predicated instruction (`add r0, r0, r1; tst r0, #1;
+/// eorne r0, r0, #3`).
+fn accumulator_with_guarded_write() -> PcodeFunction {
     let r0 = reg(0x20, 4);
     let r1 = reg(0x24, 4);
     let r2 = reg(0x28, 4);
@@ -2987,7 +2981,10 @@ fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
     ];
     blocks[0].successors = vec![1];
     blocks[1].successors = vec![1, 2];
-    let pcode = pcode_function(blocks);
+    pcode_function(blocks)
+}
+
+fn arm_options() -> MlilPreviewOptions {
     let mut options = test_options();
     options.calling_convention = CallingConvention::Arm32;
     options.pointer_size = 4;
@@ -2995,15 +2992,34 @@ fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
     options.format = "ELF".to_string();
     options.pe_x64_only = false;
     crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
-    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    options
+}
 
+/// Lowers the block ahead of the loop and returns the variable it seeds.
+fn lower_seed(builder: &mut PreviewBuilder<'_>, pcode: &PcodeFunction) -> String {
     let preheader = builder
         .lower_block_stmts(&pcode.blocks[0])
         .expect("preheader lowering");
-    let seed_name = preheader
+    preheader
         .iter()
         .find_map(lhs_var)
-        .unwrap_or_else(|| panic!("expected preheader seed binding, got {preheader:?}"));
+        .unwrap_or_else(|| panic!("expected preheader seed binding, got {preheader:?}"))
+        .to_string()
+}
+
+/// The update of a loop-carried accumulator ahead of a same-block predicated
+/// write keeps the variable its seed was given.
+///
+/// The guarded write keeps the register out of scalar SSA emission, so the
+/// seed and the loop-carried add are distinct interfering high variables on
+/// the same storage; the cover check must not count the claims of values that
+/// stay in the loop's own variable.
+#[test]
+fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
+    let pcode = accumulator_with_guarded_write();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let seed_name = lower_seed(&mut builder, &pcode);
     let loop_body = builder
         .lower_block_stmts(&pcode.blocks[1])
         .expect("loop lowering");
@@ -3031,8 +3047,40 @@ fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
                     ..
                 },
                 ..
-            }) if lhs == seed_name && expr_var(add_lhs) == Some(seed_name)
+            }) if *lhs == seed_name && expr_var(add_lhs) == Some(seed_name.as_str())
         ),
         "loop-carried add should reuse seed {seed_name:?} on both lhs and accumulator input: {loop_body:?}"
+    );
+}
+
+/// The values of a register take one variable only if every one already named
+/// has it. A read lowered ahead of the writes that reach it is printed under
+/// the register's own name, and no later write can change that.
+#[test]
+fn a_register_web_already_read_under_another_name_is_not_kept_in_one_variable() {
+    let pcode = accumulator_with_guarded_write();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let seed_name = lower_seed(&mut builder, &pcode);
+    let r0 = reg(0x20, 4);
+    let update = LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    };
+    let can_be_kept = |builder: &PreviewBuilder<'_>, name: &str| {
+        builder.register_web_can_be_kept_in(update.block_idx, update.op_idx, &r0, name)
+    };
+    assert!(can_be_kept(&builder, &seed_name));
+    assert!(
+        !can_be_kept(&builder, "other"),
+        "the seed is in `{seed_name}`"
+    );
+    builder.current_lowering_site = Some(update);
+    builder.note_join_register_fallback_read(&r0, &seed_name);
+    assert!(can_be_kept(&builder, &seed_name));
+    builder.note_join_register_fallback_read(&r0, "param_1");
+    assert!(
+        !can_be_kept(&builder, &seed_name),
+        "the loop reads the value as `param_1`"
     );
 }

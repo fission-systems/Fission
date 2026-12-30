@@ -69,7 +69,7 @@ fn high_variable_of(scalar_ssa: &NirScalarSsa, value: SsaValueId) -> Option<SsaH
 }
 
 /// The value an op defines at `site` when it is the whole of `key`'s storage.
-fn whole_value_at_output(
+pub(super) fn whole_value_at_output(
     scalar_ssa: &NirScalarSsa,
     site: LoweringSite,
     key: &VarnodeKey,
@@ -103,7 +103,7 @@ fn high_variable_at_block_entry(
     )
 }
 
-fn value_at_block_entry(
+pub(super) fn value_at_block_entry(
     scalar_ssa: &NirScalarSsa,
     block_idx: u32,
     key: &VarnodeKey,
@@ -277,6 +277,14 @@ impl<'a> PreviewBuilder<'a> {
         )
     }
 
+    /// The site of each operation by its address and sequence number. Built
+    /// from the p-code alone, so once per function rather than once per
+    /// definition whose candidate name is already claimed.
+    pub(super) fn sites_by_address(&self) -> &HashMap<(u64, u32), LoweringSite> {
+        self.addr_seq_index
+            .get_or_init(|| build_addr_seq_index(self.pcode))
+    }
+
     /// The claims on `candidate` that interfere with the value defined at the
     /// site, among those `counts` accepts: it is given that value and the one
     /// the claim was made for.
@@ -305,12 +313,8 @@ impl<'a> PreviewBuilder<'a> {
             if name != candidate {
                 continue;
             }
-            // Built from the p-code alone, so once per function rather than
-            // once per definition whose candidate name is already claimed.
-            let index = self
-                .addr_seq_index
-                .get_or_init(|| build_addr_seq_index(self.pcode));
-            let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
+            let Some(&other_site) = self.sites_by_address().get(&(key.def_addr, key.def_seq))
+            else {
                 continue;
             };
             if other_site == site {

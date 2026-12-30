@@ -220,9 +220,9 @@ pub(super) struct JoinWebPlacement {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct JoinWebState {
-    /// Write-only during lowering. Only reads whose SSA value is a phi of
-    /// storage the emission plan does not own are kept, so a trial fork of
-    /// the builder stays cheap to clone.
+    /// Read during lowering only by `merged_read_is_named_apart_from`. Only
+    /// reads whose SSA value is a phi of storage the emission plan does not own
+    /// are kept, so a trial fork of the builder stays cheap to clone.
     pub(super) reads: BTreeMap<JoinReadKey, JoinWebRead>,
     /// Hardware names taken by a first write (`ensure_temp_binding_for_output`).
     hw_claims: BTreeMap<String, (u64, u32)>,
@@ -311,8 +311,21 @@ pub(super) fn join_web_diag_enabled() -> bool {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// Whether a merged value `of_web` accepts was already read under the
+    /// register's fallback name, and that is not `name`.
+    pub(in crate::midend::builder) fn merged_read_is_named_apart_from(
+        &self,
+        name: &str,
+        of_web: impl Fn(SsaValueId) -> bool,
+    ) -> bool {
+        self.join_web
+            .reads
+            .values()
+            .any(|read| read.name != name && of_web(read.value))
+    }
+
     /// Record that `vn` was read at the current lowering site under the
-    /// hardware-name fallback. Never read during lowering.
+    /// hardware-name fallback.
     pub(super) fn note_join_register_fallback_read(&mut self, vn: &Varnode, name: &str) {
         let Some(site) = self.current_lowering_site else {
             return;

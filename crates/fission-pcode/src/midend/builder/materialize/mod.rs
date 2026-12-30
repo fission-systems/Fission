@@ -1754,11 +1754,8 @@ impl<'a> PreviewBuilder<'a> {
                 !this.cover_proves_existing_name_claim_interferes(bi, op_idx, output, name)
             })
         };
-        let loop_carried_name_claim_is_safe = |this: &Self, name: &str| {
-            block_idx_for_rhs.is_none_or(|bi| {
-                !this.cover_proves_claim_outside_register_web_interferes(bi, op_idx, output, name)
-            })
-        };
+        let register_web_variable = block_idx_for_rhs
+            .and_then(|block_idx| self.register_web_variable(block_idx, op_idx, output));
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
         let mut lhs_name = if let Some(name) = self
@@ -1797,15 +1794,29 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
+        } else if let Some(name) = register_web_variable {
+            // Another value of this register's web took the name because the
+            // web is kept in one variable; so is this one.
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            lhs_name_is_proven_loop_carried = true;
+            name
         } else if let Some((name, widen_to)) =
             guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
         {
             guarded_join_widen_to = widen_to;
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) =
-            loop_carried_lhs_name.filter(|n| loop_carried_name_claim_is_safe(self, n))
-        {
+        } else if let Some(name) = loop_carried_lhs_name.filter(|name| {
+            name_claim_is_safe(self, name)
+                || block_idx_for_rhs.is_some_and(|block_idx| {
+                    self.register_web_can_be_kept_in(block_idx, op_idx, output, name)
+                })
+        }) {
+            if !name_claim_is_safe(self, &name)
+                && let Some(block_idx) = block_idx_for_rhs
+            {
+                self.keep_register_web_in(block_idx, op_idx, output, &name);
+            }
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
             self.bind_materialized_output_to_existing_name(
                 op,

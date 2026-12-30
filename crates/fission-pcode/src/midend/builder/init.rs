@@ -442,6 +442,7 @@ impl<'a> PreviewBuilder<'a> {
             use_counts,
             materialized_output_names: HashMap::default(),
             merged_read_name_claims: HashMap::default(),
+            register_web_variables: HashMap::default(),
             block_defs,
             lookup_site_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             peel_cache: std::cell::RefCell::new(BuilderCacheMap::default()),

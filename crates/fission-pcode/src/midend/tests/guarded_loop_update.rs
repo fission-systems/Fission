@@ -201,3 +201,163 @@ fn a_seed_only_a_skipped_write_keeps_is_the_variable_of_the_loop() {
         "`{variable}` has no value on the first pass:\n{code}"
     );
 }
+
+fn render_arm(words: &[u32]) -> String {
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let pcode = lift_code("ARM:LE:32:v8", &bytes, 0x1000);
+    let mut options = preview_options_for(CallingConvention::Arm32);
+    options.image_base = 0;
+    options.sections = vec![(0x1000, 0x2000)];
+    render_mlil_preview(&pcode, "func", 0x1000, &options).expect("renders")
+}
+
+/// The body of the only `do ... while` of `code`, and the text before it.
+fn before_and_in_loop(code: &str) -> (&str, &str) {
+    let (before, rest) = code
+        .split_once("do {")
+        .unwrap_or_else(|| panic!("no loop:\n{code}"));
+    let (body, _) = rest
+        .rsplit_once("} while")
+        .unwrap_or_else(|| panic!("no loop condition:\n{code}"));
+    (before, body)
+}
+
+/// The variable whose name ends where `text` ends.
+fn last_variable(text: &str) -> &str {
+    let start = text
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |at| at + 1);
+    &text[start..]
+}
+
+/// `for (i = 0; i < 6; i++) { if ((b & s) > s) s = 50; else s = s + a;
+/// s = s + 7; }` with `s` in the register `a` arrives in, as `gcc -O1` (ARM)
+/// emits it. The head of the loop reads `r0`: the parameter on the first
+/// pass, the sum of the last one afterwards.
+#[test]
+fn a_loop_value_that_starts_as_a_parameter_stays_in_the_parameter() {
+    let code = render_arm(&[
+        0xe52d_e004, // push  {lr}
+        0xe1a0_c000, // mov   ip, r0
+        0xe3a0_3006, // mov   r3, #6
+        0xe3a0_e032, // mov   lr, #50
+        0xe001_2000, // head: and r2, r1, r0
+        0xe152_0000, // cmp   r2, r0
+        0xd08c_0000, // addle r0, ip, r0
+        0xc1a0_000e, // movgt r0, lr
+        0xe280_0007, // add   r0, r0, #7
+        0xe253_3001, // subs  r3, r3, #1
+        0x1aff_fff8, // bne   head
+        0xe49d_f004, // pop   {pc}
+    ]);
+    let (_, body) = before_and_in_loop(&code);
+    let returned = code
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("return "))
+        .unwrap_or_else(|| panic!("no return:\n{code}"))
+        .trim_end_matches(';');
+    assert!(
+        body.contains(&format!("param_2 & {returned}")),
+        "a pass does not read `{returned}`, the value the last one left:\n{code}"
+    );
+}
+
+/// `s = t` behind a condition (`moveq r4, lr`) and `r4 = r3` at the end of the
+/// pass write the same register, which the next pass reads. The guarded write
+/// is named first; the copy at the end must take its variable.
+#[test]
+fn a_write_after_a_guarded_loop_update_is_seen_by_the_next_pass() {
+    let code = render_arm(&[
+        0xe92d_4830, // push  {r4, r5, fp, lr}
+        0xe3a0_e001, // mov   lr, #1
+        0xe3a0_c000, // mov   ip, #0
+        0xe1a0_4001, // mov   r4, r1
+        0xe311_0007, // head: tst r1, #7
+        0xe1a0_3000, // mov   r3, r0
+        0x0084_300c, // addeq r3, r4, ip
+        0xe08e_5002, // add   r5, lr, r2
+        0xe355_0001, // cmp   r5, #1
+        0x01a0_400e, // moveq r4, lr
+        0xe353_0032, // cmp   r3, #50
+        0xe3a0_e032, // mov   lr, #50
+        0x0204_e003, // andeq lr, r4, #3
+        0xe24c_c001, // sub   ip, ip, #1
+        0xe37c_0004, // cmn   ip, #4
+        0xe1a0_4003, // mov   r4, r3
+        0x1aff_fff2, // bne   head
+        0xe08e_0003, // add   r0, lr, r3
+        0xe8bd_8830, // pop   {r4, r5, fp, pc}
+    ]);
+    let (before, body) = before_and_in_loop(&code);
+    let (masked, _) = body
+        .split_once(" % 4")
+        .unwrap_or_else(|| panic!("the masked value is gone:\n{code}"));
+    let kept = last_variable(masked);
+    assert!(
+        before.contains(&format!("{kept} = param_2;")),
+        "`{kept}` has no value on the first pass:\n{code}"
+    );
+    let writes = body.matches(&format!(" {kept} = ")).count();
+    assert_eq!(
+        writes, 2,
+        "`{kept}` is written by the guarded move and at the end of the pass:\n{code}"
+    );
+}
+
+/// `for (i = 0; i < (b & 3) + 1; i++) { t |= c; if ((i & c) == b) t = b; }
+/// return b + t;`, unrolled by `clang -O2` (x86-64). Each `cmove eax, esi`
+/// follows a 32-bit write of `eax`, which also writes `rax`; the return reads
+/// `rax`. The guarded value has to reach the variable the return reads.
+#[test]
+fn a_guarded_write_of_a_lane_reaches_the_variable_of_the_whole_register() {
+    let pcode = lift_x86_64(
+        &[
+            0x89, 0xf8, // mov eax, edi
+            0x09, 0xd0, // or eax, edx
+            0x85, 0xf6, // test esi, esi
+            0x0f, 0x44, 0xc6, // cmove eax, esi
+            0x89, 0xf1, // mov ecx, esi
+            0x83, 0xe1, 0x03, // and ecx, 3
+            0x74, 0x2c, // je out
+            0x09, 0xd0, // or eax, edx
+            0x89, 0xd7, // mov edi, edx
+            0x83, 0xe7, 0x01, // and edi, 1
+            0x39, 0xf7, // cmp edi, esi
+            0x0f, 0x44, 0xc6, // cmove eax, esi
+            0x83, 0xf9, 0x01, // cmp ecx, 1
+            0x74, 0x1b, // je out
+            0x09, 0xd0, // or eax, edx
+            0x89, 0xd7, // mov edi, edx
+            0x83, 0xe7, 0x02, // and edi, 2
+            0x39, 0xf7, // cmp edi, esi
+            0x0f, 0x44, 0xc6, // cmove eax, esi
+            0x83, 0xf9, 0x02, // cmp ecx, 2
+            0x74, 0x0a, // je out
+            0x09, 0xd0, // or eax, edx
+            0x83, 0xe2, 0x03, // and edx, 3
+            0x39, 0xf2, // cmp edx, esi
+            0x0f, 0x44, 0xc6, // cmove eax, esi
+            0x01, 0xf0, // out: add eax, esi
+            0xc3, // ret
+        ],
+        0x1000,
+    );
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF".to_string();
+    options.image_base = 0;
+    options.sections = vec![(0x1000, 0x2000)];
+    let code = render_mlil_preview(&pcode, "func", 0x1000, &options).expect("renders");
+    let (returned, _) = code
+        .split_once("return ")
+        .and_then(|(_, rest)| rest.split_once(" + param_2"))
+        .unwrap_or_else(|| panic!("no returned sum:\n{code}"));
+    let returned = last_variable(returned);
+    // Printed as one conditional value, or as a write behind an `if`.
+    let guarded: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+        .filter(|(_, value)| value.contains("param_2 : ") || *value == "param_2;")
+        .map(|(variable, _)| variable)
+        .collect();
+    assert_eq!(guarded, [returned; 4], "{code}");
+}
