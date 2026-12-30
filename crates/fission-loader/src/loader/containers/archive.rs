@@ -21,6 +21,7 @@
 //! * BSD/Darwin: `#1/<n>`, the name being the first `n` bytes of the data;
 //!   symbol index `__.SYMDEF` and its `SORTED` / `_64` variants.
 
+use crate::loader::model::{model_format_of_bytes, model_member_refusal};
 use crate::loader::pipeline::{LoaderPipeline, LoaderRoute};
 use crate::prelude::*;
 use std::ops::Range;
@@ -234,11 +235,16 @@ pub fn select_archive_member(bytes: &[u8], selector: &str) -> Result<ArchiveMemb
              (imports `{symbol}` from `{dll}`); it holds no code to load",
             member.name
         )),
-        ArchiveMemberKind::Other(what) => Err(err!(
-            loader,
-            "UnsupportedFormat: archive member `{}` is {what}, not an object file",
-            member.name
-        )),
+        ArchiveMemberKind::Other(what) => {
+            Err(match model_format_of_bytes(&bytes[member.range()]) {
+                Some(format) => model_member_refusal(format),
+                None => err!(
+                    loader,
+                    "UnsupportedFormat: archive member `{}` is {what}, not an object file",
+                    member.name
+                ),
+            })
+        }
         ArchiveMemberKind::SymbolIndex | ArchiveMemberKind::LongNames => {
             unreachable!("filtered out above")
         }
@@ -282,6 +288,9 @@ pub(super) fn classify_member(name: &str, data: &[u8]) -> ArchiveMemberKind {
         }
         Ok(LoaderRoute::KnownUnsupported(_)) | Err(_) => {
             ArchiveMemberKind::Other("an unrecognised file".to_string())
+        }
+        Ok(LoaderRoute::Model(format)) => {
+            ArchiveMemberKind::Other(format!("a model file ({format})"))
         }
     }
 }

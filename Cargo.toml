@@ -32,6 +32,7 @@ members = [
     "crates/fission-sleigh/specs",
     "crates/fission-slacomp",
     "crates/fission-emulator",
+    "crates/fission-jit",
     "crates/fission-sym",
     "crates/fission-fuzz",
     "crates/fission-solver",
@@ -43,6 +44,7 @@ members = [
     "crates/fission-provider",
     "crates/fission-workspace-hack",
     "crates/fission-compiler",
+    "crates/fission-model",
     "xtask",
 ]
 

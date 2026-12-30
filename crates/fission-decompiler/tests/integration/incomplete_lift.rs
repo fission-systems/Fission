@@ -612,4 +612,185 @@ fn a_function_that_falls_through_into_the_next_is_reported() {
     assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeLimit);
     assert_eq!(incomplete.address, Some(0x1007), "{incomplete:?}");
     assert!(result.code.starts_with(WARNING), "{}", result.code);
+    assert!(
+        result.code.contains("add2(") && result.code.contains("100"),
+        "expected fall-through tail call preserving setup write:\n{}",
+        result.code
+    );
+}
+
+/// `code` as the function `f` at [`BASE`] of `len` bytes, running straight on into
+/// the function `next`.
+fn falls_into_next(language: &str, compiler: &str, code: &[u8], len: u64) -> LoadedBinary {
+    let load_spec =
+        fission_core::architecture::BinaryLoadSpec::new("ELF", BASE, language, compiler, "test");
+    let function = |name: &str, address: u64, size: u64| FunctionInfo {
+        name: name.to_string(),
+        address,
+        size,
+        ..Default::default()
+    };
+    LoadedBinaryBuilder::new("fall.elf".to_string(), DataBuffer::Heap(code.to_vec()))
+        .format("ELF")
+        .is_64bit(language.contains(":64:"))
+        .entry_point(BASE)
+        .load_spec(load_spec)
+        .add_function(function("f", BASE, len))
+        .add_function(function("next", BASE + len, code.len() as u64 - len))
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: BASE,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture")
+}
+
+/// The code of `f`, which reports that it falls through into `next`.
+fn code_falling_into_next(image: &LoadedBinary) -> String {
+    let result = decompile_at(image, BASE);
+    let incomplete = result
+        .incomplete_lift
+        .unwrap_or_else(|| panic!("expected incomplete:\n{}", result.code));
+    assert_eq!(incomplete.cause, IncompleteLiftCause::DecodeLimit);
+    assert!(result.code.starts_with(WARNING), "{}", result.code);
+    result.code
+}
+
+/// A function whose last instruction is a conditional branch falls into the
+/// next one on one edge only. The tail call ended the branch's own block once,
+/// which left the taken edge out: the guard and its `return 77` were gone and
+/// `f` read as an unconditional `return next(a1, 100);`.
+#[test]
+fn a_guard_before_the_next_function_keeps_its_taken_path() {
+    let code: &[u8] = &[
+        0xeb, 0x06, // 0x1000: jmp 0x1008
+        0xb8, 0x4d, 0x00, 0x00, 0x00, // 0x1002: mov eax, 77
+        0xc3, // 0x1007: ret
+        0x48, 0x85, 0xff, // 0x1008: test rdi, rdi
+        0x48, 0xc7, 0xc6, 0x64, 0x00, 0x00, 0x00, // 0x100b: mov rsi, 100
+        0x74, 0xee, // 0x1012: je 0x1002
+        0x48, 0x8d, 0x04, 0x37, // 0x1014: next: lea rax, [rdi + rsi]
+        0xc3, // 0x1018: ret
+    ];
+    let code = code_falling_into_next(&falls_into_next("x86:LE:64:default", "gcc", code, 0x14));
+    assert!(code.contains("if ("), "{code}");
+    assert!(code.contains("return 77;"), "{code}");
+    assert!(code.contains("next(a1, 100)"), "{code}");
+}
+
+/// The same where the taken edge is a loop's back edge, on two ISAs.
+#[test]
+fn a_loop_before_the_next_function_stays_a_loop() {
+    let x86: &[u8] = &[
+        0x89, 0x74, 0xb7, 0xfc, // 0x1000: mov [rdi + rsi*4 - 4], esi
+        0x48, 0xff, 0xce, // 0x1004: dec rsi
+        0x75, 0xf7, // 0x1007: jne 0x1000
+        0x31, 0xc0, // 0x1009: next: xor eax, eax
+        0xc3, // 0x100b: ret
+    ];
+    let a64: Vec<u8> = [
+        0xb800_4401_u32, // 0x1000: str w1, [x0], #4
+        0xf100_0421,     // 0x1004: subs x1, x1, #1
+        0x54ff_ffc1,     // 0x1008: b.ne 0x1000
+        0x5280_0020,     // 0x100c: next: mov w0, #1
+        0xd65f_03c0,     // 0x1010: ret
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    for image in [
+        falls_into_next("x86:LE:64:default", "gcc", x86, 9),
+        falls_into_next("AARCH64:LE:64:v8A", "default", &a64, 0xc),
+    ] {
+        let code = code_falling_into_next(&image);
+        assert!(
+            ["for (", "while ("].iter().any(|kw| code.contains(kw)),
+            "the loop is gone:\n{code}"
+        );
+        assert!(code.contains("next("), "{code}");
+    }
+}
+
+/// A conditional move is an instruction with a branch too: `next` gets the
+/// merged value of its first argument, not the moved one, and is called on both
+/// paths. x86 skips the move by address, MIPS by a count of operations.
+#[test]
+fn a_conditional_move_before_the_next_function_guards_only_itself() {
+    let x86: &[u8] = &[
+        0x48, 0xc7, 0xc6, 0x64, 0x00, 0x00, 0x00, // 0x1000: mov rsi, 100
+        0x48, 0x85, 0xff, // 0x1007: test rdi, rdi
+        0x48, 0x0f, 0x44, 0xfe, // 0x100a: cmove rdi, rsi
+        0x48, 0x8d, 0x04, 0x37, // 0x100e: next: lea rax, [rdi + rsi]
+        0xc3, // 0x1012: ret
+    ];
+    let mips: &[u8] = &[
+        0x24, 0x05, 0x00, 0x64, // 0x1000: li a1, 100
+        0x00, 0xa4, 0x20, 0x0a, // 0x1004: movz a0, a1, a0
+        0x03, 0xe0, 0x00, 0x08, // 0x1008: next: jr ra
+        0x00, 0x85, 0x10, 0x21, // 0x100c: addu v0, a0, a1
+    ];
+    for image in [
+        falls_into_next("x86:LE:64:default", "gcc", x86, 0xe),
+        falls_into_next("MIPS:BE:32:default", "default", mips, 8),
+    ] {
+        let code = code_falling_into_next(&image);
+        assert!(code.contains("return next("), "{code}");
+        assert!(code.contains(", 100)"), "{code}");
+        assert!(!code.contains("next(100"), "{code}");
+    }
+}
+
+/// `cmp r0,#0; blt 1f; add r0,r0,r1; bx lr; 1: bl die; .word 0x00012344;
+/// next: mov r0,#1; bx lr; die: bx r3` -- the pool word behind the call decodes
+/// as a conditional `and` and seems to run on into `next`. Nothing proves that
+/// `die` does not return, but the word is only code if it does: the body once
+/// read `if (a1 < 0) { die(); return next(a1); }`, and with a merged tail the
+/// call and the branch were gone altogether.
+#[test]
+fn a_literal_pool_behind_a_call_does_not_run_into_the_next_function() {
+    let image = arm_image(
+        &[
+            0xe350_0000,
+            0xba00_0001,
+            0xe080_0001,
+            ARM_RETURNS,
+            0xeb00_0002,
+            0x0001_2344,
+            0xe3a0_0001,
+            ARM_RETURNS,
+            0xe12f_ff13,
+        ],
+        &[("f", BASE, 0x18), ("next", 0x1018, 8), ("die", 0x1020, 4)],
+        &[],
+    );
+    let code = code_falling_into_next(&image);
+    assert!(!code.contains("next("), "{code}");
+    assert!(code.contains("die("), "{code}");
+}
+
+/// `cmp r0,#0; blne log; mov r1,#100; next: add r0,r0,r1; bx lr; log: bx r3` --
+/// a call that is skipped on one path does not put the code behind it in doubt.
+#[test]
+fn a_conditional_call_before_the_next_function_does_not_hide_the_fall_through() {
+    let image = arm_image(
+        &[
+            0xe350_0000,
+            0x1b00_0002,
+            0xe3a0_1064,
+            0xe080_0001,
+            ARM_RETURNS,
+            0xe12f_ff13,
+        ],
+        &[("f", BASE, 0xc), ("next", 0x100c, 8), ("log", 0x1014, 4)],
+        &[],
+    );
+    let code = code_falling_into_next(&image);
+    assert!(code.contains("log("), "{code}");
+    assert!(code.contains("next("), "{code}");
 }
