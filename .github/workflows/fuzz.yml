@@ -1,7 +1,7 @@
 name: Fuzz
 
-# Fuzzing is not a gate: a run finds what it finds in its time budget, so it
-# runs on a schedule and reports into an issue instead of turning a push red.
+# Nightly campaigns are discovery-only and report-only. Pull requests changing
+# fission-wasm also run fixed-seed, bounded smokes against its two new targets.
 on:
   pull_request:
     paths:
@@ -67,8 +67,10 @@ jobs:
           # binary target is seeded from the shared synthetic ELF fixture.
           - target: fuzz_wasm_request
             crate_dir: crates/fission-wasm
+            timeout: 10
           - target: fuzz_wasm_binary
             crate_dir: crates/fission-wasm
+            timeout: 10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -220,6 +222,39 @@ jobs:
       - name: Build fuzz target
         working-directory: crates/fission-wasm
         run: cargo fuzz build ${{ matrix.target }}
+
+      - name: Seed fuzz smoke corpus
+        working-directory: crates/fission-wasm
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          corpus="fuzz/corpus/${TARGET}"
+          mkdir -p "$corpus"
+          if [ "$TARGET" = fuzz_wasm_request ]; then
+            cp "fuzz/seeds/${TARGET}/"* "$corpus"/
+          elif [ "$TARGET" = fuzz_wasm_binary ]; then
+            cp ../fission-dir/fixtures/ground_truth_fixture.elf \
+              "$corpus/ground_truth_fixture.elf"
+          else
+            echo "unexpected target: $TARGET" >&2
+            exit 1
+          fi
+
+      - name: Run bounded fuzz smoke
+        working-directory: crates/fission-wasm
+        env:
+          TARGET: ${{ matrix.target }}
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run "$TARGET" -- \
+            -runs=1000 \
+            -max_total_time=30 \
+            -max_len=65536 \
+            -timeout=10 \
+            -seed=1 \
+            -print_final_stats=1
 
   # Report-only: each crash input as a Sentry event (reusable-sentry-defects.yml).
   sentry-defects:

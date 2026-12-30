@@ -78,7 +78,7 @@ in the nightly matrix yet.
 | fission-slacomp | Bounded SLEIGH grammar fragments, no external includes | Planned |
 | fission-static | Synthetic functions: graph and range invariants | Planned |
 | fission-sym | Small bounded symbolic states: path constraints and budget classification | Planned |
-| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | PR build; scheduled, smoke not run |
+| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | PR build and fixed-seed smoke; scheduled |
 | fission-sleigh/specs | Resource-only member: assess deterministic spec manifest/lookup contract; no empty harness | Planned |
 | xtask | Pure command/config parsing without dispatching commands or changing files | Planned |
 
@@ -95,5 +95,5 @@ in the nightly matrix yet.
 
 The scheduled workflow now runs nine targets: the original seven plus the
 WASM request and binary boundaries. Pull requests that change `fission-wasm`
-also build both new fuzz targets; the bounded fuzz smoke campaign remains
-unrun in this change.
+also build both new fuzz targets and run a fixed-seed smoke capped at 1,000
+inputs or 30 seconds per target.
