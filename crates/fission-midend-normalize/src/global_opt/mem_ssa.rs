@@ -613,6 +613,16 @@ pub fn build_mem_ssa(func: &PreHirFunction) -> MemSsa {
         .map(|binding| binding.name.clone())
         .collect();
     let mut builder = Builder::new(pointer_vars);
+    // An address a declaration takes is as reachable as one the body takes. The
+    // slot pass moves `&buf + 16` into an alias's initializer, after which no
+    // statement names it, yet every access through the alias reaches `buf`.
+    // Only the addresses are collected: an initializer is not a program point,
+    // so it adds no def or use.
+    for binding in func.params.iter().chain(func.locals.iter()) {
+        if let Some(initializer) = &binding.initializer {
+            super::licm::collect_address_taken_in_expr(initializer, &mut builder.escaped);
+        }
+    }
     builder.scan_stmts(&func.body);
     builder.finish()
 }

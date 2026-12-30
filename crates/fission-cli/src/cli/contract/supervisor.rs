@@ -1,7 +1,7 @@
 //! Contract-mode supervisor: re-executes the CLI, captures its output, and
 //! writes the `--contract v1` envelope and exit code.
 
-use super::errors;
+use super::errors::{self, MEMBER_SELECTION_FAILED};
 use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX, RECORD_NONCE_ENV, WARNING_RECORD_PREFIX};
 use crate::cli::build_identity::build_identity;
 use fission_core::resource_manifest::BuildIdentity;
@@ -511,6 +511,12 @@ fn build_success_envelope(
     if outcome.is_none() && partly_lifted && fail_on_partial {
         outcome = Some(("partial_failure", "some functions were only partly lifted"));
     }
+    // `model`, and `info` on a model file, say how much of it was analyzed.
+    let partly_analyzed =
+        matches!(command, "model" | "info") && data["coverage"]["state"] == "incomplete";
+    if outcome.is_none() && partly_analyzed && fail_on_partial {
+        outcome = Some(("partial_failure", "the model file was only partly analyzed"));
+    }
     if let Some((code, message)) = outcome {
         map.insert("ok".into(), json!(false));
         map.insert("data".into(), data);
@@ -556,7 +562,7 @@ fn build_error_envelope(
         "message": message,
         "retryable": info.retryable,
     });
-    if let Some(hint) = hint_for(info.code) {
+    if let Some(hint) = hint_for(info.code, message) {
         error["hint"] = json!(hint);
     }
     if !context.is_null() {
@@ -566,7 +572,7 @@ fn build_error_envelope(
     (map, info.kind.exit_code())
 }
 
-fn hint_for(code: &str) -> Option<&'static str> {
+fn hint_for(code: &str, message: &str) -> Option<&'static str> {
     match code {
         "usage_error" => Some("Run the command with --help for its arguments."),
         "json_required" => Some("Add --json to the command."),
@@ -577,6 +583,15 @@ fn hint_for(code: &str) -> Option<&'static str> {
         "function_timeout" => Some("Retry with a larger --timeout-ms."),
         "input_unsupported_format" => Some(
             "The file is not a loadable executable; use --language for raw images, or unpack/extract it first.",
+        ),
+        "input_is_model" if message.starts_with(MEMBER_SELECTION_FAILED) => Some(
+            "Extract the member, then run `model` on the extracted file; a model file inside an archive or a compressed file is not read where it is.",
+        ),
+        "input_is_model" => Some(
+            "Inspect it with `model <file>`, or summarize it with `info <file>`; a model file has no code to decompile.",
+        ),
+        "input_not_a_model" => Some(
+            "`model` takes a GGUF, safetensors, pickle, PyTorch or ONNX file, or an archive one comes in; for a program use `info`.",
         ),
         "function_not_found" => Some("List the names and addresses with `list <binary> --json`."),
         "function_ambiguous" => Some("Pick one address and pass it with --addr."),

@@ -396,13 +396,25 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != b.size || !matches!(a.size, 4 | 8) {
+                if a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8) {
                     return false;
                 }
                 if !self.load_vn(a, A64Reg::X9) || !self.load_vn(b, A64Reg::X10) {
                     return false;
                 }
-                let is_32 = a.size == 4;
+                if a.size < 4 && op.opcode == PcodeOpcode::IntCarry {
+                    self.emitter.add_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                    self.emitter.lsr_imm(A64Reg::X9, A64Reg::X9, a.size * 8);
+                    self.emitter.mov_r64_imm64(A64Reg::X10, 1);
+                    self.emitter.and_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+                    return self.store_vn(out, A64Reg::X9);
+                }
+                if a.size < 4 {
+                    let shift = (4 - a.size) * 8;
+                    self.emitter.lsl_imm(A64Reg::X9, A64Reg::X9, shift);
+                    self.emitter.lsl_imm(A64Reg::X10, A64Reg::X10, shift);
+                }
+                let is_32 = a.size <= 4;
                 let cond = match op.opcode {
                     PcodeOpcode::IntCarry => {
                         if is_32 {
@@ -1469,5 +1481,77 @@ mod tests {
         assert_eq!(ctx.regs[2], 0x1234_5678_9ABC_DEF0);
         assert_eq!(ctx.regs[3] & 0xFF, 1);
         assert_eq!(ctx.regs[4] & 0xFF, 1);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn live_aarch64_narrow_carry_scarry_sborrow_1_and_2_byte() {
+        let mut engine = crate::JitEngine::new(256 * 1024, 2, 1, 3).unwrap();
+        let reg = |off: u64, size: u32| Varnode {
+            space_id: 2,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |opcode, inputs, output| PcodeOp {
+            opcode,
+            inputs,
+            output,
+            address: 0x7800,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+
+        let cases: Vec<(PcodeOpcode, u32, u64, u64, u64)> = vec![
+            // 1-byte IntCarry
+            (PcodeOpcode::IntCarry, 1, 0xFF, 0x01, 1),
+            (PcodeOpcode::IntCarry, 1, 0x7F, 0x01, 0),
+            // 1-byte IntSCarry
+            (PcodeOpcode::IntSCarry, 1, 0x7F, 0x01, 1),
+            (PcodeOpcode::IntSCarry, 1, 0x80, 0xFF, 1),
+            (PcodeOpcode::IntSCarry, 1, 0x80, 0x01, 0),
+            // 1-byte IntSBorrow
+            (PcodeOpcode::IntSBorrow, 1, 0x80, 0x01, 1),
+            (PcodeOpcode::IntSBorrow, 1, 0x7F, 0xFF, 1),
+            (PcodeOpcode::IntSBorrow, 1, 0x00, 0x01, 0),
+            // 2-byte IntCarry / IntSCarry / IntSBorrow
+            (PcodeOpcode::IntCarry, 2, 0xFFFF, 0x0001, 1),
+            (PcodeOpcode::IntCarry, 2, 0x7FFF, 0x0001, 0),
+            (PcodeOpcode::IntSCarry, 2, 0x7FFF, 0x0001, 1),
+            (PcodeOpcode::IntSCarry, 2, 0x8000, 0xFFFF, 1),
+            (PcodeOpcode::IntSBorrow, 2, 0x8000, 0x0001, 1),
+            (PcodeOpcode::IntSBorrow, 2, 0x0000, 0x0001, 0),
+        ];
+
+        let mut ops = Vec::with_capacity(cases.len());
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 100;
+        for (i, &(opcode, sz, a, b, _)) in cases.iter().enumerate() {
+            ctx.regs[16 + i] = a;
+            ctx.regs[32 + i] = b;
+            ops.push(op(
+                opcode,
+                vec![
+                    reg(((16 + i) * 8) as u64, sz),
+                    reg(((32 + i) * 8) as u64, sz),
+                ],
+                Some(reg((i * 8) as u64, 1)),
+            ));
+        }
+        engine
+            .compile_and_install(0x7800, &ops, 0x7880, ops.len() as i32)
+            .unwrap();
+        assert_eq!(
+            engine.run_block(0x7800, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        for (i, &(opcode, sz, a, b, want)) in cases.iter().enumerate() {
+            assert_eq!(
+                ctx.regs[i] & 0xFF,
+                want,
+                "case {i}: {opcode:?} size={sz} a=0x{a:X} b=0x{b:X}"
+            );
+        }
     }
 }

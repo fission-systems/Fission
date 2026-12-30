@@ -1830,7 +1830,8 @@ impl Emulator {
             return Ok(());
         }
         let os = std::sync::Arc::clone(&self.os);
-        let syscall_entry = self.is_syscall_entry(&userop_name, input_vals);
+        let syscall_entry = self.is_syscall_entry(&userop_name, input_vals)
+            && !(userop_name == "sysenter" && self.state.system_ram.is_some());
         let result = if syscall_entry {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);

@@ -1894,10 +1894,11 @@ fn a_widened_unsigned_constant_is_not_spelled_as_a_negative_number() {
         bits: 128,
         signed: false,
     };
-    let cast = |to: &NirType| HirExpr::Cast {
+    let cast_of = |value, to: &NirType| HirExpr::Cast {
         ty: to.clone(),
-        expr: Box::new(HirExpr::Const(-1, u64_ty())),
+        expr: Box::new(HirExpr::Const(value, u64_ty())),
     };
+    let cast = |to: &NirType| cast_of(-1, to);
     let hir = HirFunction::default();
     let ctx = PrintCtx::build(&hir);
     for (ty, expected) in [
@@ -1915,6 +1916,19 @@ fn a_widened_unsigned_constant_is_not_spelled_as_a_negative_number() {
         assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
     }
     assert_eq!(print_expr(&cast(&u64_ty())), "(unsigned long long)-1");
+    // The dividend of `cqo; idiv` with a constant in rax.
+    let i128 = NirType::Int {
+        bits: 128,
+        signed: true,
+    };
+    for (value, expected) in [
+        (-7, "(__int128)-7"),
+        (i64::MIN, "(__int128)(-9223372036854775807LL - 1)"),
+    ] {
+        let expr = cast_of(value, &i128);
+        assert_eq!(print_expr_prec(&expr, 0, 0), expected);
+        assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
+    }
 }
 
 #[test]

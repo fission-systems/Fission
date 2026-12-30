@@ -285,12 +285,17 @@ impl Scalar {
 }
 
 /// One printed expression: its text, the precedence of its outermost operator,
-/// and what C reads it as when that is an integer.
+/// and what C reads it as.
 #[derive(Debug, Clone)]
 pub(super) struct Printed {
     pub(super) text: String,
     pub(super) prec: u8,
+    /// The integer C reads, when the expression is one.
     pub(super) scalar: Option<Scalar>,
+    /// The type C gives the text, when it is a pointer.
+    pub(super) pointer: Option<CPointer>,
+    /// What a result converted back to `pointer` was computed as in bytes.
+    pub(super) bytes: Option<Box<Printed>>,
 }
 
 impl Printed {
@@ -299,6 +304,22 @@ impl Printed {
             text: text.into(),
             prec,
             scalar: None,
+            pointer: None,
+            bytes: None,
+        }
+    }
+
+    pub(super) fn pointing(mut self, pointer: Option<CPointer>) -> Self {
+        self.pointer = pointer;
+        self
+    }
+
+    /// The byte form of a result that was converted back to a pointer, for a
+    /// consumer that converts it again or steps it further.
+    pub(super) fn unconverted(mut self) -> Self {
+        match self.bytes.take() {
+            Some(bytes) => *bytes,
+            None => self,
         }
     }
 
@@ -339,6 +360,8 @@ impl Printed {
             text: format!("({name}){}", self.at(110)),
             prec: 110,
             scalar: Some(Scalar::held(c, bits, sign)),
+            pointer: None,
+            bytes: None,
         }
     }
 
@@ -416,6 +439,27 @@ impl Printed {
         );
         if signed && let Some(value) = &mut self.scalar {
             value.sign = Some(true);
+        }
+        self
+    }
+
+    /// For a cast to `ty`, which an unsigned load has to fill with zeros. Up to
+    /// a register's width the cast may be the lift's own (a 32-bit write clears
+    /// the rest of a 64-bit register), and the declared pointee knows better;
+    /// no write reaches past one, so a wider cast is there to do it.
+    pub(super) fn zero_filled_for(mut self, ty: &NirType, node: &HirExpr) -> Self {
+        let wide = matches!(ty, NirType::Int { bits, signed: false } if *bits > 64);
+        let (HirExpr::Load { ty: tag, .. }
+        | HirExpr::Index { elem_ty: tag, .. }
+        | HirExpr::FieldAccess { ty: tag, .. }) = node
+        else {
+            return self;
+        };
+        if wide
+            && matches!(tag, NirType::Int { signed: false, .. })
+            && let Some(value) = &mut self.scalar
+        {
+            value.sign = Some(false);
         }
         self
     }

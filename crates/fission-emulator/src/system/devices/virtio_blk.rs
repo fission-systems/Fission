@@ -43,6 +43,20 @@ const VIRTIO_BLK_S_OK: u8 = 0;
 const VIRTIO_BLK_S_IOERR: u8 = 1;
 const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
+/// Upper bound on a single VirtIO block descriptor transfer (16 MiB) to prevent
+/// untrusted/corrupt guest descriptors from OOM-crashing the host.
+const MAX_DMA_DESC_BYTES: usize = 16 * 1024 * 1024;
+
+fn blk_range_in_bounds(sector_count: u64, cur_sector: u64, len: usize) -> bool {
+    if len == 0 || len > MAX_DMA_DESC_BYTES || !len.is_multiple_of(SECTOR_SIZE) {
+        return false;
+    }
+    let sectors = (len / SECTOR_SIZE) as u64;
+    cur_sector
+        .checked_add(sectors)
+        .is_some_and(|end| end <= sector_count)
+}
+
 /// Cleanroom VirtIO-MMIO v2 block device.
 pub struct VirtioBlk {
     disk: Box<dyn BlockBackend>,
@@ -127,9 +141,13 @@ impl VirtioBlk {
     }
 
     fn exec_chain(&mut self, bus: &mut SystemBus, head: u16) -> u32 {
+        let qsz = self.queue_num as u16;
         let mut chain = Vec::with_capacity(4);
         let mut idx = head;
         for _ in 0..32 {
+            if idx >= qsz {
+                return 0;
+            }
             let d_addr = self.queue_desc + u64::from(idx) * 16;
             let addr = bus.read_phys_u64(d_addr);
             let len = bus.read_phys_u32(d_addr + 8);
@@ -155,13 +173,16 @@ impl VirtioBlk {
                 let mut total = 0u32;
                 let mut ok = true;
                 for &(data_addr, data_len) in &chain[1..chain.len() - 1] {
-                    let mut buf = vec![0u8; data_len as usize];
-                    if data_len as usize % SECTOR_SIZE == 0
-                        && self.disk.read_sectors(cur_sector, &mut buf).is_ok()
+                    let len = data_len as usize;
+                    if !blk_range_in_bounds(self.disk.sector_count(), cur_sector, len) {
+                        ok = false;
+                        break;
+                    }
+                    let mut buf = vec![0u8; len];
+                    if self.disk.read_sectors(cur_sector, &mut buf).is_ok()
                         && bus.write_phys_bytes(data_addr, &buf).is_ok()
                     {
-                        cur_sector =
-                            cur_sector.saturating_add((data_len as usize / SECTOR_SIZE) as u64);
+                        cur_sector = cur_sector.saturating_add((len / SECTOR_SIZE) as u64);
                         total = total.saturating_add(data_len);
                     } else {
                         ok = false;
@@ -178,13 +199,16 @@ impl VirtioBlk {
                 let mut cur_sector = sector;
                 let mut ok = true;
                 for &(data_addr, data_len) in &chain[1..chain.len() - 1] {
-                    let mut buf = vec![0u8; data_len as usize];
-                    if data_len as usize % SECTOR_SIZE == 0
-                        && bus.read_phys_bytes(data_addr, &mut buf).is_ok()
+                    let len = data_len as usize;
+                    if !blk_range_in_bounds(self.disk.sector_count(), cur_sector, len) {
+                        ok = false;
+                        break;
+                    }
+                    let mut buf = vec![0u8; len];
+                    if bus.read_phys_bytes(data_addr, &mut buf).is_ok()
                         && self.disk.write_sectors(cur_sector, &buf).is_ok()
                     {
-                        cur_sector =
-                            cur_sector.saturating_add((data_len as usize / SECTOR_SIZE) as u64);
+                        cur_sector = cur_sector.saturating_add((len / SECTOR_SIZE) as u64);
                     } else {
                         ok = false;
                         break;
@@ -418,11 +442,73 @@ mod tests {
         assert_eq!(out_a, seg_a);
         assert_eq!(out_b, seg_b);
 
+        // Oversized descriptor length must return IOERR without host OOM allocation,
+        // and out-of-range descriptor index must abort cleanly.
+        bus.write_phys_u32(req, VIRTIO_BLK_T_IN);
+        write_desc(&mut bus, 1, data, u32::MAX, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(&mut bus, 2, status, 1, 0, 0);
+        bus.write_phys_u16(avail + 12, 0);
+        bus.write_phys_u16(avail + 2, 5);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+        assert_eq!(bus.read_phys_u8(status), VIRTIO_BLK_S_IOERR);
+
+        bus.write_phys_u16(avail + 14, 99);
+        bus.write_phys_u16(avail + 2, 6);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+
         // Device reset deasserts pending IRQ.
         let _ = dev.poll_irqs();
         dev.mmio_write(REG_STATUS, 4, 0);
         let irqs = dev.poll_irqs();
         assert_eq!(irqs.len(), 1);
         assert!(!irqs[0].asserted);
+    }
+
+    #[test]
+    fn virtio_blk_rejects_out_of_range_sector_without_allocating() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut dev = VirtioBlk::new(Box::new(MemoryDisk::new(8)), 10);
+        let desc = 0x1000u64;
+        let avail = 0x2000u64;
+        let used = 0x3000u64;
+        let req = 0x4000u64;
+        let data = 0x5000u64;
+        let status = 0x9000u64;
+        let write_desc =
+            |b: &mut SystemBus, idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+                let off = desc + idx * 16;
+                b.write_phys_u64(off, addr);
+                b.write_phys_u32(off + 8, len);
+                b.write_phys_u16(off + 12, flags);
+                b.write_phys_u16(off + 14, next);
+            };
+
+        dev.mmio_write(REG_QUEUE_NUM, 4, 8);
+        dev.mmio_write(REG_QUEUE_DESC_LO, 4, desc);
+        dev.mmio_write(REG_QUEUE_DRIVER_LO, 4, avail);
+        dev.mmio_write(REG_QUEUE_DEVICE_LO, 4, used);
+        dev.mmio_write(REG_QUEUE_READY, 4, 1);
+
+        // Request 16 MiB starting at sector 4 on an 8-sector (4 KiB) disk -> IOERR.
+        bus.write_phys_u32(req, VIRTIO_BLK_T_IN);
+        bus.write_phys_u64(req + 8, 4);
+        write_desc(&mut bus, 0, req, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(&mut bus, 1, data, 16 * 1024 * 1024, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(&mut bus, 2, status, 1, 0, 0);
+        bus.write_phys_u16(avail + 4, 0);
+        bus.write_phys_u16(avail + 2, 1);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+        assert_eq!(bus.read_phys_u8(status), VIRTIO_BLK_S_IOERR);
+
+        // u64-overflowing sector on WRITE -> IOERR.
+        bus.write_phys_u32(req, VIRTIO_BLK_T_OUT);
+        bus.write_phys_u64(req + 8, u64::MAX);
+        write_desc(&mut bus, 1, data, SECTOR_SIZE as u32, VIRTQ_DESC_F_NEXT, 2);
+        bus.write_phys_u16(avail + 6, 0);
+        bus.write_phys_u16(avail + 2, 2);
+        bus.write_phys_u8(status, 0xFF);
+        assert_eq!(dev.process_queue(&mut bus), 1);
+        assert_eq!(bus.read_phys_u8(status), VIRTIO_BLK_S_IOERR);
     }
 }

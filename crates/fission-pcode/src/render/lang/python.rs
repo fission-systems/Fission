@@ -1168,7 +1168,7 @@ impl<'a> PyEmitter<'a> {
             HirExpr::Unary {
                 op, expr: inner, ..
             } => self.unary(*op, inner),
-            HirExpr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs),
+            HirExpr::Binary { op, lhs, rhs, ty } => self.binary(*op, lhs, rhs, ty),
             HirExpr::Select {
                 cond,
                 then_expr,
@@ -1293,10 +1293,10 @@ impl<'a> PyEmitter<'a> {
         }
     }
 
-    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr) -> V {
+    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr, node: &NirType) -> V {
         let left = self.expr(lhs);
         let right = self.expr(rhs);
-        match arith(op, left.ty, right.ty) {
+        match arith(op, left.ty, right.ty, node) {
             Arith::Logical => {
                 let left = self.truth(left);
                 let right = self.truth(right);
@@ -1327,10 +1327,11 @@ impl<'a> PyEmitter<'a> {
                     true,
                 )
             }
-            Arith::PtrStep { ptr, ptr_on_left } => {
-                let Scalar::Ptr { stride } = ptr else {
-                    unreachable!("a pointer step steps a pointer")
-                };
+            Arith::PtrStep {
+                ptr,
+                stride,
+                ptr_on_left,
+            } => {
                 let negate = op == HirBinaryOp::Sub;
                 if ptr_on_left {
                     let pointer = self.conv(left, ptr);

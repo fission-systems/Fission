@@ -103,7 +103,7 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
   - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
   - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
-- **#3298–#3321 (all merged to `main`):**
+- **#3298–#3381 (all merged to `main`):**
   - **#3298–#3299:** 16 MiB UEFI heap floor on `>= 32 MiB` RAM (reserving 15 MiB for `bootmgfw.efi`), removed 4 MiB cap, `hlt` return sentinel, and `EfiAllocateType::Address` full interval-overlap guard; full stack `#3215`–`#3299` merged (`e415e40c6`).
   - **#3300:** Paged `CR0.PG=1` `Load`/`Store` TBs inside opt-in JIT (`PagedJitState`/`PagedJitOutcome`), cross-page pre-translation, physical SMC guard (catches higher-half virtual-alias writes), and exact `#PF` undo-log rollback.
   - **#3301:** Native direct `Call` chaining and inline `IBTC` dispatch for `CallInd`/`BranchInd`/`Return` across both `x86_64` and `aarch64` backends (`1,000`-iteration `call`/`callind`/`ret` loop under 4-level PML4 in `<= 25` bursts; `quick-release` runs all 8 full-system JIT tests in `0.08s`).
@@ -119,7 +119,40 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
   - **#3316 (`5f70d65c0`):** Fixed narrow `IntSRight` sign-extension, dirty narrow `IntRight` constant masking, and `>= 64` shift-count guards across both `fission-jit` backends.
   - **#3317 (`7340e25fa`):** Wired `PcMachine::smp: SmpCluster` and `route_pending_ipis()` into `route_irqs()`/`tick_and_route()` so live guest `INIT`/`SIPI`/`Fixed` IPIs reach APs and BSP broadcasts.
   - **#3318 (`246a1670f`):** Multiboot1 §3.2 flat 32-bit `DS`/`ES`/`FS`/`GS`/`SS` (`0x10`, `0xC092`) and `CR4 = 0`.
-  - **#3319 (`04c5c7757`):** Canonical narrow constant masking (`mask_const`), `SubPiece` `skip >= a.size` bounds guard, and `Piece` lowering (`<= 8 B`) on both `fission-jit` backends (`fission-jit` **24/24**).
+  - **#3319 (`04c5c7757`):** Canonical narrow constant masking (`mask_const`), `SubPiece` `skip >= a.size` bounds guard, and `Piece` lowering (`<= 8 B`) on both `fission-jit` backends.
   - **#3320 (`7ffa17ebd`):** `IA32_MCG_CAP` (`0x179`), `IA32_MCG_STATUS` (`0x17A`), and all 11 fixed-range MTRR MSRs (`0x250`, `0x258..=0x259`, `0x268..=0x26F`) matching advertised CPUID `MCE`/`MCA` and `MTRRCAP.FIX=1`.
   - **#3321 (`30dcb056f`):** `IA32_XSS` (`0xDA0`), `CPUID.0DH:00H:ECX = 832` + `subleaf 2`, and `832`-byte `XSAVE` AVX area when `XCR0.AVX` is set.
+  - **#3323 (`e840848bc`):** ACPI `FADT[108] = 0x32` (`CENTURY`), `FADT[109..111] = 0x0002` (8042 PS/2), full-system `SYSENTER`/`SYSEXIT` routing fix (`interp.rs`) + handlers (`env.rs`).
+  - **#3324 (`e18045cc1`):** MMU TLB `dirty` bit tracking so write-after-read always sets `PTE.D` in memory.
+  - **#3325 (`af09680f5`):** Per-byte PCI BAR mask enforcement keeping unimplemented BARs hardwired `0` across 1/2/4-byte PIO/ECAM writes.
+  - **#3326 (`930d1a472`):** Linux `bzImage` initial page tables extended to full `0..4 GiB` identity map via three 1 GiB huge pages covering ECAM/GOP/IOAPIC/HPET/LAPIC.
+  - **#3328 (`b0b60d410`):** HPET `GEN_CONF.LEG_RT_CNF` (Timer 0→IRQ2, Timer 1→IRQ8) and `Tn_VAL_SET_CNF` auto-clear.
+  - **#3329 (`f9c6f2cfb`):** Bounded VirtIO-blk/VirtIO-net DMA descriptor allocations and ring index checks + pre-allocation AHCI sector-alignment guard.
+  - **#3330 (`e0e2108b7`):** NVMe `MDTS` (`128 KiB`) enforcement, `io_sq` `NSID == 1` validation, and `NVM_FLUSH` calling `disk.flush()`.
+  - **#3331 (`bbea00f4e`):** Flush `JitSession` whenever `ModeSwitcher::ensure_mode` transitions x86 decode width via `CS.L`/`CS.D` alone.
+  - **#3332 (`ababf5910`):** FAT32 `read_chain` `cluster < 2` underflow guard and directory-entry `cluster == 0` root alias.
+  - **#3333 (`9499a4707`):** UEFI `BlockIo::ReadBlocks` pre-allocation `16 MiB` and `[lba, lba + sectors)` bounds check.
+  - **#3335 (`6cb673274`):** Replaced bump-only UEFI `alloc_cursor` with first-fit `find_free_span` so `AnyPages` and `MaxAddress` reuse freed holes after `FreePages`/`FreePool`.
+  - **#3336 (`25be60ece`):** Canonicalized narrow constants via `mask_const` across x86-64 `fission-jit` `const op const` folding, `IntAnd` peephole elision, ALU `imm32`, and `cmp_imm32`.
+  - **#3337 (`8fc349075`):** Bounded GPT `entry_size <= 4096` and `checked_mul <= 4 MiB` before allocating the entry table buffer.
+  - **#3339 (`25c8bfdc5`):** Lowered 1-byte and 2-byte `IntCarry`/`IntSCarry`/`IntSBorrow` natively on both `x86_64` and `aarch64` `fission-jit` backends.
+  - **#3340 (`917dfb563`):** Wired `EFI_BOOT_SERVICES::CreateEventEx` (`+0x170`) and signaled `ExitBootServices`/`VirtualAddressChange` legacy and GUID event groups.
+  - **#3342 (`44c4b2721`):** Wired `EFI_RUNTIME_SERVICES::ConvertPointer` (`+0x40`) and parsed `EFI_MEMORY_DESCRIPTOR` arrays in `SetVirtualAddressMap`.
+  - **#3345 (`83f8ad454`):** Delivered asserted level-triggered I/O APIC GSIs when their redirection entry is unmasked.
+  - **#3346 (`0406ef430`):** Wired `BootServices::GetNextMonotonicCount` (`+0xE0`), `RuntimeServices::GetNextHighMonotonicCount` (`+0x60`), and non-null `EFI_UNSUPPORTED` stubs for `ConnectController`/`DisconnectController`/`SetTime`/`GetWakeupTime`/`SetWakeupTime`.
+  - **#3348 (`a8af9801a`):** Bounded PE32+ `BASERELOC` directory size (`<= 4 MiB`, within `size_of_image`) and `load_base.checked_add(reloc_rva)`.
+  - **#3351 (`c4d3f436d`):** Preserved full 32-bit x2APIC `MSR 0x830` (`ICR`) destination IDs instead of shifting `icr_hi >> 24`.
+  - **#3354 (`04bec155c`):** Bounded `RsSetVariable` (`<= 1 MiB`), `BlockIoWriteBlocks` (512-byte aligned, `<= 16 MiB`), and `block_write` sector range before allocating.
+  - **#3356 (`5b2eecc81`):** Tracked active `XCR0.AVX` in `CPUID.0DH:00H:EBX` (`576` vs `832`) via `CpuidProfile::xcr0` and `SystemEnv`.
+  - **#3359 (`5ed0604e4`):** Prechecked ATA LBA/sector bounds (`range_in_bounds`) before read buffer allocation and write `SR_DRQ` entry.
+  - **#3363 (`733e24645`):** Stopped `XRSTOR`/`XRSTOR64`/`XRSTORS` from overwriting `XCR0` with buffer header `xstate_bv` and switched `[addr + 512]` to `checked_add(512)`.
+  - **#3365 (`45670c194`):** Used `wrapping_add` for `SYSCALL`/`SYSRET`/`SYSENTER`/`SYSEXIT` `u16` segment selectors.
+  - **#3369 (`0f3da67ae`):** Preserved `WRITE`/`USER`/`FETCH` bits on long-mode `RSVD` `#PF` error codes and rejected reserved `PS` on `PML4E`/`PML5E` (`fission-jit` **26/26**, `fission-emulator --features jit --lib system::` **106/106**).
+  - **#3371 (`bfe10c7cc`):** Routed `IoApicDelivery::dest` and `MsiTarget::dest_apic_id` to target APs (waking `Halted` APs) via shared `PcMachine::raise_vector_on_apic`, and forwarded legacy PIT `IRQ0` to `IOAPIC GSI2` matching `MADT Type 2 ISO` (`system::machine::` **3/3**, `pit_irq0` **1/1**).
+  - **#3372 (`cbea4e4ac`):** Preserved `DualPic8259` `irr` on `ack_next_vector` for `ELCR` level-triggered master/slave IRQs until deasserted, and guarded non-paging `SystemBusJitIo::mmio_write` against invalid sizes (`pic8259::` **2/2**, `jit::` **4/4**).
+  - **#3374 (`01add42af`):** Fixed P0 16/32-bit interrupt stack pointer bug by selecting `SP`/`ESP`/`RSP` per `X86Mode` in `SystemRunner`, added 32-bit `iret_32` (intra- and inter-privilege `IRETD`), and switched interrupt frame addressing to `wrapping_add` (`interrupts::` **3/3**, `prot32_sw_int_and_iretd` **1/1**).
+  - **#3375 (`c5d367658`):** Prechecked AHCI PRDT LBA ranges (`prdt_range_in_bounds`) before allocating read/write DMA buffers and followed `TRB_LINK` descriptors on xHCI HID transfer rings via shared `follow_link_trb` (`ahci::` **2/2**, `xhci::` **4/4**).
+  - **#3377 (`bae3fbee3`):** Guarded VirtIO-net RX descriptor chain index against `qsz` (matching TX) and prechecked VirtIO-blk sector bounds (`blk_range_in_bounds`) before allocating DMA buffers (`virtio_net::` **2/2**, `virtio_blk::` **2/2**).
+  - **#3380 (`aab15920a`):** Added `Pit8254::release_irq0_pulse` so channel 0 emits a falling edge after firing, enabling repeated edge-triggered `IOAPIC GSI2` timer ticks (`pit8254::` **3/3**, `pit_irq0` **1/1**).
+  - **#3381 (`d60185e62`):** Implemented NVMe 1.4 `CC.SHN` shutdown notifications (`apply_cc`) flushing the backing disk and completing `CSTS.SHST = 2` (`nvme::` **3/3**).
 - **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).

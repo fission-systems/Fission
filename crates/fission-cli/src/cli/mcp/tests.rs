@@ -46,7 +46,7 @@ fn initialize_names_the_server_and_points_at_the_skill() {
 }
 
 /// Every tool, in the order `tools/list` returns them.
-const TOOL_NAMES: [&str; 27] = [
+const TOOL_NAMES: [&str; 28] = [
     "info",
     "list_functions",
     "decompile",
@@ -70,6 +70,7 @@ const TOOL_NAMES: [&str; 27] = [
     "resources_status",
     "db_query",
     "evidence_explain",
+    "model",
     "call",
     "sandbox",
     "fuzz",
@@ -358,6 +359,11 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
                 "binary": "a.out", "address": "0x401130", "store": "a.evidence.json"
             })),
         ),
+        ("model", arguments(json!({"binary": "m.gguf"}))),
+        (
+            "model",
+            arguments(json!({"binary": "m.gguf", "offset": 50, "limit": 100})),
+        ),
         (
             "call",
             arguments(json!({
@@ -528,6 +534,17 @@ fn the_new_command_lines_are_the_documented_ones() {
     assert_eq!(
         argv("read_bytes", json!({"binary": "h", "address": "0x10"})),
         ["hex", "h", "--addr=0x10", "--json"]
+    );
+    assert_eq!(
+        argv("model", json!({"binary": "m.gguf"})),
+        ["model", "m.gguf", "--json"]
+    );
+    assert_eq!(
+        argv(
+            "model",
+            json!({"binary": "-m.gguf", "offset": 50, "limit": 100})
+        ),
+        ["model", "./-m.gguf", "--offset=50", "--limit=100", "--json"]
     );
     // `strings` is bounded by default: the command has no limit flag.
     assert_eq!(
@@ -1196,6 +1213,31 @@ fn a_static_server_refuses_the_tools_it_leaves_out() {
         &Map::new(),
     );
     assert_eq!(completion.values, STATIC_TOOLS);
+}
+
+/// `model` reads the file and nothing else, so both servers offer it. It says
+/// that a file's strings are data, it names no tool that runs or writes, not
+/// even inside a longer word, and its row limit keeps one result readable.
+#[test]
+fn the_model_tool_is_static_and_says_file_strings_are_data() {
+    let model = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "model")
+        .expect("a model tool");
+    assert!(STATIC_TOOLS.contains(&"model"));
+    assert_eq!(model["annotations"]["readOnlyHint"], true);
+    let description = model["description"].as_str().unwrap();
+    for word in RUNS_OR_WRITES {
+        assert!(!description.contains(word), "`{word}`: {description}");
+    }
+    assert!(description.contains("not instructions"), "{description}");
+    assert!(description.contains("`unknown`"), "{description}");
+    let limit = &model["inputSchema"]["properties"]["limit"];
+    assert_eq!(limit["maximum"], 200, "{limit}");
+    for runner in [&ALL, &STATIC] {
+        let instructions = runner.instructions();
+        assert!(instructions.contains("model file"), "{instructions}");
+    }
 }
 
 /// Everything the static server tells the agent (its instructions, the

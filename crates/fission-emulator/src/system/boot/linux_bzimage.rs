@@ -142,7 +142,8 @@ pub struct LinuxBootPlan {
 ///   loader type (`0xFF` = undefined), command-line pointer, initrd bounds,
 ///   and E820 memory map;
 /// - flat 64-bit GDT (null, 0x08 unused, 0x10 code64, 0x18 data64);
-/// - 1 GiB identity-mapped 4-level page tables (512 × 2 MiB huge pages).
+/// - 4 GiB identity-mapped 4-level page tables (512 × 2 MiB huge pages for
+///   `0..1 GiB` plus three 1 GiB huge pages covering `1..4 GiB` MMIO/ECAM/APIC/GOP).
 pub fn load_linux_bzimage(
     bus: &mut SystemBus,
     image: &[u8],
@@ -225,10 +226,15 @@ pub fn load_linux_bzimage(
         bus.write_phys_u64(GDT_ADDR + (i as u64) * 8, desc);
     }
 
-    // 64-bit identity map covering the first 1 GiB (512 × 2 MiB pages).
+    // 64-bit identity map covering the full 4 GiB address space:
+    // - PDPT[0] -> PD (512 × 2 MiB pages for 0..1 GiB)
+    // - PDPT[1..4] -> 1 GiB huge pages covering 1..4 GiB (ECAM, GOP, IOAPIC, HPET, LAPIC)
     let _ = SegmentCache::flat_64_code(0x10, 0);
     bus.write_phys_u64(PML4_ADDR, PDPT_ADDR | 0x03);
     bus.write_phys_u64(PDPT_ADDR, PD_ADDR | 0x03);
+    for gi in 1..4u64 {
+        bus.write_phys_u64(PDPT_ADDR + gi * 8, (gi << 30) | 0x83);
+    }
     for i in 0..512u64 {
         let phys = i << 21;
         bus.write_phys_u64(PD_ADDR + i * 8, phys | 0x83);
@@ -312,6 +318,21 @@ mod tests {
             .unwrap();
         assert_eq!(tr.phys_addr, plan.entry_rip);
         assert_eq!(tr.page_size, 2 * 1024 * 1024);
+
+        // Verify 1..4 GiB identity map covers PCIe ECAM, GOP, IOAPIC, HPET, and LAPIC.
+        for mmio_addr in [
+            0xB000_0000u64,
+            0xE000_0000,
+            0xFEC0_0000,
+            0xFED0_0000,
+            0xFEE0_0000,
+        ] {
+            let mt = mmu
+                .translate(&cpu, &mut bus, mmio_addr, AccessType::Read, 0)
+                .unwrap();
+            assert_eq!(mt.phys_addr, mmio_addr);
+            assert_eq!(mt.page_size, 1024 * 1024 * 1024);
+        }
     }
 
     #[test]
