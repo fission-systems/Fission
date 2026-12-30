@@ -32,6 +32,11 @@ pub const EFI_GOP_GUID: [u8; 16] = [
     0xDE, 0xA9, 0x42, 0x90, 0xDC, 0x23, 0x38, 0x4A, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A,
 ];
 
+/// `EFI_LOADED_IMAGE_PROTOCOL_GUID` (`5B1B31A1-9562-11D2-8E3F-00A0C969723B`).
+pub const EFI_LOADED_IMAGE_GUID: [u8; 16] = [
+    0xA1, 0x31, 0x1B, 0x5B, 0x62, 0x95, 0xD2, 0x11, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
+];
+
 /// `EFI_MEMORY_DESCRIPTOR` size (UEFI 2.70 §7.2: 40B struct padded to 48B).
 pub const EFI_MEMORY_DESCRIPTOR_SIZE: usize = 48;
 pub const EFI_MEMORY_DESCRIPTOR_VERSION: u32 = 1;
@@ -148,6 +153,8 @@ pub struct UefiFirmware {
     memory_map: Vec<EfiMemoryDescriptor>,
     gop_addr: u64,
     pub gop: GopMode,
+    protocols: BTreeMap<[u8; 16], u64>,
+    pub virtual_address_map_set: bool,
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
     console: String,
 }
@@ -174,9 +181,16 @@ impl UefiFirmware {
             memory_map,
             gop_addr,
             gop,
+            protocols: BTreeMap::new(),
+            virtual_address_map_set: false,
             nvram: BTreeMap::new(),
             console: String::new(),
         }
+    }
+
+    /// Register a protocol interface address returned by `LocateProtocol`/`HandleProtocol`.
+    pub fn register_protocol(&mut self, guid: [u8; 16], iface_addr: u64) {
+        self.protocols.insert(guid, iface_addr);
     }
 
     pub fn console_output(&self) -> &str {
@@ -302,13 +316,24 @@ impl UefiFirmware {
         (EFI_SUCCESS, required, self.map_key)
     }
 
-    /// `EFI_BOOT_SERVICES::LocateProtocol`.
+    /// `EFI_BOOT_SERVICES::LocateProtocol` / `HandleProtocol` lookup.
     pub fn locate_protocol(&self, guid: &[u8; 16]) -> Result<u64, u64> {
         if *guid == EFI_GOP_GUID {
             Ok(self.gop_addr)
+        } else if let Some(&addr) = self.protocols.get(guid) {
+            Ok(addr)
         } else {
             Err(EFI_NOT_FOUND)
         }
+    }
+
+    /// `EFI_RUNTIME_SERVICES::SetVirtualAddressMap`.
+    pub fn set_virtual_address_map(&mut self) -> u64 {
+        if self.boot_services_active {
+            return EFI_UNSUPPORTED;
+        }
+        self.virtual_address_map_set = true;
+        EFI_SUCCESS
     }
 
     /// `EFI_BOOT_SERVICES::ExitBootServices` (requires exact current `map_key`).

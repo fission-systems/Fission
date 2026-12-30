@@ -33,6 +33,11 @@ pub enum UefiServiceId {
     BsLocateProtocol = 7,
     RsGetVariable = 8,
     RsSetVariable = 9,
+    BsHandleProtocol = 10,
+    BsStall = 11,
+    BsCopyMem = 12,
+    BsSetMem = 13,
+    RsSetVirtualAddressMap = 14,
 }
 
 impl UefiServiceId {
@@ -55,6 +60,11 @@ impl UefiServiceId {
             7 => Some(Self::BsLocateProtocol),
             8 => Some(Self::RsGetVariable),
             9 => Some(Self::RsSetVariable),
+            10 => Some(Self::BsHandleProtocol),
+            11 => Some(Self::BsStall),
+            12 => Some(Self::BsCopyMem),
+            13 => Some(Self::BsSetMem),
+            14 => Some(Self::RsSetVirtualAddressMap),
             _ => None,
         }
     }
@@ -168,8 +178,8 @@ pub fn install_uefi_dispatch_env(
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
     bus.load_phys_bytes(con_out, &co)?;
 
-    // EFI_BOOT_SERVICES (360 bytes covering up to LocateProtocol at +0x140).
-    let mut bs = [0u8; 360];
+    // EFI_BOOT_SERVICES (376 bytes covering up to SetMem at +0x168).
+    let mut bs = [0u8; 376];
     let bs_len = bs.len() as u32;
     bs[0..8].copy_from_slice(&EFI_BOOT_SERVICES_SIG.to_le_bytes());
     bs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
@@ -180,20 +190,29 @@ pub fn install_uefi_dispatch_env(
         (0x38, UefiServiceId::BsGetMemoryMap),
         (0x40, UefiServiceId::BsAllocatePool),
         (0x48, UefiServiceId::BsFreePool),
+        (0x98, UefiServiceId::BsHandleProtocol),
         (0xE8, UefiServiceId::BsExitBootServices),
+        (0xF8, UefiServiceId::BsStall),
         (0x140, UefiServiceId::BsLocateProtocol),
+        (0x160, UefiServiceId::BsCopyMem),
+        (0x168, UefiServiceId::BsSetMem),
     ];
     for (off, id) in bs_entries {
         bs[off..off + 8].copy_from_slice(&id.trap_addr().to_le_bytes());
     }
     bus.load_phys_bytes(boot_services, &bs)?;
 
-    // EFI_RUNTIME_SERVICES (128 bytes covering GetVariable +0x48, SetVariable +0x58).
+    // EFI_RUNTIME_SERVICES (128 bytes covering SetVirtualAddressMap +0x38, Get/SetVariable +0x48/+0x58).
     let mut rs = [0u8; 128];
     let rs_len = rs.len() as u32;
     rs[0..8].copy_from_slice(&EFI_RUNTIME_SERVICES_SIG.to_le_bytes());
     rs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     rs[12..16].copy_from_slice(&rs_len.to_le_bytes());
+    rs[0x38..0x40].copy_from_slice(
+        &UefiServiceId::RsSetVirtualAddressMap
+            .trap_addr()
+            .to_le_bytes(),
+    );
     rs[0x48..0x50].copy_from_slice(&UefiServiceId::RsGetVariable.trap_addr().to_le_bytes());
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
     bus.load_phys_bytes(runtime_services, &rs)?;
@@ -358,7 +377,72 @@ pub fn dispatch_uefi_call(
             }
             fw.set_variable(guid, &name, data)
         }
+        UefiServiceId::BsHandleProtocol => {
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            match fw.locate_protocol(&guid) {
+                Ok(iface) => {
+                    let _ = bus.write_phys_bytes(r8, &iface.to_le_bytes());
+                    EFI_SUCCESS
+                }
+                Err(status) => status,
+            }
+        }
+        UefiServiceId::BsStall => EFI_SUCCESS,
+        UefiServiceId::BsCopyMem => {
+            const MAX_MEMOP: usize = 64 * 1024 * 1024;
+            let len = r8 as usize;
+            if len > MAX_MEMOP {
+                return EFI_INVALID_PARAMETER;
+            }
+            let mut tmp = vec![0u8; len];
+            if len > 0 && bus.read_phys_bytes(rdx, &mut tmp).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            if len > 0 && bus.write_phys_bytes(rcx, &tmp).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
+        UefiServiceId::BsSetMem => {
+            const MAX_MEMOP: usize = 64 * 1024 * 1024;
+            let len = rdx as usize;
+            if len > MAX_MEMOP {
+                return EFI_INVALID_PARAMETER;
+            }
+            let fill = vec![r8 as u8; len];
+            if len > 0 && bus.write_phys_bytes(rcx, &fill).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
+        UefiServiceId::RsSetVirtualAddressMap => fw.set_virtual_address_map(),
     }
+}
+
+/// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) in guest RAM and register
+/// it under `EFI_LOADED_IMAGE_GUID` so `HandleProtocol(ImageHandle, ...)` succeeds.
+pub fn install_loaded_image_protocol(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    table_addr: u64,
+    system_table: u64,
+    image_base: u64,
+    image_size: u64,
+) -> Result<u64, BusError> {
+    let mut li = [0u8; 80];
+    li[0x00..0x04].copy_from_slice(&0x1000u32.to_le_bytes()); // EFI_LOADED_IMAGE_PROTOCOL_REVISION
+    li[0x10..0x18].copy_from_slice(&system_table.to_le_bytes());
+    li[0x40..0x48].copy_from_slice(&image_base.to_le_bytes());
+    li[0x48..0x50].copy_from_slice(&image_size.to_le_bytes());
+    bus.load_phys_bytes(table_addr, &li)?;
+    fw.register_protocol(
+        crate::system::boot::uefi_services::EFI_LOADED_IMAGE_GUID,
+        table_addr,
+    );
+    Ok(table_addr)
 }
 
 #[cfg(test)]
@@ -495,5 +579,131 @@ mod tests {
             EFI_SUCCESS
         );
         assert!(!fw.boot_services_active);
+    }
+
+    #[test]
+    fn handle_protocol_memops_and_set_virtual_address_map() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        let li_addr = install_loaded_image_protocol(
+            &mut fw,
+            &mut bus,
+            0x12_0000,
+            env.system_table,
+            0x10_0000,
+            0x5000,
+        )
+        .unwrap();
+        let guid_addr = 0x12_0100;
+        bus.write_phys_bytes(
+            guid_addr,
+            &crate::system::boot::uefi_services::EFI_LOADED_IMAGE_GUID,
+        )
+        .unwrap();
+        let out_ptr = 0x12_0200;
+
+        // HandleProtocol resolves EFI_LOADED_IMAGE_PROTOCOL_GUID.
+        let hp_fn = bus.read_phys_u64(env.boot_services + 0x98);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(hp_fn).unwrap(),
+                1,
+                guid_addr,
+                out_ptr,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(out_ptr), li_addr);
+        assert_eq!(bus.read_phys_u64(li_addr + 0x40), 0x10_0000);
+        assert_eq!(bus.read_phys_u64(li_addr + 0x48), 0x5000);
+
+        // SetMem + overlapping CopyMem.
+        let set_fn = bus.read_phys_u64(env.boot_services + 0x168);
+        let copy_fn = bus.read_phys_u64(env.boot_services + 0x160);
+        let stall_fn = bus.read_phys_u64(env.boot_services + 0xF8);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(set_fn).unwrap(),
+                0x13_0000,
+                8,
+                0xAB,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_bytes(0x13_0000, b"ABCDEFGH").unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(copy_fn).unwrap(),
+                0x13_0002,
+                0x13_0000,
+                6,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let mut got = [0u8; 8];
+        bus.read_phys_bytes(0x13_0000, &mut got).unwrap();
+        assert_eq!(&got, b"ABABCDEF");
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(stall_fn).unwrap(),
+                1000,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+
+        // SetVirtualAddressMap fails before ExitBootServices, succeeds after.
+        let vam_fn = bus.read_phys_u64(env.runtime_services + 0x38);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(vam_fn).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        );
+        let key = fw.map_key;
+        assert_eq!(fw.exit_boot_services(key), EFI_SUCCESS);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(vam_fn).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert!(fw.virtual_address_map_set);
     }
 }
