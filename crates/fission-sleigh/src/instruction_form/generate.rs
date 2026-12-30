@@ -295,7 +295,7 @@ fn check_alone(
 
 /// The values to try for one operand: all of a small domain; else both ends of
 /// each range, the powers of two in from each end, and a fixed draw.
-fn sample_indices(domain: &Domain) -> BTreeSet<u64> {
+pub(super) fn sample_indices(domain: &Domain) -> BTreeSet<u64> {
     let count = domain.count();
     let ranges = match domain {
         Domain::Integers(ranges)

@@ -610,3 +610,32 @@ fn other_constructors_in_a_region_fail() {
         .expect_err("the same operands, other constructors");
     assert!(matches!(failure.why, Why::Tree), "{failure}");
 }
+
+/// SLEIGH has an `sbfx` constructor of its own for a width of 1.
+#[test]
+fn a_number_that_selects_other_constructors_is_its_own_kind() {
+    const SBFX: Form = form(
+        "Sbfx",
+        "sbfx",
+        "{}, {}, #{}, #{}",
+        &[
+            Domain::Registers(X),
+            Domain::Registers(X),
+            Domain::Integers(&[Range {
+                min: 0,
+                max: 0,
+                stride: 1,
+            }]),
+            Domain::Integers(&[Range {
+                min: 1,
+                max: 7,
+                stride: 1,
+            }]),
+        ],
+    );
+    let (prover, template) = proven(A64, &SBFX);
+    let checked = prover
+        .check_shard(&SBFX, &template, ADDRESS, 0, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(checked, SBFX.count());
+}

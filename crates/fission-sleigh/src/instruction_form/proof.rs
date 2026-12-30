@@ -11,6 +11,7 @@ use crate::runtime::{
     RuntimeSleighFrontend, Witness,
 };
 
+use super::generate::sample_indices;
 use super::{Domain, Form, InstructionTemplate, TemplateError};
 
 /// Zeros after a word, for the decoder to look into.
@@ -86,46 +87,63 @@ impl std::fmt::Display for ProofFailure {
 impl std::error::Error for ProofFailure {}
 
 /// What an operand says about the kind of a word: the decoder may choose by
-/// some registers, and by a number being 0 or -1.
+/// some registers and numbers, and a number of 0 or -1 may encode another way.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
     /// A register that binds other constructors than most do.
     Register(String),
+    /// A number that does.
+    Number(i64),
     Zero,
     MinusOne,
     Other,
 }
 
+/// The number of an immediate, or of an address as its form's `domain`
+/// measures it.
+fn number(operand: &Operand, domain: &Domain, address: u64) -> Option<i64> {
+    match operand {
+        Operand::Register(_) => None,
+        Operand::Immediate(value) => Some(*value),
+        Operand::Address(target) => {
+            let base = match domain {
+                Domain::Address { base, .. } => base.of(address),
+                _ => address,
+            };
+            Some(target.wrapping_sub(base) as i64)
+        }
+    }
+}
+
 /// What every word of each kind bound so far.
 #[derive(Debug, Clone)]
 pub struct Regions {
-    special: BTreeSet<String>,
+    /// Registers that make kinds of their own, at any operand.
+    registers: BTreeSet<String>,
+    /// Numbers that do, by operand.
+    numbers: BTreeSet<(usize, i64)>,
     bound: BTreeMap<Vec<Class>, Vec<(ConstructorKey, usize)>>,
 }
 
 impl Regions {
     fn kind(&self, form: &Form, operands: &[Operand], address: u64) -> Vec<Class> {
-        let number = |value: i64| match value {
-            0 => Class::Zero,
-            -1 => Class::MinusOne,
-            _ => Class::Other,
-        };
         operands
             .iter()
             .zip(form.domains)
-            .map(|(operand, domain)| match operand {
-                Operand::Register(name) if self.special.contains(name) => {
+            .enumerate()
+            .map(|(position, (operand, domain))| match operand {
+                Operand::Register(name) if self.registers.contains(name) => {
                     Class::Register(name.clone())
                 }
-                Operand::Register(_) => Class::Other,
-                Operand::Immediate(value) => number(*value),
-                Operand::Address(target) => {
-                    let base = match domain {
-                        Domain::Address { base, .. } => base.of(address),
-                        _ => address,
-                    };
-                    number(target.wrapping_sub(base) as i64)
-                }
+                _ => match number(operand, domain, address) {
+                    None => Class::Other,
+                    Some(value) if self.numbers.contains(&(position, value)) => {
+                        Class::Number(value)
+                    }
+                    Some(0) => Class::Zero,
+                    Some(-1) => Class::MinusOne,
+                    Some(_) => Class::Other,
+                },
             })
             .collect()
     }
@@ -145,8 +163,10 @@ impl Prover {
         })
     }
 
-    /// No kinds yet, with the registers that make kinds of their own: those
-    /// that bind other constructors than most do at some operand.
+    /// No kinds yet, with the registers and numbers that make kinds of their
+    /// own: those that bind other constructors than most values of their
+    /// operand do. Each operand is varied alone, over the values the generator
+    /// samples.
     pub fn regions(
         &self,
         form: &Form,
@@ -158,38 +178,50 @@ impl Prover {
             .iter()
             .map(|domain| domain.operand(domain.count() / 3, address))
             .collect();
-        let mut special = BTreeSet::new();
-        for (position, domain) in form.domains.iter().enumerate() {
-            let Domain::Registers(names) = domain else {
-                continue;
-            };
-            let mut operands = base.clone();
-            let mut bound = Vec::with_capacity(names.len());
-            for &name in names.iter() {
-                operands[position] = Operand::Register(name.to_string());
-                let (_, witness) = self.decode(form, template, &operands, address)?;
-                bound.push((name, witness.constructors));
-            }
-            let common = bound
-                .iter()
-                .map(|(_, constructors)| constructors)
-                .max_by_key(|constructors| {
-                    bound
-                        .iter()
-                        .filter(|(_, other)| other == *constructors)
-                        .count()
-                });
-            special.extend(
-                bound
-                    .iter()
-                    .filter(|(_, constructors)| Some(constructors) != common)
-                    .map(|(name, _)| name.to_string()),
-            );
-        }
-        Ok(Regions {
-            special,
+        let mut regions = Regions {
+            registers: BTreeSet::new(),
+            numbers: BTreeSet::new(),
             bound: BTreeMap::new(),
-        })
+        };
+        for (position, domain) in form.domains.iter().enumerate() {
+            let mut operands = base.clone();
+            // The values under each constructor binding.
+            let mut groups: Vec<(Vec<(ConstructorKey, usize)>, Vec<Operand>)> = Vec::new();
+            for index in sample_indices(domain) {
+                operands[position] = domain.operand(index, address);
+                let (_, witness) = self.decode(form, template, &operands, address)?;
+                let value = operands[position].clone();
+                match groups
+                    .iter_mut()
+                    .find(|(constructors, _)| *constructors == witness.constructors)
+                {
+                    Some((_, values)) => values.push(value),
+                    None => groups.push((witness.constructors, vec![value])),
+                }
+            }
+            let most = groups.iter().map(|(_, values)| values.len()).max();
+            let common = groups
+                .iter()
+                .position(|(_, values)| Some(values.len()) == most);
+            for (index, (_, values)) in groups.into_iter().enumerate() {
+                if Some(index) == common {
+                    continue;
+                }
+                for value in values {
+                    match number(&value, domain, address) {
+                        Some(number) => {
+                            regions.numbers.insert((position, number));
+                        }
+                        None => {
+                            if let Operand::Register(name) = value {
+                                regions.registers.insert(name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(regions)
     }
 
     /// The word of `operands`, decoded and read back. `regions` must be of the
