@@ -175,6 +175,9 @@ and logged here.
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 | 2026-12-29 | `MIPS/mips64be`, `MIPS/mips64le` | `dsllv`/`dsrlv`/`dsrav` shift by the low 6 bits of rs (MIPS64 Vol. II), not by the whole register; control: the unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_mips64_variable_shift_amount.py` |
+| 2026-12-30 | `ARM/*` (16) | M-profile: `LSR.W #32` shifted by 0, `MSR APSR_nzcvq` ORed the flags, `PRIMASK`/`FAULTMASK` read and wrote the inverted sense; `VFMA`/`VFMS`/`VFNMA`/`VFNMS` rounded twice; `VMLS`/`VNMLS` NaN sign; `VCVTR` truncated; only Thumb `LDREX` opened the exclusive monitor. Control: the unchanged source reproduced all 381 digests first | `apply_arm_mprofile_and_vfp.py` |
+| 2026-12-30 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `FMIN`/`FMAX`: canonical NaN for two NaNs, -0.0 below +0.0 (unprivileged ISA, "F"); same control | `apply_riscv_fmin_fmax.py` |
+| 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

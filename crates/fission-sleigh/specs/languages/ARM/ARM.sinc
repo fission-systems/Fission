@@ -196,6 +196,14 @@ define pcodeop setEndianState;
 
 # Copies TB to TMode
 define pcodeop setISAMode;
+
+# Fission: ARM M-profile and VFP fixes
+# a * b + c rounded once
+define pcodeop fused_multiply_add;
+# x rounded to an integral value: mode 0 nearest even, 1 zero, 2 up, 3 down
+define pcodeop round_to_integral;
+# a load-exclusive opens the local monitor
+define pcodeop ExclusiveAccess;
 define pcodeop readCPSRControl;
 define pcodeop writeCPSRControl;
 

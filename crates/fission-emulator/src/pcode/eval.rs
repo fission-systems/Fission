@@ -57,6 +57,8 @@ pub struct Evaluator<'a> {
     pub unimplemented: Option<PcodeOpcode>,
     pub(crate) fp_environment: Option<FpEnvironment>,
     pub(crate) fp_status: Option<u64>,
+    /// Fused multiply-add picks its NaN as Arm's `FPMulAdd` does.
+    pub(crate) arm32_nan_order: bool,
     /// Architectural NaN payload propagation rule for binary float ops.
     pub nan_policy: crate::arch::NanPolicy,
     /// The NaN an invalid float operation produces on the guest.
@@ -98,6 +100,7 @@ impl<'a> Evaluator<'a> {
             unimplemented: None,
             fp_environment: None,
             fp_status: None,
+            arm32_nan_order: false,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
@@ -1490,7 +1493,22 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
             )?;
         }
+        let res = self.canonical_nan(out.size, res);
         self.write_float_bits(out, res)
+    }
+
+    /// Under [`crate::arch::NanPolicy::Canonical`] a computed NaN, whatever
+    /// its operands, is the canonical NaN.
+    fn canonical_nan(&self, size: u32, bits: u128) -> u128 {
+        use crate::softfloat::{Format, is_nan};
+        match Format::from_size(size) {
+            Some(fmt)
+                if self.nan_policy == crate::arch::NanPolicy::Canonical && is_nan(fmt, bits) =>
+            {
+                softfloat::default_nan(fmt, crate::arch::DefaultNan::Positive)
+            }
+            _ => bits,
+        }
     }
 
     /// `fused_multiply_add(a, b, c)`: `a * b + c` (`fused_multiply_sub`:
@@ -1519,6 +1537,13 @@ impl<'a> Evaluator<'a> {
             .filter(|_| same)
             .and_then(|(src, dst)| {
                 let nans = (self.nan_policy, self.default_nan);
+                if self.arm32_nan_order
+                    && src == dst
+                    && let Some(nan) =
+                        softfloat::arm_fused_nan(src, self.default_nan, inputs.map(|i| i.1))
+                {
+                    return Some(nan);
+                }
                 softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
             })
             .ok_or_else(|| {
@@ -1681,6 +1706,11 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a)],
             )?;
         }
+        let res = if matches!(fop, FloatUnOp::Sqrt | FloatUnOp::Float2Float) {
+            self.canonical_nan(out.size, res)
+        } else {
+            res
+        };
         self.write_float_bits(out, res)
     }
 

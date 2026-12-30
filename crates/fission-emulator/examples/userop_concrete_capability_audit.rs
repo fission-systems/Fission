@@ -1005,7 +1005,7 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             language_variants: None,
             extra_conditions: &[],
             limitation: Some(
-                "single-processor monitor model: ExclusiveAccessMark is a deliberate no-op; monitor state is not stored because pass always succeeds",
+                "single-processor monitor model: ExclusiveAccessMark opens the A32/T32 local monitor; the address is not tracked",
             ),
             extra_limitations: &[],
             fallback_on_false: false,
@@ -1018,6 +1018,30 @@ fn processor_meta(op: ProcessorUserop) -> ProcessorMeta {
             extra_conditions: &[],
             limitation: Some(
                 "single-processor monitor model: monitor pass always succeeds; no cross-core monitor stealing",
+            ),
+            extra_limitations: &[],
+            fallback_on_false: false,
+            evidence: &["crates/fission-emulator/src/os/env.rs"],
+        },
+        StoreExclusivePass => ProcessorMeta {
+            status: "partial",
+            processors: None,
+            language_variants: None,
+            extra_conditions: &[],
+            limitation: Some(
+                "A32/T32 local monitor without an address: passes while open, and clears it",
+            ),
+            extra_limitations: &[],
+            fallback_on_false: false,
+            evidence: &["crates/fission-emulator/src/os/env.rs"],
+        },
+        ClearExclusive => ProcessorMeta {
+            status: "partial",
+            processors: None,
+            language_variants: None,
+            extra_conditions: &[],
+            limitation: Some(
+                "A32/T32 local monitor: cleared; no effect on AArch64, whose pass always succeeds",
             ),
             extra_limitations: &[],
             fallback_on_false: false,

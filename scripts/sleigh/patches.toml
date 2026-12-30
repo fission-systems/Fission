@@ -351,3 +351,18 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "arm_mprofile_and_vfp"
+form = "in-place"
+args = ["ARM"]
+
+[[patch]]
+id = "xtensa_constants_and_special_registers"
+form = "in-place"
+args = ["Xtensa"]
+
+[[patch]]
+id = "riscv_fmin_fmax"
+form = "in-place"
+args = ["RISCV"]

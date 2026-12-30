@@ -44,6 +44,10 @@ pub enum NanPolicy {
     /// propagate or quiet a NaN operand is an error. Operations on ordinary
     /// values are unaffected.
     Unverified = 2,
+    /// RISC-V unprivileged ISA, "F", NaN Generation and Propagation: every
+    /// computational result that is a NaN is the canonical NaN, so no operand
+    /// payload propagates. Sign injection and moves are not computations.
+    Canonical = 3,
 }
 
 /// The quiet NaN an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`,

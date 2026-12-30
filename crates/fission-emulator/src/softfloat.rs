@@ -265,7 +265,7 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
 }
 
 /// The NaN an invalid operation produces on the guest.
-fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
+pub(crate) fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
     let payload = if dn == DefaultNan::LegacyMips {
         fmt.quiet_bit() - 1
     } else {
@@ -412,6 +412,9 @@ pub fn quiet(fmt: Format, bits: u128) -> u128 {
 fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u128> {
     let pick = |x: u128| Some(quiet(fmt, x));
     match policy {
+        NanPolicy::Canonical => {
+            (is_nan(fmt, a) || is_nan(fmt, b)).then(|| default_nan(fmt, DefaultNan::Positive))
+        }
         // The evaluator refuses a NaN operand under `Unverified` before it
         // gets here; any other caller gets the IEEE first-operand order.
         NanPolicy::FirstOperand | NanPolicy::Unverified => {
@@ -575,6 +578,9 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     let first = |order: [u128; 3], test: fn(Format, u128) -> bool| {
         order.into_iter().find(|&x| test(fmt, x))
     };
+    if policy == NanPolicy::Canonical {
+        return first([a, b, c], is_nan).map(|_| None);
+    }
     if policy != NanPolicy::SignalingFirst {
         return first([a, c, b], is_nan).map(Some);
     }
@@ -587,6 +593,29 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     }
     let signaling = first([a, b, c], is_snan);
     signaling.or_else(|| first([a, b, c], is_nan)).map(Some)
+}
+
+/// The NaN result of Arm's `FPMulAdd(addend, op1, op2)` for `op1 * op2 +
+/// addend`, given as `[op1, op2, addend]`, or `None` where no operand is a NaN.
+///
+/// `FPProcessNaNs3` takes a signaling NaN before a quiet one, each in the
+/// order addend, op1, op2; a quiet NaN addend with infinity times zero is the
+/// default NaN (DDI 0487, `shared/functions/float/fpmuladd`).
+pub(crate) fn arm_fused_nan(fmt: Format, dn: DefaultNan, [a, b, c]: [u128; 3]) -> Option<u128> {
+    let order = [c, a, b];
+    let signaling = order.into_iter().find(|&x| is_snan(fmt, x));
+    let n = signaling.or_else(|| order.into_iter().find(|&x| is_nan(fmt, x)))?;
+    let infinity_times_zero = matches!(
+        (unpack(fmt, a).class, unpack(fmt, b).class),
+        (Class::Inf, Class::Zero) | (Class::Zero, Class::Inf)
+    );
+    Some(
+        if infinity_times_zero && is_nan(fmt, c) && !is_snan(fmt, c) {
+            default_nan(fmt, dn)
+        } else {
+            quiet(fmt, n)
+        },
+    )
 }
 
 /// `a * b + c` on operands of `src`, rounded once, to nearest even in `dst`
