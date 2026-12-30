@@ -8,8 +8,33 @@ use crate::prelude::*;
 use fission_midend_core::ir::StringLiteralWidth;
 use fission_signatures::{ApiSignature, SIGNATURE_RESOURCES, symbol_for_win_api_database_lookup};
 
-/// Convert a Windows API type name string to a `NirType`, or `None` for
-/// unconstrained types (void, variadic, …).
+/// The widths a C type name leaves to the target's data model.
+#[derive(Debug, Clone, Copy)]
+pub struct CDataModel {
+    pointer_bits: u32,
+    /// `None` when only the pointer width is known and it does not decide
+    /// `long`: 64 bits under LP64, 32 under LLP64.
+    long_bits: Option<u32>,
+}
+
+impl CDataModel {
+    pub fn of(func: &PreHirFunction) -> Self {
+        let mut model = Self::from_pointer_bits(if func.is_64bit { 64 } else { 32 });
+        if model.long_bits.is_none() {
+            let llp64 = func.calling_convention == CallingConvention::WindowsX64;
+            model.long_bits = Some(if llp64 { 32 } else { 64 });
+        }
+        model
+    }
+
+    pub fn from_pointer_bits(pointer_bits: u32) -> Self {
+        Self {
+            pointer_bits,
+            long_bits: (pointer_bits == 32).then_some(32),
+        }
+    }
+}
+
 fn strip_c_qualifiers(name: &str) -> &str {
     let mut s = name.trim();
     loop {
@@ -31,7 +56,11 @@ fn strip_c_qualifiers(name: &str) -> &str {
     }
 }
 
-pub fn win_type_name_to_nir(name: &str) -> Option<NirType> {
+/// Convert a C or Windows API type name to a `NirType`, or `None` for
+/// unconstrained types (void, variadic, …) and for names `model` does not
+/// give a width.
+pub fn win_type_name_to_nir(name: &str, model: CDataModel) -> Option<NirType> {
+    let int = |bits, signed| Some(NirType::Int { bits, signed });
     let name = name.trim();
     if name.is_empty() {
         return None;
@@ -47,11 +76,12 @@ pub fn win_type_name_to_nir(name: &str) -> Option<NirType> {
     // `Ptr(Ptr(char))` and `const char*` stays `Ptr(char)`.
     if let Some(rest) = unqualified.strip_suffix('*') {
         let inner_name = strip_c_qualifiers(rest);
-        let inner = if inner_name.is_empty() || matches!(inner_name, "VOID" | "void") {
-            NirType::Unknown
-        } else {
-            win_type_name_to_nir(inner_name).unwrap_or(NirType::Unknown)
-        };
+        let inner = match inner_name {
+            // Read as UTF-16 in every table, as `string_pointer_width` does.
+            "wchar_t" => int(16, false),
+            _ => win_type_name_to_nir(inner_name, model),
+        }
+        .unwrap_or(NirType::Unknown);
         return Some(NirType::Ptr(Box::new(inner)));
     }
 
@@ -100,39 +130,33 @@ pub fn win_type_name_to_nir(name: &str) -> Option<NirType> {
             bits: 8,
             signed: true,
         },
-        // 64-bit unsigned.
+        // 64-bit in every data model.
         "QWORD"
         | "UINT64"
         | "ULONG64"
         | "DWORD64"
         | "ULONGLONG"
-        | "ULONG_PTR"
-        | "SIZE_T"
-        | "UINT_PTR"
-        | "unsigned long"
-        | "unsigned long int"
         | "unsigned long long"
         | "unsigned long long int"
-        | "size_t"
         | "uint64_t"
-        | "__uint64_t"
-        | "uintptr_t"
-        | "__uintptr_t" => NirType::Int {
-            bits: 64,
-            signed: false,
-        },
-        // 64-bit signed.
-        "LONGLONG" | "INT64" | "LONG64" | "LONG_PTR" | "SSIZE_T" | "INT_PTR" | "long"
-        | "long int" | "long long" | "long long int" | "ssize_t" | "__ssize_t" | "ptrdiff_t"
-        | "int64_t" | "__int64_t" | "intptr_t" | "__intptr_t" | "off_t" | "__off_t" | "time_t"
-        | "__time_t" => NirType::Int {
-            bits: 64,
-            signed: true,
-        },
-        "WCHAR" | "wchar_t" | "TCHAR" => NirType::Int {
-            bits: 16,
-            signed: false,
-        },
+        | "__uint64_t" => return int(64, false),
+        "LONGLONG" | "INT64" | "LONG64" | "long long" | "long long int" | "int64_t"
+        | "__int64_t" => return int(64, true),
+        // As wide as a pointer.
+        "ULONG_PTR" | "SIZE_T" | "UINT_PTR" | "size_t" | "uintptr_t" | "__uintptr_t" => {
+            return int(model.pointer_bits, false);
+        }
+        "LONG_PTR" | "SSIZE_T" | "INT_PTR" | "ssize_t" | "__ssize_t" | "ptrdiff_t" | "intptr_t"
+        | "__intptr_t" => return int(model.pointer_bits, true),
+        "unsigned long" | "unsigned long int" => return int(model.long_bits?, false),
+        "long" | "long int" => return int(model.long_bits?, true),
+        // 64-bit where `long` is. Elsewhere the platform and its release
+        // choose (large-file and 64-bit time builds), and the name does not say.
+        "off_t" | "__off_t" | "time_t" | "__time_t" if model.long_bits == Some(64) => {
+            return int(64, true);
+        }
+        // `wchar_t` is 32-bit outside Windows, so only the Windows names say.
+        "WCHAR" | "TCHAR" => return int(16, false),
         // Generic pointer to void.
         "LPVOID" | "PVOID" | "HANDLE" => NirType::Ptr(Box::new(NirType::Unknown)),
         // Typed string pointers.
@@ -239,14 +263,64 @@ pub(super) fn api_signature_via_import_aliases(name: &str) -> Option<&'static Ap
 
 /// Return the NirType implied by the API signature's return type string.
 /// Returns `None` when the return type is void or not mappable.
-pub(super) fn resolve_return_ty(ret_type_str: &str) -> Option<NirType> {
-    win_type_name_to_nir(ret_type_str)
+pub(super) fn resolve_return_ty(ret_type_str: &str, model: CDataModel) -> Option<NirType> {
+    win_type_name_to_nir(ret_type_str, model)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StringLiteralWidth, string_pointer_width, win_type_name_to_nir};
-    use crate::prelude::NirType;
+    use super::{CDataModel, StringLiteralWidth, string_pointer_width};
+    use crate::prelude::{CallingConvention, NirType, PreHirFunction};
+
+    fn win_type_name_to_nir(name: &str) -> Option<NirType> {
+        let lp64 = PreHirFunction {
+            is_64bit: true,
+            ..Default::default()
+        };
+        super::win_type_name_to_nir(name, CDataModel::of(&lp64))
+    }
+
+    /// `long`, `size_t` and `time_t` are not one width: ILP32 makes the first
+    /// two 32-bit and leaves the third open, LLP64 keeps `long` at 32.
+    #[test]
+    fn data_model_decides_the_widths_c_leaves_open() {
+        let bits = |is_64bit, calling_convention, name: &str| {
+            let func = PreHirFunction {
+                is_64bit,
+                calling_convention,
+                ..Default::default()
+            };
+            match super::win_type_name_to_nir(name, CDataModel::of(&func)) {
+                Some(NirType::Int { bits, .. }) => Some(bits),
+                Some(NirType::Ptr(inner)) => match *inner {
+                    NirType::Int { bits, .. } => Some(bits),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        use CallingConvention::{Arm32, SystemVAmd64, WindowsX64, X86_32};
+        for (is_64bit, convention, long, size, time) in [
+            (true, SystemVAmd64, 64, 64, Some(64)),
+            (true, WindowsX64, 32, 64, None),
+            (false, X86_32, 32, 32, None),
+            (false, Arm32, 32, 32, None),
+        ] {
+            let bits = |name| bits(is_64bit, convention, name);
+            assert_eq!(bits("long"), Some(long), "{convention:?}");
+            assert_eq!(bits("unsigned long *"), Some(long), "{convention:?}");
+            assert_eq!(bits("size_t"), Some(size), "{convention:?}");
+            assert_eq!(bits("SSIZE_T"), Some(size), "{convention:?}");
+            assert_eq!(bits("time_t"), time, "{convention:?}");
+            assert_eq!(bits("off_t *"), time, "{convention:?}");
+            assert_eq!(bits("long long"), Some(64), "{convention:?}");
+            assert_eq!(bits("int"), Some(32), "{convention:?}");
+            assert_eq!(bits("wchar_t"), None, "{convention:?}");
+        }
+        // The pointer width alone does not say how wide `long` is at 64 bits.
+        let pointers_only = CDataModel::from_pointer_bits(64);
+        assert_eq!(super::win_type_name_to_nir("long", pointers_only), None);
+    }
 
     #[test]
     fn only_character_pointers_name_a_string_width() {

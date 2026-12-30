@@ -30,7 +30,7 @@
 /// | CHAR | Int { bits: 8, signed: true } |
 /// | QWORD / UINT64 / ULONG64 | Int { bits: 64, signed: false } |
 /// | LONGLONG / INT64 | Int { bits: 64, signed: true } |
-/// | SIZE_T / ULONG_PTR | Int { bits: 64, signed: false } |
+/// | SIZE_T / ULONG_PTR | Int { bits: pointer width, signed: false } |
 /// | HANDLE / LPVOID / PVOID | Ptr(Unknown) |
 /// | LPSTR / LPCSTR | Ptr(Int8 unsigned) |
 /// | LPWSTR / LPCWSTR | Ptr(Int16 unsigned) |
@@ -46,7 +46,8 @@ mod direct_callee_pointer;
 mod format_inference;
 
 pub use super::api_signature::{
-    api_param_string_literal_width, api_signature, is_known_api_signature, win_type_name_to_nir,
+    CDataModel, api_param_string_literal_width, api_signature, is_known_api_signature,
+    win_type_name_to_nir,
 };
 use super::api_signature::{api_signature_via_import_aliases, resolve_return_ty};
 use call_arity::{
@@ -192,6 +193,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     // Build a lookup map from binding name to index in func.locals / func.params.
     let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
+    let data_model = CDataModel::of(func);
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
     let unused_receivers = drop_unused_call_receivers(func);
     let dropped_receivers = void_receivers + unused_receivers;
@@ -301,7 +303,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         // names are unaffected, so the rename path below stays live.
         //
         // Resolve return type and update receiver binding.
-        if let Some(ret_ty) = resolve_return_ty(&sig.return_type)
+        if let Some(ret_ty) = resolve_return_ty(&sig.return_type, data_model)
             .filter(|_| sig.type_name_is_informative(&sig.return_type))
         {
             if let Some(recv_name) = receiver {
@@ -368,7 +370,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             let surface_informative = type_name_is_informative(&param.type_name);
             let informative = sig.type_name_is_informative(&param.type_name);
             let param_ty = informative
-                .then(|| win_type_name_to_nir(&param.type_name))
+                .then(|| win_type_name_to_nir(&param.type_name, data_model))
                 .flatten();
             if matches!(param_ty.as_ref(), Some(NirType::Ptr(_))) {
                 changed |= promote_pointer_copy_carrier_from_typed_source(
@@ -943,7 +945,10 @@ fn apply_api_pointer_return_types_in_expr(
             let mut changed = false;
             if let Some(signature) = signature
                 && type_name_is_informative(&signature.return_type)
-                && let Some(candidate @ NirType::Ptr(_)) = resolve_return_ty(&signature.return_type)
+                && let Some(candidate @ NirType::Ptr(_)) = resolve_return_ty(
+                    &signature.return_type,
+                    CDataModel::from_pointer_bits(pointer_bits),
+                )
             {
                 let replaces_machine_word =
                     matches!(ty, NirType::Int { bits, .. } if *bits == pointer_bits);
