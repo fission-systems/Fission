@@ -639,3 +639,52 @@ fn a_number_that_selects_other_constructors_is_its_own_kind() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(checked, SBFX.count());
 }
+
+/// Discovery samples large domains, so it can miss a value that selects other
+/// constructors. Being the first of its kind to be checked must not make that
+/// value what the kind is held to: another shard would hold the kind to
+/// another.
+#[test]
+fn a_value_discovery_missed_fails_even_when_checked_first() {
+    const fn sbfx(widths: &'static [Domain]) -> Form {
+        form("Sbfx", "sbfx", "{}, {}, #{}, #{}", widths)
+    }
+    const ZERO_LSB: Domain = Domain::Integers(&[Range {
+        min: 0,
+        max: 0,
+        stride: 1,
+    }]);
+    const SEEN: Form = sbfx(&[
+        Domain::Registers(X),
+        Domain::Registers(X),
+        ZERO_LSB,
+        Domain::Integers(&[Range {
+            min: 2,
+            max: 7,
+            stride: 1,
+        }]),
+    ]);
+    const ALL: Form = sbfx(&[
+        Domain::Registers(X),
+        Domain::Registers(X),
+        ZERO_LSB,
+        Domain::Integers(&[Range {
+            min: 1,
+            max: 7,
+            stride: 1,
+        }]),
+    ]);
+    let (prover, template) = proven(A64, &ALL);
+    // Regions that never saw a width of 1.
+    let mut regions = prover.regions(&SEEN, &template, ADDRESS).unwrap();
+    let operands = vec![
+        Operand::Register("x0".into()),
+        Operand::Register("x0".into()),
+        Operand::Immediate(0),
+        Operand::Immediate(1),
+    ];
+    let failure = prover
+        .check_word(&ALL, &template, &operands, ADDRESS, &mut regions)
+        .expect_err("a width of 1 binds another constructor");
+    assert!(matches!(failure.why, Why::Tree), "{failure}");
+}

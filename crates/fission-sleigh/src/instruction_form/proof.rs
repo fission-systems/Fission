@@ -122,28 +122,47 @@ pub struct Regions {
     registers: BTreeSet<String>,
     /// Numbers that do, by operand.
     numbers: BTreeSet<(usize, i64)>,
+    /// By operand, a value of [`Class::Other`] with the common constructors,
+    /// when the operand has one.
+    common: Vec<Option<Operand>>,
     bound: BTreeMap<Vec<Class>, Vec<(ConstructorKey, usize)>>,
 }
 
 impl Regions {
+    fn class(&self, position: usize, operand: &Operand, domain: &Domain, address: u64) -> Class {
+        match operand {
+            Operand::Register(name) if self.registers.contains(name) => {
+                Class::Register(name.clone())
+            }
+            _ => match number(operand, domain, address) {
+                None => Class::Other,
+                Some(value) if self.numbers.contains(&(position, value)) => Class::Number(value),
+                Some(0) => Class::Zero,
+                Some(-1) => Class::MinusOne,
+                Some(_) => Class::Other,
+            },
+        }
+    }
+
     fn kind(&self, form: &Form, operands: &[Operand], address: u64) -> Vec<Class> {
         operands
             .iter()
             .zip(form.domains)
             .enumerate()
-            .map(|(position, (operand, domain))| match operand {
-                Operand::Register(name) if self.registers.contains(name) => {
-                    Class::Register(name.clone())
-                }
-                _ => match number(operand, domain, address) {
-                    None => Class::Other,
-                    Some(value) if self.numbers.contains(&(position, value)) => {
-                        Class::Number(value)
-                    }
-                    Some(0) => Class::Zero,
-                    Some(-1) => Class::MinusOne,
-                    Some(_) => Class::Other,
-                },
+            .map(|(position, (operand, domain))| self.class(position, operand, domain, address))
+            .collect()
+    }
+
+    /// The tuple that stands for `kind`, the kind of `operands`: the same for
+    /// every word of the kind, so that shards hold a kind to the same word.
+    fn representative(&self, operands: &[Operand], kind: &[Class]) -> Vec<Operand> {
+        operands
+            .iter()
+            .zip(kind)
+            .zip(&self.common)
+            .map(|((operand, class), common)| match (class, common) {
+                (Class::Other, Some(common)) => common.clone(),
+                _ => operand.clone(),
             })
             .collect()
     }
@@ -181,8 +200,11 @@ impl Prover {
         let mut regions = Regions {
             registers: BTreeSet::new(),
             numbers: BTreeSet::new(),
+            common: Vec::new(),
             bound: BTreeMap::new(),
         };
+        // By operand, the values under the most common binding.
+        let mut usual = Vec::with_capacity(form.domains.len());
         for (position, domain) in form.domains.iter().enumerate() {
             let mut operands = base.clone();
             // The values under each constructor binding.
@@ -205,6 +227,7 @@ impl Prover {
                 .position(|(_, values)| Some(values.len()) == most);
             for (index, (_, values)) in groups.into_iter().enumerate() {
                 if Some(index) == common {
+                    usual.push(values);
                     continue;
                 }
                 for value in values {
@@ -221,11 +244,22 @@ impl Prover {
                 }
             }
         }
+        let common = usual
+            .into_iter()
+            .zip(form.domains)
+            .enumerate()
+            .map(|(position, (values, domain))| {
+                values
+                    .into_iter()
+                    .find(|value| regions.class(position, value, domain, address) == Class::Other)
+            })
+            .collect();
+        regions.common = common;
         Ok(regions)
     }
 
     /// The word of `operands`, decoded and read back. `regions` must be of the
-    /// same form and template, except to compare them.
+    /// same form, template and address, except to compare them.
     pub fn check_word(
         &self,
         form: &Form,
@@ -256,17 +290,31 @@ impl Prover {
         match regions.bound.get(&kind) {
             Some(constructors) if *constructors == witness.constructors => Ok(()),
             Some(_) => fail(Why::Tree),
-            // The first word of its kind is also the search encoder's.
-            None => match self.encoder.encode(&request, address) {
-                Ok(found)
-                    if found.bytes == word.to_le_bytes()
-                        && found.unspecified.iter().all(|&bits| bits == 0) =>
-                {
-                    regions.bound.insert(kind, witness.constructors);
-                    Ok(())
+            // The word that stands for the kind is also the search encoder's.
+            None => {
+                let representative = regions.representative(operands, &kind);
+                let (word, stands) = self.decode(form, template, &representative, address)?;
+                match self.encoder.encode(&form.request(&representative), address) {
+                    Ok(found)
+                        if found.bytes == word.to_le_bytes()
+                            && found.unspecified.iter().all(|&bits| bits == 0) =>
+                    {
+                        let same = stands.constructors == witness.constructors;
+                        regions.bound.insert(kind, stands.constructors);
+                        if same {
+                            Ok(())
+                        } else {
+                            fail(Why::Tree)
+                        }
+                    }
+                    found => Err(failure(
+                        form,
+                        &representative,
+                        address,
+                        Why::Representative(found.map(|found| found.bytes)),
+                    )),
                 }
-                found => fail(Why::Representative(found.map(|found| found.bytes))),
-            },
+            }
         }
     }
 
