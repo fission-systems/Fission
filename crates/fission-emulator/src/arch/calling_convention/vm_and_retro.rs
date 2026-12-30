@@ -363,6 +363,46 @@ impl CallingConvention for Chip8Cc {
     }
 }
 
+/// Zilog Z80 family (`z80.cspec`): the return address is on the stack.
+pub struct Z80Cc;
+impl CallingConvention for Z80Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Intel 8085 (`8085.cspec`): the return address is on the stack.
+pub struct I8085Cc;
+impl CallingConvention for I8085Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 /// Sharp SM83 (Game Boy CPU) bare-metal convention (`sm83.cspec`).
 pub struct Sm83Cc;
 impl CallingConvention for Sm83Cc {

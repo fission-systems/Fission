@@ -121,6 +121,7 @@ mod windows_peb_ldr;
 mod windows_seh;
 mod windows_threads;
 mod windows_tls;
+mod z80_family_semantics;
 
 #[test]
 fn every_file_is_a_module() {

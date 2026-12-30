@@ -97,8 +97,6 @@ attach variables [ reg0_3 reg3_3 ] [ B C D E H L _ A ];
 attach variables [ xr0_3 xr3_3 ] [ B C D E IXH IXL _ A ];
 attach variables [ yr0_3 yr3_3 ] [ B C D E IYH IYL _ A ];
 
-define pcodeop BCDadjust;
-define pcodeop BCDadjustCarry;
 define pcodeop setInterruptMode;
 define pcodeop sleep;
 define pcodeop halt;
@@ -144,6 +142,30 @@ macro subtractionFlags(operand1, operand2) {
 macro subtractionWithCarry(operand1, operand2, result) {
   local Ccopy = zext($(C_flag));
   $(H_flag) = (((operand1 & 0xf) - (operand2 & 0xf) - Ccopy) & 0x10) != 0;
+  $(PV_flag) = sborrow(operand1, operand2);
+  $(C_flag) = operand1 < operand2;
+  local tempResult = operand1 - operand2;
+  $(C_flag) = $(C_flag) || (tempResult < Ccopy);
+  $(PV_flag) = $(PV_flag) ^^ sborrow(tempResult, Ccopy);
+  $(N_flag) = 1;
+  result = tempResult - Ccopy;
+}
+
+macro additionWithCarryW(operand1, operand2, result) {
+  local Ccopy = zext($(C_flag));
+  $(H_flag) = (((operand1 & 0xfff) + (operand2 & 0xfff) + Ccopy) & 0x1000) != 0;
+  $(PV_flag) = scarry(operand1, operand2);
+  $(C_flag) = carry(operand1, operand2);
+  local tempResult = operand1 + operand2;
+  $(C_flag) = $(C_flag) || carry(tempResult, Ccopy);
+  $(PV_flag) = $(PV_flag) ^^ scarry(tempResult, Ccopy);
+  $(N_flag) = 0;
+  result = tempResult + Ccopy;
+}
+
+macro subtractionWithCarryW(operand1, operand2, result) {
+  local Ccopy = zext($(C_flag));
+  $(H_flag) = (((operand1 & 0xfff) - (operand2 & 0xfff) - Ccopy) & 0x1000) != 0;
   $(PV_flag) = sborrow(operand1, operand2);
   $(C_flag) = operand1 < operand2;
   local tempResult = operand1 - operand2;

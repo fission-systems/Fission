@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "afb6af61ff5415d0e487394bc7bdff4e22bdfcbb30797f2608114a2b700295f6",
-      "size": 79809,
+      "sha256": "9d94dedd3b165a61b2fa1e106aab8f023e1c9575da3f46035075f453edbeb0e3",
+      "size": 81446,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "4354d0a1fc9178cb0ad2cd00fa090798138b619f3b6cad97e6f626fd2698f262",
+      "sha256": "cfd891476433e0d9c66a316acfee2c71b052a35fbb60491298d3fe48df52d0ad",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -477,9 +477,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/8085/8085.slaspec",
-      "sha256": "c8600dff41d185c12c0e82df1c603191eddfad6b5d328bbbcfc4c79a66ab9736",
-      "size": 10404,
-      "source_path": "crates/fission-sleigh/specs/languages/8085/8085.slaspec"
+      "sha256": "2fa3575f427b23e454675932c2f996cec2d48be4adfb1446a22bbb8362667b5e",
+      "size": 10566,
+      "source_path": "crates/fission-sleigh/specs/languages/8085/8085.slaspec + local (scripts/sleigh/apply_8085_flags_psw_daa.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/A29K/a29k.cspec",
@@ -6555,9 +6555,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Rabbit/rabbit.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Rabbit/data/languages/rabbit.sinc",
-      "sha256": "994cae7c3e562bbb0c79fd5c19ce8e3cb35b9208c67a1f56b495cb6a4246e6fa",
-      "size": 30544
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Rabbit/data/languages/rabbit.sinc + local (scripts/sleigh/apply_rabbit_f_register.py)",
+      "sha256": "6a91ee593069636a6e7eed9d8cfb7cb9c9b3ef2506e4cf3f59c7f7ba57241d48",
+      "size": 30557
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Rabbit/rabbit2000.slaspec",
@@ -8913,9 +8913,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Z380/z380.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Z380/data/languages/z380.slaspec",
-      "sha256": "744789cba3a6513b925746b538244a5bf7254548691029d2d001e6a23f0242da",
-      "size": 37245
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Z380/data/languages/z380.slaspec + local (scripts/sleigh/apply_z380_decode_flags.py)",
+      "sha256": "5fecb75b7011dd1d6a1b8f4eacd2b6c14153ba702f0ed2cd293c0c6334679d80",
+      "size": 40089
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Z8/z8.cspec",
@@ -9003,9 +9003,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Z80/z80.slaspec",
-      "sha256": "b37b603585c9fafea48a1690a904e1c454e1d9bc4c83b76ee902ee8202caf005",
-      "size": 53747,
-      "source_path": "crates/fission-sleigh/specs/languages/Z80/z80.slaspec"
+      "sha256": "e0d42e7e93566fb15786ccddf50df9d7ec0d20b6bde1fc2d9f45eb26f8c0c289",
+      "size": 51670,
+      "source_path": "crates/fission-sleigh/specs/languages/Z80/z80.slaspec + local (scripts/sleigh/apply_z80_carry_daa_cpir.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Z80/z8401x.pspec",
@@ -9111,9 +9111,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80.slaspec",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80.slaspec",
-      "sha256": "3dc04756c0d238dc9b392db6aa972982d03d46afd773f2dd6fec00b49bf312db",
-      "size": 10767
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80.slaspec + local (scripts/sleigh/apply_ez80_hl_half_carry_daa.py)",
+      "sha256": "86e3c70db937088d31e46e8bceb04268674173cf0a24032098d8035d0d7c0cbd",
+      "size": 11615
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80_adl.cspec",
@@ -9129,15 +9129,15 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80_adl.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_adl.sinc",
-      "sha256": "8599549c7a5917753d0d74c02d0ee5db0304ebda4198c035951a13220b6dd585",
-      "size": 14395
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_adl.sinc + local (scripts/sleigh/apply_ez80_hl_half_carry_daa.py)",
+      "sha256": "379e208962768777af0149cf19481aa6d83e8193bf8971fd232d7d0ac566f6bd",
+      "size": 14397
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80_common.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_common.sinc",
-      "sha256": "1674de3038ec4493d3de7e6aa92a01dd46290a2f801ff5e7f20813f018964b20",
-      "size": 7324
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_common.sinc + local (scripts/sleigh/apply_ez80_hl_half_carry_daa.py)",
+      "sha256": "191ac0ebcfd54d2f265c89836510c02bea6be98d892f22f85fda6ce2ffebc616",
+      "size": 7593
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80_z80.cspec",
@@ -9153,9 +9153,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/eZ80/ez80_z80.sinc",
-      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_z80.sinc",
-      "sha256": "1015b848d07e2de8d0da418974309bc6cc8fddd86c7e157b95d406118ab28f10",
-      "size": 14491
+      "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/eZ80/data/languages/ez80_z80.sinc + local (scripts/sleigh/apply_ez80_hl_half_carry_daa.py)",
+      "sha256": "4f8e2b7143da6f1f6c2ea5710d514491eb6daaac7ce33801e414a5f6385ccc75",
+      "size": 14493
     },
     {
       "path": "crates/fission-sleigh/specs/languages/i860/i860.cspec",

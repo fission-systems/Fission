@@ -220,6 +220,8 @@ mod killed_by_call_tests {
             (&RspCc, &[]),
             (&Chip8Cc, &[]),
             (&Sm83Cc, &[]),
+            (&Z80Cc, &[]),
+            (&I8085Cc, &[]),
             (&V810Cc, &[]),
             (&Cdp1802Cc, &[]),
             (&Intel8008Cc, &[]),
@@ -523,6 +525,8 @@ mod cspec_parity_tests {
             (ArchInfo::chip8("CHIP8:BE:16:VIP"), "CHIP8:BE:16:VIP"),
             (ArchInfo::chip8("CHIP8:BE:16:SCHIP"), "CHIP8:BE:16:SCHIP"),
             (ArchInfo::sm83(), "SM83:LE:16:default"),
+            (ArchInfo::z80("z80:LE:16:default"), "z80:LE:16:default"),
+            (ArchInfo::i8085(), "8085:LE:16:default"),
             (ArchInfo::v810(), "V810:LE:32:default"),
             (
                 ArchInfo::cdp1802("CDP1802:BE:16:default"),

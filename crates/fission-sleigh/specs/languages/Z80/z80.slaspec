@@ -695,7 +695,7 @@ cc2: "C"   is bits3_3=0x7   { c:1 = $(C_flag); export c; }
 	local test = BC - 1;
 	BC = test;
 	
-	if (cmp != 0 || test != 0) goto inst_start;
+	if (cmp != 0 && test != 0) goto inst_start;
 
 	carries:1 = (~a_temp & val) | (val & cmp) | (cmp & ~a_temp);
 	$(H_flag) = (carries & 0b00001000) != 0;
@@ -733,7 +733,7 @@ cc2: "C"   is bits3_3=0x7   { c:1 = $(C_flag); export c; }
 	local test = BC - 1;
 	BC = test;
 	
-	if (cmp != 0 || test != 0) goto inst_start;
+	if (cmp != 0 && test != 0) goto inst_start;
 
 	carries:1 = (~a_temp & val) | (val & cmp) | (cmp & ~a_temp);
 	$(H_flag) = (carries & 0b00001000) != 0;
@@ -821,7 +821,6 @@ cc2: "C"   is bits3_3=0x7   { c:1 = $(C_flag); export c; }
 
 :ADC A, ixMem8         is op0_8=0xdd; op0_8=0x8e; ixMem8 & A{
 	val:1 = ixMem8;
-	MemRead(val,HL);
 	local a_temp = A;
 	
 	additionWithCarry(a_temp, val, a_temp);
@@ -832,7 +831,6 @@ cc2: "C"   is bits3_3=0x7   { c:1 = $(C_flag); export c; }
 :ADC A, iyMem8         is op0_8=0xfd; op0_8=0x8e; iyMem8 & A {
 
 	val:1 = iyMem8;
-	MemRead(val,HL);
 	local a_temp = A;
 	
 	additionWithCarry(a_temp, val, a_temp);
@@ -1155,7 +1153,7 @@ local a_temp = A;
 
 :INC reg3_3         is op6_2=0x0 & reg3_3 & bits0_3=0x4 {
 	local r_temp = reg3_3;
-	additionFlags(r_temp, 1);
+	additionFlagsNoC(r_temp, 1);
 	r_temp = r_temp + 1;
 	reg3_3 = r_temp;
 	setResultFlags(r_temp);
@@ -1235,78 +1233,16 @@ local a_temp = A;
 	local a_temp = A;
 if (DECOMPILE_MODE) goto <forDecompilation>;
 	
-	HN:1 = a_temp >> 4;     # high nibble
-	LN:1 = a_temp & 0xF;    # low nibbble
-	#
-	# If (C and H are both 0, and both nibbles are in range[0,9] no
-	# adjustment is needed.
-	#
-	if (($(C_flag) == 0) & ($(H_flag) == 0) & (HN <= 0x9) & (LN <= 0x9)) goto <exit>;
-	
-	if ($(N_flag) == 1) goto <adjustAfterSubtract>;
+	# The correction is defined for every state of N, C, H and A.
+	local low:1 = a_temp & 0xF;
+	local lowadj:1 = $(H_flag) | (low > 9);
+	local highadj:1 = $(C_flag) | (a_temp > 0x99);
+	local adj:1 = (lowadj * 0x06) | (highadj * 0x60);
+	local sub:1 = $(N_flag);
+	$(H_flag) = (sub & $(H_flag) & (low < 6)) | ((sub == 0) & (low > 9));
+	$(C_flag) = highadj;
+	a_temp = a_temp + adj - ((adj * sub) * 2);
 
-		#<adjustAfterAdd>, in effect
-    if ($(C_flag) == 0 & $(H_flag) == 0 & HN <= 0x8 & LN >= 0xA & LN <= 0xF)   goto <addcase2>;
-    if ($(C_flag) == 0 & $(H_flag) == 1 & HN <= 0x9 & LN <= 0x3)               goto <addcase3>;
-    if ($(C_flag) == 0 & $(H_flag) == 0 & HN >= 0xA & HN <= 0xF & LN <= 0x9)   goto <addcase4>;
-    if ($(C_flag) == 0 & $(H_flag) == 0 & HN >= 0x9 & HN <= 0xF & LN >= 0xA & LN <= 0xF)   goto <addcase5>;
-    if ($(C_flag) == 0 & $(H_flag) == 1 & HN >= 0xA & HN <= 0xF & LN <= 0x3)   goto <addcase6>;
-    if ($(C_flag) == 1 & $(H_flag) == 0 & HN <= 0x2 & LN <= 0x9)               goto <addcase7>;
-    if ($(C_flag) == 1 & $(H_flag) == 0 & HN <= 0x2 & LN >= 0xA & LN <= 0xF)   goto <addcase8>;
-    if ($(C_flag) == 1 & $(H_flag) == 1 & HN <= 0x3 & LN <= 0x3)               goto <addcase9>;
-    goto <exit>; 
-
-		# Cases for addition
-   #<addcase1>
-    # Isn't used
-   <addcase2>
-    a_temp = a_temp + 0x06;
-    goto <exit>; 
-   <addcase3>
-    a_temp = a_temp + 0x06;
-    goto <exit>; 
-   <addcase4>
-    a_temp = a_temp + 0x60;
-    $(C_flag) = 1;
-    goto <exit>; 
-   <addcase5>
-    a_temp = a_temp + 0x66;
-    $(C_flag) = 1;
-    goto <exit>; 
-   <addcase6>
-    a_temp = a_temp + 0x66;
-    $(C_flag) = 1;
-    goto <exit>; 
-   <addcase7>
-    a_temp = a_temp + 0x60;
-    goto <exit>; 
-   <addcase8>
-    a_temp = a_temp + 0x66;
-    goto <exit>; 
-   <addcase9>
-    a_temp = a_temp + 0x66;
-	goto <exit>;
-		
-   <adjustAfterSubtract>	
-	# Cases for subtraction
-    #if ($(C_flag) == 0 & $(H_flag) == 0 & HN >= 0x0 & HN <= 0x9 & LN >= 0x0 & LN <= 0x9)   goto <subcase1>;
-    if ($(C_flag) == 0 & $(H_flag) == 1 & HN <= 0x8 & LN >= 0x6 & LN <= 0xF)               goto <subcase2>;
-    if ($(C_flag) == 1 & $(H_flag) == 0 & HN >= 0x7 & HN <= 0xF & LN <= 0x9)               goto <subcase3>;
-    if ($(C_flag) == 1 & $(H_flag) == 1 & HN >= 0x6 & HN <= 0xF & LN >= 0x6 & LN <= 0xF)   goto <subcase4>;
-    goto <exit>;
-
-   #<subcase1>  
-    # Isn't used
-   <subcase2>
-    a_temp = a_temp + 0xFA;
-    goto <exit>; 
-   <subcase3>
-    a_temp = a_temp + 0xA0;
-    goto <exit>; 
-   <subcase4>
-    a_temp = a_temp + 0x9A;
-
-   <exit>		
   
    setResultFlags(a_temp);
    setParity(a_temp);
@@ -1343,6 +1279,7 @@ if (DECOMPILE_MODE) goto <forDecompilation>;
 }
 
 :CCF                is op0_8=0x3f {
+	$(H_flag) = $(C_flag);
 	$(C_flag) = !$(C_flag);
 	$(N_flag) = 0;
 }
@@ -1396,8 +1333,7 @@ if (DECOMPILE_MODE) goto <forDecompilation>;
 	local HL_temp = HL;
 	local Reg_temp = sRegPair4_2;
 
-	additionFlagsNoPV(HL_temp, Reg_temp);
-	HL_temp = HL_temp + Reg_temp + zext($(C_flag));
+	additionWithCarry(HL_temp, Reg_temp, HL_temp);
 	setResultFlags(HL_temp);
 	HL = HL_temp;
 }
@@ -1419,9 +1355,9 @@ if (DECOMPILE_MODE) goto <forDecompilation>;
 	IX = IX_temp + pRegPair4_2;
 }
 
-:ADD IY,pRegPair4_2 is op0_8=0xfd & IY; op6_2=0x0 & pRegPair4_2 & bits0_4=0x9 {
+:ADD IY,rRegPair4_2 is op0_8=0xfd & IY; op6_2=0x0 & rRegPair4_2 & bits0_4=0x9 {
 	local IY_temp = IY;
-	local Reg_temp = pRegPair4_2;
+	local Reg_temp = rRegPair4_2;
 
 	additionFlagsNoPV(IY_temp, Reg_temp);
 	IY = IY_temp + Reg_temp;
@@ -1515,6 +1451,7 @@ if (DECOMPILE_MODE) goto <forDecompilation>;
 	setResultFlags(val);
 	ixMem8 = val;
 	$(H_flag) = 0;
+	setParity(val);
 	$(N_flag) = 0;
 }
 
