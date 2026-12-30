@@ -10,17 +10,20 @@ const TAG_CPU_RAW_NAME: u64 = 4;
 const TAG_CPU_NAME: u64 = 5;
 const TAG_CPU_ARCH: u64 = 6;
 const TAG_CPU_ARCH_PROFILE: u64 = 7;
+const TAG_FP_ARCH: u64 = 10;
 const TAG_COMPATIBILITY: u64 = 32;
 
 /// The language an M-profile image needs, or `None` when the attributes do not
 /// say it is one (absent, A or R profile, or not readable).
 pub(super) fn m_profile_language(section: &[u8], little_endian: bool) -> Option<&'static str> {
-    let (profile, arch) = file_attributes(section, little_endian)?;
-    if profile != u64::from(b'M') {
+    let attributes = file_attributes(section, little_endian)?;
+    if attributes.profile != u64::from(b'M') {
         return None;
     }
     // Tag_CPU_arch: v8-M Baseline 16, v8-M Mainline 17, v8.1-M Mainline 21.
-    let v8m = matches!(arch, 16 | 17 | 21);
+    // Tag_FP_arch 7 and 8 are the FPv5 of Cortex-M7 as well: only the v8-M
+    // language, a superset of v7E-M, has its VSEL, VMAXNM and VRINT.
+    let v8m = matches!(attributes.arch, 16 | 17 | 21) || matches!(attributes.fp_arch, 7 | 8);
     Some(match (v8m, little_endian) {
         (true, true) => "ARM:LE:32:v8-m",
         (true, false) => "ARM:BE:32:v8-m",
@@ -29,8 +32,16 @@ pub(super) fn m_profile_language(section: &[u8], little_endian: bool) -> Option<
     })
 }
 
-/// `(Tag_CPU_arch_profile, Tag_CPU_arch)` of the whole file.
-fn file_attributes(section: &[u8], little_endian: bool) -> Option<(u64, u64)> {
+/// `Tag_CPU_arch_profile`, `Tag_CPU_arch` and `Tag_FP_arch`; 0 where absent.
+#[derive(Default)]
+struct Attributes {
+    profile: u64,
+    arch: u64,
+    fp_arch: u64,
+}
+
+/// The attributes of the whole file.
+fn file_attributes(section: &[u8], little_endian: bool) -> Option<Attributes> {
     let word = |bytes: &[u8]| -> Option<usize> {
         let four: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
         Some(if little_endian {
@@ -53,15 +64,15 @@ fn file_attributes(section: &[u8], little_endian: bool) -> Option<(u64, u64)> {
             let body = groups.get(5..size)?;
             groups = &groups[size..];
             if tag == TAG_FILE {
-                return profile_and_arch(body);
+                return parse_attributes(body);
             }
         }
     }
     None
 }
 
-fn profile_and_arch(mut body: &[u8]) -> Option<(u64, u64)> {
-    let (mut profile, mut arch) = (0, 0);
+fn parse_attributes(mut body: &[u8]) -> Option<Attributes> {
+    let mut attributes = Attributes::default();
     while !body.is_empty() {
         let tag = uleb128(&mut body)?;
         // Tags above 32 follow their parity: odd is a string.
@@ -72,13 +83,14 @@ fn profile_and_arch(mut body: &[u8]) -> Option<(u64, u64)> {
         }
         let value = uleb128(&mut body)?;
         match tag {
-            TAG_CPU_ARCH => arch = value,
-            TAG_CPU_ARCH_PROFILE => profile = value,
+            TAG_CPU_ARCH => attributes.arch = value,
+            TAG_CPU_ARCH_PROFILE => attributes.profile = value,
+            TAG_FP_ARCH => attributes.fp_arch = value,
             TAG_COMPATIBILITY => skip_string(&mut body)?,
             _ => {}
         }
     }
-    Some((profile, arch))
+    Some(attributes)
 }
 
 fn uleb128(body: &mut &[u8]) -> Option<u64> {
@@ -125,6 +137,11 @@ mod tests {
         // v6S-M.
         let v6m = section(b"\x06\x0c\x07M");
         assert_eq!(m_profile_language(&v6m, true), Some("ARM:LE:32:Cortex"));
+        // v7E-M with FPv4-SP (Cortex-M4), then with FPv5-D16 (Cortex-M7).
+        let m4 = section(b"\x06\x0d\x07M\x0a\x06");
+        assert_eq!(m_profile_language(&m4, true), Some("ARM:LE:32:Cortex"));
+        let m7 = section(b"\x06\x0d\x07M\x0a\x08");
+        assert_eq!(m_profile_language(&m7, true), Some("ARM:LE:32:v8-m"));
         // v7-A stays with the header's choice.
         assert_eq!(m_profile_language(&section(b"\x06\x0a\x07A"), true), None);
         assert_eq!(m_profile_language(b"A\xff\xff\xff\xff", true), None);
