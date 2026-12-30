@@ -356,6 +356,19 @@ impl Emulator {
         let sp_init = sp_base
             .saturating_sub(emu.arch.cc.register_window_save_bytes())
             .saturating_sub(emu.arch.cc.stack_bias());
+        let narrow = emu
+            .register_location(emu.arch.sp_reg)
+            .ok()
+            .and_then(|(_, _, size)| crate::loader::narrow_stack(size, &emu.binary));
+        let sp_init = match narrow {
+            Some((base, sp)) => {
+                emu.state
+                    .page_map
+                    .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+                sp
+            }
+            None => sp_init,
+        };
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         // Architectural reset values for ordinary x86 floating-point state.

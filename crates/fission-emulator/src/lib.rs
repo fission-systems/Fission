@@ -24,6 +24,7 @@ mod masked_store;
 pub mod metrics;
 pub mod observe;
 pub mod os;
+mod packet;
 pub mod pcode;
 pub mod reverse;
 mod shadow_ops;
