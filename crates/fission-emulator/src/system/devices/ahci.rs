@@ -33,6 +33,7 @@ const P0_CI: u64 = 0x138;
 const ATA_CMD_IDENTIFY: u8 = 0xEC;
 const ATA_CMD_READ_DMA_EXT: u8 = 0x25;
 const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35;
+const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
 
 const SATA_SIG_ATA: u32 = 0x0000_0101;
 
@@ -112,6 +113,7 @@ impl AhciController {
                 }
                 ATA_CMD_READ_DMA_EXT => {
                     let mut cur_lba = lba;
+                    let mut ok = true;
                     for i in 0..u64::from(prdtl) {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
@@ -125,12 +127,17 @@ impl AhciController {
                             cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051; // ERR
+                            ok = false;
                             break;
                         }
+                    }
+                    if ok {
+                        self.p_tfd = 0x0050; // DRDY | DSC (clear stale ERR)
                     }
                 }
                 ATA_CMD_WRITE_DMA_EXT if is_write => {
                     let mut cur_lba = lba;
+                    let mut ok = true;
                     for i in 0..u64::from(prdtl) {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
@@ -144,9 +151,20 @@ impl AhciController {
                             cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051;
+                            ok = false;
                             break;
                         }
                     }
+                    if ok {
+                        self.p_tfd = 0x0050;
+                    }
+                }
+                ATA_CMD_FLUSH_CACHE_EXT => {
+                    self.p_tfd = if self.disk.flush().is_ok() {
+                        0x0050
+                    } else {
+                        0x0051
+                    };
                 }
                 _ => {
                     self.p_tfd = 0x0451; // ABRT | ERR
@@ -204,10 +222,13 @@ impl IoDevice for AhciController {
         match offset {
             REG_GHC => {
                 if (v & 1) != 0 {
-                    // HBA reset.
+                    // HBA reset clears active commands, status, and error state.
                     self.p_ci = 0;
                     self.is = 0;
                     self.p_is = 0;
+                    self.p_cmd = 0;
+                    self.p_serr = 0;
+                    self.p_tfd = 0x0050;
                     self.ghc = 0x8000_0000;
                 } else {
                     self.ghc = (v & 0x02) | 0x8000_0000;
@@ -296,5 +317,27 @@ mod tests {
         let mut out = vec![0u8; SECTOR_SIZE];
         bus.read_phys_bytes(dma, &mut out).unwrap();
         assert_eq!(out, pattern);
+        assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0050);
+
+        // Unknown opcode sets ERR; subsequent FLUSH CACHE EXT clears stale ERR back to 0x0050.
+        bus.write_phys_u8(ctba + 2, 0xFE);
+        ahci.mmio_write(P0_CI, 4, 1);
+        assert_eq!(ahci.process_commands(&mut bus), 1);
+        assert_ne!(ahci.mmio_read(P0_TFD, 4) & 1, 0);
+
+        bus.write_phys_u8(ctba + 2, ATA_CMD_FLUSH_CACHE_EXT);
+        ahci.mmio_write(P0_CI, 4, 1);
+        assert_eq!(ahci.process_commands(&mut bus), 1);
+        assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0050);
+
+        // HBA reset clears stale error state and command enable bits.
+        bus.write_phys_u8(ctba + 2, 0xFE);
+        ahci.mmio_write(P0_CI, 4, 1);
+        assert_eq!(ahci.process_commands(&mut bus), 1);
+        assert_ne!(ahci.mmio_read(P0_TFD, 4) & 1, 0);
+        ahci.mmio_write(REG_GHC, 4, 1);
+        assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0050);
+        assert_eq!(ahci.mmio_read(P0_CMD, 4), 0);
+        assert_eq!(ahci.mmio_read(P0_SERR, 4), 0);
     }
 }
