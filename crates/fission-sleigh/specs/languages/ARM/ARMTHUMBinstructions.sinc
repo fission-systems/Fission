@@ -2998,9 +2998,10 @@ define pcodeop setBasePriority;
   if (!b) goto inst_next;
   if ((Rn0003 & 1) == 0) goto <unmask>;
   disableIRQinterrupts();
-  goto inst_next;
+  goto <done>;
   <unmask>
   enableIRQinterrupts();
+  <done>
 }
 
 :msr^ItCond basepri,Rn0003 		is TMode=1 & ItCond & op4=0xf38 & Rn0003; op12=0x8 & th_psrmask=8 & sysm=17 & basepri
@@ -3030,9 +3031,10 @@ define pcodeop setBasePriority;
   if (!b) goto inst_next;
   if ((Rn0003 & 1) == 0) goto <unmask>;
   disableFIQinterrupts();
-  goto inst_next;
+  goto <done>;
   <unmask>
   enableFIQinterrupts();
+  <done>
 }
 
 define pcodeop setStackMode;

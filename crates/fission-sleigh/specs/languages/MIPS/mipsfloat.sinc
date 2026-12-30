@@ -15,6 +15,8 @@
 
 define pcodeop mipsFloatPS;
 define pcodeop fused_multiply_add;
+# -x, and a NaN x unchanged, its sign included
+define pcodeop negate_unless_nan;
 
 # 0100 01ff fff0 0000 ssss sddd dd00 0101
 :abs.S fd, fs               is $(AMODE) & prime=17 & fct=5 & fmt1 & format=0x10 & fs & fd {
@@ -1195,14 +1197,12 @@ macro trapIfSNaN(x1, x2) { }
 
 :msubf.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & fs & fd & ft & fct=0x19 {
     # set floating point fd = fd - fs * ft, using 32-bit floating values
-    local flip:4 = zext(!nan(fs:4)) << 31;
-    local negated:4 = fs:4 ^ flip;
+    local negated:4 = negate_unless_nan(fs:4);
     fd[0,32] = fused_multiply_add(negated, ft:4, fd:4);
 }
 :msubf.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & fs & fd & ft & fct=0x19 
                                 & fsD & fdD & ftD {
-    local flip:8 = zext(!nan(fsD)) << 63;
-    local negated:8 = fsD ^ flip;
+    local negated:8 = negate_unless_nan(fsD);
     fdD = fused_multiply_add(negated, ftD, fdD);
 }
 

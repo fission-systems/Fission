@@ -153,16 +153,14 @@ define pcodeop uncertain_fcsr;
 #0x08900000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmadd.s  frD, frJ, frK, frA        is op20_31=0x89 & frD & frJ & frK & frA {
 	local r:4 = fused_multiply_add(frJ, frK, frA);
-	local flip:4 = zext(!nan(r)) << 31;
-	frD = r ^ flip;
+	frD = negate_unless_nan(r);
 }
 
 #la-fp-s.txt fnmsub.s mask=0x08d00000	
 #0x08d00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmsub.s  frD, frJ, frK, frA        is op20_31=0x8d & frD & frJ & frK & frA {
 	local r:4 = fused_multiply_sub(frJ, frK, frA);
-	local flip:4 = zext(!nan(r)) << 31;
-	frD = r ^ flip;
+	frD = negate_unless_nan(r);
 }
 
 

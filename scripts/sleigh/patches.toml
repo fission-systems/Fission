@@ -484,3 +484,23 @@ args = ["Atmel/avr8.sinc"]
 id = "mos6502_family"
 form = "in-place"
 args = ["6502", "65816", "HuC6280"]
+
+[[patch]]
+id = "fused_negation_userop"
+form = "in-place"
+args = ["Loongarch", "MIPS"]
+
+[[patch]]
+id = "pa_risc_ftest_nullify"
+form = "in-place"
+args = ["PA-RISC"]
+
+[[patch]]
+id = "arm_vfp_integer_conversions"
+form = "in-place"
+args = ["ARM"]
+
+[[patch]]
+id = "cortex_m_mask_exit_label"
+form = "in-place"
+args = ["ARM"]

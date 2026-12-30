@@ -1963,6 +1963,7 @@ define pcodeop diag;
 	[
 	  nullifyEnable = 1;
 	  globalset(inst_next, nullifyEnable);
+	  setsNullify = 1;
 	] 
 {
 	nullifyNextCond = compareBit;

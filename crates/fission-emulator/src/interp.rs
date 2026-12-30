@@ -1774,6 +1774,24 @@ impl Emulator {
         Ok(result as u64)
     }
 
+    /// `negate_unless_nan(x)`: `-x`, and a NaN unchanged, its sign included.
+    /// It is the negation of a fused `-(a * b + c)` or `c - a * b` where the
+    /// ISA applies it to numbers only.
+    fn negate_unless_nan(op: &PcodeOp, input_vals: &[u64]) -> anyhow::Result<u64> {
+        use crate::softfloat::{Format, is_nan, negate};
+        let ([_, operand], &[value, ..]) = (op.inputs.as_slice(), input_vals) else {
+            anyhow::bail!("negate_unless_nan takes one operand");
+        };
+        let format = Format::from_size(operand.size)
+            .ok_or_else(|| anyhow::anyhow!("negate_unless_nan: no float format for {operand:?}"))?;
+        let bits = u128::from(value);
+        Ok(if is_nan(format, bits) {
+            value
+        } else {
+            negate(format, bits) as u64
+        })
+    }
+
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
@@ -1860,6 +1878,10 @@ impl Emulator {
             userop_name.as_str()
         {
             self.callother_result = self.float_userop(&userop_name, op)?;
+            return Ok(());
+        }
+        if userop_name == "negate_unless_nan" {
+            self.callother_result = Self::negate_unless_nan(op, input_vals)?;
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
