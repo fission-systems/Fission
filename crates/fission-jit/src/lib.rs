@@ -3,6 +3,8 @@
 //! Consumes `fission-pcode-ir` blocks lifted by `fission-sleigh`. All W^X
 //! executable-memory management is isolated in [`exec_mem`].
 
+use fission_workspace_hack as _;
+
 pub mod aarch64;
 pub mod chain;
 pub mod compiler;
