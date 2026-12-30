@@ -1199,6 +1199,11 @@ impl EmulatorHarness {
                 .iter()
                 .map(|&a| a.wrapping_add(bias))
                 .collect(),
+            return_address_calls: flow
+                .return_address_calls
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
             conditional_exits: flow
                 .conditional_exits
                 .iter()

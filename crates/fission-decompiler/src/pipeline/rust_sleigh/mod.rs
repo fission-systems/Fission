@@ -48,6 +48,7 @@ pub struct RustSleighDecompileResult {
 mod pipeline;
 mod probe;
 mod render_finish;
+mod return_address_thunk;
 
 pub(crate) use decode::{language_userops, set_userops};
 pub(crate) use pipeline::format_cancellation_error;
@@ -60,6 +61,7 @@ pub use render_finish::return_thunk_targets;
 pub use render_finish::{
     select_nir_output_from_prebuilt_pcode, select_nir_output_from_prebuilt_pcode_with_facts,
 };
+pub use return_address_thunk::{FoldedReturnAddressCalls, return_address_calls};
 
 use fission_loader::loader::LoadedBinary;
 
