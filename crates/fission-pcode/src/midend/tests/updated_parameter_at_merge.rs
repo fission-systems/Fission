@@ -1,9 +1,9 @@
-//! ARM branch arms that write a parameter register one path keeps as it
-//! entered: one arm by a predicated instruction, the other by an update of the
-//! register itself. Both write the parameter's variable, so the merge must read
-//! that variable, not compute the update again from its new value.
+//! Branch arms that write a register one path keeps as it was: on ARM one arm
+//! by a predicated instruction, the other by an update of the register itself.
+//! Both write one variable, so the merge must read that variable, not compute
+//! the update again from its new value.
 
-use super::unrolled_remainder_loop::lift_code;
+use super::unrolled_remainder_loop::{lift_code, lift_x86_64};
 use super::*;
 
 const BASE: u64 = 0x1000;
@@ -163,5 +163,49 @@ fn a_select_at_the_merge_does_not_compute_its_condition_from_the_updated_paramet
     assert!(
         !after_branch.contains("param_1"),
         "`param_1` is read after its register changed:\n{code}"
+    );
+}
+
+/// `do { r |= a; if (a & 8) { r |= t; t ^= b; } r += c; if (b <= 0) r ^= t; }
+/// while (++i != 7); return r ^ t;`: the way that skips the arm carries its own
+/// `r`, and what the arm assigns after its `r` is not on it.
+#[test]
+fn an_update_in_one_arm_does_not_take_the_value_of_the_way_around_it() {
+    let pcode = lift_x86_64(
+        &[
+            0x41, 0x89, 0xf0, // mov    r8d, esi
+            0x31, 0xc9, // xor    ecx, ecx
+            0x31, 0xc0, // xor    eax, eax
+            0x09, 0xf8, // 1: or  eax, edi
+            0xf7, 0xc7, 0x08, 0x00, 0x00, 0x00, // test   edi, 8
+            0x74, 0x06, // je     2f
+            0x44, 0x09, 0xc0, // or     eax, r8d
+            0x41, 0x31, 0xf0, // xor    r8d, esi
+            0x01, 0xd0, // 2: add eax, edx
+            0x41, 0x89, 0xc1, // mov    r9d, eax
+            0x45, 0x31, 0xc1, // xor    r9d, r8d
+            0x85, 0xf6, // test   esi, esi
+            0x41, 0x0f, 0x4e, 0xc1, // cmovle eax, r9d
+            0x83, 0xc1, 0x01, // add    ecx, 1
+            0x83, 0xf9, 0x07, // cmp    ecx, 7
+            0x75, 0xda, // jne    1b
+            0x44, 0x31, 0xc0, // xor    eax, r8d
+            0xc3, // ret
+        ],
+        BASE,
+    );
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.image_base = 0;
+    options.sections = vec![(BASE, BASE + 0x1000)];
+    let code = render_mlil_preview(&pcode, "merged", BASE, &options).expect("renders");
+    let (before, arm) = code
+        .split_once("if (param_1 & 8) {\n")
+        .unwrap_or_else(|| panic!("no arm:\n{code}"));
+    let (value, _) = (arm.trim_start().split_once(" = "))
+        .or_else(|| arm.trim_start().split_once(" |= "))
+        .unwrap_or_else(|| panic!("the arm assigns nothing first:\n{code}"));
+    assert!(
+        before.contains(&format!("{value} = ")),
+        "`{value}` is assigned on the way through the arm only:\n{code}"
     );
 }

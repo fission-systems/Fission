@@ -1,6 +1,7 @@
 //! Synthesis of explicit merge bindings and selects at merge blocks.
 
 use super::*;
+use fission_midend_core::ir::SsaOpSite;
 
 impl<'a> PreviewBuilder<'a> {
     /// The bindings (and the conditional-loop-exit accumulator bindings under
@@ -203,7 +204,11 @@ impl<'a> PreviewBuilder<'a> {
                 if !matches!(result, MergeBindingCandidateResult::PhiLikeBindingCandidate) {
                     continue;
                 }
-                let Some(rhs) = self.value_read_at_merge(pred_idx, op_idx, block_idx, op, rhs)
+                let site = SsaOpSite {
+                    block: pred_idx as u32,
+                    op: op_idx as u32,
+                };
+                let Some(rhs) = self.value_read_at_merge(site, (pred_idx, block_idx), op, rhs)
                 else {
                     continue;
                 };
@@ -464,7 +469,8 @@ impl<'a> PreviewBuilder<'a> {
                 .blocks
                 .get(operand.predecessor as usize)?
                 .start_address;
-            let expr = self.resolve_ssa_value_to_expr(operand.value, merge_block_idx)?;
+            let edge = (operand.predecessor as usize, merge_block_idx);
+            let expr = self.resolve_ssa_value_to_expr(operand.value, edge)?;
             predecessor_blocks.push(pred_addr);
             incoming_by_pred.insert(pred_addr, expr);
         }
@@ -508,8 +514,9 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn resolve_ssa_value_to_expr(
         &mut self,
         value_id: SsaValueId,
-        merge_block_idx: usize,
+        edge: (usize, usize),
     ) -> Option<PreHirExpr> {
+        let (_, merge_block_idx) = edge;
         let value = self.scalar_ssa.values.get(value_id.0 as usize)?.clone();
         let SsaValueDefinition::Operation(site) = value.definition else {
             return None;
@@ -563,11 +570,11 @@ impl<'a> PreviewBuilder<'a> {
         };
         let rhs =
             self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs);
-        self.value_read_at_merge(defining_block, site.op as usize, merge_block_idx, &op, rhs)
+        self.value_read_at_merge(site, edge, &op, rhs)
     }
 
-    /// `rhs`, the value of the write at `op_idx` of `block_idx`, as a binding
-    /// at the head of `merge_idx` can read it.
+    /// `rhs`, the value of the write at `site`, as a binding at the head of a
+    /// merge can read it when the merge is entered through `edge`.
     ///
     /// The binding is assigned after everything on the way to the merge has
     /// run. Where some of that assigns a variable `rhs` reads
@@ -575,47 +582,59 @@ impl<'a> PreviewBuilder<'a> {
     /// variable the write itself assigned still holds the right one.
     fn value_read_at_merge(
         &mut self,
-        block_idx: usize,
-        op_idx: usize,
-        merge_idx: usize,
+        site: SsaOpSite,
+        edge: (usize, usize),
         op: &PcodeOp,
         rhs: PreHirExpr,
     ) -> Option<PreHirExpr> {
         let mut read = HashSet::default();
         Self::collect_var_names_in_expr(&rhs, &mut read);
-        if read.is_empty() || !self.assigned_on_the_way(block_idx, op_idx, merge_idx, &read) {
+        if read.is_empty() || !self.assigned_on_the_way(site, edge, &read) {
             return Some(rhs);
         }
-        let name = self.name_kept_for_definition(block_idx, op, true)?;
+        let name = self.name_kept_for_definition(site.block as usize, op, true)?;
         let own = HashSet::from_iter([name.clone()]);
-        (!self.assigned_on_the_way(block_idx, op_idx, merge_idx, &own))
-            .then_some(PreHirExpr::Var(name))
+        (!self.assigned_on_the_way(site, edge, &own)).then_some(PreHirExpr::Var(name))
     }
 
-    /// Whether a write that can run after the one at `op_idx` of `block_idx`
-    /// and before `merge_idx` assigns one of `variables`.
+    /// Whether a write that can run after the one at `site`, on a way into the
+    /// merge through `edge`, assigns one of `variables`. A block that only
+    /// leads to the merge's other edges is on none.
     fn assigned_on_the_way(
         &mut self,
-        block_idx: usize,
-        op_idx: usize,
-        merge_idx: usize,
+        site: SsaOpSite,
+        (predecessor, merge): (usize, usize),
         variables: &HashSet<String>,
     ) -> bool {
-        if self.assigns_one_of(block_idx, op_idx + 1..usize::MAX, variables) {
+        let defining = site.block as usize;
+        if self.assigns_one_of(defining, site.op as usize + 1..usize::MAX, variables) {
             return true;
         }
-        let mut seen = HashSet::from_iter([block_idx, merge_idx]);
-        let mut pending = self.successors.get(block_idx).cloned().unwrap_or_default();
-        while let Some(next) = pending.pop() {
-            if !seen.insert(next) {
-                continue;
-            }
-            if self.assigns_one_of(next, 0..usize::MAX, variables) {
-                return true;
-            }
-            pending.extend(self.successors.get(next).into_iter().flatten().copied());
+        if defining == predecessor {
+            return false;
         }
-        false
+        let ends = [defining, merge];
+        let after = Self::blocks_reached(&self.successors, defining, ends);
+        let mut before = Self::blocks_reached(&self.predecessors, predecessor, ends);
+        before.insert(predecessor);
+        after
+            .into_iter()
+            .filter(|block| before.contains(block))
+            .any(|block| self.assigns_one_of(block, 0..usize::MAX, variables))
+    }
+
+    /// The blocks `edges` lead to from `start` without entering `ends`.
+    fn blocks_reached(edges: &[Vec<usize>], start: usize, ends: [usize; 2]) -> BTreeSet<usize> {
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(block) = pending.pop() {
+            for &next in edges.get(block).into_iter().flatten() {
+                if !ends.contains(&next) && reached.insert(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        reached
     }
 
     /// If `block` already materialized `op` in place into a binding that `rhs`
