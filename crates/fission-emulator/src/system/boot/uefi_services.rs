@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::system::boot::esp::Fat32Volume;
 use crate::system::bus::{BusError, SystemBus};
+use crate::system::devices::BlockBackend;
 
 /// `EFI_SUCCESS`
 pub const EFI_SUCCESS: u64 = 0;
@@ -36,6 +38,24 @@ pub const EFI_GOP_GUID: [u8; 16] = [
 pub const EFI_LOADED_IMAGE_GUID: [u8; 16] = [
     0xA1, 0x31, 0x1B, 0x5B, 0x62, 0x95, 0xD2, 0x11, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
 ];
+
+/// `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID` (`964E5B22-6459-11D2-8E39-00A0C969723B`).
+pub const EFI_SIMPLE_FILE_SYSTEM_GUID: [u8; 16] = [
+    0x22, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
+];
+
+struct OpenEfiFile {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+struct MountedEsp {
+    disk: Box<dyn BlockBackend>,
+    vol: Fat32Volume,
+    file_proto_addr: u64,
+    files: BTreeMap<u64, OpenEfiFile>,
+    next_slot: u64,
+}
 
 /// `EFI_MEMORY_DESCRIPTOR` size (UEFI 2.70 §7.2: 40B struct padded to 48B).
 pub const EFI_MEMORY_DESCRIPTOR_SIZE: usize = 48;
@@ -155,6 +175,7 @@ pub struct UefiFirmware {
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
+    esp: Option<MountedEsp>,
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
     console: String,
 }
@@ -183,9 +204,93 @@ impl UefiFirmware {
             gop,
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
+            esp: None,
             nvram: BTreeMap::new(),
             console: String::new(),
         }
+    }
+
+    /// Mount a GPT/FAT32 EFI System Partition behind `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
+    pub fn attach_esp(
+        &mut self,
+        disk: Box<dyn BlockBackend>,
+        vol: Fat32Volume,
+        sfs_addr: u64,
+        file_proto_addr: u64,
+    ) {
+        self.esp = Some(MountedEsp {
+            disk,
+            vol,
+            file_proto_addr,
+            files: BTreeMap::new(),
+            next_slot: 1,
+        });
+        self.protocols.insert(EFI_SIMPLE_FILE_SYSTEM_GUID, sfs_addr);
+    }
+
+    /// `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL::OpenVolume` (returns synthetic root handle).
+    pub fn sfs_open_volume(&mut self) -> Result<u64, u64> {
+        let esp = self.esp.as_mut().ok_or(EFI_NOT_FOUND)?;
+        Ok(esp.file_proto_addr)
+    }
+
+    /// `EFI_FILE_PROTOCOL::Open` (returns `(file_struct_ptr)` or `EFI_NOT_FOUND`).
+    /// Each open file handle encodes its slot as `file_proto_addr + slot * 0x80`.
+    pub fn file_open(&mut self, path: &str) -> Result<u64, u64> {
+        let esp = self.esp.as_mut().ok_or(EFI_NOT_FOUND)?;
+        let data = esp
+            .vol
+            .read_path(esp.disk.as_ref(), path)
+            .map_err(|_| EFI_NOT_FOUND)?;
+        let slot = esp.next_slot;
+        esp.next_slot = esp.next_slot.saturating_add(1);
+        let handle = esp.file_proto_addr.wrapping_add(slot.saturating_mul(0x80));
+        esp.files.insert(handle, OpenEfiFile { data, pos: 0 });
+        Ok(handle)
+    }
+
+    pub fn file_close(&mut self, handle: u64) -> u64 {
+        let Some(esp) = self.esp.as_mut() else {
+            return EFI_NOT_FOUND;
+        };
+        if handle == esp.file_proto_addr {
+            return EFI_SUCCESS;
+        }
+        if esp.files.remove(&handle).is_some() {
+            EFI_SUCCESS
+        } else {
+            EFI_INVALID_PARAMETER
+        }
+    }
+
+    pub fn file_read(&mut self, handle: u64, max_len: usize) -> Result<Vec<u8>, u64> {
+        let esp = self.esp.as_mut().ok_or(EFI_NOT_FOUND)?;
+        let file = esp.files.get_mut(&handle).ok_or(EFI_INVALID_PARAMETER)?;
+        let end = file.pos.saturating_add(max_len).min(file.data.len());
+        let chunk = file.data[file.pos..end].to_vec();
+        file.pos = end;
+        Ok(chunk)
+    }
+
+    pub fn file_get_position(&self, handle: u64) -> Result<u64, u64> {
+        let esp = self.esp.as_ref().ok_or(EFI_NOT_FOUND)?;
+        let file = esp.files.get(&handle).ok_or(EFI_INVALID_PARAMETER)?;
+        Ok(file.pos as u64)
+    }
+
+    pub fn file_set_position(&mut self, handle: u64, pos: u64) -> u64 {
+        let Some(esp) = self.esp.as_mut() else {
+            return EFI_NOT_FOUND;
+        };
+        let Some(file) = esp.files.get_mut(&handle) else {
+            return EFI_INVALID_PARAMETER;
+        };
+        file.pos = if pos == u64::MAX {
+            file.data.len()
+        } else {
+            (pos as usize).min(file.data.len())
+        };
+        EFI_SUCCESS
     }
 
     /// Register a protocol interface address returned by `LocateProtocol`/`HandleProtocol`.

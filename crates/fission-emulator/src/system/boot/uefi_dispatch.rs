@@ -38,6 +38,12 @@ pub enum UefiServiceId {
     BsCopyMem = 12,
     BsSetMem = 13,
     RsSetVirtualAddressMap = 14,
+    SfsOpenVolume = 15,
+    FileOpen = 16,
+    FileClose = 17,
+    FileRead = 18,
+    FileGetPosition = 19,
+    FileSetPosition = 20,
 }
 
 impl UefiServiceId {
@@ -65,6 +71,12 @@ impl UefiServiceId {
             12 => Some(Self::BsCopyMem),
             13 => Some(Self::BsSetMem),
             14 => Some(Self::RsSetVirtualAddressMap),
+            15 => Some(Self::SfsOpenVolume),
+            16 => Some(Self::FileOpen),
+            17 => Some(Self::FileClose),
+            18 => Some(Self::FileRead),
+            19 => Some(Self::FileGetPosition),
+            20 => Some(Self::FileSetPosition),
             _ => None,
         }
     }
@@ -419,7 +431,85 @@ pub fn dispatch_uefi_call(
             EFI_SUCCESS
         }
         UefiServiceId::RsSetVirtualAddressMap => fw.set_virtual_address_map(),
+        UefiServiceId::SfsOpenVolume => match fw.sfs_open_volume() {
+            Ok(root_ptr) => {
+                let _ = bus.write_phys_bytes(rdx, &root_ptr.to_le_bytes());
+                EFI_SUCCESS
+            }
+            Err(status) => status,
+        },
+        UefiServiceId::FileOpen => {
+            let mut name_units = Vec::new();
+            for i in 0..260u64 {
+                let u = bus.read_phys_u16(r8 + i * 2);
+                if u == 0 {
+                    break;
+                }
+                name_units.push(u);
+            }
+            let path = String::from_utf16_lossy(&name_units);
+            match fw.file_open(&path) {
+                Ok(handle) => {
+                    let _ = write_file_protocol_table(bus, handle);
+                    let _ = bus.write_phys_bytes(rdx, &handle.to_le_bytes());
+                    EFI_SUCCESS
+                }
+                Err(status) => status,
+            }
+        }
+        UefiServiceId::FileClose => fw.file_close(rcx),
+        UefiServiceId::FileRead => {
+            let req = bus.read_phys_u64(rdx) as usize;
+            match fw.file_read(rcx, req) {
+                Ok(bytes) => {
+                    let _ = bus.write_phys_bytes(rdx, &(bytes.len() as u64).to_le_bytes());
+                    if !bytes.is_empty() && bus.write_phys_bytes(r8, &bytes).is_err() {
+                        return EFI_INVALID_PARAMETER;
+                    }
+                    EFI_SUCCESS
+                }
+                Err(status) => status,
+            }
+        }
+        UefiServiceId::FileGetPosition => match fw.file_get_position(rcx) {
+            Ok(pos) => {
+                let _ = bus.write_phys_bytes(rdx, &pos.to_le_bytes());
+                EFI_SUCCESS
+            }
+            Err(status) => status,
+        },
+        UefiServiceId::FileSetPosition => fw.file_set_position(rcx, rdx),
     }
+}
+
+fn write_file_protocol_table(bus: &mut SystemBus, addr: u64) -> Result<(), BusError> {
+    let mut fp = [0u8; 0x80];
+    fp[0x00..0x08].copy_from_slice(&0x0001_0000u64.to_le_bytes()); // EFI_FILE_PROTOCOL_REVISION
+    fp[0x08..0x10].copy_from_slice(&UefiServiceId::FileOpen.trap_addr().to_le_bytes());
+    fp[0x10..0x18].copy_from_slice(&UefiServiceId::FileClose.trap_addr().to_le_bytes());
+    fp[0x20..0x28].copy_from_slice(&UefiServiceId::FileRead.trap_addr().to_le_bytes());
+    fp[0x30..0x38].copy_from_slice(&UefiServiceId::FileGetPosition.trap_addr().to_le_bytes());
+    fp[0x38..0x40].copy_from_slice(&UefiServiceId::FileSetPosition.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(addr, &fp)
+}
+
+/// Install `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` (16B) and root `EFI_FILE_PROTOCOL`
+/// (128B) backed by a mounted GPT/FAT32 ESP disk image.
+pub fn install_simple_fs_protocol(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    sfs_addr: u64,
+    file_proto_addr: u64,
+    disk: Box<dyn crate::system::devices::BlockBackend>,
+    vol: crate::system::boot::esp::Fat32Volume,
+) -> Result<(), BusError> {
+    let mut sfs = [0u8; 16];
+    sfs[0x00..0x08].copy_from_slice(&0x0001_0000u64.to_le_bytes());
+    sfs[0x08..0x10].copy_from_slice(&UefiServiceId::SfsOpenVolume.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(sfs_addr, &sfs)?;
+    write_file_protocol_table(bus, file_proto_addr)?;
+    fw.attach_esp(disk, vol, sfs_addr, file_proto_addr);
+    Ok(())
 }
 
 /// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) in guest RAM and register
@@ -705,5 +795,181 @@ mod tests {
             EFI_SUCCESS
         );
         assert!(fw.virtual_address_map_set);
+    }
+
+    #[test]
+    fn simple_fs_protocol_reads_esp_file_via_open_seek_read_close() {
+        use crate::system::boot::esp::Fat32Volume;
+        use crate::system::devices::MemoryDisk;
+        use crate::system::devices::ata::SECTOR_SIZE;
+
+        // Build minimal FAT32 partition containing \EFI\BCD.
+        let mut disk = vec![0u8; 16 * SECTOR_SIZE];
+        let bpb = &mut disk[0..SECTOR_SIZE];
+        bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+        bpb[13] = 1;
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes());
+        bpb[16] = 1;
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes());
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+        let fat = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+        for c in [2usize, 3, 4] {
+            fat[c * 4..c * 4 + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        }
+        let sec = |cl: usize| (2 + (cl - 2)) * SECTOR_SIZE;
+        // Root dir -> EFI (dir, cluster 3).
+        disk[sec(2)..sec(2) + 11].copy_from_slice(b"EFI        ");
+        disk[sec(2) + 11] = 0x10;
+        disk[sec(2) + 26..sec(2) + 28].copy_from_slice(&3u16.to_le_bytes());
+        // EFI dir -> BCD (file, cluster 4, payload "BCD-DATA-OK!").
+        let payload = b"BCD-DATA-OK!";
+        disk[sec(3)..sec(3) + 11].copy_from_slice(b"BCD        ");
+        disk[sec(3) + 11] = 0x20;
+        disk[sec(3) + 26..sec(3) + 28].copy_from_slice(&4u16.to_le_bytes());
+        disk[sec(3) + 28..sec(3) + 32].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        disk[sec(4)..sec(4) + payload.len()].copy_from_slice(payload);
+
+        let mem_disk = MemoryDisk::from_bytes(disk);
+        let vol = Fat32Volume::mount(&mem_disk, 0).unwrap();
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+        install_simple_fs_protocol(
+            &mut fw,
+            &mut bus,
+            0x12_0000,
+            0x12_0100,
+            Box::new(mem_disk),
+            vol,
+        )
+        .unwrap();
+
+        // HandleProtocol(SFS) -> OpenVolume -> Open(\EFI\BCD) -> SetPosition(4) -> GetPosition -> Read -> Close.
+        let guid_addr = 0x12_1000;
+        bus.write_phys_bytes(
+            guid_addr,
+            &crate::system::boot::uefi_services::EFI_SIMPLE_FILE_SYSTEM_GUID,
+        )
+        .unwrap();
+        let hp_fn = bus.read_phys_u64(env.boot_services + 0x98);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(hp_fn).unwrap(),
+                1,
+                guid_addr,
+                0x12_1100,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let sfs = bus.read_phys_u64(0x12_1100);
+        let open_vol_fn = bus.read_phys_u64(sfs + 0x08);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(open_vol_fn).unwrap(),
+                sfs,
+                0x12_1108,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let root = bus.read_phys_u64(0x12_1108);
+        let path_addr = 0x12_1200;
+        let path_utf16: Vec<u16> = "\\EFI\\BCD\0".encode_utf16().collect();
+        for (i, u) in path_utf16.iter().enumerate() {
+            bus.write_phys_u16(path_addr + (i as u64) * 2, *u);
+        }
+        let open_fn = bus.read_phys_u64(root + 0x08);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(open_fn).unwrap(),
+                root,
+                0x12_1110,
+                path_addr,
+                1,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let file = bus.read_phys_u64(0x12_1110);
+        let set_pos_fn = bus.read_phys_u64(file + 0x38);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(set_pos_fn).unwrap(),
+                file,
+                4,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let get_pos_fn = bus.read_phys_u64(file + 0x30);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(get_pos_fn).unwrap(),
+                file,
+                0x12_1118,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x12_1118), 4);
+
+        let read_fn = bus.read_phys_u64(file + 0x20);
+        bus.write_phys_u64(0x12_1120, 16);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_fn).unwrap(),
+                file,
+                0x12_1120,
+                0x12_1300,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x12_1120), 8);
+        let mut got = [0u8; 8];
+        bus.read_phys_bytes(0x12_1300, &mut got).unwrap();
+        assert_eq!(&got, b"DATA-OK!");
+
+        let close_fn = bus.read_phys_u64(file + 0x10);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(close_fn).unwrap(),
+                file,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
     }
 }
