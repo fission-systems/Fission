@@ -210,3 +210,36 @@ fn internal_return_address_during_tail_call_is_not_a_divergence() {
         report.denominators
     );
 }
+
+/// glibc's `error(status, ...)` exits when `status` is not zero and returns
+/// when it is (`fixtures/status_exit_fixture.c`). The argument of the run's own
+/// call decides, and only for an import bound to glibc: an unversioned `error`
+/// may be another library's, so a call of it goes on.
+#[test]
+fn a_glibc_error_call_ends_the_run_when_its_status_is_not_zero() {
+    let ends_at_the_call = |fixture: &str, status: u64| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(fixture);
+        let binary = LoadedBinary::from_file(&path).expect("load fixture");
+        let address = address_of(&binary, "report");
+        let flow = call_sites(&binary, address).expect("call sites");
+        let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
+        let state = InitialState::new(fission_dir::DEFAULT_SEED, 40);
+        harness
+            .begin_run(address, &[status, 7], &state)
+            .expect("set up");
+        let result = |_: usize| 0;
+        let run = harness
+            .run_prepared(&flow, &CallStub::returning(&result))
+            .expect("run");
+        match run.end {
+            StubbedEnd::NoReturnCall(_) => true,
+            StubbedEnd::Returned(_) => false,
+            other => panic!("{fixture} with status {status}: {other:?}"),
+        }
+    };
+    assert!(ends_at_the_call("status_exit_fixture.so", 2));
+    assert!(!ends_at_the_call("status_exit_fixture.so", 0));
+    assert!(!ends_at_the_call("unversioned_status_exit_fixture.so", 2));
+}
