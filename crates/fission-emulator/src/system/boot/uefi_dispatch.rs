@@ -483,6 +483,28 @@ pub fn install_uefi_dispatch_env(
     Ok((env, fw))
 }
 
+fn dispatch_create_event_ex(fw: &mut UefiFirmware, bus: &mut SystemBus, rcx: u64, rsp: u64) -> u64 {
+    // Win64 ABI: RCX=Type, RDX=NotifyTpl, R8=NotifyFunction, R9=NotifyContext,
+    //            [RSP+0x28]=EventGroup (nullable), [RSP+0x30]=Event
+    let group_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+    let event_ptr = bus.read_phys_u64(rsp.wrapping_add(0x30));
+    if event_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let group = if group_ptr != 0 {
+        let mut guid = [0u8; 16];
+        if bus.read_phys_bytes(group_ptr, &mut guid).is_err() {
+            return EFI_INVALID_PARAMETER;
+        }
+        Some(guid)
+    } else {
+        None
+    };
+    let handle = fw.create_event_ex(rcx as u32, group);
+    let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
+    EFI_SUCCESS
+}
+
 fn dispatch_wait_for_event(
     fw: &mut UefiFirmware,
     bus: &mut SystemBus,
@@ -843,27 +865,7 @@ pub fn dispatch_uefi_call(
             let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
             EFI_SUCCESS
         }
-        UefiServiceId::BsCreateEventEx => {
-            // Win64 ABI: RCX=Type, RDX=NotifyTpl, R8=NotifyFunction, R9=NotifyContext,
-            //            [RSP+0x28]=EventGroup (nullable), [RSP+0x30]=Event
-            let group_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            let event_ptr = bus.read_phys_u64(rsp.wrapping_add(0x30));
-            if event_ptr == 0 {
-                return EFI_INVALID_PARAMETER;
-            }
-            let group = if group_ptr != 0 {
-                let mut guid = [0u8; 16];
-                if bus.read_phys_bytes(group_ptr, &mut guid).is_err() {
-                    return EFI_INVALID_PARAMETER;
-                }
-                Some(guid)
-            } else {
-                None
-            };
-            let handle = fw.create_event_ex(rcx as u32, group);
-            let _ = bus.write_phys_bytes(event_ptr, &handle.to_le_bytes());
-            EFI_SUCCESS
-        }
+        UefiServiceId::BsCreateEventEx => dispatch_create_event_ex(fw, bus, rcx, rsp),
         UefiServiceId::BsSetTimer => {
             // Win64 ABI: RCX=Event, RDX=Type, R8=TriggerTime
             fw.set_timer(rcx, rdx as u32, r8)
