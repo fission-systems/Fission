@@ -14,8 +14,8 @@ mod supervisor;
 #[cfg(feature = "debugger")]
 pub(crate) use errors::provider_code;
 pub(crate) use errors::{
-    AddressUnmapped, FunctionNotFoundAt, FunctionSelectorError, QualityBudgetExceeded,
-    mark_input_read_error, mark_input_read_io_error,
+    AddressUnmapped, FunctionNotFoundAt, FunctionSelectorError, MEMBER_SELECTION_FAILED,
+    QualityBudgetExceeded, mark_input_read_error, mark_input_read_io_error,
 };
 pub use errors::{ERROR_CODES, ErrorKind, classify_error};
 pub use schema::run_schema;

@@ -99,6 +99,13 @@ struct CoffSymbol {
 
 impl CoffLoader {
     pub fn looks_like_coff_object(bytes: &[u8]) -> bool {
+        Self::looks_like_coff_prefix(bytes, bytes.len() as u64)
+    }
+
+    /// [`Self::looks_like_coff_object`] for a file of `len` bytes that starts
+    /// with `bytes`: the check reads the header and compares it with the
+    /// length, so the rest need not be read.
+    pub(crate) fn looks_like_coff_prefix(bytes: &[u8], len: u64) -> bool {
         if bytes.len() < COFF_HEADER_SIZE {
             return false;
         }
@@ -135,7 +142,7 @@ impl CoffLoader {
         else {
             return false;
         };
-        if section_table_end > bytes.len() {
+        if section_table_end as u64 > len {
             return false;
         }
         if header.pointer_to_symbol_table != 0 || header.number_of_symbols != 0 {
@@ -148,7 +155,7 @@ impl CoffLoader {
             let Some(sym_end) = sym_start.checked_add(sym_size) else {
                 return false;
             };
-            if sym_start == 0 || sym_end > bytes.len() {
+            if sym_start == 0 || sym_end as u64 > len {
                 return false;
             }
         }
