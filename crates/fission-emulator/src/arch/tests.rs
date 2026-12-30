@@ -100,3 +100,104 @@ fn from_language_id_resolves_be_and_rare_architectures() {
         assert!(!info.cc.arg_regs().is_empty(), "{lang_id} arg_regs");
     }
 }
+
+/// `a + b` under an architecture's NaN rules.
+fn add32(arch: &ArchInfo, a: u32, b: u32) -> u32 {
+    use crate::float_ops::FloatBinOp;
+    use crate::softfloat::{Format, binop};
+    let (policy, dn) = (arch.nan_policy, arch.default_nan);
+    binop(
+        FloatBinOp::Add,
+        Format::Single,
+        policy,
+        dn,
+        a.into(),
+        b.into(),
+    ) as u32
+}
+
+const INF: u32 = 0x7f80_0000;
+const NEG_INF: u32 = 0xff80_0000;
+
+#[test]
+fn legacy_mips_gives_its_default_nan_for_every_nan() {
+    use crate::float_ops::{FloatUnOp, float_unop_bits};
+    for id in ["MIPS:BE:32:default", "MIPS:LE:64:default"] {
+        let arch = ArchInfo::from_language_id(id, None).unwrap();
+        for (a, b) in [(INF, NEG_INF), (0x7fc0_0001, 0), (0, 0x7f80_0002)] {
+            assert_eq!(add32(&arch, a, b), 0x7fbf_ffff, "{id} {a:08x} {b:08x}");
+        }
+        // CVT.D.S of a NaN.
+        let wide = float_unop_bits(
+            FloatUnOp::Float2Float,
+            4,
+            8,
+            arch.default_nan,
+            arch.trunc_overflow,
+            0x7fc0_0001,
+        );
+        assert_eq!(wide, Some(0x7ff7_ffff_ffff_ffff), "{id}");
+    }
+}
+
+#[test]
+fn nan2008_mips_and_loongarch_quiet_the_signaling_operand_first() {
+    use crate::softfloat::{Format, fused_multiply_add};
+    for id in ["MIPS:BE:32:R6", "MIPS:LE:64:R6", "Loongarch:LE:64:lp64d"] {
+        let arch = ArchInfo::from_language_id(id, None).unwrap();
+        assert_eq!(add32(&arch, INF, NEG_INF), 0x7fc0_0000, "{id}");
+        assert_eq!(add32(&arch, 0x7fc0_0001, 0x7f80_0002), 0x7fc0_0002, "{id}");
+        // 0 * inf + qNaN keeps the addend, and the addend leads.
+        let fma = |a: u32, b: u32, c: u32| {
+            let nans = (arch.nan_policy, arch.default_nan);
+            let abc = [a.into(), b.into(), c.into()];
+            fused_multiply_add(Format::Single, Format::Single, nans, abc).unwrap() as u32
+        };
+        assert_eq!(fma(0, INF, 0x7fc0_0001), 0x7fc0_0001, "{id}");
+        assert_eq!(fma(0x7fc0_0002, 0, 0x7fc0_0001), 0x7fc0_0001, "{id}");
+        assert_eq!(fma(0, INF, 0), 0x7fc0_0000, "{id}");
+    }
+}
+
+/// SPARC V9 appendix B.2 (table 27 and B.2.2) and B.5.
+#[test]
+fn sparc_nan_and_integer_conversion_rules_follow_appendix_b() {
+    use crate::float_ops::float_trunc;
+    use crate::softfloat::Format;
+    for id in ["sparc:BE:64:default", "sparc:BE:32:default"] {
+        let arch = ArchInfo::from_language_id(id, None).unwrap();
+        assert_eq!(add32(&arch, INF, NEG_INF), 0x7fff_ffff, "{id}");
+        assert_eq!(add32(&arch, 0x7fc0_0001, 0x7fc0_0002), 0x7fc0_0002, "{id}");
+        assert_eq!(add32(&arch, 0x7f80_0001, 0x7fc0_0002), 0x7fc0_0001, "{id}");
+        assert_eq!(add32(&arch, 0x7f80_0001, 0x7f80_0002), 0x7fc0_0002, "{id}");
+        for (bits, value) in [
+            (0x7fc0_0000u32, 0x7fff_ffffu64),
+            (0xffc0_0000, 0x8000_0000),
+            (INF, 0x7fff_ffff),
+            (NEG_INF, 0x8000_0000),
+        ] {
+            let got = float_trunc(Format::Single, bits.into(), 4, arch.trunc_overflow);
+            assert_eq!(got, value, "{id} {bits:08x}");
+        }
+    }
+}
+
+#[test]
+fn loongarch_conversion_saturates_at_the_destination_width() {
+    use crate::float_ops::float_trunc;
+    use crate::softfloat::Format;
+    for id in ["Loongarch:LE:64:lp64d", "Loongarch:LE:32:ilp32d"] {
+        let rule = ArchInfo::from_language_id(id, None).unwrap().trunc_overflow;
+        for (bits, value) in [
+            (INF, 0x7fff_ffffu64),
+            (NEG_INF, 0x8000_0000),
+            (0x7fc0_0000, 0),
+        ] {
+            assert_eq!(
+                float_trunc(Format::Single, bits.into(), 4, rule),
+                value,
+                "{id}"
+            );
+        }
+    }
+}

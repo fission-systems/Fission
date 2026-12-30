@@ -264,10 +264,16 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
     pack(fmt, sign, fmt.exp_all_ones(), special_int_bit(fmt) | frac)
 }
 
+/// Whether the sign bit is set, of a NaN too.
+pub(crate) fn is_negative(fmt: Format, bits: u128) -> bool {
+    unpack(fmt, bits).sign
+}
+
 /// The NaN an invalid operation produces on the guest.
 pub(crate) fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
     let payload = match dn {
         DefaultNan::LegacyMips | DefaultNan::Sh4 => fmt.quiet_bit() - 1,
+        // Sign clear, fraction all ones: m68k and SPARC.
         DefaultNan::AllOnes => (fmt.quiet_bit() << 1) - 1,
         DefaultNan::PaRisc => fmt.quiet_bit() >> 1,
         _ => fmt.quiet_bit(),
@@ -438,7 +444,20 @@ fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u12
                 None
             }
         }
-        NanPolicy::SignalingFirst => {
+        NanPolicy::LegacyMips => {
+            (is_nan(fmt, a) || is_nan(fmt, b)).then(|| default_nan(fmt, DefaultNan::LegacyMips))
+        }
+        NanPolicy::SignalingSecondOperand => [(b, true), (a, true), (b, false), (a, false)]
+            .into_iter()
+            .find(|&(x, signaling)| {
+                if signaling {
+                    is_snan(fmt, x)
+                } else {
+                    is_nan(fmt, x)
+                }
+            })
+            .and_then(|(x, _)| pick(x)),
+        NanPolicy::SignalingFirst | NanPolicy::SignalingFirstAddendLeads => {
             if is_snan(fmt, a) {
                 pick(a)
             } else if is_snan(fmt, b) {
@@ -592,6 +611,13 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     };
     if policy == NanPolicy::Canonical {
         return first([a, b, c], is_nan).map(|_| None);
+    }
+    if policy == NanPolicy::SignalingFirstAddendLeads {
+        let signaling = first([c, a, b], is_snan);
+        if let Some(n) = signaling.or_else(|| first([c, a, b], is_nan)) {
+            return Some(Some(n));
+        }
+        return None;
     }
     if policy != NanPolicy::SignalingFirst {
         return first([a, c, b], is_nan).map(Some);

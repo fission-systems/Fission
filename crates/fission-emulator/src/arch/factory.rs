@@ -1,8 +1,29 @@
-use super::{ArchInfo, MipsNanMode};
+use super::{ArchInfo, MipsNanMode, NanPolicy};
 use anyhow::{Result, bail};
 use fission_loader::loader::LoadedBinary;
 
+/// `e_flags` bit of a MIPS image built for `FCSR.NAN2008 = 1`.
+const EF_MIPS_NAN2008: u32 = 0x400;
+
 impl ArchInfo {
+    /// The float rules of the image's `FCSR.NAN2008`, which the loader sets
+    /// from `e_flags` and Release 6 fixes to 1 (MD00083, FCSR).
+    fn with_mips_nan_mode(self, lang_id: &str, binary: Option<&LoadedBinary>) -> Self {
+        let flagged = binary
+            .and_then(|b| b.elf_header_flags())
+            .is_some_and(|flags| flags & EF_MIPS_NAN2008 != 0);
+        if !(flagged || lang_id.contains("R6")) {
+            return self;
+        }
+        let mode = MipsNanMode::Nan2008;
+        Self {
+            nan_policy: NanPolicy::SignalingFirstAddendLeads,
+            default_nan: mode.default_nan(),
+            trunc_overflow: mode.trunc_overflow(),
+            ..self
+        }
+    }
+
     // ── Factory ──────────────────────────────────────────────────────────────
 
     /// Derive `ArchInfo` from a Sleigh Language ID and (optionally) a binary.
@@ -34,18 +55,13 @@ impl ArchInfo {
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
             s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
-            // Release 6 fixes FCSR.NAN2008 to 1 (MD00083, FCSR).
-            s if s.starts_with("MIPS:") && s.contains("R6") => {
-                let base: Vec<&str> = s.split(':').take(3).collect();
-                ArchInfo {
-                    trunc_overflow: MipsNanMode::Nan2008.trunc_overflow(),
-                    ..Self::from_language_id(&base.join(":"), binary)?
-                }
-            }
+            s if s.starts_with("MIPS:BE:32") => ArchInfo::mips32be().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:LE:32") => ArchInfo::mips32le().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:BE:64") => ArchInfo::mips64be().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:LE:64") => ArchInfo::mips64le().with_mips_nan_mode(s, binary),
+            // nanoMIPS ids contain these too and resolve as before.
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
-            s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),
-            s if s.contains("MIPS:LE:64") => ArchInfo::mips64le(),
             s if s.starts_with("Loongarch:LE:64") || s.starts_with("LoongArch:LE:64") => {
                 ArchInfo::loongarch64()
             }

@@ -893,19 +893,19 @@ fn mips64_release_6_invalid_conversions() {
     check(&MIPS_R6);
 }
 
-/// Which NaN a LoongArch fused operation returns is unchecked, so it is not guessed.
+/// A quiet NaN operand of a LoongArch fused operation is the result, as QEMU
+/// gives it.
 #[test]
-fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
+fn a_loongarch_fused_operation_propagates_its_nan_operand() {
     // fmadd.d $fa0, $fa1, $fa2, $fa3
     let case = Case {
-        name: "",
+        name: "fmadd_of_a_quiet_nan",
         code: "20882108",
-        regs: &[("fa1", 0x7ff8000000000000)],
+        regs: &[("fa1", 0x7ff8000000000001)],
         mem: 0x0,
-        out: ("fa0", 0x0),
+        out: ("fa0", 0x7ff8000000000001),
     };
-    let error = run(&LOONG, &case).expect_err("a NaN operand");
-    assert!(error.contains("NaN propagation"), "{error}");
+    assert_eq!(run(&LOONG, &case), Ok(case.out.1));
 }
 
 const SPARC_CASES: &[Case] = &[
@@ -3959,4 +3959,113 @@ fn arm_a32_load_exclusive_opens_the_monitor() {
 #[test]
 fn riscv_min_max_and_nan_results() {
     check(&RV64_MINMAX);
+}
+
+const MIPS_FP_WORDS: Isa = Isa {
+    cases: &[
+        Case {
+            name: "recip_divides_one",
+            code: "46206015",
+            regs: &[("f12", 0x4010000000000000)],
+            mem: 0x0,
+            out: ("f0", 0x3fd0000000000000),
+        },
+        Case {
+            name: "rsqrt_divides_one",
+            code: "46006016",
+            regs: &[("f12", 0x40800000)],
+            mem: 0x0,
+            out: ("f0", 0x3f000000),
+        },
+        Case {
+            name: "nmadd_negates_the_sum",
+            code: "4dcd6030",
+            regs: &[
+                ("f12", 0x40000000),
+                ("f13", 0x40400000),
+                ("f14", 0x40a00000),
+            ],
+            mem: 0x0,
+            out: ("f0", 0xc1300000),
+        },
+        Case {
+            name: "ext_of_a_word_sign_extends",
+            code: "7c82f800",
+            regs: &[("a0", 0x80000000)],
+            mem: 0x0,
+            out: ("v0", 0xffffffff80000000),
+        },
+        Case {
+            name: "wsbh_sign_extends",
+            code: "7c0410a0",
+            regs: &[("a0", 0x00800000)],
+            mem: 0x0,
+            out: ("v0", 0xffffffff80000000),
+        },
+    ],
+    ..MIPS
+};
+
+const MIPS32_R6: Isa = Isa {
+    language: "MIPS:BE:32:R6",
+    cases: &[
+        Case {
+            name: "maddf_takes_any_ft_and_rounds_once",
+            code: "46160818",
+            regs: &[("f0", 0xbf801000), ("f1", 0x3f800800), ("f22", 0x3f800800)],
+            mem: 0x0,
+            out: ("f0", 0x33800000),
+        },
+        Case {
+            name: "msubf_subtracts_the_product",
+            code: "46020819",
+            regs: &[("f0", 0x40e00000), ("f1", 0x40000000), ("f2", 0x40400000)],
+            mem: 0x0,
+            out: ("f0", 0x3f800000),
+        },
+        Case {
+            name: "selnez_takes_any_ft",
+            code: "46020817",
+            regs: &[("f1", 0x40000000), ("f2", 0x1)],
+            mem: 0x0,
+            out: ("f0", 0x40000000),
+        },
+    ],
+    ..MIPS_R6
+};
+
+const LOONG_FLAGS_AND_SIGNS: Isa = Isa {
+    cases: &[
+        Case {
+            name: "movcf2fr_writes_the_whole_register",
+            code: "00d41401",
+            regs: &[("fa0", 0xffffffffffffffff), ("fcc0", 0x0)],
+            mem: 0x0,
+            out: ("fa0", 0x0),
+        },
+        Case {
+            name: "fnmadd_leaves_a_nan_unnegated",
+            code: "2088a108",
+            regs: &[("fa1", 0x7ff8000000000001)],
+            mem: 0x0,
+            out: ("fa0", 0x7ff8000000000001),
+        },
+    ],
+    ..LOONG
+};
+
+#[test]
+fn mips64_reciprocals_negated_sums_and_word_results() {
+    check(&MIPS_FP_WORDS);
+}
+
+/// Fails on a Release 6 language decoded with `REL6` clear, too.
+#[test]
+fn mips32_release_6_fused_and_select_with_any_source() {
+    check(&MIPS32_R6);
+}
+
+#[test]
+fn loongarch_condition_move_and_negated_fused_nan() {
+    check(&LOONG_FLAGS_AND_SIGNS);
 }

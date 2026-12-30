@@ -44,10 +44,23 @@ pub enum NanPolicy {
     /// propagate or quiet a NaN operand is an error. Operations on ordinary
     /// values are unaffected.
     Unverified = 2,
+    /// MIPS with `FCSR.NAN2008 = 0`: every NaN operand, quiet or signaling,
+    /// gives the legacy default NaN, so no operand is ever quieted by setting
+    /// a bit that means "signaling" in that encoding. This is what QEMU does
+    /// in this mode; the MIPS manual lets a quiet NaN operand propagate, and
+    /// no hardware was checked.
+    LegacyMips = 3,
+    /// MIPS with `FCSR.NAN2008 = 1` and LoongArch: [`Self::SignalingFirst`]
+    /// for two operands. A fused `a * b + c` looks at `c`, `a`, `b` in turn
+    /// (signaling first), and infinity times zero with a quiet `c` keeps `c`.
+    SignalingFirstAddendLeads = 4,
+    /// SPARC V9 appendix B.2, table 27: a signaling `rs2`, then a signaling
+    /// `rs1`, then a quiet `rs2`, then a quiet `rs1`.
+    SignalingSecondOperand = 5,
     /// RISC-V unprivileged ISA, "F", NaN Generation and Propagation: every
     /// computational result that is a NaN is the canonical NaN, so no operand
     /// payload propagates. Sign injection and moves are not computations.
-    Canonical = 3,
+    Canonical = 6,
 }
 
 /// The quiet NaN an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`,
@@ -60,9 +73,6 @@ pub enum DefaultNan {
     Negative,
     /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, RISC-V's
     /// canonical NaN, and MIPS with `NaN2008` (all `0x7FC00000` for binary32).
-    ///
-    /// MIPS entries below still use this until live FCSR mode and ELF
-    /// initialization are integrated.
     Positive,
     /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
     /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
@@ -75,7 +85,7 @@ pub enum DefaultNan {
     Sh4,
     /// Sign bit clear and every fraction bit set (binary32 0x7fffffff;
     /// extended 7fff ffffffff ffffffff): the NaN the m68k FPU creates
-    /// (M68000 Family PRM, "Not-a-Numbers").
+    /// (M68000 Family PRM, "Not-a-Numbers") and SPARC's (V9 appendix B.2.2).
     AllOnes,
     /// PA-RISC quiet NaN (PA-RISC 1.1, "IEEE floating-point formats"): the
     /// most significant fraction bit is clear and the next one set (binary32
@@ -144,6 +154,10 @@ pub enum TruncOverflow {
     /// minimum. SH-4 `FTRC` with the invalid exception disabled (SH-4
     /// Software Manual, FTRC: `ftrc_invalid`).
     SaturateNanMinimum,
+    /// The signed maximum for a positive operand and the signed minimum for a
+    /// negative one, a NaN included: SPARC V9 appendix B.5. QEMU gives the
+    /// maximum for every NaN.
+    SaturateBySign,
 }
 
 /// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
@@ -202,6 +216,10 @@ impl NanPolicy {
         match value {
             1 => Self::SignalingFirst,
             2 => Self::Unverified,
+            3 => Self::LegacyMips,
+            4 => Self::SignalingFirstAddendLeads,
+            5 => Self::SignalingSecondOperand,
+            6 => Self::Canonical,
             _ => Self::FirstOperand,
         }
     }

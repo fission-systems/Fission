@@ -184,6 +184,10 @@ and logged here.
 | 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
 | 2026-12-29 | `SuperH4/SuperH4_le`, `SuperH4/SuperH4_be` | Little-endian XF layout and `fipr`/`ftrv` element order, `frchg` bank exchange, `fschg`/`fpchg` pseudo bytes, fused `fmac`, `ldc Rm,SR` order, `mac.l`/`mac.w` operands, order and S=1 saturation, `mov` post-increment/pre-decrement with m == n, `lds`/`lds.l` to `FPSCR` exchanging the banks when FR changes (SH-4 Software Manual rev. 5.0); control: unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_superh4_fp_and_mac_semantics.py` |
 | 2026-12-29 | `68000/68020`, `68000/68030`, `68000/68040`, `68000/CPU32`, `68000/coldfire` | Integer condition codes (CMP and X, shifts, rotates, ADDX/SUBX/NEGX, MUL.L and divide overflow), bit fields, the swapped memory indirect forms, BCD as p-code, FPU conditions and condition codes, FDSUB, FMOVE rounding, FINT and FINTRZ (including the sign of a zero result) and the 96-bit extended format (M68000 PRM; observed on qemu-m68k); control: the unchanged source reproduced all five pinned digests first, and no other digest moved | `apply_68000_integer_and_fpu_semantics.py` |
+| 2026-12-29 | `MIPS/*` (6) | `recip`/`rsqrt` divide 1.0, `nmadd.s`/`nmsub.s` negate the sum, and the MIPS64 `ext`/`ins`/`wsbh` sign-extend their word; control: CI on the unchanged source passed all 381 digests, and only these 6 and the 4 below moved | `apply_mips_reciprocal_negation_word_results.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `movcf2fr` writes the whole register; control: as above | `apply_loongarch_movcf2fr.py` |
+| 2026-12-29 | `MIPS/*` (6) | R6 `maddf`/`msubf`/`seleqz`/`selnez` decode with any `ft`, and `maddf`/`msubf` are fused; control: no digest outside these 6 moved | `apply_mips_r6_fp_ternary.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `fnmadd`/`fnmsub` and `vf`/`xvf` forms leave a NaN result unnegated; control: no digest outside these 4 moved | `apply_loongarch_fnmadd_nan.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -853,6 +857,18 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   plus the 64-byte parameter save area), not at the ELFv1 `r1+112`, so the ninth and later
   arguments are recovered. Checked against GCC 13 `powerpc64le` output run under QEMU. Re-apply
   with `scripts/sleigh/apply_ppc64le_elfv2_stack_args.py`.
+- `MIPS/mipsfloat.sinc`, `MIPS/mipsmicro.sinc`: `recip`/`rsqrt` divide 1.0, not the integer 1;
+  `nmadd.s`/`nmsub.s` negate the whole sum. `MIPS/mips32Instructions.sinc`: `ext`, `ins` and
+  `wsbh` sign-extend their word on MIPS64. Re-apply with
+  `scripts/sleigh/apply_mips_reciprocal_negation_word_results.py`.
+- `MIPS/mipsfloat.sinc`: Release 6 `maddf`, `msubf`, `seleqz` and `selnez` no longer require
+  `ft = $f0`, and `maddf`/`msubf` round once. Re-apply with
+  `scripts/sleigh/apply_mips_r6_fp_ternary.py`.
+- `Loongarch/{loongarch_float,loongarch_double,lsx,lasx}.sinc`: the negated fused multiply-adds
+  do not flip the sign of a NaN result. Re-apply with
+  `scripts/sleigh/apply_loongarch_fnmadd_nan.py`.
+- `Loongarch/loongarch_float.sinc`: `movcf2fr` writes the whole register. Re-apply with
+  `scripts/sleigh/apply_loongarch_movcf2fr.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
