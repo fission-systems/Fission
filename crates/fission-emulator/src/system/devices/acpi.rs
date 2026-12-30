@@ -1,4 +1,4 @@
-//! Cleanroom ACPI v2 table generator (RSDP, RSDT, XSDT, FADT, MADT, MCFG) and PM timer.
+//! Cleanroom ACPI v2 table generator (RSDP, RSDT, XSDT, FADT, MADT, MCFG, HPET, DSDT) and PM timer.
 
 use std::any::Any;
 
@@ -19,6 +19,8 @@ pub struct AcpiLayout {
     pub fadt: u64,
     pub madt: u64,
     pub mcfg: u64,
+    pub hpet: u64,
+    pub dsdt: u64,
 }
 
 fn acpi_checksum(bytes: &[u8]) -> u8 {
@@ -56,10 +58,37 @@ pub fn install_acpi_tables(
     let fadt_addr = base_phys + 0x0100;
     let madt_addr = base_phys + 0x0240;
     let mcfg_addr = base_phys + 0x0340;
+    let hpet_addr = base_phys + 0x0380;
+    let dsdt_addr = base_phys + 0x03C0;
+
+    // DSDT (36-byte header + minimal AML `Name(_S5_, Package(4){0,0,0,0})`).
+    let mut dsdt = Vec::with_capacity(48);
+    dsdt.extend_from_slice(&[0u8; 36]);
+    dsdt.extend_from_slice(&[
+        0x08, b'_', b'S', b'5', b'_', // NameOp "_S5_"
+        0x12, 0x06, 0x04, // PackageOp, PkgLength=6, NumElements=4
+        0x00, 0x00, 0x00, 0x00, // SLP_TYPa=0, SLP_TYPb=0, reserved=0, 0
+    ]);
+    write_header(&mut dsdt, b"DSDT", 2, b"FISSDSDT");
+    finalize_table(&mut dsdt);
+
+    // HPET table (56 bytes per IA-PC HPET Spec 1.0a §3.2.4, base `0xFED0_0000`).
+    let mut hpet = vec![0u8; 56];
+    hpet[36..40].copy_from_slice(&0x8086_A201u32.to_le_bytes()); // Event Timer Block ID
+    hpet[40] = 0; // System Memory
+    hpet[41] = 64; // Register bit width
+    hpet[43] = 4; // QWORD access
+    hpet[44..52].copy_from_slice(&0xFED0_0000u64.to_le_bytes());
+    hpet[53..55].copy_from_slice(&0x0080u16.to_le_bytes()); // Minimum clock tick
+    write_header(&mut hpet, b"HPET", 1, b"FISSHPET");
+    finalize_table(&mut hpet);
 
     // FADT (revision 4, 244 bytes).
     let mut fadt = vec![0u8; 244];
     write_header(&mut fadt, b"FACP", 4, b"FISSFACP");
+    // DSDT (32-bit at offset 40) and X_DSDT (64-bit at offset 140).
+    fadt[40..44].copy_from_slice(&(dsdt_addr as u32).to_le_bytes());
+    fadt[140..148].copy_from_slice(&dsdt_addr.to_le_bytes());
     // SCI_INT = 9
     fadt[46..48].copy_from_slice(&9u16.to_le_bytes());
     // PM1a_CNT_BLK = 0x604 (len 2)
@@ -103,19 +132,21 @@ pub fn install_acpi_tables(
     write_header(&mut mcfg, b"MCFG", 1, b"FISSMCFG");
     finalize_table(&mut mcfg);
 
-    // RSDT (32-bit pointers).
-    let mut rsdt = vec![0u8; 36 + 12];
+    // RSDT (32-bit pointers: FADT, MADT, MCFG, HPET).
+    let mut rsdt = vec![0u8; 36 + 16];
     rsdt[36..40].copy_from_slice(&(fadt_addr as u32).to_le_bytes());
     rsdt[40..44].copy_from_slice(&(madt_addr as u32).to_le_bytes());
     rsdt[44..48].copy_from_slice(&(mcfg_addr as u32).to_le_bytes());
+    rsdt[48..52].copy_from_slice(&(hpet_addr as u32).to_le_bytes());
     write_header(&mut rsdt, b"RSDT", 1, b"FISSRSDT");
     finalize_table(&mut rsdt);
 
-    // XSDT (64-bit pointers).
-    let mut xsdt = vec![0u8; 36 + 24];
+    // XSDT (64-bit pointers: FADT, MADT, MCFG, HPET).
+    let mut xsdt = vec![0u8; 36 + 32];
     xsdt[36..44].copy_from_slice(&fadt_addr.to_le_bytes());
     xsdt[44..52].copy_from_slice(&madt_addr.to_le_bytes());
     xsdt[52..60].copy_from_slice(&mcfg_addr.to_le_bytes());
+    xsdt[60..68].copy_from_slice(&hpet_addr.to_le_bytes());
     write_header(&mut xsdt, b"XSDT", 1, b"FISSXSDT");
     finalize_table(&mut xsdt);
 
@@ -136,6 +167,8 @@ pub fn install_acpi_tables(
     bus.load_phys_bytes(fadt_addr, &fadt)?;
     bus.load_phys_bytes(madt_addr, &madt)?;
     bus.load_phys_bytes(mcfg_addr, &mcfg)?;
+    bus.load_phys_bytes(hpet_addr, &hpet)?;
+    bus.load_phys_bytes(dsdt_addr, &dsdt)?;
 
     Ok(AcpiLayout {
         rsdp: rsdp_addr,
@@ -144,6 +177,8 @@ pub fn install_acpi_tables(
         fadt: fadt_addr,
         madt: madt_addr,
         mcfg: mcfg_addr,
+        hpet: hpet_addr,
+        dsdt: dsdt_addr,
     })
 }
 
@@ -255,12 +290,19 @@ mod tests {
 
         assert_eq!(sum_bytes(&bus, layout.rsdp, 20), 0);
         assert_eq!(sum_bytes(&bus, layout.rsdp, 36), 0);
-        assert_eq!(sum_bytes(&bus, layout.rsdt, 48), 0);
-        assert_eq!(sum_bytes(&bus, layout.xsdt, 60), 0);
+        assert_eq!(sum_bytes(&bus, layout.rsdt, 52), 0);
+        assert_eq!(sum_bytes(&bus, layout.xsdt, 68), 0);
         assert_eq!(sum_bytes(&bus, layout.fadt, 244), 0);
         let madt_len = bus.read_phys_u32(layout.madt + 4) as usize;
         assert_eq!(sum_bytes(&bus, layout.madt, madt_len), 0);
         assert_eq!(sum_bytes(&bus, layout.mcfg, 60), 0);
+        assert_eq!(sum_bytes(&bus, layout.hpet, 56), 0);
+        assert_eq!(sum_bytes(&bus, layout.dsdt, 48), 0);
+        assert_eq!(bus.read_phys_u64(layout.fadt + 140), layout.dsdt);
+        assert_eq!(bus.read_phys_u64(layout.hpet + 44), 0xFED0_0000);
+        let mut s5 = [0u8; 5];
+        bus.read_phys_bytes(layout.dsdt + 36, &mut s5).unwrap();
+        assert_eq!(&s5, b"\x08_S5_");
 
         let mut pm = AcpiPmDevice::new();
         pm.tick(2800);
