@@ -570,6 +570,12 @@ impl RuntimeSleighFrontend {
                             // A later predecessor may enter after the defining write.
                             // Follow the candidate without replacing the return.
                             inferred_indirect_edges.insert(current, vec![target]);
+                            record_branch_target(
+                                target,
+                                &mut known_branch_targets,
+                                &mut proven_noreturn_syscalls,
+                                &mut queue,
+                            );
                             propagate_edge(target, &mut queue);
                         } else if stop_reason != DecodeStopReason::IndirectBranchHalt {
                             stop_reason = DecodeStopReason::TerminalControlFlow;

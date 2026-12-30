@@ -22,9 +22,9 @@ fn stub(number: u8) -> Vec<u8> {
     code
 }
 
-/// A static x86-64 program that is only `stub(number)`, with `osabi` in its
-/// header and, for `note_owner`, that system's ident note.
-fn program(number: u8, osabi: u8, note_owner: Option<&str>) -> LoadedBinary {
+/// A static x86-64 program that is only `code`, with `osabi` in its header
+/// and, for `note_owner`, that system's ident note.
+fn program(code: &[u8], osabi: u8, note_owner: Option<&str>) -> LoadedBinary {
     let mut note = Vec::new();
     if let Some(owner) = note_owner {
         for word in [owner.len() as u32 + 1, 4, 1] {
@@ -35,7 +35,6 @@ fn program(number: u8, osabi: u8, note_owner: Option<&str>) -> LoadedBinary {
         note.resize(note.len().next_multiple_of(4), 0);
         note.extend_from_slice(&[0; 4]);
     }
-    let code = stub(number);
     let size = CODE + code.len() as u64;
     let note_at = 64 + 2 * 56;
 
@@ -69,7 +68,7 @@ fn program(number: u8, osabi: u8, note_owner: Option<&str>) -> LoadedBinary {
     assert_eq!(image.len() as u64, note_at);
     image.extend_from_slice(&note);
     image.resize(CODE as usize, 0);
-    image.extend_from_slice(&code);
+    image.extend_from_slice(code);
     LoadedBinary::from_bytes(image, "stub".into()).expect("ELF image")
 }
 
@@ -92,11 +91,11 @@ const WHOLE_STUB: [u64; 6] = [0, 7, 9, 11, 12, 19];
 fn an_exit_system_call_ends_a_linux_function() {
     for number in [EXIT, EXIT_GROUP] {
         for osabi in [0, 3] {
-            let binary = program(number, osabi, None);
+            let binary = program(&stub(number), osabi, None);
             assert_eq!(lifted(&binary), [0, 7], "{number}, OSABI {osabi}");
         }
     }
-    assert_eq!(lifted(&program(WRITE, 0, None)), WHOLE_STUB);
+    assert_eq!(lifted(&program(&stub(WRITE), 0, None)), WHOLE_STUB);
 }
 
 /// The same bytes in a program for another system make some other call, which
@@ -104,11 +103,27 @@ fn an_exit_system_call_ends_a_linux_function() {
 #[test]
 fn the_same_numbers_return_on_another_system() {
     for number in [EXIT, EXIT_GROUP] {
-        let freebsd = program(number, 9, None);
+        let freebsd = program(&stub(number), 9, None);
         assert_eq!(lifted(&freebsd), WHOLE_STUB, "{number}, FreeBSD");
         for owner in ["NetBSD", "OpenBSD", "DragonFly"] {
-            let binary = program(number, 0, Some(owner));
+            let binary = program(&stub(number), 0, Some(owner));
             assert_eq!(lifted(&binary), WHOLE_STUB, "{number}, {owner}");
         }
     }
+}
+
+/// Another path reaches the system call past the number's `mov`, through a
+/// pushed address and a `ret`: there it is `write`, which returns.
+#[test]
+fn a_path_that_enters_after_the_number_keeps_the_rest() {
+    let mut code = vec![0x85, 0xff, 0x74, 0x0b]; // test edi,edi; je 1f
+    code.extend_from_slice(&[0xb8, WRITE, 0, 0, 0]); // mov eax,1
+    code.push(0x68); // push 2f
+    code.extend_from_slice(&(ENTRY as u32 + 20).to_le_bytes());
+    code.push(0xc3); // ret
+    code.extend_from_slice(&[0xb8, EXIT, 0, 0, 0]); // 1: mov eax,60
+    code.extend_from_slice(&[0x0f, 0x05]); // 2: syscall
+    code.extend_from_slice(&[0x89, 0xf8, 0xc3]); // mov eax,edi; ret
+    let lifted = lifted(&program(&code, 0, None));
+    assert_eq!(lifted, [0, 2, 4, 9, 14, 15, 20, 22, 24]);
 }
