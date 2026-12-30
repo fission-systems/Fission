@@ -225,6 +225,27 @@ fn the_time_stamp_counter_moves_forward_from_what_is_written() {
 }
 
 #[test]
+fn reading_the_time_stamp_counter_does_not_speed_it_up() {
+    #[rustfmt::skip]
+    let code: &[u8] = &[
+        0x0F, 0x31,                   // rdtsc
+        0x41, 0x89, 0xC0,             // mov r8d, eax
+        0x0F, 0x31,                   // rdtsc, 2 instructions later
+        0x41, 0x89, 0xC1,             // mov r9d, eax
+        0x90, 0x90, 0x90, 0x90,       // nop, 8 times
+        0x90, 0x90, 0x90, 0x90,
+        0x0F, 0x31,                   // rdtsc, 10 instructions later
+        0x41, 0x89, 0xC2,             // mov r10d, eax
+        0xF4,                         // hlt
+    ];
+    let mut guest = Guest::new(code);
+    guest.run();
+    let [first, second, third] = ["R8", "R9", "R10"].map(|name| guest.get(name));
+    assert!(second > first);
+    assert_eq!(third - second, 5 * (second - first));
+}
+
+#[test]
 fn cr8_holds_back_interrupts_of_its_priority() {
     #[rustfmt::skip]
     let code: &[u8] = &[

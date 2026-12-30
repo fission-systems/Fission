@@ -728,13 +728,12 @@ impl Instruction<'_> {
         }
     }
 
-    /// The time-stamp counter: 4 per instruction, and never the same twice.
-    fn time_stamp(&mut self) -> u64 {
-        self.emu.tsc_reads = self.emu.tsc_reads.wrapping_add(1);
+    /// The time-stamp counter: 4 per instruction. Reading it adds nothing, or a
+    /// guest that measures its rate in a loop would find too high a one.
+    fn time_stamp(&self) -> u64 {
         self.emu
             .inst_count
             .wrapping_mul(4)
-            .wrapping_add(self.emu.tsc_reads)
             .wrapping_add(self.m.cpu.msrs.tsc_offset)
     }
 
