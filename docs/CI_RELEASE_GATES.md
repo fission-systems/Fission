@@ -239,9 +239,9 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   `freshbench sweep diff` of base and head, functions whose text changed first,
   then scores gained and lost on those. Report-only; open the changed functions
   before trusting a score.
-- Nightly: fuzzing of six targets (ELF, PE, Mach-O, COFF, any format, SLEIGH
-  decode) seeded from the loader fixtures; an 8 GiB memory ceiling on the
-  eight largest FreshBench M1 binaries; decompiler determinism. Weekly: mutation
+- Nightly: fuzzing of nine targets (five loader targets, SLEIGH decode,
+  decompiler, and the WASM request and binary input boundaries); an 8 GiB
+  memory ceiling on the eight largest FreshBench M1 binaries; decompiler determinism. Weekly: mutation
   testing of lines changed on main, four of 48 rotating slices, report-only.
   Each reports into a `ci-red` issue when it fails.
 
