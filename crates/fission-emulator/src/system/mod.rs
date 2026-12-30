@@ -1,0 +1,9 @@
+//! Cleanroom, pure-Rust full-system emulation components (ADR 0043).
+//!
+//! Kept strictly separate from user-mode OS HLE (`crate::os::linux`,
+//! `crate::os::windows`) so full-system support never changes user-mode
+//! analysis semantics.
+
+pub mod bus;
+
+pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
