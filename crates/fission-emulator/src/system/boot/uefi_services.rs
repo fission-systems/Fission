@@ -56,6 +56,22 @@ pub const EFI_BAD_BUFFER_SIZE: u64 = 0x8000_0000_0000_0004;
 /// `EFI_MEDIA_CHANGED` (`EFIERR(13)`).
 pub const EFI_MEDIA_CHANGED: u64 = 0x8000_0000_0000_000D;
 
+/// `EVT_TIMER` (UEFI 2.70 §7.1).
+pub const EVT_TIMER: u32 = 0x8000_0000;
+/// `EVT_NOTIFY_SIGNAL` (UEFI 2.70 §7.1).
+pub const EVT_NOTIFY_SIGNAL: u32 = 0x0000_0200;
+
+/// Per-handle state backing `CreateEvent` / `SetTimer` / `SignalEvent` /
+/// `CheckEvent` / `WaitForEvent` / `CloseEvent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UefiEventState {
+    event_type: u32,
+    signaled: bool,
+    timer_active: bool,
+    timer_periodic: bool,
+    trigger_time: u64,
+}
+
 struct OpenEfiFile {
     data: Vec<u8>,
     pos: usize,
@@ -189,6 +205,7 @@ pub struct UefiFirmware {
     pub virtual_address_map_set: bool,
     pub reset_request: Option<u32>,
     next_event_id: u64,
+    events: BTreeMap<u64, UefiEventState>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
@@ -213,6 +230,7 @@ impl UefiFirmware {
             virtual_address_map_set: false,
             reset_request: None,
             next_event_id: 1,
+            events: BTreeMap::new(),
             esp: None,
             key_queue: std::collections::VecDeque::new(),
             nvram: BTreeMap::new(),
@@ -222,9 +240,127 @@ impl UefiFirmware {
 
     /// Allocate a monotonically increasing synthetic `EFI_EVENT` handle.
     pub fn create_event(&mut self) -> u64 {
+        self.create_event_typed(0)
+    }
+
+    /// Allocate a tracked `EFI_EVENT` handle with its UEFI 2.70 §7.1 event type mask.
+    pub fn create_event_typed(&mut self, event_type: u32) -> u64 {
         let id = 0xE700_0000u64 | self.next_event_id;
         self.next_event_id = self.next_event_id.saturating_add(1);
+        self.events.insert(
+            id,
+            UefiEventState {
+                event_type,
+                signaled: false,
+                timer_active: false,
+                timer_periodic: false,
+                trigger_time: 0,
+            },
+        );
         id
+    }
+
+    /// `EFI_BOOT_SERVICES::SetTimer` (UEFI 2.70 §7.1).
+    /// `timer_type`: 0 = `TimerCancel`, 1 = `TimerPeriodic`, 2 = `TimerRelative`.
+    pub fn set_timer(&mut self, handle: u64, timer_type: u32, trigger_time: u64) -> u64 {
+        let Some(ev) = self.events.get_mut(&handle) else {
+            return EFI_INVALID_PARAMETER;
+        };
+        if (ev.event_type & EVT_TIMER) == 0 {
+            return EFI_INVALID_PARAMETER;
+        }
+        match timer_type {
+            0 => {
+                ev.timer_active = false;
+                ev.timer_periodic = false;
+                ev.trigger_time = 0;
+            }
+            1 => {
+                ev.timer_active = true;
+                ev.timer_periodic = true;
+                ev.trigger_time = trigger_time;
+            }
+            2 => {
+                ev.timer_active = true;
+                ev.timer_periodic = false;
+                ev.trigger_time = trigger_time;
+            }
+            _ => return EFI_INVALID_PARAMETER,
+        }
+        ev.signaled = false;
+        EFI_SUCCESS
+    }
+
+    /// `EFI_BOOT_SERVICES::SignalEvent` (UEFI 2.70 §7.1).
+    pub fn signal_event(&mut self, handle: u64) -> u64 {
+        let Some(ev) = self.events.get_mut(&handle) else {
+            return EFI_INVALID_PARAMETER;
+        };
+        ev.signaled = true;
+        EFI_SUCCESS
+    }
+
+    /// `EFI_BOOT_SERVICES::CloseEvent` (UEFI 2.70 §7.1).
+    pub fn close_event(&mut self, handle: u64) -> u64 {
+        if self.events.remove(&handle).is_some() {
+            EFI_SUCCESS
+        } else {
+            EFI_INVALID_PARAMETER
+        }
+    }
+
+    /// `EFI_BOOT_SERVICES::CheckEvent` (UEFI 2.70 §7.1).
+    pub fn check_event(&mut self, handle: u64) -> u64 {
+        let Some(ev) = self.events.get_mut(&handle) else {
+            return EFI_INVALID_PARAMETER;
+        };
+        if (ev.event_type & EVT_NOTIFY_SIGNAL) != 0 {
+            return EFI_INVALID_PARAMETER;
+        }
+        if ev.signaled {
+            ev.signaled = false;
+            return EFI_SUCCESS;
+        }
+        if ev.timer_active && ev.trigger_time == 0 {
+            if !ev.timer_periodic {
+                ev.timer_active = false;
+            }
+            return EFI_SUCCESS;
+        }
+        EFI_NOT_READY
+    }
+
+    /// `EFI_BOOT_SERVICES::WaitForEvent` (UEFI 2.70 §7.1).
+    /// Returns the index of the first signaled event (clearing its signaled state).
+    pub fn wait_for_event(&mut self, handles: &[u64]) -> Result<usize, u64> {
+        if handles.is_empty() {
+            return Err(EFI_INVALID_PARAMETER);
+        }
+        for &h in handles {
+            let Some(ev) = self.events.get(&h) else {
+                return Err(EFI_INVALID_PARAMETER);
+            };
+            if (ev.event_type & EVT_NOTIFY_SIGNAL) != 0 {
+                return Err(EFI_INVALID_PARAMETER);
+            }
+        }
+        for (idx, &h) in handles.iter().enumerate() {
+            let ev = self.events.get_mut(&h).ok_or(EFI_INVALID_PARAMETER)?;
+            if ev.signaled {
+                ev.signaled = false;
+                return Ok(idx);
+            }
+        }
+        for (idx, &h) in handles.iter().enumerate() {
+            let ev = self.events.get_mut(&h).ok_or(EFI_INVALID_PARAMETER)?;
+            if ev.timer_active {
+                if !ev.timer_periodic {
+                    ev.timer_active = false;
+                }
+                return Ok(idx);
+            }
+        }
+        Err(EFI_NOT_READY)
     }
 
     /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
