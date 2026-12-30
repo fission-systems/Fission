@@ -9,10 +9,11 @@
 //! event ring. No USB device can be attached: every port reports itself empty,
 //! there are no transfer rings, and Address Device ends with a USB Transaction
 //! Error. There is no Supported Protocol capability, without which a full
-//! driver finds no root hub ports to use. Commands other than No-Op, Enable Slot, Disable Slot and Address
-//! Device end with a TRB Error. Ring addresses that are not RAM set
-//! `USBSTS.HSE` and stop the controller. Command Stop and Abort have nothing to
-//! act on, since commands complete as they are read.
+//! driver finds no root hub ports to use and gives the controller up. Commands
+//! other than No-Op, Enable Slot, Disable Slot and Address Device end with a
+//! TRB Error. Ring addresses that are not RAM set `USBSTS.HSE` and stop the
+//! controller. Command Stop and Abort have nothing to act on, since commands
+//! complete as they are read.
 
 use std::any::Any;
 
