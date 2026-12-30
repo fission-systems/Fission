@@ -1,7 +1,7 @@
 //! Input procedures for the standard streams.
 use super::{EBADF, Emulator, HleResult, LinuxStdio, Result, SimProcedure, read_string};
 use crate::os::format::CallArgs;
-use crate::os::scan::{ScanInput, scan_c};
+use crate::os::scan::{ScanInput, TextBuffer, scan_c};
 
 /// `int getchar(void)`
 pub struct Getchar;
@@ -102,7 +102,13 @@ impl SimProcedure for Scanf {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let fmt_addr = emu.read_arg(0)?;
         let fmt = read_string(emu, fmt_addr)?;
-        let assigned = scan_c(emu, ScanInput::stream(0), &fmt, &mut CallArgs::new(1))?;
+        let assigned = scan_c(
+            emu,
+            ScanInput::stream(0),
+            &fmt,
+            &mut CallArgs::new(1),
+            TextBuffer::Address,
+        )?;
         emu.write_return_val(assigned)?;
         Ok(HleResult::Continue)
     }

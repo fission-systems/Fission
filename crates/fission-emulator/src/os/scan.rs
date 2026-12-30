@@ -9,6 +9,8 @@
 //! Supported are whitespace, literals, `%%`, and `%d %i %u %x %e %f %g %c %s`
 //! with a width, `*` and the length modifiers. Any other conversion ends the
 //! call, as one that matches nothing does, and the count says how far it got.
+//! A hexadecimal, infinite or not-a-number `%f` does the same: it is not
+//! converted, rather than converted to the zero before its `x`.
 
 use anyhow::Result;
 
@@ -126,6 +128,16 @@ enum Step {
     EndOfInput,
 }
 
+/// What a `scanf` passes for the buffer of a `%s` or `%c`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextBuffer {
+    /// Its address: `scanf`.
+    Address,
+    /// Its address, then its size in characters as an `unsigned int`:
+    /// `scanf_s`. A field that does not fit is a matching failure.
+    AddressAndSize,
+}
+
 /// Scan `input` as `fmt` says, storing through the pointers from `args`.
 ///
 /// The value is `scanf`'s: the number of fields assigned, or `EOF`
@@ -135,8 +147,9 @@ pub fn scan_c(
     mut input: ScanInput,
     fmt: &str,
     args: &mut dyn ArgSource,
+    text_buffer: TextBuffer,
 ) -> Result<u64> {
-    let assigned = scan_directives(emu, &mut input, fmt.as_bytes(), args);
+    let assigned = scan_directives(emu, &mut input, fmt.as_bytes(), args, text_buffer);
     input.finish(emu);
     assigned
 }
@@ -146,6 +159,7 @@ fn scan_directives(
     input: &mut ScanInput,
     fmt: &[u8],
     args: &mut dyn ArgSource,
+    text_buffer: TextBuffer,
 ) -> Result<u64> {
     let mut assigned = 0;
     let mut at = 0;
@@ -157,7 +171,7 @@ fn scan_directives(
         } else if directive != b'%' {
             literal(emu, input, directive)
         } else if let Some(conversion) = Conversion::parse(fmt, &mut at) {
-            conversion.run(emu, input, args)?
+            conversion.run(emu, input, args, text_buffer)?
         } else {
             Step::Mismatch
         };
@@ -187,10 +201,19 @@ struct Conversion {
     kind: u8,
 }
 
+/// Where a conversion stores its field.
+struct Destination {
+    address: u64,
+    /// How many characters fit there, for text whose program says so.
+    capacity: Option<usize>,
+}
+
 /// What a conversion read.
 enum Field {
     /// The bytes to store.
     Value(Vec<u8>),
+    /// More text than its buffer holds.
+    TooLong,
     Mismatch,
     EndOfInput,
 }
@@ -223,31 +246,50 @@ impl Conversion {
         emu: &mut Emulator,
         input: &mut ScanInput,
         args: &mut dyn ArgSource,
+        text_buffer: TextBuffer,
     ) -> Result<Step> {
         if self.kind != b'c' {
             input.skip_space(emu);
         }
+        if self.kind == b'%' {
+            return Ok(literal(emu, input, b'%'));
+        }
+        let destination = (!self.suppress).then(|| self.destination(emu, args, text_buffer));
+        let capacity = destination.as_ref().and_then(|to| to.capacity);
         let field = match self.kind {
-            b'%' => return Ok(literal(emu, input, b'%')),
             b'd' | b'i' | b'u' | b'x' | b'X' => self.integer(emu, input),
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => self.floating(emu, input),
-            b'c' | b's' => self.text(emu, input),
+            b'c' | b's' => self.text(emu, input, capacity),
             _ => Field::Mismatch,
         };
-        let value = match field {
-            Field::Value(value) => value,
+        let (value, step) = match field {
+            Field::Value(value) => (value, Step::Assigned),
+            // What the buffer holds is an empty string, not part of the field.
+            Field::TooLong => (vec![0; usize::from(capacity != Some(0))], Step::Mismatch),
             Field::Mismatch => return Ok(Step::Mismatch),
             Field::EndOfInput => return Ok(Step::EndOfInput),
         };
-        if self.suppress {
+        let Some(destination) = destination else {
             return Ok(Step::Matched);
-        }
-        let destination = args.next_word(emu);
-        if destination == 0 {
+        };
+        if destination.address == 0 {
             return Ok(Step::Mismatch);
         }
-        emu.hle_write(destination, &value)?;
-        Ok(Step::Assigned)
+        emu.hle_write(destination.address, &value)?;
+        Ok(step)
+    }
+
+    /// The arguments that say where the field goes.
+    fn destination(
+        &self,
+        emu: &mut Emulator,
+        args: &mut dyn ArgSource,
+        text_buffer: TextBuffer,
+    ) -> Destination {
+        let address = args.next_word(emu);
+        let sized = text_buffer == TextBuffer::AddressAndSize && matches!(self.kind, b'c' | b's');
+        let capacity = sized.then(|| args.next_word(emu) as u32 as usize);
+        Destination { address, capacity }
     }
 
     fn integer(&self, emu: &mut Emulator, input: &mut ScanInput) -> Field {
@@ -293,20 +335,25 @@ impl Conversion {
         bytes.map_or(Field::Mismatch, Field::Value)
     }
 
-    /// `%s` and `%c`, which take bytes, not characters.
-    fn text(&self, emu: &mut Emulator, input: &mut ScanInput) -> Field {
+    /// `%s` and `%c`, which take bytes, not characters. `capacity` is how many
+    /// the buffer holds, if the program said.
+    fn text(&self, emu: &mut Emulator, input: &mut ScanInput, capacity: Option<usize>) -> Field {
         let is_string = self.kind == b's';
         let width = if !is_string && self.width == usize::MAX {
             1
         } else {
             self.width
         };
+        let terminator = usize::from(is_string);
         let mut bytes = Vec::new();
         while bytes.len() < width {
             let wanted = |byte: u8| !is_string || !byte.is_ascii_whitespace();
             match input.next_if(emu, wanted) {
                 Next::Byte(byte) => bytes.push(byte),
                 Next::Unwanted | Next::EndOfInput => break,
+            }
+            if capacity.is_some_and(|capacity| bytes.len() + terminator > capacity) {
+                return Field::TooLong;
             }
         }
         // Space was skipped, so nothing at all means that the input ended.
@@ -321,6 +368,8 @@ impl Conversion {
 }
 
 /// Whether `byte` extends the start of a number `digits` to a longer one.
+///
+/// The `x` of a hexadecimal one does, and what it gives is no decimal number.
 fn continues_float(digits: &[u8], byte: u8) -> bool {
     let exponent = digits.iter().position(|digit| matches!(digit, b'e' | b'E'));
     match byte {
@@ -328,6 +377,7 @@ fn continues_float(digits: &[u8], byte: u8) -> bool {
         b'+' | b'-' => digits.is_empty() || exponent == Some(digits.len() - 1),
         b'.' => exponent.is_none() && !digits.contains(&b'.'),
         b'e' | b'E' => exponent.is_none() && digits.iter().any(u8::is_ascii_digit),
+        b'x' | b'X' => matches!(digits, b"0" | b"+0" | b"-0"),
         _ => false,
     }
 }

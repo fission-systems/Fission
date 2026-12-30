@@ -16,7 +16,7 @@ use anyhow::Result;
 
 use crate::core::Emulator;
 use crate::os::format::{VaList, format_c, read_c_string};
-use crate::os::scan::{ScanInput, scan_c};
+use crate::os::scan::{ScanInput, TextBuffer, scan_c};
 use crate::os::windows::crt_data::CrtGlobals;
 
 /// The handles `GetStdHandle` hands out, which `_get_osfhandle` has to agree
@@ -50,6 +50,20 @@ fn stream_or_fd(globals: &CrtGlobals, value: u64) -> u64 {
 fn after_options(emu: &mut Emulator, index: usize) -> u64 {
     let extra_slots = usize::from(emu.arch.pointer_size == 4);
     emu.read_arg(index + extra_slots).unwrap_or(0)
+}
+
+/// `_CRT_INTERNAL_SCANF_SECURECRT`, the bit of `options` that makes a scan a
+/// `scanf_s`.
+const SCANF_SECURECRT: u64 = 1;
+
+/// How the `options` of a `__stdio_common_v*scanf` pass a text buffer. The bit
+/// that says so is in the low half, so in the first slot on every guest.
+fn text_buffer(emu: &mut Emulator) -> TextBuffer {
+    if emu.read_arg(0).unwrap_or(0) & SCANF_SECURECRT == 0 {
+        TextBuffer::Address
+    } else {
+        TextBuffer::AddressAndSize
+    }
 }
 
 /// The conversion values behind the `va_list` in argument `index` of a
@@ -114,7 +128,9 @@ pub fn stdio_common_vsscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<
     let mut args = arglist(emu, 5);
 
     let fmt = read_c_string(emu, format, 4096);
-    let assigned = scan_c(emu, ScanInput::memory(input, count), &fmt, &mut args)?;
+    let buffer = text_buffer(emu);
+    let input = ScanInput::memory(input, count);
+    let assigned = scan_c(emu, input, &fmt, &mut args, buffer)?;
     emu.write_return_val(assigned)
 }
 
@@ -132,7 +148,8 @@ pub fn stdio_common_vfscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<
         return emu.write_return_val(u64::MAX);
     };
     let fmt = read_c_string(emu, format, 4096);
-    let assigned = scan_c(emu, ScanInput::stream(fd), &fmt, &mut args)?;
+    let buffer = text_buffer(emu);
+    let assigned = scan_c(emu, ScanInput::stream(fd), &fmt, &mut args, buffer)?;
     emu.write_return_val(assigned)
 }
 
