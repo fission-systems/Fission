@@ -10,6 +10,7 @@
 //! an over-wide shift) the emitters pick the p-code result instead; nowhere do
 //! they pick a different defined one.
 
+use super::super::printer::node_counts_bytes;
 use super::super::{HirBinaryOp, HirExpr, HirFunction, HirUnaryOp, NirType, type_byte_size};
 use fission_midend_core::ir::string_literal_width;
 use std::collections::HashMap;
@@ -319,8 +320,9 @@ pub(crate) enum Arith {
     /// A comparison carried out on operands converted to this type.
     Compare(Scalar),
     /// `ptr ± n`: the pointer moves by `n * stride` bytes and stays `ptr`.
-    /// The stride is one byte under an integer node, where the C print steps
-    /// through `uint8_t *`, and the pointee's size under a pointer node.
+    /// The stride is one byte under a node that counts bytes, where the C print
+    /// steps through `uint8_t *`, and the pointee's size under any other
+    /// pointer node.
     /// `ptr_on_left` says which operand is the pointer (only `+` allows it on
     /// the right).
     PtrStep {
@@ -337,9 +339,9 @@ pub(crate) enum Arith {
 
 /// `ptr ± n` under `node`.
 fn pointer_step(node: &NirType, ptr: Scalar, ptr_on_left: bool) -> Arith {
-    let stride = match (node, ptr) {
-        (NirType::Int { .. }, _) => 1,
-        (_, Scalar::Ptr { stride }) => stride,
+    let stride = match ptr {
+        _ if node_counts_bytes(node) => 1,
+        Scalar::Ptr { stride } => stride,
         _ => unreachable!("a pointer step steps a pointer"),
     };
     Arith::PtrStep {

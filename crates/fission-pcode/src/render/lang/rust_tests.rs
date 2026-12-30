@@ -396,6 +396,24 @@ fn an_integer_node_steps_a_pointer_by_bytes() {
 }
 
 #[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    // p + n under a `void *` node counts bytes, as the C print casts p.
+    let step = NirType::Ptr(Box::new(NirType::Unknown));
+    let text = rust(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), step)),
+            ty: int(16, false),
+        },
+        rhs: c32(7),
+    }]);
+    assert!(
+        text.contains("p.wrapping_offset(((n as i64) as isize)).cast::<u16>()"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_ternary_stays_an_if_expression() {
     let text = rust(vec![assign(
         "x",

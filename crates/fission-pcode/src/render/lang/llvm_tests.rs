@@ -422,6 +422,28 @@ fn an_integer_node_steps_a_pointer_by_bytes() {
 }
 
 #[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    let pointer = ptr(int(32, true));
+    for pointee in [int(8, false), NirType::Unknown] {
+        let function = custom_function(
+            int(32, true),
+            vec![binding("p", pointer.clone())],
+            vec![
+                assign("p", add(var("p"), var("n"), ptr(pointee.clone()))),
+                ret(k32(0)),
+            ],
+        );
+        let text = llvm_of(&function);
+        assert!(!text.contains("= mul i64"), "{pointee:?}\n{text}");
+        assert_eq!(
+            text.matches("getelementptr i8").count(),
+            1,
+            "{pointee:?}\n{text}"
+        );
+    }
+}
+
+#[test]
 fn x87_zeros_use_the_extended_spelling() {
     let function = custom_function(
         float(80),

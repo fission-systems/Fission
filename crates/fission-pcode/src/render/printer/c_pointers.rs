@@ -1,14 +1,30 @@
 //! What a pointer operand does to a C operator.
 //!
-//! The IR computes an integer node in bytes and a pointer node in elements
-//! (`HirExpr::Binary`). C reads an operand by the type its text has, so an
-//! integer node over a `T *` steps it through `uint8_t *` and converts the
+//! The IR computes an integer node in bytes and a pointer node in elements of
+//! its own pointee (`HirExpr::Binary`), one byte where that pointee is unknown
+//! ([`node_counts_bytes`]). C reads an operand by the type its text has, so a
+//! node that counts bytes steps a `T *` through `uint8_t *` and converts the
 //! result back to `T *`, and an integer or signed operator reads a pointer as
 //! an integer. Either way the expression keeps the C type it had, so whatever
 //! receives it stays as it was.
 
 use super::*;
 use fission_midend_core::ir::string_literal_c_pointer_type;
+
+/// Whether an addition or subtraction typed `node` moves a pointer by bytes,
+/// whatever type the pointer is declared with: an integer node does, and so
+/// does a pointer node whose pointee is one byte or unknown. Such a node was
+/// typed while its pointer still was a byte pointer.
+pub(crate) fn node_counts_bytes(node: &NirType) -> bool {
+    match node {
+        NirType::Int { .. } => true,
+        NirType::Ptr(pointee) => matches!(
+            pointee.as_ref(),
+            NirType::Unknown | NirType::Int { bits: 8, .. }
+        ),
+        _ => false,
+    }
+}
 
 /// A C pointer type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,12 +618,18 @@ impl PrintCtx<'_> {
         left: Option<&CPointer>,
         right: Option<&CPointer>,
     ) -> Option<Printed> {
-        let NirType::Int { bits, .. } = additive.node.ty else {
+        let node = additive.node.ty;
+        if !node_counts_bytes(node) {
             return None;
+        }
+        // The width the integer side is added at.
+        let bits = match node {
+            NirType::Int { bits, .. } => *bits,
+            _ => self.target.pointer_bits.unwrap_or(64),
         };
         match (additive.node.op, left, right) {
-            (_, Some(left), None) => self.offset_from_left(additive, left, *bits),
-            (HirBinaryOp::Add, None, Some(right)) => self.offset_from_right(additive, right, *bits),
+            (_, Some(left), None) => self.offset_from_left(additive, left, bits),
+            (HirBinaryOp::Add, None, Some(right)) => self.offset_from_right(additive, right, bits),
             (HirBinaryOp::Add, Some(left), Some(_)) => self.pointer_sum(additive, left),
             (_, Some(left), Some(right)) => self.pointer_difference(additive, left, right),
             (_, None, _) => None,

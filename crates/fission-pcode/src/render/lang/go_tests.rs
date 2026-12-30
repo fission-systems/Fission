@@ -223,6 +223,24 @@ fn an_integer_node_steps_a_pointer_by_bytes() {
 }
 
 #[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    // p + n under a `void *` node counts bytes, as the C print casts p.
+    let step = NirType::Ptr(Box::new(NirType::Unknown));
+    let text = go(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), step)),
+            ty: int(32, true),
+        },
+        rhs: c32(7),
+    }]);
+    assert!(
+        text.contains("*(*int32)(unsafe.Add(p, int64(n))) = 7"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_ternary_assignment_is_an_if_and_a_nested_one_a_function_literal() {
     let select = HirExpr::Select {
         cond: Box::new(var("n")),

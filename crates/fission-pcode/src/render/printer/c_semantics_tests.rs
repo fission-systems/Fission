@@ -1163,6 +1163,47 @@ fn element_and_byte_pointer_sums_keep_the_c_arithmetic() {
     }
 }
 
+/// A pointer node whose pointee is one byte or unknown counts bytes: it was
+/// typed while its pointer still was a byte pointer, and a later pass may
+/// declare the variable `int *`.
+#[test]
+fn a_byte_pointer_node_over_a_wider_pointer_is_computed_in_bytes() {
+    for pointee in [int(8, true), int(8, false), NirType::Unknown] {
+        let locals = [
+            ("p", int_ptr()),
+            ("n", int(64, false)),
+            ("u", int(64, false)),
+            ("w", int_ptr()),
+        ];
+        let step = |op, lhs: &str, rhs: &str| bin(op, var(lhs), var(rhs), ptr(pointee.clone()));
+        assert_eq!(
+            printed(&locals, assign("w", step(HirBinaryOp::Add, "p", "n"))),
+            "w = (int *)((uint8_t *)p + n);",
+            "{pointee:?}"
+        );
+        assert_eq!(
+            printed(&locals, assign("w", step(HirBinaryOp::Add, "n", "p"))),
+            "w = (int *)(n + (uint8_t *)p);",
+            "{pointee:?}"
+        );
+        assert_eq!(
+            printed(&locals, assign("w", step(HirBinaryOp::Sub, "p", "n"))),
+            "w = (int *)((uint8_t *)p - n);",
+            "{pointee:?}"
+        );
+        // A bit operator reads the address as an integer: the step inside the
+        // parentheses still counts bytes.
+        let masked = bin(
+            HirBinaryOp::And,
+            step(HirBinaryOp::Add, "p", "n"),
+            num(-8, int(64, false)),
+            int(64, false),
+        );
+        let text = printed(&locals, assign("u", masked));
+        assert!(text.contains("(uint8_t *)p + n"), "{pointee:?}: {text}");
+    }
+}
+
 #[test]
 fn a_chain_of_integer_sums_converts_back_once() {
     let locals = [

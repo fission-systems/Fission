@@ -24,6 +24,7 @@ use super::{
     NirBindingOrigin, NirType, PrintProfile, expr_type,
 };
 use c_operators::*;
+pub(crate) use c_pointers::node_counts_bytes;
 use c_pointers::*;
 pub(crate) use c_types::CTarget;
 use c_types::*;

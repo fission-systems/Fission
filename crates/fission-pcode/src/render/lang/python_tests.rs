@@ -685,6 +685,15 @@ fn an_integer_node_steps_a_pointer_by_bytes() {
 }
 
 #[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    // p + n under a `void *` node counts bytes, as the C print casts p.
+    let step = ptr_to(NirType::Unknown);
+    let sum = bin(HirBinaryOp::Add, var("p"), var("n"), step);
+    let code = py(vec![store(sum, u16t(), var("x")), ret(c32(0))]);
+    assert!(code.contains("    mem.u16[p + n] = u16(x)\n"), "{code}");
+}
+
+#[test]
 fn store_binds_the_address_first_when_both_sides_have_effects() {
     let g = || typed_call("g", vec![], ptr_to(u16t()));
     let code = py(vec![
