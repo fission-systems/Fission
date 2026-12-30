@@ -338,10 +338,8 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = coerce_float_const_operand(
-                    self.lower_varnode(&op.inputs[0], visiting)?,
-                    &op.inputs[0],
-                );
+                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = self.float_operand(expr, &op.inputs[0]);
                 Ok(PreHirExpr::Cast {
                     ty: float_type_from_size(output.size),
                     expr: Box::new(expr),
@@ -357,10 +355,8 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = coerce_float_const_operand(
-                    self.lower_varnode(&op.inputs[0], visiting)?,
-                    &op.inputs[0],
-                );
+                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = self.float_operand(expr, &op.inputs[0]);
                 // `cfg::with_unsigned_float_truncs` labels the unsigned ones.
                 let signed = op.asm_mnemonic.as_deref()
                     != Some(crate::midend::cfg::UNSIGNED_FLOAT_TRUNC_LABEL);
@@ -374,10 +370,8 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = coerce_float_const_operand(
-                    self.lower_varnode(&op.inputs[0], visiting)?,
-                    &op.inputs[0],
-                );
+                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = self.float_operand(expr, &op.inputs[0]);
                 self.note_operand_metatypes(op.opcode, &[&expr]);
                 Ok(PreHirExpr::Unary {
                     op: PreHirUnaryOp::Neg,
@@ -1039,8 +1033,12 @@ impl<'a> PreviewBuilder<'a> {
                 ty,
             });
         }
-        let lhs = self.lower_varnode(&op.inputs[0], visiting)?;
-        let rhs = self.lower_varnode(&op.inputs[1], visiting)?;
+        let mut lhs = self.lower_varnode(&op.inputs[0], visiting)?;
+        let mut rhs = self.lower_varnode(&op.inputs[1], visiting)?;
+        if let Some(InputMetatype::Float) = pcode_input_metatype(op.opcode) {
+            lhs = self.float_operand(lhs, &op.inputs[0]);
+            rhs = self.float_operand(rhs, &op.inputs[1]);
+        }
         let lhs = self.opaque_integer_operand_view(lhs, &op.inputs[0], op.opcode);
         let rhs = self.opaque_integer_operand_view(rhs, &op.inputs[1], op.opcode);
         self.note_operand_metatypes(op.opcode, &[&lhs, &rhs]);
@@ -1105,11 +1103,6 @@ impl<'a> PreviewBuilder<'a> {
                 self.coerce_varnode_storage_view(lhs, &op.inputs[0], signed),
                 self.coerce_varnode_storage_view(rhs, &op.inputs[1], signed),
             )
-        } else if matches!(pcode_input_metatype(op.opcode), Some(InputMetatype::Float)) {
-            (
-                coerce_float_const_operand(lhs, &op.inputs[0]),
-                coerce_float_const_operand(rhs, &op.inputs[1]),
-            )
         } else {
             (lhs, rhs)
         };
@@ -1171,6 +1164,18 @@ impl<'a> PreviewBuilder<'a> {
         signed: bool,
     ) -> PreHirExpr {
         let expr = self.coerce_integer_storage_view(expr, vn.size * 8, signed);
+        if self.reads_low_lane_of_carrier(&expr, vn) {
+            return PreHirExpr::Cast {
+                ty: type_from_size(vn.size, signed),
+                expr: Box::new(expr),
+            };
+        }
+        expr
+    }
+
+    /// Whether `expr` is the variable of the pointer-size register whose low
+    /// part `vn` reads.
+    fn reads_low_lane_of_carrier(&self, expr: &PreHirExpr, vn: &Varnode) -> bool {
         let mut storage = vn.clone();
         // Flag producers often stage the register through a same-width COPY
         // temporary. Peel only those identity views; extending/truncating
@@ -1190,20 +1195,52 @@ impl<'a> PreviewBuilder<'a> {
             }
             storage = def.inputs[0].clone();
         }
-        if vn.size < self.options.pointer_size
+        vn.size < self.options.pointer_size
             && is_register_varnode(&storage)
-            && let PreHirExpr::Var(name) = &expr
-            && self
-                .sla_hw_name(storage.offset, self.options.pointer_size)
-                .as_ref()
-                == Some(name)
-        {
-            return PreHirExpr::Cast {
-                ty: type_from_size(vn.size, signed),
-                expr: Box::new(expr),
-            };
-        }
-        expr
+            && matches!(expr, PreHirExpr::Var(name)
+                if self
+                    .sla_hw_name(storage.offset, self.options.pointer_size)
+                    .as_ref()
+                    == Some(name))
+    }
+
+    /// `expr` as the operand `vn` of a floating-point operation, which reads a
+    /// number.
+    ///
+    /// A copy out of the low part of a register takes an integer view of its
+    /// variable ([`Self::coerce_varnode_storage_view`]). In p-code that only
+    /// says which bytes are read, but in C the variable of a floating-point
+    /// register is a `float`, and the view converts the number:
+    /// `(uint)fa1 < fa0`. Such an operand is the variable itself.
+    pub(super) fn float_operand(&self, expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
+        let bits = vn.size * 8;
+        let expr = match expr {
+            PreHirExpr::Cast {
+                ty:
+                    NirType::Int {
+                        bits: viewed,
+                        signed: false,
+                    },
+                expr: read,
+            } if viewed == bits
+                && self.is_float_register_of_width(&read, bits)
+                && self.reads_low_lane_of_carrier(&read, vn) =>
+            {
+                *read
+            }
+            expr => expr,
+        };
+        coerce_float_const_operand(expr, vn)
+    }
+
+    /// Whether `expr` is the variable of a floating-point register, known to
+    /// hold `bits` bits.
+    fn is_float_register_of_width(&self, expr: &PreHirExpr, bits: u32) -> bool {
+        matches!(
+            self.lookup_expr_source_type(expr),
+            NirType::Int { bits: known, .. } | NirType::Float { bits: known } if known == bits
+        ) && matches!(expr, PreHirExpr::Var(name)
+            if self.float_bank_abi().is_float_register(name))
     }
 
     pub(in crate::midend::builder) fn lookup_expr_source_type(&self, expr: &PreHirExpr) -> NirType {
@@ -1581,7 +1618,7 @@ impl<'a> PreviewBuilder<'a> {
 
 /// Retype an integer/untyped constant varnode to IEEE float when consumed by a
 /// floating-point p-code operation whose operand width is 32 or 64 bits.
-pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
+fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
     if matches!(vn.size, 4 | 8)
         && let PreHirExpr::Const(bits, NirType::Int { .. } | NirType::Unknown) = expr
     {
