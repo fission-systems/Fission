@@ -44,6 +44,16 @@ pub const EFI_SIMPLE_FILE_SYSTEM_GUID: [u8; 16] = [
     0x22, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
 ];
 
+/// `EFI_BLOCK_IO_PROTOCOL_GUID` (`964E5B21-6459-11D2-8E39-00A0C969723B`).
+pub const EFI_BLOCK_IO_GUID: [u8; 16] = [
+    0x21, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
+];
+
+/// `EFI_BAD_BUFFER_SIZE` (`EFIERR(4)`).
+pub const EFI_BAD_BUFFER_SIZE: u64 = 0x8000_0000_0000_0004;
+/// `EFI_MEDIA_CHANGED` (`EFIERR(13)`).
+pub const EFI_MEDIA_CHANGED: u64 = 0x8000_0000_0000_000D;
+
 struct OpenEfiFile {
     data: Vec<u8>,
     pos: usize,
@@ -291,6 +301,53 @@ impl UefiFirmware {
             (pos as usize).min(file.data.len())
         };
         EFI_SUCCESS
+    }
+
+    /// Expose sector count of the attached ESP/boot block device.
+    pub fn block_sector_count(&self) -> Option<u64> {
+        self.esp.as_ref().map(|e| e.disk.sector_count())
+    }
+
+    /// `EFI_BLOCK_IO_PROTOCOL::ReadBlocks`.
+    pub fn block_read(&self, media_id: u32, lba: u64, len: usize) -> Result<Vec<u8>, u64> {
+        if media_id != 1 {
+            return Err(EFI_MEDIA_CHANGED);
+        }
+        if len == 0 || !len.is_multiple_of(512) {
+            return Err(EFI_BAD_BUFFER_SIZE);
+        }
+        let esp = self.esp.as_ref().ok_or(EFI_NOT_FOUND)?;
+        let mut buf = vec![0u8; len];
+        esp.disk
+            .read_sectors(lba, &mut buf)
+            .map_err(|_| EFI_INVALID_PARAMETER)?;
+        Ok(buf)
+    }
+
+    /// `EFI_BLOCK_IO_PROTOCOL::WriteBlocks`.
+    pub fn block_write(&mut self, media_id: u32, lba: u64, data: &[u8]) -> u64 {
+        if media_id != 1 {
+            return EFI_MEDIA_CHANGED;
+        }
+        if data.is_empty() || !data.len().is_multiple_of(512) {
+            return EFI_BAD_BUFFER_SIZE;
+        }
+        let Some(esp) = self.esp.as_mut() else {
+            return EFI_NOT_FOUND;
+        };
+        esp.disk
+            .write_sectors(lba, data)
+            .map_or(EFI_INVALID_PARAMETER, |()| EFI_SUCCESS)
+    }
+
+    /// `EFI_BLOCK_IO_PROTOCOL::FlushBlocks`.
+    pub fn block_flush(&mut self) -> u64 {
+        let Some(esp) = self.esp.as_mut() else {
+            return EFI_NOT_FOUND;
+        };
+        esp.disk
+            .flush()
+            .map_or(EFI_INVALID_PARAMETER, |()| EFI_SUCCESS)
     }
 
     /// Register a protocol interface address returned by `LocateProtocol`/`HandleProtocol`.

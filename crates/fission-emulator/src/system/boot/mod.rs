@@ -21,12 +21,13 @@ pub use multiboot::{
 };
 pub use uefi_dispatch::{
     LoadedPeImage, UEFI_TRAP_BASE, UefiInstalledEnv, UefiServiceId, dispatch_uefi_call,
-    install_loaded_image_protocol, install_simple_fs_protocol, install_uefi_dispatch_env,
-    load_pe32_plus_image,
+    install_block_io_protocol, install_loaded_image_protocol, install_simple_fs_protocol,
+    install_uefi_dispatch_env, load_pe32_plus_image,
 };
 pub use uefi_services::{
-    EFI_BUFFER_TOO_SMALL, EFI_GOP_GUID, EFI_INVALID_PARAMETER, EFI_LOADED_IMAGE_GUID,
-    EFI_MEMORY_DESCRIPTOR_SIZE, EFI_MEMORY_DESCRIPTOR_VERSION, EFI_NOT_FOUND, EFI_OUT_OF_RESOURCES,
+    EFI_BAD_BUFFER_SIZE, EFI_BLOCK_IO_GUID, EFI_BUFFER_TOO_SMALL, EFI_GOP_GUID,
+    EFI_INVALID_PARAMETER, EFI_LOADED_IMAGE_GUID, EFI_MEDIA_CHANGED, EFI_MEMORY_DESCRIPTOR_SIZE,
+    EFI_MEMORY_DESCRIPTOR_VERSION, EFI_NOT_FOUND, EFI_OUT_OF_RESOURCES,
     EFI_SIMPLE_FILE_SYSTEM_GUID, EFI_SUCCESS, EFI_UNSUPPORTED, EfiAllocateType,
     EfiMemoryDescriptor, EfiMemoryType, GopMode, UefiFirmware,
 };

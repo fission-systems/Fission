@@ -44,6 +44,10 @@ pub enum UefiServiceId {
     FileRead = 18,
     FileGetPosition = 19,
     FileSetPosition = 20,
+    BlockIoReset = 21,
+    BlockIoReadBlocks = 22,
+    BlockIoWriteBlocks = 23,
+    BlockIoFlushBlocks = 24,
 }
 
 impl UefiServiceId {
@@ -77,6 +81,10 @@ impl UefiServiceId {
             18 => Some(Self::FileRead),
             19 => Some(Self::FileGetPosition),
             20 => Some(Self::FileSetPosition),
+            21 => Some(Self::BlockIoReset),
+            22 => Some(Self::BlockIoReadBlocks),
+            23 => Some(Self::BlockIoWriteBlocks),
+            24 => Some(Self::BlockIoFlushBlocks),
             _ => None,
         }
     }
@@ -479,7 +487,63 @@ pub fn dispatch_uefi_call(
             Err(status) => status,
         },
         UefiServiceId::FileSetPosition => fw.file_set_position(rcx, rdx),
+        UefiServiceId::BlockIoReset => EFI_SUCCESS,
+        UefiServiceId::BlockIoReadBlocks => {
+            // Win64 ABI: RCX=This, RDX=MediaId, R8=Lba, R9=BufferSize, [RSP+0x28]=Buffer
+            let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+            match fw.block_read(rdx as u32, r8, r9 as usize) {
+                Ok(bytes) => {
+                    if bus.write_phys_bytes(buf_addr, &bytes).is_err() {
+                        EFI_INVALID_PARAMETER
+                    } else {
+                        EFI_SUCCESS
+                    }
+                }
+                Err(status) => status,
+            }
+        }
+        UefiServiceId::BlockIoWriteBlocks => {
+            let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+            let len = r9 as usize;
+            let mut data = vec![0u8; len];
+            if len > 0 && bus.read_phys_bytes(buf_addr, &mut data).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            fw.block_write(rdx as u32, r8, &data)
+        }
+        UefiServiceId::BlockIoFlushBlocks => fw.block_flush(),
     }
+}
+
+/// Install `EFI_BLOCK_IO_PROTOCOL` (48B) and `EFI_BLOCK_IO_MEDIA` (24B) backed by
+/// the mounted ESP disk image. Must be called after `install_simple_fs_protocol`.
+pub fn install_block_io_protocol(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    bio_addr: u64,
+    media_addr: u64,
+) -> Result<(), BusError> {
+    let sectors = fw.block_sector_count().unwrap_or(0);
+    let mut media = [0u8; 24];
+    media[0..4].copy_from_slice(&1u32.to_le_bytes()); // MediaId = 1
+    media[5] = 1; // MediaPresent = true
+    media[12..16].copy_from_slice(&512u32.to_le_bytes()); // BlockSize
+    media[16..24].copy_from_slice(&sectors.saturating_sub(1).to_le_bytes()); // LastBlock
+    bus.load_phys_bytes(media_addr, &media)?;
+
+    let mut bio = [0u8; 48];
+    bio[0x00..0x08].copy_from_slice(&0x0001_0000u64.to_le_bytes());
+    bio[0x08..0x10].copy_from_slice(&media_addr.to_le_bytes());
+    bio[0x10..0x18].copy_from_slice(&UefiServiceId::BlockIoReset.trap_addr().to_le_bytes());
+    bio[0x18..0x20].copy_from_slice(&UefiServiceId::BlockIoReadBlocks.trap_addr().to_le_bytes());
+    bio[0x20..0x28].copy_from_slice(&UefiServiceId::BlockIoWriteBlocks.trap_addr().to_le_bytes());
+    bio[0x28..0x30].copy_from_slice(&UefiServiceId::BlockIoFlushBlocks.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(bio_addr, &bio)?;
+    fw.register_protocol(
+        crate::system::boot::uefi_services::EFI_BLOCK_IO_GUID,
+        bio_addr,
+    );
+    Ok(())
 }
 
 fn write_file_protocol_table(bus: &mut SystemBus, addr: u64) -> Result<(), BusError> {
@@ -970,6 +1034,92 @@ mod tests {
                 0x18_0000,
             ),
             EFI_SUCCESS
+        );
+
+        // EFI_BLOCK_IO_PROTOCOL over the same mounted disk image.
+        install_block_io_protocol(&mut fw, &mut bus, 0x12_0200, 0x12_0240).unwrap();
+        let bio_guid = 0x12_1400;
+        bus.write_phys_bytes(
+            bio_guid,
+            &crate::system::boot::uefi_services::EFI_BLOCK_IO_GUID,
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(hp_fn).unwrap(),
+                1,
+                bio_guid,
+                0x12_1420,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let bio = bus.read_phys_u64(0x12_1420);
+        let write_fn = bus.read_phys_u64(bio + 0x20);
+        let read_blocks_fn = bus.read_phys_u64(bio + 0x18);
+        let flush_fn = bus.read_phys_u64(bio + 0x28);
+        let pattern = vec![0x5Au8; 512];
+        bus.write_phys_bytes(0x14_0000, &pattern).unwrap();
+        bus.write_phys_u64(0x18_0028, 0x14_0000);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(write_fn).unwrap(),
+                bio,
+                1,
+                10,
+                512,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(flush_fn).unwrap(),
+                bio,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_u64(0x18_0028, 0x14_1000);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_blocks_fn).unwrap(),
+                bio,
+                1,
+                10,
+                512,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let mut read_back = vec![0u8; 512];
+        bus.read_phys_bytes(0x14_1000, &mut read_back).unwrap();
+        assert_eq!(read_back, pattern);
+        // Misaligned buffer size returns EFI_BAD_BUFFER_SIZE.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(read_blocks_fn).unwrap(),
+                bio,
+                1,
+                10,
+                100,
+                0x18_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE
         );
     }
 }
