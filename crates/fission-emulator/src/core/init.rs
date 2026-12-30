@@ -9,6 +9,7 @@ use super::types::{
 use crate::arch::{ArchInfo, McuReset, ResetEntry};
 use crate::os::env::OsEnvironment;
 use crate::pcode::page_map::prot;
+use crate::pcode::spaces::RegisterWindow;
 use crate::pcode::state::MachineState;
 use crate::trace::ExecutionTrace;
 use anyhow::Result;
@@ -407,6 +408,26 @@ impl Emulator {
     /// its own entry names no byte of the image.
     fn apply_mcu_reset(&mut self, reset: &McuReset) -> Result<()> {
         self.write_register_u64(self.arch.sp_reg, reset.stack_pointer)?;
+        let space = |name: &str| {
+            let by_name = &self.state.spaces_layout.by_name;
+            by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| anyhow::anyhow!("{} has no {name} space", self.arch.name))
+        };
+        if reset.register_window > 0 {
+            let window = RegisterWindow {
+                space: space("INTMEM")?,
+                len: reset.register_window,
+            };
+            self.state.spaces_layout.register_window = Some(window);
+        }
+        if !reset.sfr.is_empty() {
+            let sfr = space("SFR")?;
+            for &(address, value) in reset.sfr {
+                self.state.write_space(sfr, address, &[value])?;
+            }
+        }
         if !crate::os::is_flat_image_format(&self.binary.inner().format) {
             return Ok(());
         }
