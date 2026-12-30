@@ -721,6 +721,43 @@ mod tests {
         }
     }
 
+    /// The p-code of a system instruction has no exceptions and no privilege
+    /// checks, so a block that contained one would run on past them.
+    #[test]
+    #[cfg(feature = "jit")]
+    fn a_system_instruction_is_never_compiled() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB9, 0x14, 0x00, 0x00, 0x00,             // mov ecx, 20
+            0xBE, 0x08, 0x00, 0x00, 0x00,             // mov esi, 8
+            // loop @ +10:
+            0xB8, 0x07, 0x00, 0x00, 0x00,             // mov eax, 7
+            0x48, 0x31, 0xD2,                         // xor rdx, rdx
+            0x48, 0xF7, 0xF6,                         // div rsi
+            0x48, 0xFF, 0xCE,                         // dec rsi
+            0x48, 0xFF, 0xC9,                         // dec rcx
+            0x75, 0xED,                               // jnz -19 (back to +10)
+            0xF4,                                     // hlt
+        ];
+        let (mut emu, machine) = make_emu(code);
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 2).unwrap(),
+        ));
+        // The ninth round divides by zero, and a guest in this configuration
+        // has no way to be told.
+        let error = SystemRunner::new(machine)
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 256)
+            .unwrap_err();
+        let error = error.downcast::<crate::system::UnsupportedGuest>().unwrap();
+        assert_eq!((error.pc, emu.pc), (CODE_BASE + 18, CODE_BASE + 18));
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 12);
+        assert!(session.lock().unwrap().engine.block_count() > 0);
+    }
+
     #[test]
     fn uefi_reset_system_shutdown_stops_runner_before_trailing_code() {
         use crate::system::boot::{GopMode, install_uefi_dispatch_env};

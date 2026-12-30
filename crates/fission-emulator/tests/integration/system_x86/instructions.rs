@@ -6,7 +6,7 @@ use super::*;
 /// Instructions that change a register, the flags or memory on the way to an
 /// access that can fault. `RBX` and `RSI` point just below the second page of
 /// `DATA`, `RDI` just below the third.
-const RESTARTED: [(&str, &[u8]); 24] = [
+const RESTARTED: [(&str, &[u8]); 26] = [
     ("add [rbx], rax", &[0x48, 0x01, 0x03]),
     ("stc; sbb [rbx], rax", &[0xF9, 0x48, 0x19, 0x03]),
     ("shl qword ptr [rbx], 3", &[0x48, 0xC1, 0x23, 0x03]),
@@ -39,6 +39,14 @@ const RESTARTED: [(&str, &[u8]); 24] = [
         ],
     ),
     ("mov rbp, rbx; leave", &[0x48, 0x89, 0xDD, 0xC9]),
+    // Two pushes, on either side of the page boundary.
+    (
+        "mov rsp, rbx; add rsp, 12; enter 16, 1",
+        &[
+            0x48, 0x89, 0xDC, 0x48, 0x83, 0xC4, 0x0C, 0xC8, 0x10, 0x00, 0x01,
+        ],
+    ),
+    ("sgdt [rbx]", &[0x0F, 0x01, 0x03]),
 ];
 
 fn restarted_guest(code: &[u8]) -> Guest {
@@ -106,12 +114,12 @@ fn an_instruction_completes_after_its_page_faults_are_handled() {
 #[test]
 fn a_page_fault_finds_the_registers_and_memory_of_before_the_instruction() {
     for (name, code) in RESTARTED {
-        // Everything but the last page the instruction reaches.
-        for present in 0..2 {
+        // Neither, only the first or only the second of the first two pages.
+        for present in 0..3u64 {
             let mut guest = restarted_guest(code);
             guest.handler(PF, &[0xF4] /* hlt */);
             guest.gate(PF, HANDLERS + u64::from(PF) * HANDLER_SIZE, 0, 1);
-            for page in 0..present {
+            if let Some(page) = present.checked_sub(1) {
                 guest.map_data(page, PRESENT | WRITABLE);
             }
             // Step to the fault; the pages may be enough for the instruction.
@@ -130,7 +138,7 @@ fn a_page_fault_finds_the_registers_and_memory_of_before_the_instruction() {
             // The handler's own registers, from what the processor pushed.
             after.0[4] = frame.rsp;
             *after.0.last_mut().unwrap() = frame.rip;
-            assert_eq!(after, before, "{name} with {present} pages");
+            assert_eq!(after, before, "{name} with page {present}");
         }
     }
 }
