@@ -4,9 +4,11 @@
 use crate::runtime::{Alias, Base, InstructionRequest, Operand};
 
 mod generate;
+mod source;
 mod template;
 
 pub use generate::{GenerateCause, GenerateError, Generator};
+pub use source::{render_table, TableHeader};
 pub use template::{BitRun, Field, InstructionTemplate, Range, TemplateError};
 
 /// The values one operand of a form takes, in a fixed order.

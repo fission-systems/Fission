@@ -1,5 +1,7 @@
 use super::*;
 
+use anyhow::ensure;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -145,19 +147,28 @@ impl RuntimeSleighFrontend {
         LANGUAGE_VARIANT_FRONTEND_CACHE
             .get_or_init(SingleFlightMap::new)
             .get_or_load(&key, || {
-                let context = crate::compiler::default_context_from_layout_and_pspec(
-                    &entry.path,
-                    &variant_spec,
-                    &compiled.language_layout.context_fields,
-                )?;
-                // The variant's `.pspec` replaces the entry's rather than
-                // adding to it: a bit only the entry's sets is not set here.
-                Ok(Arc::new(CompiledFrontend {
-                    default_context: context.context(),
-                    default_context_known_mask: context.mask(),
-                    ..(*compiled).clone()
-                }))
+                Self::with_default_context(entry, &compiled, &variant_spec)
             })
+    }
+
+    /// `compiled` with the default context `variant_spec` gives `entry`.
+    fn with_default_context(
+        entry: &EntrySpec,
+        compiled: &CompiledFrontend,
+        variant_spec: &Path,
+    ) -> Result<Arc<CompiledFrontend>> {
+        let context = crate::compiler::default_context_from_layout_and_pspec(
+            &entry.path,
+            variant_spec,
+            &compiled.language_layout.context_fields,
+        )?;
+        // The variant's `.pspec` replaces the entry's rather than adding to
+        // it: a bit only the entry's sets is not set here.
+        Ok(Arc::new(CompiledFrontend {
+            default_context: context.context(),
+            default_context_known_mask: context.mask(),
+            ..compiled.clone()
+        }))
     }
 
     /// [`Self::language_variant_spec`] through `cache`, keyed by entry path
@@ -239,7 +250,9 @@ impl RuntimeSleighFrontend {
             .unwrap_or_else(|| Self::spec_dir().join(format!("{}.slaspec", language_name)))
     }
 
-    pub fn new_for_language(language_name: &str) -> Result<Self> {
+    /// The entry that serves `language_name`, and the `.ldefs` language id
+    /// it names, if it names one.
+    fn entry_for_language(language_name: &str) -> Result<(EntrySpec, Option<String>)> {
         let entry = crate::compiler::runtime_entry_specs()?
             .iter()
             .find(|entry| entry_matches_language_name(entry, language_name))
@@ -252,7 +265,47 @@ impl RuntimeSleighFrontend {
             .iter()
             .find(|id| id.eq_ignore_ascii_case(language_name))
             .cloned();
+        Ok((entry, language_id))
+    }
+
+    pub fn new_for_language(language_name: &str) -> Result<Self> {
+        let (entry, language_id) = Self::entry_for_language(language_name)?;
         Self::from_entry(entry, language_name.to_string(), language_id.as_deref())
+    }
+
+    /// A frontend compiled afresh from the spec compiled into this binary,
+    /// reading and writing no cache of the compiled form: for what is written
+    /// down and checked in, such as generated tables. A spec root override
+    /// (`FISSION_SLEIGH_SPEC_DIR`, a resource root) is refused.
+    pub fn new_uncached(language_name: &str) -> Result<Self> {
+        let root = crate::compiler::sleigh_specs_root();
+        ensure!(
+            fission_sleigh_specs::is_embedded_tree(&root),
+            "the SLEIGH spec root is overridden ({}), so it is not this binary's spec",
+            root.display()
+        );
+        let (entry, language_id) = Self::entry_for_language(language_name)?;
+        let status = registry::status_for_entry(&entry);
+        ensure!(
+            status == RuntimeFrontendStatus::ExecutableCandidate,
+            "Sleigh runtime entry '{}' is not executable",
+            entry.entry_id
+        );
+        let sources = crate::compiler::frontend_sources(&entry.path)?;
+        let mut compiled = Arc::new(super::frontend_artifact::compile(&entry.path, &sources)?);
+        if let Some(language_id) = &language_id {
+            if let Some(variant_spec) = Self::language_variant_spec(&entry, language_id)? {
+                compiled = Self::with_default_context(&entry, &compiled, &variant_spec)?;
+            }
+        }
+        let engine = registry::executable_engine_key_for_entry(&entry);
+        Ok(Self {
+            language: language_name.to_string(),
+            entry,
+            status,
+            engine,
+            compiled: Some(compiled),
+        })
     }
 
     pub fn new_for_load_spec(load_spec: &BinaryLoadSpec) -> Result<Self> {

@@ -6,12 +6,18 @@
 
 mod aarch64;
 mod asm;
+#[allow(dead_code, unused_imports)] // until the backends emit by form
+mod declared;
 mod elf;
 #[cfg(test)]
 mod forms;
 mod lower;
 mod riscv64;
 mod sleigh;
+#[allow(dead_code)] // until the backends emit by form
+mod tables;
+#[cfg(test)]
+mod template_gates;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::SemanticModule;

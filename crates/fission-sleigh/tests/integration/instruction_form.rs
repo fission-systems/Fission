@@ -1,5 +1,7 @@
 //! Instruction templates and the one decode that checks them.
 
+use std::path::Path;
+
 use fission_sleigh::instruction_form::{Domain, Form, GenerateCause, Generator, Range};
 use fission_sleigh::runtime::{
     Alias, Base, ConstructorTracer, Encoder, Required, RuntimeSleighFrontend,
@@ -358,5 +360,58 @@ fn a_value_no_rule_places_fails_generation() {
     assert!(
         matches!(got, GenerateCause::Unexplained { operand: 2 }),
         "{got:?}"
+    );
+}
+
+// ---- Where generation reads its spec ----------------------------------------
+
+/// Set in the child that runs under an overridden spec root.
+const CHILD: &str = "FISSION_TEST_OVERRIDDEN_SPEC_ROOT";
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A generated table must come from the spec this binary was built with, and
+/// even an exact copy elsewhere is not known to be it.
+#[test]
+fn an_overridden_spec_root_is_refused() {
+    if std::env::var_os(CHILD).is_some() {
+        let error = RuntimeSleighFrontend::new_uncached(A64)
+            .err()
+            .expect("an overridden spec root is refused");
+        assert!(error.to_string().contains("overridden"), "{error:#}");
+        return;
+    }
+    let copy = std::env::temp_dir().join(format!("fission-spec-copy-{}", std::process::id()));
+    copy_tree(
+        &fission_core::resource_roots::embedded_sleigh_specs_root(),
+        &copy,
+    );
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "instruction_form::an_overridden_spec_root_is_refused",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("FISSION_SLEIGH_SPEC_DIR", &copy)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&copy).unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&child.stderr)
     );
 }
