@@ -2,11 +2,12 @@
 
 use crate::system::bus::{BusError, DeviceId, SystemBus};
 use crate::system::devices::{
-    ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL,
-    AcpiLayout, AcpiPmDevice, AtaController, CmosRtc, DualPic8259, Hpet, IOAPIC_DEFAULT_BASE,
-    IOAPIC_MMIO_SIZE, IoApic, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic, MemoryDisk, PciBus,
-    Pit8254, Ps2Controller, Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE, VgaDevice,
-    install_acpi_tables,
+    ACPI_PM_TIMER_PORT, ACPI_PM1A_CNT_PORT, ACPI_RESET_PORT, AHCI_DEFAULT_BASE, AHCI_MMIO_SIZE,
+    ATA_PRIMARY_BASE, ATA_PRIMARY_CTRL, AcpiLayout, AcpiPmDevice, AhciController, AtaController,
+    BlockBackend, CmosRtc, DualPic8259, FW_CFG_DATA, FW_CFG_SELECTOR, FwCfgDevice, Hpet,
+    IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_SIZE, IoApic, LAPIC_DEFAULT_BASE, LAPIC_MMIO_SIZE, LocalApic,
+    MemoryDisk, NVME_DEFAULT_BASE, NVME_MMIO_SIZE, NvmeController, PciBus, Pit8254, Ps2Controller,
+    Uart16550, VGA_TEXT_BASE, VGA_TEXT_SIZE, VgaDevice, VirtioBlk, VirtioNet, install_acpi_tables,
 };
 use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
 
@@ -136,6 +137,68 @@ impl PcMachine {
         self.bus
             .device::<VgaDevice>(self.vga)
             .map_or_else(Vec::new, VgaDevice::text_lines)
+    }
+
+    /// Attach a firmware configuration (`fw_cfg`) device on PIO `0x510..=0x511`.
+    pub fn attach_fw_cfg(&mut self, fw_cfg: FwCfgDevice) -> Result<DeviceId, BusError> {
+        let id = self.bus.register_device(Box::new(fw_cfg));
+        self.bus.map_pio(FW_CFG_SELECTOR, FW_CFG_SELECTOR, id)?;
+        self.bus.map_pio(FW_CFG_DATA, FW_CFG_DATA, id)?;
+        Ok(id)
+    }
+
+    /// Attach an AHCI / SATA HBA controller at `AHCI_DEFAULT_BASE`.
+    pub fn attach_ahci(
+        &mut self,
+        disk: Box<dyn BlockBackend>,
+        irq_line: u8,
+    ) -> Result<DeviceId, BusError> {
+        let id = self
+            .bus
+            .register_device(Box::new(AhciController::new(disk, irq_line)));
+        self.bus.map_mmio(AHCI_DEFAULT_BASE, AHCI_MMIO_SIZE, id)?;
+        Ok(id)
+    }
+
+    /// Attach an NVMe 1.4 MMIO controller at `NVME_DEFAULT_BASE`.
+    pub fn attach_nvme(
+        &mut self,
+        disk: Box<dyn BlockBackend>,
+        irq_line: u8,
+    ) -> Result<DeviceId, BusError> {
+        let id = self
+            .bus
+            .register_device(Box::new(NvmeController::new(disk, irq_line)));
+        self.bus.map_mmio(NVME_DEFAULT_BASE, NVME_MMIO_SIZE, id)?;
+        Ok(id)
+    }
+
+    /// Attach a VirtIO-blk MMIO device (`0x1000` bytes).
+    pub fn attach_virtio_blk(
+        &mut self,
+        mmio_base: u64,
+        disk: Box<dyn BlockBackend>,
+        irq_line: u8,
+    ) -> Result<DeviceId, BusError> {
+        let id = self
+            .bus
+            .register_device(Box::new(VirtioBlk::new(disk, irq_line)));
+        self.bus.map_mmio(mmio_base, 0x1000, id)?;
+        Ok(id)
+    }
+
+    /// Attach a VirtIO-net MMIO device (`0x1000` bytes).
+    pub fn attach_virtio_net(
+        &mut self,
+        mmio_base: u64,
+        mac: [u8; 6],
+        irq_line: u8,
+    ) -> Result<DeviceId, BusError> {
+        let id = self
+            .bus
+            .register_device(Box::new(VirtioNet::new(mac, irq_line)));
+        self.bus.map_mmio(mmio_base, 0x1000, id)?;
+        Ok(id)
     }
 }
 
