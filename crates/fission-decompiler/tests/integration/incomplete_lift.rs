@@ -745,3 +745,52 @@ fn a_conditional_move_before_the_next_function_guards_only_itself() {
         assert!(!code.contains("next(100"), "{code}");
     }
 }
+
+/// `cmp r0,#0; blt 1f; add r0,r0,r1; bx lr; 1: bl die; .word 0x00012344;
+/// next: mov r0,#1; bx lr; die: bx r3` -- the pool word behind the call decodes
+/// as a conditional `and` and seems to run on into `next`. Nothing proves that
+/// `die` does not return, but the word is only code if it does: the body once
+/// read `if (a1 < 0) { die(); return next(a1); }`, and with a merged tail the
+/// call and the branch were gone altogether.
+#[test]
+fn a_literal_pool_behind_a_call_does_not_run_into_the_next_function() {
+    let image = arm_image(
+        &[
+            0xe350_0000,
+            0xba00_0001,
+            0xe080_0001,
+            ARM_RETURNS,
+            0xeb00_0002,
+            0x0001_2344,
+            0xe3a0_0001,
+            ARM_RETURNS,
+            0xe12f_ff13,
+        ],
+        &[("f", BASE, 0x18), ("next", 0x1018, 8), ("die", 0x1020, 4)],
+        &[],
+    );
+    let code = code_falling_into_next(&image);
+    assert!(!code.contains("next("), "{code}");
+    assert!(code.contains("die("), "{code}");
+}
+
+/// `cmp r0,#0; blne log; mov r1,#100; next: add r0,r0,r1; bx lr; log: bx r3` --
+/// a call that is skipped on one path does not put the code behind it in doubt.
+#[test]
+fn a_conditional_call_before_the_next_function_does_not_hide_the_fall_through() {
+    let image = arm_image(
+        &[
+            0xe350_0000,
+            0x1b00_0002,
+            0xe3a0_1064,
+            0xe080_0001,
+            ARM_RETURNS,
+            0xe12f_ff13,
+        ],
+        &[("f", BASE, 0xc), ("next", 0x100c, 8), ("log", 0x1014, 4)],
+        &[],
+    );
+    let code = code_falling_into_next(&image);
+    assert!(code.contains("log("), "{code}");
+    assert!(code.contains("next("), "{code}");
+}

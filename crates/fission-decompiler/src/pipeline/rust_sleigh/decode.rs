@@ -197,14 +197,22 @@ fn block_falls_into(
 /// own there. That edge runs to the next block in layout order, which can be
 /// the new one only behind the last block; elsewhere the body stays as lifted,
 /// and the incomplete-lift warning alone tells of the transfer.
+///
+/// The same holds for a block only reached by going on behind a call: if the
+/// call does not return, the block is no code at all but, say, the literal
+/// pool behind it, and a tail call would make up a path the function lacks.
 fn append_fallthrough_tail_branches(
     binary: &LoadedBinary,
     lifted: &mut DecodedPcodeFunction,
     targets: &[u64],
 ) {
     const RUNTIME_RAM_SPACE_ID: u64 = 3;
+    if targets.is_empty() {
+        return;
+    }
+    let known_to_run = lifted.block_ends_reached_without_a_call();
     let blocks = &mut lifted.function.blocks;
-    let Some(last_block) = blocks.len().checked_sub(1).filter(|_| !targets.is_empty()) else {
+    let Some(last_block) = blocks.len().checked_sub(1) else {
         return;
     };
     let ops = blocks.iter().flat_map(|block| &block.ops);
@@ -213,6 +221,7 @@ fn append_fallthrough_tail_branches(
     let mut exit_block = None;
     for (position, block) in blocks.iter_mut().enumerate() {
         let Some((address, target)) = block_falls_into(block, &lifted.instruction_lengths, targets)
+            .filter(|(address, _)| known_to_run.contains(address))
         else {
             continue;
         };

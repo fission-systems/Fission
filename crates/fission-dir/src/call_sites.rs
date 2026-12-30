@@ -172,13 +172,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             thunks.iter().any(|thunk| thunk == name)
         })
     };
-    let last_ops: BTreeMap<u64, PcodeOpcode> = decoded
-        .function
-        .blocks
-        .iter()
-        .flat_map(|block| &block.ops)
-        .map(|op| (op.address, op.opcode))
-        .collect();
+    // Where the decompiler reads a fall-through as a tail call: a block behind
+    // a call may be a literal pool, which no run enters.
+    let known_to_run = decoded.block_ends_reached_without_a_call();
     for insn in &decoded.instructions {
         let flow_len = decoded
             .instruction_lengths
@@ -247,12 +243,8 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         if !matches!(
             insn.flow_kind,
             DecodedFlowKind::Call | DecodedFlowKind::Jump | DecodedFlowKind::Return
-        ) && last_ops.get(&insn.address).is_some_and(|last| {
-            !matches!(
-                last,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            )
-        }) && !instructions.contains(&next)
+        ) && known_to_run.contains(&insn.address)
+            && !instructions.contains(&next)
             && binary.function_at_exact(next).is_some()
         {
             fallthrough_exits.insert(next, insn.address);
