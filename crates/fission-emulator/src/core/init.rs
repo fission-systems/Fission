@@ -6,8 +6,9 @@ use super::types::{
     SEEK_SETTLE_DISPATCH_LIMIT, SymbolicAddressPolicy, SymbolicStdin, UnansweredUserop,
     UnansweredUseropCause, UnansweredUseropPolicy,
 };
-use crate::arch::ArchInfo;
+use crate::arch::{ArchInfo, McuReset, ResetEntry};
 use crate::os::env::OsEnvironment;
+use crate::pcode::page_map::prot;
 use crate::pcode::state::MachineState;
 use crate::trace::ExecutionTrace;
 use anyhow::Result;
@@ -358,6 +359,9 @@ impl Emulator {
             .saturating_sub(emu.arch.cc.register_window_save_bytes())
             .saturating_sub(emu.arch.cc.stack_bias());
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
+        if let Some(reset) = emu.arch.mcu_reset() {
+            emu.apply_mcu_reset(&reset)?;
+        }
 
         // Architectural reset values for ordinary x86 floating-point state.
         // Some minimal language variants do not expose these registers.
@@ -389,6 +393,48 @@ impl Emulator {
         emu.state.enforce_page_faults = true;
 
         Ok(emu)
+    }
+
+    /// Put a microcontroller in its reset state. An OS image applied later
+    /// replaces the stack pointer. A flat image (raw, Intel HEX, S-record)
+    /// also gets the memory it does not carry, and the reset entry when
+    /// its own entry names no byte of the image.
+    fn apply_mcu_reset(&mut self, reset: &McuReset) -> Result<()> {
+        self.write_register_u64(self.arch.sp_reg, reset.stack_pointer)?;
+        if !crate::os::is_flat_image_format(&self.binary.inner().format) {
+            return Ok(());
+        }
+        let in_image = |address: u64| {
+            self.binary.sections.iter().any(|s| {
+                address >= s.virtual_address && address - s.virtual_address < s.virtual_size
+            })
+        };
+        let entry = if in_image(self.pc) {
+            None
+        } else {
+            match reset.entry {
+                ResetEntry::At(address) => in_image(address).then_some(address),
+                ResetEntry::Vector16(vector) => self
+                    .binary
+                    .view_bytes_exact(vector, 2)
+                    .map(|b| u64::from(u16::from_be_bytes([b[0], b[1]]))),
+            }
+        };
+        let page = crate::pcode::page_map::PAGE_SIZE;
+        for address in reset.memory.clone().step_by(page as usize) {
+            if !self.state.page_map.is_mapped(address) {
+                self.state.page_map.map_region(
+                    address,
+                    page,
+                    prot::VALID | prot::READ | prot::WRITE,
+                    false,
+                );
+            }
+        }
+        if let Some(entry) = entry {
+            self.pc = entry;
+        }
+        Ok(())
     }
 
     /// Construct an emulator over a memory image that has no file behind it:

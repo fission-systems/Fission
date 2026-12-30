@@ -1398,6 +1398,7 @@ impl Emulator {
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_indirect_target_scale(self.arch.indirect_target_scale())
                     .with_float_arithmetic(self.arch.float_arithmetic)
                     .with_cpool(cpool);
                 evaluator.fp_environment = fp_env;

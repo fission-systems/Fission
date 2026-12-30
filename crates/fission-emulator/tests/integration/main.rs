@@ -69,6 +69,7 @@ mod linux_process_identity;
 mod linux_signal_syscalls;
 mod m68k_isa_semantics;
 mod m68k_linux;
+mod mcu8_semantics;
 mod metrics_unit;
 mod mini_dynlink_closure;
 mod observe_coverage;

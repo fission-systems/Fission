@@ -594,7 +594,7 @@ macro Push2(operand) {
 @if  defined(HCS08) || defined(HC08)
 :BGE REL                 is op=0x90; REL
 {
-	if (($(N) ^ $(V)) == 1) goto REL;
+	if (($(N) ^ $(V)) == 0) goto REL;
 }
 @endif
 
@@ -1009,7 +1009,7 @@ macro Push2(operand) {
 @if  defined(HCS08) || defined(HC08)
 :CPHX opr8a_16       is (op=0x75); opr8a_16
 { 
-	op1:2 = *:2 opr8a_16;
+	op1:2 = opr8a_16;
 	tmp:2 = HIX - op1;
 	$(Z) = (tmp == 0);
 	$(N) = (tmp s< 0);
@@ -1069,8 +1069,10 @@ macro Push2(operand) {
 @if  defined(HCS08) || defined(HC08)
 :DAA                     is op=0x72 
 {
-	A = decimalAdjustAccumulator(A, $(C), $(H));
-	$(C) = decimalAdjustCarry(A, $(C), $(H));
+	local low:1 = $(H) || ((A & 0x0f) > 9);
+	local high:1 = $(C) || (A > 0x99);
+	A = A + (low * 0x06) + (high * 0x60);
+	$(C) = high;
 	$(Z) = (A == 0);
 	$(N) = (A s< 0);
 	# V is undefined
@@ -2004,7 +2006,7 @@ macro Push2(operand) {
 @if  defined(HCS08) || defined(HC08)
 :TPA                     is op=0x85 
 {
-	A = CCR;
+	A = CCR | 0x60;
 }
 @endif
 

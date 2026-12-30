@@ -188,6 +188,7 @@ and logged here.
 | 2026-12-29 | `Loongarch/*` (4) | `movcf2fr` writes the whole register; control: as above | `apply_loongarch_movcf2fr.py` |
 | 2026-12-29 | `MIPS/*` (6) | R6 `maddf`/`msubf`/`seleqz`/`selnez` decode with any `ft`, and `maddf`/`msubf` are fused; control: no digest outside these 6 moved | `apply_mips_r6_fp_ternary.py` |
 | 2026-12-29 | `Loongarch/*` (4) | `fnmadd`/`fnmsub` and `vf`/`xvf` forms leave a NaN result unnegated; control: no digest outside these 4 moved | `apply_loongarch_fnmadd_nan.py` |
+| 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2 direct 0x81 as SP and direct 0-7 as R0-R7. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -869,6 +870,19 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `scripts/sleigh/apply_loongarch_fnmadd_nan.py`.
 - `Loongarch/loongarch_float.sinc`: `movcf2fr` writes the whole register. Re-apply with
   `scripts/sleigh/apply_loongarch_movcf2fr.py`.
+- `STM8/STM8.opinion`: written by Fission; `EM_STM8` (186, binutils `include/elf/common.h`)
+  selects the medium model.
+- `STM8/STM8.sinc`: `SBC` keeps the incoming carry, `SUBW` sets H from bit 7, `JRH`/`JRNH` test H,
+  and indexed and indirect `JP`/`CALL` branch to the effective address instead of through the byte
+  stored there. Checked against uCsim 4.2.0 (`sstm8`). Re-apply with
+  `scripts/sleigh/apply_stm8_carry_halfcarry_indirect_flow.py`.
+- `HCS08/HCS_HC.sinc`: `BGE` is no longer `BLT`, `CPHX opr8a` reads its operand once, `DAA` is
+  p-code instead of two user operations, and `TPA` reads CCR bits 6 and 5 as 1. Re-apply with
+  `scripts/sleigh/apply_hcs08_branch_compare_adjust.py`.
+- `8051/8051_main.sinc`: in the MCS51 build, `MOVX @Ri` takes the high address byte from P2; in
+  the one-byte-SP builds (MCS51, CIP51, 80390), direct address 0x81 is the `SP` register and direct
+  addresses 0-7 are `R0`-`R7` (register bank 0).
+  Re-apply with `scripts/sleigh/apply_mcs51_movx_page.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

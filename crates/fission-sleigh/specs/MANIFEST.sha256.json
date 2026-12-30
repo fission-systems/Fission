@@ -1,10 +1,10 @@
 {
-  "file_count": 1680,
+  "file_count": 1681,
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "f168a2b45f99a22d5079f81a4d7e206dd7fb86f915ebecf226a4f9d9b58ee4ee",
-      "size": 86807,
+      "sha256": "87f2eb228ef03261980adc61a96b04ccb408729b3a949b2ecc104f57597dca01",
+      "size": 88432,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "c4f33ff8c2abcdfd254928f3043e0c59b667ddcfe9412ce77e4980752b28375f",
+      "sha256": "530fcd8b799ea059e9f0c646ad3a8ad51555796b99f5f3aa24ba06ee8b5ef919",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -399,8 +399,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/8051/8051_main.sinc",
-      "sha256": "a514b25d08b85893c9fd96ead444eff856b201d98e0fd62ecf57e4387fd1a009",
-      "size": 40727,
+      "sha256": "1bf508a41f65f1706bf9b4aa6cd01162230b0a4fec757646d02ee3104376886a",
+      "size": 42281,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/8051/data/languages/8051_main.sinc"
     },
     {
@@ -3075,8 +3075,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/HCS08/HCS_HC.sinc",
-      "sha256": "00f64687772e608c2e74f003227aa3af6a163e3e8e8c3fe98380131f7155b477",
-      "size": 41726,
+      "sha256": "cc2b81b2a8dd877a06fa5258ec96c5963d6f768eef452a08a615fb0e6bad2217",
+      "size": 41770,
       "source_path": "crates/fission-sleigh/specs/languages/HCS08/HCS_HC.sinc"
     },
     {
@@ -7226,6 +7226,12 @@
       "size": 845
     },
     {
+      "path": "crates/fission-sleigh/specs/languages/STM8/STM8.opinion",
+      "source_path": "crates/fission-sleigh/specs/languages/STM8/STM8.opinion",
+      "sha256": "b79699695beaace1a2ad1269bb203510dc88815419be23b19c1af2a44f26c909",
+      "size": 231
+    },
+    {
       "path": "crates/fission-sleigh/specs/languages/STM8/STM8.pspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/STM8/data/languages/STM8.pspec",
       "sha256": "f5597bd8869476e0af2c40159478502c4897a7a5790a46e170e4375ccbdd69a2",
@@ -7234,8 +7240,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/STM8/STM8.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/STM8/data/languages/STM8.sinc",
-      "sha256": "bce38e1e6ff7369cc93fd961ac2a55312806e72f43c555267906a2451d99be45",
-      "size": 36694
+      "sha256": "0d086bdb357e2cd2b217c3f37d68961f381b529a8cb9ed52f56ac84647346674",
+      "size": 37970
     },
     {
       "path": "crates/fission-sleigh/specs/languages/STM8/STM8_large.slaspec",
