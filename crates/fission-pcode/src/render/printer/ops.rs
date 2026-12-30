@@ -184,7 +184,7 @@ fn signed_compare_casts(operands: [(&HirExpr, &NirType); 2]) -> [Option<&'static
 }
 
 /// The C spelling of the signed integer type `bits` wide.
-fn signed_int_type_name(bits: u32) -> Option<&'static str> {
+pub(super) fn signed_int_type_name(bits: u32) -> Option<&'static str> {
     match bits {
         8 => Some("signed char"),
         16 => Some("short"),
@@ -196,7 +196,7 @@ fn signed_int_type_name(bits: u32) -> Option<&'static str> {
 }
 
 /// The C spelling of the unsigned integer type `bits` wide.
-fn unsigned_int_type_name(bits: u32) -> Option<&'static str> {
+pub(super) fn unsigned_int_type_name(bits: u32) -> Option<&'static str> {
     match bits {
         8 => Some("unsigned char"),
         16 => Some("unsigned short"),
@@ -510,10 +510,17 @@ pub(super) fn print_const(value: i64, ty: &NirType) -> String {
         // Do *not* rewrite other high-bit unsigned constants (e.g. carry masks
         // like 0xFFFFFFFC) — those must stay decimal-unsigned for semantics.
         if signed_val < 0 && (*signed || raw == sign_bit) {
-            return signed_val.to_string();
+            return negative_literal(signed_val);
         }
     }
     value.to_string()
+}
+
+fn negative_literal(value: i64) -> String {
+    match value {
+        i64::MIN => INT64_MIN_TEXT.to_string(),
+        _ => value.to_string(),
+    }
 }
 
 /// Convert the pipeline's literal spelling to C at the point of emission.

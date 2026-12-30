@@ -672,6 +672,14 @@ fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
         0x6b, 0x0b, // i32.sub, end
     ];
     let mut emu = build_wasm_emulator(wasm_bytes, "Wasm:LE:32:default", 64);
+    emu.pc = emu
+        .binary
+        .inner()
+        .functions
+        .iter()
+        .find(|f| f.name == "f")
+        .expect("exported function f")
+        .address;
     // f(25, 11) = (25 + 11) - (25 ^ 11) = 36 - 18 = 18
     // Wasm argument/result slots (`a0=0x100000`, `a1=0x100010`, `ri0=0x1000`) are 16-byte slots whose i32 value sits in the low 4 bytes.
     let reg_sp = emu.state.register_space();
@@ -4696,4 +4704,132 @@ fn wave25_tms34020_match_oracle() {
     let outcome = emu.run_until_pc(0x214).expect("TMS34020");
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("A1").unwrap(), 152);
+}
+
+/// An ARM ELF marks a Thumb entry point with the address's low bit
+/// (ELF for the Arm Architecture, `e_entry`). Loading the image starts at the
+/// instruction and decodes Thumb, not ARM at the odd byte.
+#[test]
+fn a_thumb_entry_point_is_aligned_and_decoded_as_thumb() {
+    // movs r0, #7; nop
+    let (mut elf, entry) = make_elf32(40, false, 0x0500_0000, &[0x07, 0x20, 0x00, 0xbf]);
+    elf[24] |= 1; // e_entry
+    let binary = LoadedBinary::from_bytes(elf, "thumb.elf".into()).expect("load ELF bytes");
+    let language = binary
+        .load_spec()
+        .unwrap()
+        .pair
+        .language_id
+        .as_str()
+        .to_owned();
+    let (mut emu, start) = build_emulator_with_spec(binary, &language, 10);
+    assert_eq!(start, entry);
+    emu.run_until_pc(entry + 2).expect("run movs");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 7);
+}
+
+/// PowerPC64 ELFv1 `e_entry` names a `.opd` descriptor {code, TOC, env}. The
+/// kernel enters at the code word with the TOC word in `r2`.
+#[test]
+fn a_ppc64_elfv1_entry_starts_with_the_descriptor_toc_in_r2() {
+    const TOC: u64 = 0x1002_8000;
+    // mr r3,r2 ; blr
+    let mut image = vec![0x7c, 0x43, 0x13, 0x78, 0x4e, 0x80, 0x00, 0x20];
+    let opd_offset = image.len();
+    let code = BASE_ADDR + 120; // the headers `make_elf64` emits
+    push_u64(&mut image, code, true);
+    push_u64(&mut image, TOC, true);
+    push_u64(&mut image, 0, true);
+    let names_offset = image.len();
+    let names = b"\0.text\0.opd\0.shstrtab\0";
+    image.extend_from_slice(names);
+    let (mut elf, _) = make_elf64(21, true, 1, &image);
+
+    let shoff = elf.len() as u64;
+    let file = |offset: usize| 120 + offset as u64;
+    let sections: [(u32, u32, u64, u64, u64, u64); 4] = [
+        (0, 0, 0, 0, 0, 0),
+        (1, 1, 6, code, file(0), 8), // .text: ALLOC | EXECINSTR
+        (7, 1, 3, BASE_ADDR + file(opd_offset), file(opd_offset), 24), // .opd
+        (12, 3, 0, 0, file(names_offset), names.len() as u64),
+    ];
+    for (name, kind, flags, address, offset, size) in sections {
+        push_u32(&mut elf, name, true);
+        push_u32(&mut elf, kind, true);
+        for word in [flags, address, offset, size, 0, 1, 0] {
+            push_u64(&mut elf, word, true);
+        }
+    }
+    let descriptor = BASE_ADDR + file(opd_offset);
+    elf[24..32].copy_from_slice(&descriptor.to_be_bytes()); // e_entry
+    elf[40..48].copy_from_slice(&shoff.to_be_bytes()); // e_shoff
+    elf[58..60].copy_from_slice(&64u16.to_be_bytes()); // e_shentsize
+    elf[60..62].copy_from_slice(&4u16.to_be_bytes()); // e_shnum
+    elf[62..64].copy_from_slice(&3u16.to_be_bytes()); // e_shstrndx
+
+    let binary = LoadedBinary::from_bytes(elf, "elfv1.elf".into()).expect("load ELF bytes");
+    let language = binary
+        .load_spec()
+        .unwrap()
+        .pair
+        .language_id
+        .as_str()
+        .to_owned();
+    let (mut emu, start) = build_emulator_with_spec(binary, &language, 10);
+    assert_eq!(start, code);
+    emu.run_until_pc(code + 4).expect("run mr");
+    assert_eq!(emu.read_register_u64("r3").unwrap(), TOC);
+}
+
+/// A static Alpha Linux guest covering `callsys` (numbers, `a0..a5`, the `a3`
+/// error flag, errno and `mmap` flag numbering, the second result of
+/// `getxpid`), `stq_c`/`stl_c`, the barrier, hint and thread-pointer userops,
+/// `amask` and the process-entry FPCR. It leaves 18 quadwords at `sp`; the
+/// expected values are what `qemu-alpha` (8.2) wrote for the same code,
+/// assembled with `alpha-linux-gnu-gcc -nostdlib -static -mcpu=ev67`.
+#[test]
+fn alpha_linux_syscalls_and_userops_match_qemu() {
+    #[rustfmt::skip]
+    const CODE: [u32; 97] = [
+        0x23deff00, 0x47e09400, 0x47e03410, 0x47fe0411, 0xb7fe00c8, 0x223e00c8,
+        0x47e01412, 0x00000083, 0xb41e0000, 0xb67e0008, 0x47e09400, 0x47ec7410,
+        0x223e00c8, 0x47e03412, 0x00000083, 0xb41e0010, 0xb67e0018, 0x201f018a,
+        0x221e00c8, 0x47e01411, 0x47e03412, 0x47e01413, 0x00000083, 0xb41e0020,
+        0xb67e0028, 0x47e8f400, 0x47e01410, 0x223f2000, 0x47e07412, 0x47e25413,
+        0x229fffff, 0x47e01415, 0x00000083, 0xb67e0038, 0xb7fe0030, 0xf6600004,
+        0x47e55401, 0xb4200000, 0xa4200000, 0xb43e0030, 0xac3e00c8, 0x47e0f401,
+        0xbc3e00c8, 0xb43e0040, 0xa45e00c8, 0xb45e0048, 0xa83e00c8, 0x47e13401,
+        0xb83e00c8, 0xb43e0050, 0xa05e00c8, 0xb45e0058, 0x60004000, 0x60004400,
+        0x60000400, 0x60000000, 0x00000086, 0xa3fe00c8, 0x63fef800, 0x221f1234,
+        0x0000009f, 0x0000009e, 0xb41e0060, 0x203fffff, 0x47e10c22, 0xb45e0068,
+        0x5c2104a1, 0x9c3e0070, 0xa43e0070, 0x48275681, 0x44207001, 0xb43e0070,
+        0x47e03401, 0xb43e00c8, 0x8c5e00c8, 0x5be217c2, 0x47e07401, 0xb43e00c8,
+        0x8c7e00c8, 0x5be317c3, 0x58431c64, 0x9c9e0078, 0x47e29400, 0x47e01414,
+        0x00000083, 0x43f403a1, 0xb43e0080, 0x43e003a1, 0xb43e0088, 0x47e09400,
+        0x47e03410, 0x47fe0411, 0x47f21412, 0x00000083, 0x201f0195, 0x47e01410,
+        0x00000083,
+    ];
+    #[rustfmt::skip]
+    const EXPECTED: [u64; 18] = [
+        0x0000000000000000, 0x0000000000000000, 0x0000000000000009,
+        0x0000000000000001, 0x0000000000000023, 0x0000000000000001,
+        0x000000000000002a, 0x0000000000000000, 0x0000000000000001,
+        0x0000000000000007, 0x0000000000000001, 0x0000000000000009,
+        0x0000000000001234, 0xffffffffffffecf8, 0x0000000000000002,
+        0x3fd5555555555555, 0x0000000000000001, 0x0000000000000001,
+    ];
+    let code: Vec<u8> = CODE.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let (elf, _) = make_elf64(36902, false, 0, &code);
+    let (mut emu, _) = build_emulator(elf, "21264:LE:64:unix", 4096);
+    emu.run().expect("Alpha Linux run");
+    assert!(emu.halt_requested, "{}", emu.metrics.summary_line());
+    assert_eq!(emu.exit_code, Some(0));
+    let sp = emu.read_register_u64("SP").unwrap();
+    let ram = emu.state.ram_space();
+    let bytes = emu.state.read_space(ram, sp, 18 * 8).unwrap();
+    let results: Vec<u64> = bytes
+        .chunks_exact(8)
+        .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    assert_eq!(results, EXPECTED, "{}", emu.metrics.summary_line());
 }
