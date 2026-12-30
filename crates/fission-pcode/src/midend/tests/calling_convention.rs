@@ -2801,6 +2801,149 @@ fn arm32_r1_read_after_def_keeps_u64_return_pair() {
 }
 
 #[test]
+fn sysv_x64_return_pair_composes_rax_rdx_and_rejects_dual_write_or_consumed_reg() {
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    options.pointer_size = 8;
+    options.is_64bit = true;
+
+    let reg64 = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rax, rdx, rsi, rdi) = (reg64(0x0), reg64(0x10), reg64(0x30), reg64(0x38));
+
+    // Positive: distinct writes to rax and rdx with no later reads.
+    let pair_func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![rdi.clone()],
+                    asm_mnemonic: Some("mov rax, rdi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1003,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("mov rdx, rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let code = render_mlil_preview(&pair_func, "pair_ret", 0x1000, &options).expect("pair render");
+    assert!(code.contains("unsigned __int128 pair_ret"), "{code}");
+    assert!(code.contains("<< 64"), "{code}");
+
+    // Negative: single-instruction dual write (e.g. mul/div) at the same address.
+    let dual_write = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![rdi.clone()],
+                    asm_mnemonic: Some("idiv rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("idiv rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1003,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let dual_code =
+        render_mlil_preview(&dual_write, "dual_ret", 0x1000, &options).expect("dual render");
+    assert!(!dual_code.contains("unsigned __int128"), "{dual_code}");
+
+    // Negative: rdx consumed by a later instruction before ret.
+    let consumed = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![rdi],
+                    asm_mnemonic: Some("mov rax, rdi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1003,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("mov rdx, rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![cst(3, 8), rsi, rdx],
+                    asm_mnemonic: Some("mov [rsi], rdx".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1009,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let consumed_code =
+        render_mlil_preview(&consumed, "consumed_ret", 0x1000, &options).expect("consumed render");
+    assert!(
+        !consumed_code.contains("unsigned __int128"),
+        "{consumed_code}"
+    );
+}
+
+#[test]
 fn arm32_branchind_tail_call_recovers_function_pointer_call() {
     let mut options = preview_options_for(CallingConvention::Arm32);
     options.format = "ELF32".to_string();

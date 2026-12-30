@@ -425,6 +425,11 @@ fn optimize_expr_with_context(
                             ..
                         },
                     ) => value_signed == inner_signed,
+                    // A pointer has no signedness of its own, and C leaves
+                    // its extension past its width to the compiler. The
+                    // inner cast is what says how `(u128)(u64)p` extends,
+                    // also for the value that later stands in for `p`.
+                    (NirType::Ptr(_), NirType::Int { .. }) => false,
                     _ => true,
                 };
                 // A widening cast extends by its destination's signedness
@@ -661,6 +666,42 @@ mod tests {
             PreHirExpr::Cast {
                 ty: i32_ty,
                 expr: Box::new(PreHirExpr::Var("x".to_string())),
+            }
+        );
+    }
+
+    /// `(u128)(u64)p` zero-extends whatever the register typed as a pointer
+    /// holds. Without the inner cast the extension is that of the value a
+    /// later pass puts in the place of `p`, which can be a signed one.
+    #[test]
+    fn double_cast_past_a_pointer_keeps_the_view_that_extends_it() {
+        let uint = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        let cast_twice = |outer| PreHirExpr::Cast {
+            ty: outer,
+            expr: Box::new(PreHirExpr::Cast {
+                ty: uint(64),
+                expr: Box::new(PreHirExpr::Var("p".to_string())),
+            }),
+        };
+        let mut type_map = HashMap::default();
+        type_map.insert("p".to_string(), NirType::Ptr(Box::new(uint(8))));
+
+        let mut expr = cast_twice(uint(128));
+        assert!(!optimize_expr(&mut expr, &type_map, &HashMap::default()));
+        assert_eq!(expr, cast_twice(uint(128)));
+
+        // Negative control: a cast that does not go past the inner one
+        // extends nothing, and the views still collapse.
+        let mut expr = cast_twice(uint(32));
+        assert!(optimize_expr(&mut expr, &type_map, &HashMap::default()));
+        assert_eq!(
+            expr,
+            PreHirExpr::Cast {
+                ty: uint(32),
+                expr: Box::new(PreHirExpr::Var("p".to_string())),
             }
         );
     }

@@ -2,10 +2,13 @@ use super::*;
 use fission_midend_core::ir::sanitize_c_identifier;
 
 mod branch_condition;
+mod callee_second_half;
 mod dispatch;
+mod pair_returns;
 mod predicate_matching;
 mod return_lowering;
 mod return_values;
+mod second_return_half;
 mod switch_recovery;
 mod tail_calls;
 
