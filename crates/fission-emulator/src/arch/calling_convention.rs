@@ -63,6 +63,26 @@ pub trait CallingConvention: Send + Sync {
         0
     }
 
+    /// Where a stack-return ABI keeps the return address at a function's entry,
+    /// in bytes above the stack pointer. A push that stores and then decrements
+    /// (HC05/HC08/HCS08, STM8) leaves the stack pointer on the next free byte,
+    /// one below the address.
+    fn return_slot_offset(&self) -> u64 {
+        0
+    }
+
+    /// Whether [`Self::arg_regs`], [`Self::stack_arg_offset`] and
+    /// [`Self::return_addr_reg`] are enough to call a function: every argument
+    /// takes one pointer-sized slot, in order. Not so on the 8-bit parts whose
+    /// compilers pick a register by the argument's width (STM8 `A` or `X`), pass
+    /// the rest in single stack bytes or in fixed memory, or whose stack is
+    /// outside data memory (MCS-51) or one page with an address stored one short
+    /// of the return (6502). A frame built there gives a function arguments it was
+    /// never passed.
+    fn models_call_frame(&self) -> bool {
+        true
+    }
+
     /// Registers the ABI gives a fixed value at every function entry, beyond
     /// the stack pointer, the return address and the arguments.
     fn entry_registers(&self) -> &[(&'static str, u64)] {

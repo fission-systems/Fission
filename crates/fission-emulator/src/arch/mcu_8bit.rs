@@ -24,6 +24,12 @@ impl CallingConvention for HcCc {
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
     }
+    fn return_slot_offset(&self) -> u64 {
+        1
+    }
+    fn models_call_frame(&self) -> bool {
+        false
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         // SP points below the two bytes of return address.
         3 + n as u64

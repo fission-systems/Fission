@@ -1094,6 +1094,10 @@ impl EmulatorHarness {
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary))
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;
+        // Everything this harness does is call functions.
+        if !arch.cc.models_call_frame() {
+            bail!("unsupported architecture for calls: {lang_id} (its call frame is not modelled)");
+        }
 
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),

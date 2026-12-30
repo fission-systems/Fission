@@ -605,3 +605,44 @@ fn zero_init_ranges_tracks_bytes_past_seeding_cap_as_unseeded() {
         vec![bss_start + MAX_SEEDED_ZERO_INIT_BYTES..bss_start + bss_size]
     );
 }
+
+/// `verify` and `call` give each argument one pointer-sized slot. On these parts
+/// the compilers do not, so a function was compared on arguments it was never
+/// passed: HC08's `a - 7` was reported as diverged.
+#[test]
+fn a_convention_whose_call_frame_is_not_modelled_is_refused() {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    for language in [
+        "STM8:BE:16:default",
+        "HC08:BE:16:default",
+        "8051:BE:16:default",
+        "6502:LE:16:default",
+    ] {
+        let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(vec![0; 4]))
+            .format("Raw Binary")
+            .is_64bit(false)
+            .image_base(0x8000)
+            .entry_point(0x8000)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x8000,
+                virtual_size: 4,
+                file_offset: 0,
+                file_size: 4,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec(language)
+            .build()
+            .expect("raw binary");
+        let error = EmulatorHarness::from_binary(binary, Some(16))
+            .err()
+            .unwrap_or_else(|| panic!("{language} must be refused"));
+        assert!(
+            error.to_string().contains("call frame is not modelled"),
+            "{language}: {error}"
+        );
+    }
+}
