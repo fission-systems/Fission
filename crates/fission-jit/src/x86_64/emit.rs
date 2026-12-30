@@ -455,6 +455,13 @@ impl X64Emitter {
         self.alu_r64_imm32(7, dst, imm);
     }
 
+    pub fn test_r64_imm32(&mut self, dst: Gpr, imm: i32) {
+        self.rex_force(true, 0, 0, dst.hi());
+        self.emit_u8(0xF7);
+        self.modrm(3, 0, dst.low());
+        self.emit_i32(imm);
+    }
+
     pub fn sub_mem64_imm32(&mut self, base: Gpr, disp: i32, imm: i32) {
         self.rex_force(true, 0, 0, base.hi());
         if (-128..=127).contains(&imm) {

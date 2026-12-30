@@ -532,6 +532,16 @@ impl A64BlockCompiler {
                 if !self.load_vn(ptr_vn, A64Reg::X9) {
                     return false;
                 }
+                // Route unaligned multi-byte loads through the slow path so they
+                // never straddle a 4 KiB page boundary or run off the end of RAM.
+                let align_slow = if out.size > 1 {
+                    self.emitter
+                        .mov_r64_imm64(A64Reg::X10, u64::from(out.size - 1));
+                    self.emitter.and_r64(A64Reg::X10, A64Reg::X9, A64Reg::X10);
+                    Some(self.emitter.cbnz_patchable(A64Reg::X10))
+                } else {
+                    None
+                };
                 // Direct-mapped L1 SoftTLB lookup: X11 = &tlb[(va >> 12) & mask]
                 self.emitter.mov_r64_imm64(A64Reg::X10, !0x0FFFu64);
                 self.emitter.and_r64(A64Reg::X10, A64Reg::X9, A64Reg::X10); // page tag
@@ -559,6 +569,9 @@ impl A64BlockCompiler {
                 let done = self.emitter.b_patchable();
 
                 let slow_pos = self.emitter.position();
+                if let Some(p) = align_slow {
+                    self.emitter.patch_cond_or_cbz(p, slow_pos);
+                }
                 self.emitter.patch_cond_or_cbz(slow, slow_pos);
                 self.emitter.mov_r64_r64(A64Reg::X0, A64Reg::X19);
                 self.emitter.mov_r64_r64(A64Reg::X1, A64Reg::X9);
@@ -583,6 +596,14 @@ impl A64BlockCompiler {
                 if !self.load_vn(ptr_vn, A64Reg::X9) || !self.load_vn(val_vn, A64Reg::X14) {
                     return false;
                 }
+                let align_slow = if val_vn.size > 1 {
+                    self.emitter
+                        .mov_r64_imm64(A64Reg::X10, u64::from(val_vn.size - 1));
+                    self.emitter.and_r64(A64Reg::X10, A64Reg::X9, A64Reg::X10);
+                    Some(self.emitter.cbnz_patchable(A64Reg::X10))
+                } else {
+                    None
+                };
                 self.emitter.mov_r64_imm64(A64Reg::X10, !0x0FFFu64);
                 self.emitter.and_r64(A64Reg::X10, A64Reg::X9, A64Reg::X10);
                 self.emitter.lsr_imm(A64Reg::X11, A64Reg::X9, 12);
@@ -609,6 +630,9 @@ impl A64BlockCompiler {
                 let done = self.emitter.b_patchable();
 
                 let slow_pos = self.emitter.position();
+                if let Some(p) = align_slow {
+                    self.emitter.patch_cond_or_cbz(p, slow_pos);
+                }
                 self.emitter.patch_cond_or_cbz(slow, slow_pos);
                 self.emitter.mov_r64_r64(A64Reg::X0, A64Reg::X19);
                 self.emitter.mov_r64_r64(A64Reg::X1, A64Reg::X9);

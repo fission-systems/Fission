@@ -922,6 +922,14 @@ impl BlockCompiler {
                 if !self.emit_load_vn(ptr_vn, Gpr::R8) {
                     return false;
                 }
+                // Reject unaligned accesses on the fast path so multi-byte loads can
+                // never straddle a 4 KiB page boundary or run off the end of a page.
+                let align_slow = if out.size > 1 {
+                    self.emitter.test_r64_imm32(Gpr::R8, (out.size - 1) as i32);
+                    Some(self.emitter.jcc_rel32_patchable(Cond::Ne))
+                } else {
+                    None
+                };
                 // 4-instruction inline direct-mapped SoftTLB fast path:
                 //   R9  = va & !0xFFF
                 //   R10 = ((va >> 12) & SOFT_TLB_MASK) << 5
@@ -960,6 +968,9 @@ impl BlockCompiler {
 
                 // Slow path trampoline call (cold stub keeps fast hit path cache-resident).
                 let slow_pos = self.emitter.position();
+                if let Some(p) = align_slow {
+                    self.emitter.patch_rel32(p, slow_pos);
+                }
                 self.emitter.patch_rel32(slow_patch, slow_pos);
                 self.emit_flush_dirty_non_mutating();
                 match self.abi {
@@ -995,6 +1006,13 @@ impl BlockCompiler {
                 if !self.emit_load_vn(ptr_vn, Gpr::R8) || !self.emit_load_vn(val_vn, Gpr::R11) {
                     return false;
                 }
+                let align_slow = if val_vn.size > 1 {
+                    self.emitter
+                        .test_r64_imm32(Gpr::R8, (val_vn.size - 1) as i32);
+                    Some(self.emitter.jcc_rel32_patchable(Cond::Ne))
+                } else {
+                    None
+                };
                 self.emitter.mov_r64_r64(Gpr::R9, Gpr::R8);
                 self.emitter.and_r64_imm32(Gpr::R9, !0x0FFF);
                 self.emitter.mov_r64_r64(Gpr::R10, Gpr::R8);
@@ -1026,6 +1044,9 @@ impl BlockCompiler {
                 let done_patch = self.emitter.jmp_rel32_patchable();
 
                 let slow_pos = self.emitter.position();
+                if let Some(p) = align_slow {
+                    self.emitter.patch_rel32(p, slow_pos);
+                }
                 self.emitter.patch_rel32(slow_patch, slow_pos);
                 self.emit_flush_dirty_non_mutating();
                 match self.abi {
