@@ -8,11 +8,58 @@
 
 use std::collections::HashMap;
 
-use fission_jit::context::MAX_JIT_REGS;
+use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
 use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason};
-use fission_pcode_ir::ir::PcodeOp;
+use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+use crate::pcode::eval::Evaluator;
 use crate::pcode::state::MachineState;
+
+/// Compact sparse SLEIGH `unique` offsets (e.g. `0x10800`) into `0, 8, 16, ...`
+/// so real lifted blocks fit inside `JitContext::uniques[0..MAX_JIT_UNIQUES]`.
+/// Returns `(remapped_ops, compact_slot -> original_offset)`.
+pub fn remap_unique_slots(unique_space: u64, ops: &[PcodeOp]) -> (Vec<PcodeOp>, Vec<u64>) {
+    let mut map: HashMap<u64, u64> = HashMap::new();
+    let mut reverse: Vec<u64> = Vec::new();
+    let mut remapped = Vec::with_capacity(ops.len());
+
+    let mut rewrite = |vn: &Varnode| -> Varnode {
+        if vn.is_constant || vn.space_id != unique_space {
+            return vn.clone();
+        }
+        let compact = if let Some(&slot) = map.get(&vn.offset) {
+            slot
+        } else if reverse.len() < MAX_JIT_UNIQUES {
+            let slot = (reverse.len() * 8) as u64;
+            map.insert(vn.offset, slot);
+            reverse.push(vn.offset);
+            slot
+        } else {
+            return vn.clone();
+        };
+        Varnode {
+            space_id: vn.space_id,
+            offset: compact,
+            size: vn.size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    };
+
+    for op in ops {
+        let inputs = op.inputs.iter().map(&mut rewrite).collect();
+        let output = op.output.as_ref().map(&mut rewrite);
+        remapped.push(PcodeOp {
+            opcode: op.opcode,
+            inputs,
+            output,
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    (remapped, reverse)
+}
 
 /// Per-vCPU opt-in JIT session paired with `fission-emulator`'s [`MachineState`].
 pub struct JitSession {
@@ -20,9 +67,13 @@ pub struct JitSession {
     pub hot_threshold: u32,
     hit_counts: HashMap<u64, u32>,
     reg_space: u64,
+    unique_space: u64,
+    unique_maps: HashMap<u64, Vec<u64>>,
     pub fallback_exits: u64,
     pub budget_exits: u64,
     pub branch_exits: u64,
+    pub hybrid_ops_jit: u64,
+    pub hybrid_ops_fallback: u64,
 }
 
 impl JitSession {
@@ -40,9 +91,13 @@ impl JitSession {
             hot_threshold: hot_threshold.max(1),
             hit_counts: HashMap::new(),
             reg_space,
+            unique_space,
+            unique_maps: HashMap::new(),
             fallback_exits: 0,
             budget_exits: 0,
             branch_exits: 0,
+            hybrid_ops_jit: 0,
+            hybrid_ops_fallback: 0,
         })
     }
 
@@ -77,6 +132,8 @@ impl JitSession {
     }
 
     /// Compile and run one translation block against `state`, updating exit stats.
+    /// Automatically compacts sparse SLEIGH `unique` offsets and restores them
+    /// into `state` on `Fallback` so hybrid interpreter resumption stays exact.
     /// Returns `(exit_reason, next_pc, exit_op_index)`.
     pub fn execute_block(
         &mut self,
@@ -87,15 +144,28 @@ impl JitSession {
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
-            let cost = ops.len().max(1) as i32;
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let cost = remapped.len().max(1) as i32;
             self.engine
-                .compile_and_install(entry_pc, ops, fallthrough_pc, cost)?;
+                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            self.unique_maps.insert(entry_pc, reverse);
         }
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
         let reason = self.engine.run_block(entry_pc, &mut ctx)?;
         self.sync_ctx_to_regs(&ctx, state);
+        if reason == JitExitReason::Fallback
+            && let Some(reverse) = self.unique_maps.get(&entry_pc)
+        {
+            for (slot, &orig_off) in reverse.iter().enumerate() {
+                let _ = state.write_space(
+                    self.unique_space,
+                    orig_off,
+                    &ctx.uniques[slot].to_le_bytes(),
+                );
+            }
+        }
         match reason {
             JitExitReason::Fallback => self.fallback_exits += 1,
             JitExitReason::BudgetExhausted => self.budget_exits += 1,
@@ -104,10 +174,42 @@ impl JitSession {
         Ok((reason, ctx.exit_pc, ctx.exit_op_index))
     }
 
+    /// Execute a block using the ADR 0044 hybrid contract: run the compiled
+    /// prefix on `fission-jit`, and on `Fallback` resume cleanly on the
+    /// reference [`Evaluator`] from `exit_op_index`.
+    pub fn execute_block_hybrid(
+        &mut self,
+        state: &mut MachineState,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<u64, JitEngineError> {
+        let (reason, next_pc, op_idx) =
+            self.execute_block(state, entry_pc, ops, fallthrough_pc, cycle_budget)?;
+        if reason == JitExitReason::Fallback {
+            let start = (op_idx as usize).min(ops.len());
+            self.hybrid_ops_jit += start as u64;
+            self.hybrid_ops_fallback += (ops.len() - start) as u64;
+            let mut solver = fission_solver::Solver::new();
+            let mut eval = Evaluator::new(state, &mut solver);
+            for op in &ops[start..] {
+                if eval.step(op).is_err() {
+                    break;
+                }
+            }
+            Ok(fallthrough_pc)
+        } else {
+            self.hybrid_ops_jit += ops.len() as u64;
+            Ok(next_pc)
+        }
+    }
+
     /// Flush all compiled blocks, IBTC pointers, SoftTLB entries, and hit counts
     /// (e.g., on `CR3` switch or self-modifying code invalidation).
     pub fn flush_all(&mut self) -> Result<(), JitEngineError> {
         self.hit_counts.clear();
+        self.unique_maps.clear();
         self.engine.flush_all()?;
         Ok(())
     }
@@ -219,5 +321,122 @@ mod tests {
 
         session.flush_all().unwrap();
         assert_eq!(session.engine.block_count(), 0);
+    }
+
+    #[test]
+    fn sleigh_lifted_x64_block_matches_emulator_via_hybrid_jit() {
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        // Real x86-64 machine code:
+        //   mov eax, 0x100
+        //   add rax, 7
+        //   xor rax, rbx
+        //   shl rax, 1
+        //   sub rax, rcx
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x00, 0x01, 0x00, 0x00, // mov eax, 0x100
+            0x48, 0x83, 0xC0, 0x07,       // add rax, 7
+            0x48, 0x31, 0xD8,             // xor rax, rbx
+            0x48, 0xD1, 0xE0,             // shl rax, 1
+            0x48, 0x29, 0xC8,             // sub rax, rcx
+        ];
+
+        let binary = LoadedBinaryBuilder::new("lift.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(0x10_0000)
+            .entry_point(0x10_0000)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x10_0000,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        let mut ops = Vec::new();
+        let mut pc = 0x10_0000u64;
+        let mut off = 0usize;
+        while off < code.len() {
+            let (lifted, len, _) = sleigh
+                .decode_and_lift_with_context_override(&code[off..], pc, None)
+                .unwrap();
+            assert!(len > 0);
+            ops.extend(lifted);
+            off += len as usize;
+            pc += len;
+        }
+        assert!(!ops.is_empty());
+
+        // Build two full x86-64 Emulators so SLA space IDs & register maps are 100% authentic.
+        let make_emu = || {
+            let machine = crate::system::machine::PcMachine::new(0x40_0000).unwrap();
+            let env = crate::system::env::SystemEnv::from_shared(std::sync::Arc::new(
+                std::sync::Mutex::new(machine),
+            ));
+            let s = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap();
+            let arch = crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary))
+                .unwrap();
+            crate::core::Emulator::new(MachineState::new(), binary.clone(), s, arch, Box::new(env))
+                .unwrap()
+        };
+        let mut emu_interp = make_emu();
+        let mut emu_jit = make_emu();
+
+        emu_interp.write_register_u64("RBX", 0x00FF_1234).unwrap();
+        emu_interp.write_register_u64("RCX", 0x42).unwrap();
+        emu_jit.write_register_u64("RBX", 0x00FF_1234).unwrap();
+        emu_jit.write_register_u64("RCX", 0x42).unwrap();
+
+        // Reference pure interpreter execution.
+        let mut solver = fission_solver::Solver::new();
+        {
+            let mut eval = Evaluator::new(&mut emu_interp.state, &mut solver);
+            for op in &ops {
+                eval.step(op).unwrap();
+            }
+        }
+
+        // Hybrid JIT + interpreter execution (compacts SLEIGH unique offsets!).
+        let mut session = JitSession::from_machine_state(&emu_jit.state, 128 * 1024, 1).unwrap();
+        let next_pc = session
+            .execute_block_hybrid(&mut emu_jit.state, 0x10_0000, &ops, pc, 256)
+            .unwrap();
+        assert_eq!(next_pc, pc);
+
+        let want_rax = emu_interp.read_register_u64("RAX").unwrap();
+        let got_rax = emu_jit.read_register_u64("RAX").unwrap();
+        assert_eq!(
+            got_rax, want_rax,
+            "SLEIGH-lifted x64 RAX mismatch: got=0x{got_rax:X} want=0x{want_rax:X}"
+        );
+        assert_eq!(got_rax, (((0x100u64 + 7) ^ 0x00FF_1234) << 1) - 0x42);
+        assert!(
+            session.hybrid_ops_jit > 0,
+            "expected native JIT prefix > 0 ops (jit={}, fallback={})",
+            session.hybrid_ops_jit,
+            session.hybrid_ops_fallback
+        );
     }
 }
