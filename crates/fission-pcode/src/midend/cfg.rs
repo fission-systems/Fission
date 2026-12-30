@@ -291,10 +291,11 @@ pub(super) fn fold_abi_proven_local_branches(
 /// not live-out under the active calling convention and are not read before the
 /// return.
 ///
-/// Epilogue zeroing (`-fzero-call-used-regs`: x87 `fldz`/`fstp %st(0)` sequences,
-/// caller-saved GPR/vector clears) writes registers that no caller reads after
-/// `RETURN`. Left in, x87 push/pop checks keep internal stack-fault branches
-/// and dozens of lines of dead status/tag arithmetic alive.
+/// Epilogue zeroing (`-fzero-call-used-regs`: caller-saved GPR and vector
+/// clears) writes registers that no caller reads after `RETURN`. A register
+/// that can carry a result is live here for every function, `ST0` included: a
+/// `long double` comes back in it, and nothing at this point says whether this
+/// function returns one.
 ///
 /// Runs before `split_complex_instruction_local_cfg`, when every instruction's
 /// ops are still contiguous in one block. Only removes instructions with no
@@ -366,9 +367,11 @@ fn return_live_ranges(
         }
     };
 
-    add_return_registers(options, |off, size| {
-        push_reg_all_spaces(&mut abi_live, off, size)
-    });
+    // Every register a result can be in, whatever this function returns: its
+    // type is not known yet. A spec that names none proves nothing dead.
+    for (offset, size) in crate::midend::cspec::apply::return_output_registers(options)? {
+        push_reg_all_spaces(&mut abi_live, offset, size);
+    }
     let word = options.pointer_size.max(1);
     let max_reg_size = |offset: u64| {
         options
@@ -2744,6 +2747,7 @@ mod abi_register_state_fold_tests {
             .collect(),
         );
         options.cspec_return_offset = Some(0x00);
+        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
 
         let pruned = prune_dead_return_tail_instructions(&func, None, &options)
             .expect("dead return-tail instruction should be pruned");
@@ -2800,12 +2804,16 @@ mod abi_register_state_fold_tests {
         let mut options = MlilPreviewOptions::default();
         options.sla_register_map = Some([((0x00, 8), "RAX".to_string())].into_iter().collect());
         options.cspec_return_offset = Some(0x00);
+        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
 
         assert!(prune_dead_return_tail_instructions(&func, None, &options).is_none());
     }
 
+    /// `fldt 8(%rsp); fabs; ret` returns through `ST0`, which the x86-64 spec's
+    /// output list does not name; `%xmm1` carries the second half of a
+    /// `struct { double, double }` and only its upper lane may be written.
     #[test]
-    fn return_tail_keeps_cspec_secondary_output_and_prunes_unlisted_x87_zeroing() {
+    fn return_tail_keeps_every_register_that_can_carry_a_result() {
         let reg = |offset, size| Varnode {
             space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
             offset,
@@ -2823,6 +2831,8 @@ mod abi_register_state_fold_tests {
         let rax = reg(0x00, 8);
         let rdx = reg(0x10, 8);
         let st0 = reg(0x1100, 10);
+        let xmm1_high = reg(0x1248, 8);
+        let rcx = reg(0x08, 8);
         let mk_op = |seq_num, address, opcode, output, inputs| PcodeOp {
             seq_num,
             address,
@@ -2852,7 +2862,21 @@ mod abi_register_state_fold_tests {
                         Some(st0.clone()),
                         vec![cst(0, 10)],
                     ),
-                    mk_op(3, 0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                    mk_op(
+                        3,
+                        0x100c,
+                        PcodeOpcode::Copy,
+                        Some(xmm1_high.clone()),
+                        vec![cst(0, 8)],
+                    ),
+                    mk_op(
+                        4,
+                        0x1010,
+                        PcodeOpcode::Copy,
+                        Some(rcx.clone()),
+                        vec![cst(0, 8)],
+                    ),
+                    mk_op(5, 0x1014, PcodeOpcode::Return, None, vec![cst(0, 8)]),
                 ],
             }],
         };
@@ -2864,18 +2888,31 @@ mod abi_register_state_fold_tests {
                 ((0x00, 8), "RAX".to_string()),
                 ((0x10, 8), "RDX".to_string()),
                 ((0x1100, 10), "ST0".to_string()),
+                ((0x1240, 16), "XMM1".to_string()),
+                ((0x08, 8), "RCX".to_string()),
             ]
             .into_iter()
             .collect(),
         );
         options.cspec_return_offset = Some(0x00);
-        options.cspec_return_live_outs = Some(vec![(0x00, 8), (0x10, 8)]);
+        options.cspec_return_live_outs = Some(vec![(0x00, 8), (0x10, 8), (0x1240, 8)]);
 
         let pruned = prune_dead_return_tail_instructions(&func, None, &options)
-            .expect("unlisted x87 ST0 zeroing should be pruned");
-        let ops = &pruned.blocks[0].ops;
-        assert!(ops.iter().any(|op| op.output.as_ref() == Some(&rdx)));
-        assert!(ops.iter().all(|op| op.output.as_ref() != Some(&st0)));
+            .expect("RCX carries no result and is not read before the return");
+        let writes = |vn: &Varnode| {
+            pruned.blocks[0]
+                .ops
+                .iter()
+                .any(|op| op.output.as_ref() == Some(vn))
+        };
+        assert!(writes(&rdx));
+        assert!(writes(&st0));
+        assert!(writes(&xmm1_high));
+        assert!(!writes(&rcx));
+
+        // A spec that does not say where results go proves nothing dead.
+        options.cspec_return_live_outs = None;
+        assert!(prune_dead_return_tail_instructions(&func, None, &options).is_none());
     }
 
     #[test]
@@ -2964,6 +3001,7 @@ mod abi_register_state_fold_tests {
         let mut options = MlilPreviewOptions::default();
         options.sla_register_map = Some([((0x00, 8), "RAX".to_string())].into_iter().collect());
         options.cspec_return_offset = Some(0x00);
+        options.cspec_return_live_outs = Some(vec![(0x00, 8)]);
 
         assert!(prune_dead_return_tail_instructions(&ram_func, None, &options).is_none());
         assert!(prune_dead_return_tail_instructions(&userop_func, None, &options).is_none());
