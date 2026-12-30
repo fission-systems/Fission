@@ -159,26 +159,37 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(output) = op.output.as_ref() else {
                     return false;
                 };
-                if is_register_space_id(output.space_id) {
-                    return !self
+                let into_register = is_register_space_id(output.space_id);
+                if into_register
+                    && self
                         .sla_hw_name(output.offset, output.size)
-                        .is_some_and(|name| self.float_bank_abi().is_float_register(&name));
+                        .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+                {
+                    return false;
                 }
-                // A temporary lives within its instruction.
+                let mut readers = ops
+                    .iter()
+                    .enumerate()
+                    .skip(op_idx + 1)
+                    .take_while(|(_, later)| later.address == op.address)
+                    .filter(|(_, later)| {
+                        later
+                            .inputs
+                            .iter()
+                            .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
+                    })
+                    .peekable();
+                if into_register && readers.peek().is_none() {
+                    return true;
+                }
+                // A temporary lives within its instruction, and so do the registers
+                // some instructions work on (LoongArch's `fcmp` compares `dcmp1` with
+                // `dcmp2`): what reads the copy there says what it is.
                 depth > 0
-                    && is_unique_space_id(output.space_id)
-                    && ops
-                        .iter()
-                        .enumerate()
-                        .skip(op_idx + 1)
-                        .take_while(|(_, later)| later.address == op.address)
-                        .any(|(later_idx, later)| {
-                            later
-                                .inputs
-                                .iter()
-                                .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
-                                && self.reads_as_bits(ops, later_idx, later, output, depth - 1)
-                        })
+                    && (into_register || is_unique_space_id(output.space_id))
+                    && readers.any(|(later_idx, later)| {
+                        self.reads_as_bits(ops, later_idx, later, output, depth - 1)
+                    })
             }
             PcodeOpcode::Store
             | PcodeOpcode::Call
@@ -404,6 +415,25 @@ mod tests {
         let ty = |pcode| read_at(&pcode, &options, (0, 0)).map(|(_, ty)| ty);
         assert_eq!(ty(copied_to(reg(rbx, 4))), Some(UINT));
         assert_eq!(ty(copied_to(reg(xmm0, 4))), Some(FLOAT));
+    }
+
+    /// LoongArch's `fcmp` copies its operands to registers that are neither float nor
+    /// general-purpose ones, and compares those.
+    #[test]
+    fn a_copy_to_a_register_the_instruction_compares_is_a_number() {
+        let (options, xmm0, _, rbx) = sysv();
+        let read_by = |opcode| {
+            let pcode = function(vec![(
+                vec![],
+                vec![
+                    op(PcodeOpcode::Copy, Some(reg(rbx, 4)), vec![reg(xmm0, 4)]),
+                    op(opcode, Some(reg(0x200, 1)), vec![reg(rbx, 4), reg(rbx, 4)]),
+                ],
+            )]);
+            read_at(&pcode, &options, (0, 0)).map(|(_, ty)| ty)
+        };
+        assert_eq!(read_by(PcodeOpcode::FloatLess), Some(FLOAT));
+        assert_eq!(read_by(PcodeOpcode::IntLess), Some(UINT));
     }
 
     #[test]

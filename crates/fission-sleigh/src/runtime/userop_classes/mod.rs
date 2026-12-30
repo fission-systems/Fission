@@ -6,6 +6,7 @@
 //! call, which is the conservative reading.
 
 mod aarch64;
+mod mips;
 mod x86;
 
 use fission_pcode_ir::{language_family, UseropClass};
@@ -16,12 +17,13 @@ fn family_lists(family: &str) -> Option<(&'static [&'static str], &'static [&'st
     match family {
         "x86" => Some((x86::VALUE, x86::ORDERED)),
         "AARCH64" => Some((aarch64::VALUE, aarch64::ORDERED)),
+        "MIPS" => Some((&[], mips::ORDERED)),
         _ => None,
     }
 }
 
 /// The class of the user operation `name` of the language family `family`
-/// (`x86`, `AARCH64`), when it is not a call.
+/// (`x86`, `AARCH64`, `MIPS`), when it is not a call.
 pub fn userop_class_of(family: &str, name: &str) -> Option<UseropClass> {
     let (value, ordered) = family_lists(family)?;
     if value.binary_search(&name).is_ok() {
