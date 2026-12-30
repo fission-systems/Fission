@@ -36,6 +36,36 @@ impl SystemRunner {
         }
     }
 
+    /// Synchronize guest `CR0`/`CR3`/`CR4` register values into `PcMachine`
+    /// and flush the software TLB whenever `CR3` changes.
+    fn sync_control_regs(&self, emu: &mut Emulator) {
+        let g_cr0 = emu.read_register_u64("CR0").ok();
+        let g_cr3 = emu.read_register_u64("CR3").ok();
+        let g_cr4 = emu.read_register_u64("CR4").ok();
+        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+        if let Some(v) = g_cr4
+            && v != 0
+            && v != m.cpu.cr4
+        {
+            let flush_global = ((v ^ m.cpu.cr4) & crate::system::x86::cr4::PGE) != 0;
+            m.cpu.cr4 = v;
+            m.mmu.flush_tlb(flush_global);
+        }
+        if let Some(v) = g_cr0
+            && v != 0
+            && v != m.cpu.cr0
+        {
+            m.cpu.write_cr0(v);
+        }
+        if let Some(v) = g_cr3
+            && v != 0
+            && v != m.cpu.cr3
+        {
+            m.cpu.cr3 = v;
+            m.mmu.flush_tlb(false);
+        }
+    }
+
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
 
@@ -123,10 +153,27 @@ impl SystemRunner {
                 .cpu
                 .halted;
             if !halted {
-                let keep_going = emu.step_single_instruction()?;
-                stats.instructions = stats.instructions.saturating_add(1);
-                if !keep_going {
-                    break;
+                // Detect architectural HLT (0xF4) before SLEIGH's self-loop lift.
+                let ram = emu.state.ram_space();
+                let is_hlt = emu
+                    .state
+                    .read_space_readonly(ram, emu.pc, 1)
+                    .is_ok_and(|b| b == [0xF4]);
+                if is_hlt {
+                    emu.pc = emu.pc.wrapping_add(1);
+                    self.machine
+                        .lock()
+                        .expect("PcMachine lock poisoned")
+                        .cpu
+                        .halted = true;
+                    stats.instructions = stats.instructions.saturating_add(1);
+                } else {
+                    let keep_going = emu.step_single_instruction()?;
+                    stats.instructions = stats.instructions.saturating_add(1);
+                    self.sync_control_regs(emu);
+                    if !keep_going {
+                        break;
+                    }
                 }
             }
 
@@ -220,6 +267,7 @@ mod tests {
         //   mov dx, 0x604; mov ax, 0x2000; out dx, ax (ACPI S5 poweroff)
         let mut code = vec![0x90u8; 0x200];
         code[0] = 0xFB; // sti
+        code[1] = 0xF4; // hlt — CPU sleeps until PIT IRQ0 wakes it!
         #[rustfmt::skip]
         let handler: &[u8] = &[
             0x66, 0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
@@ -285,5 +333,55 @@ mod tests {
         assert_eq!(stats.interrupts_delivered, 1);
         assert_eq!(stats.serial_output, b"!");
         assert!(!stats.triple_faulted);
+    }
+
+    #[test]
+    fn syscall_sysret_and_virt_memory_cr2_fault() {
+        // Entry at CODE_BASE:
+        //   syscall -> handler at CODE_BASE + 0x100
+        // Handler:
+        //   mov r12, rcx; sysret
+        let mut code = vec![0xF4u8; 0x200];
+        code[0] = 0x0F;
+        code[1] = 0x05; // syscall
+        code[2] = 0xB8;
+        code[3..7].copy_from_slice(&0x4242u32.to_le_bytes()); // mov eax, 0x4242
+        code[7] = 0x66;
+        code[8] = 0xBA;
+        code[9..11].copy_from_slice(&0x604u16.to_le_bytes()); // mov dx, 0x604
+        code[11] = 0x66;
+        code[12] = 0xB8;
+        code[13..15].copy_from_slice(&0x2000u16.to_le_bytes()); // mov ax, 0x2000
+        code[15] = 0x66;
+        code[16] = 0xEF; // out dx, ax (poweroff)
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0x49, 0x89, 0xCC,       // mov r12, rcx
+            0x48, 0x0F, 0x07,       // sysretq
+        ];
+        code[0x100..0x100 + handler.len()].copy_from_slice(handler);
+
+        let (mut emu, shared) = make_emu(&code);
+        {
+            let mut m = shared.lock().unwrap();
+            m.cpu.msrs.lstar = CODE_BASE + 0x100;
+            m.cpu.msrs.star = (0x0018u64 << 48) | (0x0008u64 << 32);
+            m.cpu.msrs.sfmask = crate::system::x86::rflags::IF;
+            // Verify read_virt_bytes sets CR2 on #PF when paging is enabled.
+            let mut saved_cr0 = m.cpu.cr0;
+            m.cpu.cr0 |= cr0::PG;
+            m.cpu.cr3 = 0x8000;
+            let mut buf = [0u8; 4];
+            let err = m.read_virt_bytes(0xDEAD_1000, &mut buf, 0).unwrap_err();
+            assert_eq!(err.linear_addr, 0xDEAD_1000);
+            assert_eq!(m.cpu.cr2, 0xDEAD_1000);
+            saved_cr0 &= !cr0::PG;
+            m.cpu.cr0 = saved_cr0;
+        }
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 32).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(emu.read_register_u64("R12").unwrap(), CODE_BASE + 2);
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0x2000);
     }
 }

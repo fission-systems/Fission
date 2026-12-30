@@ -186,4 +186,62 @@ impl PcMachine {
             .device_mut::<DualPic8259>(self.pic)
             .and_then(DualPic8259::ack_next_vector)
     }
+
+    /// Read bytes from guest linear memory through `X86Mmu` -> `SystemBus`.
+    /// Records the faulting linear address in `cpu.cr2` on `#PF`.
+    pub fn read_virt_bytes(
+        &mut self,
+        linear_addr: u64,
+        buf: &mut [u8],
+        current_rflags: u64,
+    ) -> Result<(), crate::system::x86::PageWalkFault> {
+        use crate::system::x86::AccessType;
+        for (i, byte) in buf.iter_mut().enumerate() {
+            let va = linear_addr.wrapping_add(i as u64);
+            let tr = match self.mmu.translate(
+                &self.cpu,
+                &mut self.bus,
+                va,
+                AccessType::Read,
+                current_rflags,
+            ) {
+                Ok(t) => t,
+                Err(fault) => {
+                    self.cpu.cr2 = fault.linear_addr;
+                    return Err(fault);
+                }
+            };
+            *byte = self.bus.read_phys_u8(tr.phys_addr);
+        }
+        Ok(())
+    }
+
+    /// Write bytes to guest linear memory through `X86Mmu` -> `SystemBus`.
+    /// Records the faulting linear address in `cpu.cr2` on `#PF`.
+    pub fn write_virt_bytes(
+        &mut self,
+        linear_addr: u64,
+        data: &[u8],
+        current_rflags: u64,
+    ) -> Result<(), crate::system::x86::PageWalkFault> {
+        use crate::system::x86::AccessType;
+        for (i, &byte) in data.iter().enumerate() {
+            let va = linear_addr.wrapping_add(i as u64);
+            let tr = match self.mmu.translate(
+                &self.cpu,
+                &mut self.bus,
+                va,
+                AccessType::Write,
+                current_rflags,
+            ) {
+                Ok(t) => t,
+                Err(fault) => {
+                    self.cpu.cr2 = fault.linear_addr;
+                    return Err(fault);
+                }
+            };
+            self.bus.write_phys_u8(tr.phys_addr, byte);
+        }
+        Ok(())
+    }
 }

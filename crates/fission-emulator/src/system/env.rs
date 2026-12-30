@@ -56,6 +56,32 @@ impl OsEnvironment for SystemEnv {
     }
 
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
+        if func_name == "syscall" {
+            let (lstar, sfmask, star_cs) = {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                let lstar = m.cpu.msrs.lstar;
+                if lstar == 0 {
+                    emu.metrics.note_hle_miss("syscall (IA32_LSTAR=0)");
+                    return Ok(HleResult::Continue);
+                }
+                let sfmask = m.cpu.msrs.sfmask;
+                let star_cs = ((m.cpu.msrs.star >> 32) & 0xFFFF) as u16;
+                m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(star_cs & !3, 0);
+                m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((star_cs + 8) & !3, 0);
+                (lstar, sfmask, star_cs)
+            };
+            let _ = star_cs;
+            let rf = emu
+                .read_register_u64("rflags")
+                .unwrap_or(crate::system::x86::rflags::RESERVED1);
+            let masked = (rf & !sfmask) | crate::system::x86::rflags::RESERVED1;
+            let _ = emu.write_register_u64("rflags", masked);
+            let _ = emu.write_register_u64(
+                "IF",
+                u64::from((masked & crate::system::x86::rflags::IF) != 0),
+            );
+            return Ok(HleResult::JumpTo(lstar));
+        }
         emu.metrics.note_hle_miss(func_name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
@@ -197,12 +223,38 @@ impl OsEnvironment for SystemEnv {
                 emu.callother_result = ptr;
                 Ok(HleResult::Continue)
             }
+            "sysret" => {
+                let r11 = emu
+                    .read_register_u64("R11")
+                    .unwrap_or(crate::system::x86::rflags::RESERVED1);
+                let restored = (r11 & 0x003C_7FD7) | crate::system::x86::rflags::RESERVED1;
+                let _ = emu.write_register_u64("rflags", restored);
+                let _ = emu.write_register_u64(
+                    "IF",
+                    u64::from((restored & crate::system::x86::rflags::IF) != 0),
+                );
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                let star_sysret = ((m.cpu.msrs.star >> 48) & 0xFFFF) as u16;
+                m.cpu.cs =
+                    crate::system::x86::SegmentCache::flat_64_code((star_sysret + 16) | 3, 3);
+                m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((star_sysret + 8) | 3, 3);
+                Ok(HleResult::Continue)
+            }
             "GlobalDescriptorTableRegister" => {
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 if input_vals.is_empty() {
                     emu.callother_result = m.cpu.gdtr.base;
                 } else {
-                    m.cpu.gdtr.base = arg(0);
+                    let addr = arg(0);
+                    let ram = emu.state.ram_space();
+                    if let Ok(desc) = emu.state.read_space(ram, addr, 10) {
+                        m.cpu.gdtr.limit = u16::from_le_bytes([desc[0], desc[1]]);
+                        m.cpu.gdtr.base = u64::from_le_bytes([
+                            desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8], desc[9],
+                        ]);
+                    } else {
+                        m.cpu.gdtr.base = addr;
+                    }
                 }
                 Ok(HleResult::Continue)
             }
@@ -211,7 +263,37 @@ impl OsEnvironment for SystemEnv {
                 if input_vals.is_empty() {
                     emu.callother_result = m.cpu.idtr.base;
                 } else {
-                    m.cpu.idtr.base = arg(0);
+                    let addr = arg(0);
+                    let ram = emu.state.ram_space();
+                    if let Ok(desc) = emu.state.read_space(ram, addr, 10) {
+                        m.cpu.idtr.limit = u16::from_le_bytes([desc[0], desc[1]]);
+                        m.cpu.idtr.base = u64::from_le_bytes([
+                            desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8], desc[9],
+                        ]);
+                    } else {
+                        m.cpu.idtr.base = addr;
+                    }
+                }
+                Ok(HleResult::Continue)
+            }
+            "TaskRegister" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if input_vals.is_empty() {
+                    emu.callother_result = u64::from(m.cpu.tr.selector);
+                } else {
+                    let sel = arg(0) as u16;
+                    let idx = u64::from(sel & !7);
+                    let gdt_base = m.cpu.gdtr.base;
+                    if idx + 15 <= u64::from(m.cpu.gdtr.limit) {
+                        let lo = m.bus.read_phys_u64(gdt_base + idx);
+                        let hi = m.bus.read_phys_u64(gdt_base + idx + 8);
+                        let mut seg =
+                            crate::system::x86::SegmentDescriptor::parse_entry(lo).into_cache(sel);
+                        seg.base |= hi << 32;
+                        m.cpu.tr = seg;
+                    } else {
+                        m.cpu.tr.selector = sel;
+                    }
                 }
                 Ok(HleResult::Continue)
             }
