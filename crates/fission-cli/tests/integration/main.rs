@@ -34,6 +34,7 @@ mod decomp_arm_hard_float_param_cli;
 mod decomp_arm_userop_noop_cli;
 mod decomp_dir_cli;
 mod decomp_layout_cli;
+mod decomp_m68k_sh4_cli;
 mod decomp_non_executable_address_cli;
 mod decomp_request_identity_cli;
 mod decomp_timeout_cli;
