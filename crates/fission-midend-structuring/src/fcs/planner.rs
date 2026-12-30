@@ -1,5 +1,5 @@
 //! The one-pass planner (`docs/proposals/2026-12-25-fcs-linear-planner.md`,
-//! section 2), for any graph with one entry.
+//! section 2), for any graph.
 //!
 //! Code nests as the dominator tree does. A block whose only way in is a branch
 //! of `D` stands inside that branch; a *join*, which has several, stands behind
@@ -15,6 +15,11 @@
 //! An edge is *backward* if it does not lead on in reverse postorder. A cycle
 //! with several entries needs no rule of its own: its entries are joins, and the
 //! edge back is a `goto`.
+//!
+//! A function can be entered at more blocks than one (section 2.7, landing
+//! pads). A node without text stands above all entries, so a block that several
+//! of them lead to has no dominator: it is a join of the top level, and stands
+//! behind block 0's text. Each further entry's text is a region of its own.
 //!
 //! The joins are ordered bottom-up ([`Shape::new`]), and the text is laid out
 //! top-down ([`Planner::list`]). Both ask which edges leave an item at its very
@@ -60,6 +65,16 @@ pub fn plan_within(cfg: &Cfg, nodes: Nodes<'_>, max_depth: usize) -> Result<Rc<R
     if cfg.entries().len() != 1 {
         return Err(Decline::BadEntry);
     }
+    Ok(laid_out(cfg, nodes, max_depth).remove(0))
+}
+
+/// A certificate for any graph: one region for each of its entries, in their
+/// order. The first one also holds what several entries lead to.
+pub fn plan_entries(cfg: &Cfg, nodes: Nodes<'_>) -> Vec<Rc<Region>> {
+    laid_out(cfg, nodes, MAX_DEPTH)
+}
+
+fn laid_out(cfg: &Cfg, nodes: Nodes<'_>, max_depth: usize) -> Vec<Rc<Region>> {
     debug_assert!(
         (nodes.named..cfg.n()).all(|b| cfg.succ(b).is_empty() && cfg.pred(b).len() == 1),
         "a node without a label is a leaf with one way in"
@@ -75,7 +90,25 @@ pub fn plan_within(cfg: &Cfg, nodes: Nodes<'_>, max_depth: usize) -> Result<Rc<R
         is_unmade: vec![false; cfg.n()],
         open: Vec::new(),
     };
-    Ok(in_a_row(planner.list(Item::Whole(0), Place::default())))
+    // Block 0's text, then the joins that have no dominator, each falling into
+    // the next where it leads there.
+    let mut first = Vec::new();
+    let top: Vec<usize> = std::iter::once(0)
+        .chain(shape.top.iter().copied())
+        .collect();
+    for (at, &b) in top.iter().enumerate() {
+        let next = top.get(at + 1).copied();
+        let place = Place {
+            next,
+            ..Place::default()
+        };
+        first.extend(planner.list(Item::Whole(b), place));
+    }
+    let mut regions = vec![in_a_row(first)];
+    for &entry in &cfg.entries()[1..] {
+        regions.push(in_a_row(planner.list(Item::Whole(entry), Place::default())));
+    }
+    regions
 }
 
 /// The regions of `items` in a row; one alone is itself.
@@ -113,8 +146,21 @@ impl Graph<'_> {
         let lists = |of: fn(&Cfg, usize) -> &[usize]| -> Vec<Vec<usize>> {
             (0..n).map(|b| of(cfg, b).to_vec()).collect()
         };
-        let tree = ImmDomTree::from_entry(0, &lists(Cfg::succ), &lists(Cfg::pred));
-        let parent: Vec<_> = (0..n).map(|b| tree.immediate_dominator(b)).collect();
+        let (mut succ, mut pred) = (lists(Cfg::succ), lists(Cfg::pred));
+        // With several entries, a node above all of them: a block that several
+        // lead to is dominated by it alone, and so has no parent.
+        let root = match cfg.entries() {
+            [_] => 0,
+            entries => {
+                succ.push(entries.to_vec());
+                pred.push(Vec::new());
+                entries.iter().for_each(|&b| pred[b].push(n));
+                n
+            }
+        };
+        let tree = ImmDomTree::from_entry(root, &succ, &pred);
+        let above = |b| tree.immediate_dominator(b).filter(|&d| d < n);
+        let parent: Vec<_> = (0..n).map(above).collect();
         let rpo = cfg.rpo();
         let mut rank = vec![0; n];
         let mut children = vec![Vec::new(); n];
@@ -259,6 +305,8 @@ struct Shape {
     /// How many blocks the block's item holds, with all that follows from it.
     size: Vec<usize>,
     ends: Ends,
+    /// The joins that no block dominates, in the order of the text.
+    top: Vec<usize>,
 }
 
 impl Shape {
@@ -281,12 +329,18 @@ impl Shape {
             let held = arms.iter().chain(&joins[d]).chain(&behind[d]);
             size[d] += held.map(|&b| size[b]).sum::<usize>();
         }
+        let mut is_entry = vec![false; n];
+        graph.cfg.entries().iter().for_each(|&b| is_entry[b] = true);
+        let unowned = |&b: &usize| graph.parent[b].is_none() && !is_entry[b];
+        let top: Vec<usize> = graph.rpo.iter().copied().filter(unowned).collect();
+        let top = order.behind_entries(&top);
         let ends = Ends::new(&order);
         Shape {
             joins,
             behind,
             size,
             ends,
+            top,
         }
     }
 }
@@ -467,6 +521,37 @@ impl<'a> JoinOrder<'a> {
             self.end_with(d, arm);
         }
         sorted
+    }
+
+    /// The `joins` that no block dominates, in order. Only block 0's text stands
+    /// in front of them, so only it can fall into one; a further entry's text
+    /// stands behind all of them.
+    fn behind_entries(&mut self, joins: &[usize]) -> Vec<usize> {
+        let graph = self.graph;
+        if joins.is_empty() {
+            return Vec::new();
+        }
+        let mut is_one = vec![false; graph.cfg.n()];
+        joins.iter().for_each(|&j| is_one[j] = true);
+        let mut fallen = Vec::new();
+        for &j in joins {
+            let into = graph.cfg.pred(j).iter();
+            for &from in into.filter(|&&from| !graph.is_backward(from, j)) {
+                let child = self.within.of(from);
+                if child != 0 && !is_one[child] {
+                    continue;
+                }
+                let falls = self.falls_out_of(child, from, j);
+                if child == 0 {
+                    fallen.extend(falls.then_some(j));
+                } else {
+                    self.waits[j] += 1;
+                    self.leads_to[child].push(j);
+                    self.falls_into[child].extend(falls.then_some(j));
+                }
+            }
+        }
+        self.sorted(joins, fallen)
     }
 
     /// The loop of `h`, whose body is finished, takes in its joins, which are

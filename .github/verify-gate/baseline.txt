@@ -91,3 +91,12 @@ crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf 0x111a4 ground_truth
 crates/fission-dir/fixtures/multi_arch_calls_thumbv7_o2.elf 0x111ea ground_truth #2753 reproduces on main: call_mixed PreHIR returns nothing (HIR returns the machine's value)
 crates/fission-dir/fixtures/multi_arch_calls_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
 crates/fission-dir/fixtures/multi_arch_core_x86_64_o2.elf 0x1001340 ground_truth #2753 untriaged: x86 fallback plan 1 baseline
+
+# A jump-table switch on MIPS32 and LoongArch64 prints as a switch on the
+# loaded table entry, with the source's case numbers: the tree is wrong for
+# every case but the default. The harness used to decode only up to the
+# computed jump, so these runs left decoded code and the verdict was
+# inconclusive; the decompiler output itself has not changed.
+crates/fission-dir/fixtures/multi_arch_core_loongarch64_o2.elf 0x1010320 ground_truth #1549 switch scrutinee is the jump-table entry, not the case index
+crates/fission-dir/fixtures/multi_arch_core_mips32be_o2.elf 0x202fc ground_truth #1549 switch scrutinee is the jump-table entry, not the case index
+crates/fission-dir/fixtures/multi_arch_core_mips32le_o2.elf 0x202fc ground_truth #1549 switch scrutinee is the jump-table entry, not the case index

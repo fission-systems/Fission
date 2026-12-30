@@ -394,12 +394,36 @@ fn main() {
         let bytes = state.read_space(ram_space, 0x2000, 64).expect("ram read");
         black_box(bytes.len());
     });
+    measure("state_read_space_register_u64", 500_000, || {
+        let bytes = state.read_space(reg_space, 0x10, 8).expect("register read");
+        let mut padded = [0u8; 8];
+        padded.copy_from_slice(&bytes);
+        black_box(u64::from_le_bytes(padded));
+    });
+    measure("state_read_space_u64_register", 500_000, || {
+        black_box(
+            state
+                .read_space_u64(reg_space, 0x10, 8)
+                .expect("register scalar read"),
+        );
+    });
     measure("state_read_into_register_8", 500_000, || {
         let mut small = [0u8; 8];
         state
             .read_into(reg_space, 0x10, &mut small)
             .expect("register read");
         black_box(small);
+    });
+    measure_alloc("alloc_state_read_space_register_u64", 50_000, || {
+        let bytes = state.read_space(reg_space, 0x10, 8).expect("register read");
+        black_box(bytes);
+    });
+    measure_alloc("alloc_state_read_space_u64_register", 50_000, || {
+        black_box(
+            state
+                .read_space_u64(reg_space, 0x10, 8)
+                .expect("register scalar read"),
+        );
     });
     measure("state_write_space_ram_64", 50_000, || {
         state

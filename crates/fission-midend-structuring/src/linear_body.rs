@@ -448,11 +448,17 @@ pub fn shared_exit_for_indices(
         exits_set.insert(*idx);
     }
 
+    let mut followed: HashSet<usize> = HashSet::default();
     while let Some(LinearExit::Join(target)) = shared {
         if exits_set.contains(&target) {
             let next_exit = linear_exit(host, target)?;
             if next_exit == shared {
                 break;
+            }
+            if !followed.insert(target) {
+                // The arms join each other, so nothing outside them is the
+                // exit they share.
+                return Ok(None);
             }
             shared = next_exit;
         } else {
@@ -1560,6 +1566,9 @@ mod tests {
             block_idx: usize,
         ) -> Result<LoweredTerminator, MlilPreviewError> {
             self.call_log.push(("term", block_idx));
+            // The exit searches have no cache here, so a search that does not
+            // end shows up as an ever-growing log instead of a hung test.
+            assert!(self.call_log.len() < 1_000, "the search did not end");
             Ok(self.terminators[block_idx].clone())
         }
         fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
@@ -1947,6 +1956,51 @@ mod tests {
         let exit = linear_exit_from(&mut host, 0, &mut visited, 0, None).expect("diamond exit");
         assert_eq!(exit, Some(LinearExit::Return));
         assert!(visited.is_empty());
+    }
+
+    /// 0: if (c) goto 1 else goto 2
+    /// 1: goto <first>
+    /// 2: goto <second>
+    /// 3: return
+    fn two_arm_host(first: u64, second: u64) -> MockDiamondExitHost {
+        MockDiamondExitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030],
+            vec![
+                vec![1, 2],
+                vec![((first - 0x1000) / 0x10) as usize],
+                vec![((second - 0x1000) / 0x10) as usize],
+                vec![],
+            ],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".to_string()),
+                    true_target: 0x1010,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Goto(first),
+                LoweredTerminator::Goto(second),
+                LoweredTerminator::Return(None, Default::default()),
+            ],
+        )
+    }
+
+    /// Arms that jump to each other have no exit outside themselves. Following
+    /// one arm's join to the other used to go round without end.
+    #[test]
+    fn arms_that_join_each_other_share_no_exit() {
+        let mut host = two_arm_host(0x1020, 0x1010);
+        let exit = shared_exit_for_indices(&mut host, &[1, 2]).expect("shared exit");
+        assert_eq!(exit, None);
+    }
+
+    /// An arm that runs into another arm is followed on to where that one
+    /// goes.
+    #[test]
+    fn an_arm_that_runs_into_another_arm_shares_that_arms_exit() {
+        let mut host = two_arm_host(0x1020, 0x1030);
+        let exit = shared_exit_for_indices(&mut host, &[1, 2]).expect("shared exit");
+        assert_eq!(exit, Some(LinearExit::Return));
     }
 
     fn assign(name: &str, value: i64) -> PreHirStmt {

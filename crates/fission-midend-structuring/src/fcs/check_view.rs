@@ -6,7 +6,7 @@ use super::cfg::{Cfg, Term};
 use super::check::{CheckError, Clause, err};
 use super::check_dispatch::DispatchCheck;
 use super::dispatch::{Original, Readers};
-use super::view::{EdgeReturns, HostTables, View};
+use super::view::{EdgeReturns, HostTables, HostTerm, View, ends_in_return};
 
 /// Where each block of the function stands in the view.
 pub(super) struct Places {
@@ -135,16 +135,85 @@ impl Comparison<'_> {
         (dispatch.run()).or_else(|why| err(Clause::Case, format!("block {b}: {why}")))
     }
 
+    /// Node `at` is block `b`, a jump table the host does not have whole: a
+    /// `switch` on the jump's target with one case per successor, under its
+    /// address, and the host's statement for a jump elsewhere as `default`.
+    fn check_open(&self, at: usize, b: usize, open: &HostTerm) -> Result<(), CheckError> {
+        let HostTerm::Open {
+            target,
+            origin,
+            cases,
+            otherwise,
+        } = open
+        else {
+            return err(Clause::Case, format!("block {b} has no open table"));
+        };
+        let view = self.view;
+        let selector = HostTerm::Switch(target.clone(), *origin);
+        if !self.same_body(at, b) || view.tables.terms[at].as_ref() != Some(&selector) {
+            return err(
+                Clause::Own,
+                format!("node {at} has not the body or the target of block {b}"),
+            );
+        }
+        let Some(table) = &view.tables.cases[at] else {
+            return err(Clause::Case, format!("node {at} has no cases"));
+        };
+        if view.cfg.term(at) != Term::switch(table.targets()) {
+            return err(
+                Clause::Edge,
+                format!("node {at} goes elsewhere than its cases"),
+            );
+        }
+        let mut successors: Vec<usize> = cases.iter().map(|&(_, x)| x).collect();
+        successors.sort_unstable();
+        successors.dedup();
+        if successors != self.cfg.succ(b) {
+            return err(
+                Clause::Edge,
+                format!("block {b}: the cases miss a successor"),
+            );
+        }
+        let is_case = |&(value, x): &(i64, usize)| {
+            let listed = table.values.iter().find(|&&(v, _)| v == value);
+            listed.is_some_and(|&(_, to)| self.goes_to(b, x, to))
+        };
+        if table.values.len() != cases.len() || !cases.iter().all(is_case) {
+            return err(
+                Clause::Case,
+                format!("block {b}: not the cases of its table"),
+            );
+        }
+        let leave = HostTerm::Leave((**otherwise).clone());
+        let is_leave =
+            |d: usize| d >= view.blocks.len() && view.tables.terms[d].as_ref() == Some(&leave);
+        if !table.default.is_some_and(is_leave) || !ends_in_return(otherwise) {
+            return err(
+                Clause::Case,
+                format!("block {b}: the default is not the jump elsewhere"),
+            );
+        }
+        Ok(())
+    }
+
     /// Block `b` may be missing only if nothing enters it any more: it is a
     /// `return` whose every way in has its own, or one of the comparisons that a
     /// `switch` stands for. The check of that `switch` follows every edge into
     /// it, so here it is enough that some block leads to it.
+    ///
+    /// An entry is never missing. A landing pad is entered from calls, which no
+    /// edge says, so with one no comparison is missing either: what it computed
+    /// may be read there.
     fn may_be_absent(&self, b: usize) -> bool {
         let mut into = self.cfg.pred(b).iter();
         let is_left_by_returns = |&p: &usize| self.own.contains_key(&(p, b));
+        let is_entry = self.cfg.entries().contains(&b);
         match self.cfg.term(b) {
-            Term::Ret => b != 0 && into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => into.next().is_some_and(|&p| self.dispatches[p]),
+            _ if is_entry => false,
+            Term::Ret => into.all(is_left_by_returns),
+            Term::Cond(..) | Term::Switch(_) => {
+                self.cfg.entries().len() == 1 && into.next().is_some_and(|&p| self.dispatches[p])
+            }
             Term::Br(_) => false,
         }
     }
@@ -154,14 +223,17 @@ impl Comparison<'_> {
         if self.places.is_repeated[b] {
             return err(Clause::Own, format!("block {b} stands at two nodes"));
         }
-        match self.places.first[b] {
-            Some(at) if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
+        let open =
+            (self.tables.terms[b].as_ref()).filter(|term| matches!(term, HostTerm::Open { .. }));
+        match (self.places.first[b], open) {
+            (Some(at), Some(open)) => self.check_open(at, b, open),
+            (Some(at), None) if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
                 self.check_dispatch(at, b)
             }
-            Some(at) if self.is_block(at, b) => Ok(()),
-            Some(at) => err(Clause::Edge, format!("node {at} is not block {b}")),
-            None if self.may_be_absent(b) => Ok(()),
-            None => err(Clause::Own, format!("block {b} is missing from the view")),
+            (Some(at), None) if self.is_block(at, b) => Ok(()),
+            (Some(at), None) => err(Clause::Edge, format!("node {at} is not block {b}")),
+            (None, None) if self.may_be_absent(b) => Ok(()),
+            (None, _) => err(Clause::Own, format!("block {b} is missing from the view")),
         }
     }
 }
@@ -181,8 +253,8 @@ fn is_one_arms_return(view: &View, node: usize) -> bool {
 /// replaced by the `switch` that sends every value the same way: every other
 /// block once with its body and terminator, every edge realized once.
 ///
-/// Both graphs may have cycles. Both are entered at block 0 only: what enters
-/// one elsewhere is not compared, so it is refused.
+/// Both graphs may have cycles. The view is entered where the function is, at
+/// the node of each entry in the same order.
 pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     let Original {
         cfg, tables, own, ..
@@ -202,8 +274,12 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     if !bodies.eq(view.tables.empty.iter().copied()) {
         return err(Clause::Prov, "the view is wrong about which body is empty");
     }
-    if cfg.entries() != [0] || view.cfg.entries() != [0] {
-        return err(Clause::Edge, "a graph is entered at a further block");
+    let entered = view.cfg.entries().iter().map(|&node| view.blocks.get(node));
+    if !entered.eq(cfg.entries().iter().map(Some)) {
+        return err(
+            Clause::Edge,
+            "the view is not entered where the function is",
+        );
     }
     if view.blocks.first() != Some(&0) {
         return err(Clause::Edge, "the view does not start at block 0");
