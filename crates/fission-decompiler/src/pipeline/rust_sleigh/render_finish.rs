@@ -67,6 +67,7 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         &reg_map,
     ) {
         options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+        options.cspec_return_thunk_targets = resolved.callfixup_targets("x86_return_thunk");
         options.cspec_callother_noops = resolved.callother_noops().into_iter().collect();
         let register_bits = |bits: &fission_pcode::midend::cspec::CspecRegisterBits| {
             (bits.register.clone(), bits.mask, bits.value)
@@ -112,6 +113,14 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
                 pspec.incidental_copy_registers.into_iter().collect();
         }
     }
+}
+
+/// The names `binary`'s compiler spec lists under its `x86_return_thunk`
+/// callfixup, without leading underscores. A jump to one is a `ret`.
+pub fn return_thunk_targets(binary: &LoadedBinary) -> Vec<String> {
+    let mut options = crate::seed_nir_render_options(binary);
+    apply_spec_overrides(binary, &mut options);
+    options.cspec_return_thunk_targets
 }
 
 #[cfg(test)]
@@ -278,8 +287,22 @@ pub(crate) fn finish_rust_sleigh_render(
     options.resource_limits = config.resource_limits;
     options.output_language = config.output_language;
     options.shared_translation_unit = config.shared_translation_unit;
-    options.userops = userops.into();
+    super::set_userops(&mut options, userops);
     apply_spec_overrides(binary, &mut options);
+    if options.calling_convention == fission_pcode::CallingConvention::X86_32
+        && options
+            .cspec_param_offsets
+            .as_deref()
+            .is_some_and(|offsets| offsets.is_empty())
+        && entry_address != binary.entry_point
+        && !binary.user_signatures.contains_key(&entry_address)
+    {
+        let register_namer = fission_pcode::RegisterNamer::from_options(&options);
+        let inferred = fission_pcode::infer_x86_32_register_param_offsets(pcode, &register_namer);
+        if !inferred.is_empty() {
+            options.cspec_param_offsets = Some(inferred);
+        }
+    }
 
     let folded_pcode = fold_return_address_thunk_calls(binary, pcode, &options);
     let pcode = folded_pcode.as_ref().unwrap_or(pcode);

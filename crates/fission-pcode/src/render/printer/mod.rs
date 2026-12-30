@@ -3,6 +3,10 @@
 //! Downstream of semantics; avoid fixing structuring failures by tweaking format-only paths.
 //! Policy: `crates/fission-pcode/src/render/AGENTS.md`, ADR 0011.
 
+mod c_operators;
+#[cfg(test)]
+mod c_semantics_tests;
+mod c_types;
 mod calls;
 mod collect;
 mod ctx_expr;
@@ -18,6 +22,9 @@ use super::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBinding,
     NirBindingOrigin, NirType, PrintProfile, expr_type,
 };
+use c_operators::*;
+pub(crate) use c_types::CTarget;
+use c_types::*;
 use calls::*;
 use collect::*;
 use ctx_expr::*;
@@ -226,6 +233,10 @@ struct PrintCtx<'a> {
     line_trace: Option<&'a LineTrace<'a>>,
     /// variable name → declared type
     var_types: HashMap<&'a str, &'a NirType>,
+    /// variable name → integer type inferred from the emitted C declaration
+    /// when `surface_type_name` overrides `var_types` (e.g. DWARF `int` on a
+    /// 64-bit register parameter).
+    decl_int_types: HashMap<&'a str, NirType>,
     pointer_decl_names: HashSet<&'a str>,
     /// The type text each binding is actually declared with, which is not
     /// always `print_type(&b.ty)` -- a `surface_type_name` wins there. Casts
@@ -253,6 +264,12 @@ struct PrintCtx<'a> {
     /// values and identifier labels are different namespaces in C -- a
     /// `goto` cannot target a bare `case N:`. See ADR/#149.
     goto_targets: HashSet<&'a str>,
+    /// What the target's C makes of the printed type names.
+    target: CTarget,
+    /// The declared type text of each file-scope object the unit declares.
+    global_decl_text: HashMap<String, String>,
+    /// The return type as the signature line spells it.
+    return_text: String,
 }
 
 impl<'a> PrintCtx<'a> {
@@ -275,11 +292,16 @@ impl<'a> PrintCtx<'a> {
 
     fn build_with_profile(func: &'a HirFunction, profile: PrintProfile) -> Self {
         let mut var_types = HashMap::new();
+        let mut decl_int_types = HashMap::new();
         let mut pointer_decl_names = HashSet::new();
         let mut decl_type_text = HashMap::new();
         for b in func.locals.iter().chain(func.params.iter()) {
             var_types.insert(b.name.as_str(), &b.ty);
-            decl_type_text.insert(b.name.as_str(), print_binding_type(b));
+            let decl = print_binding_type(b);
+            if let Some(int_ty) = parse_declared_c_int_type(&decl) {
+                decl_int_types.insert(b.name.as_str(), int_ty);
+            }
+            decl_type_text.insert(b.name.as_str(), decl);
             if matches!(b.ty, NirType::Ptr(_))
                 || c_surface_type_name(b.surface_type_name.as_deref(), &b.ty)
                     .is_some_and(|surface| surface.contains('*'))
@@ -294,6 +316,7 @@ impl<'a> PrintCtx<'a> {
         Self {
             line_trace: None,
             var_types,
+            decl_int_types,
             pointer_decl_names,
             decl_type_text,
             return_enum_groups,
@@ -304,6 +327,143 @@ impl<'a> PrintCtx<'a> {
             sanitize_symbols: false,
             profile,
             goto_targets,
+            target: CTarget::default(),
+            global_decl_text: HashMap::new(),
+            return_text: printed_return_type_name(func),
+        }
+    }
+
+    /// What C reads an object declared `text`, holding values of `ty`, as.
+    fn declared_scalar(&self, text: &str, ty: Option<&NirType>) -> Option<Scalar> {
+        if matches!(text, "bool" | "_Bool") {
+            return self.node_scalar(&NirType::Bool);
+        }
+        if text.contains(['*', '[']) {
+            return None;
+        }
+        if let Some(c) = self.target.declared_int(text) {
+            // A declaration wider than the recovered value holds it in its low
+            // bits, and nothing says what is above them.
+            if let Some(NirType::Int { bits, signed }) = ty
+                && (2..c.bits).contains(bits)
+            {
+                return Some(Scalar::held(c, *bits, Some(*signed)));
+            }
+            // A narrower one (a DWARF `char` on a 32-bit register) still
+            // stands for the whole value: C gets the upper bits by extending
+            // the object as its declaration says. Past them the recovered
+            // signedness decides.
+            if let Some(NirType::Int { bits, signed }) = ty
+                && *bits > c.bits
+            {
+                return Some(Scalar {
+                    c,
+                    width: *bits,
+                    sign: Some(*signed),
+                    as_signed: c.signed.is_some(),
+                    as_unsigned: c.signed == Some(false),
+                    literal: false,
+                });
+            }
+            let recovered = match ty {
+                Some(NirType::Int { signed, .. }) => Some(*signed),
+                _ => None,
+            };
+            // A plain `char` says nothing about the value's signedness: that
+            // is the recovered type's, and `print_type` spells `char` for a
+            // signed byte only.
+            let sign = if text == "char" {
+                recovered.or(Some(true))
+            } else {
+                c.signed.or(recovered)
+            };
+            return Some(Scalar::held(c, c.bits, sign));
+        }
+        // A type name that is not C's own: read it as the recovered type.
+        match ty? {
+            NirType::Int { bits, signed } => Some(Scalar::held(
+                CInt {
+                    bits: *bits,
+                    signed: Some(*signed),
+                },
+                *bits,
+                Some(*signed),
+            )),
+            NirType::Bool => self.node_scalar(&NirType::Bool),
+            _ => None,
+        }
+    }
+
+    /// What C reads the variable or global `name` as, when it is an integer.
+    fn var_scalar(&self, name: &str) -> Option<Scalar> {
+        if self.pointer_decl_names.contains(name) {
+            return None;
+        }
+        if let Some(ty) = self.var_types.get(name).copied() {
+            return self.declared_scalar(self.decl_type_text.get(name)?, Some(ty));
+        }
+        self.declared_scalar(self.global_decl_text.get(name)?, None)
+    }
+
+    /// What C reads a value the node itself types as.
+    fn node_scalar(&self, ty: &NirType) -> Option<Scalar> {
+        match ty {
+            NirType::Int { bits, signed } => {
+                let c = CInt {
+                    bits: *bits,
+                    // `print_type` spells a signed byte plain `char`.
+                    signed: if *bits == 8 && *signed {
+                        self.target.char_signed
+                    } else {
+                        Some(*signed)
+                    },
+                };
+                Some(Scalar::held(c, *bits, Some(*signed)))
+            }
+            NirType::Bool => Some(Scalar {
+                c: CInt {
+                    bits: 8,
+                    signed: Some(false),
+                },
+                width: 1,
+                sign: Some(false),
+                as_signed: true,
+                as_unsigned: true,
+                literal: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The global a load of `ty` prints as, read by its own declaration.
+    fn object_scalar(&self, name: &str, ty: &NirType) -> Option<Scalar> {
+        let node = self.node_scalar(ty)?;
+        Some(match self.var_scalar(name) {
+            Some(object) if object.width == node.width => loaded_from(object.c, node),
+            _ => node,
+        })
+    }
+
+    /// `*name` or `name[i]`: C reads it by the pointee the declaration names,
+    /// whose signedness may not be the access's.
+    fn pointee_scalar(&self, name: &str, ty: &NirType) -> Option<Scalar> {
+        let node = self.node_scalar(ty)?;
+        let pointee = self
+            .decl_type_text
+            .get(name)
+            .and_then(|text| text.trim().strip_suffix('*'))
+            .and_then(|text| self.target.declared_int(text));
+        Some(match pointee {
+            Some(c) if c.bits == node.width => loaded_from(c, node),
+            _ => node,
+        })
+    }
+
+    /// The width of the returned integer.
+    fn return_bits(&self) -> Option<u32> {
+        match self.target.declared_int(&self.return_text) {
+            Some(c) => Some(c.bits),
+            None => self.node_scalar(self.return_type).map(stored_bits),
         }
     }
 
@@ -570,6 +730,33 @@ impl<'a> PrintCtx<'a> {
     }
 }
 
+/// A load of `node` through an object declared `c`. An unsigned load is the
+/// default, not evidence of zero extension: sign extension is recorded in the
+/// declaration, so C's reading of it stands. A signed load is deliberate.
+fn loaded_from(c: CInt, node: Scalar) -> Scalar {
+    let sign = node.sign.filter(|signed| *signed || c.signed.is_none());
+    Scalar::held(c, node.width, sign)
+}
+
+fn parse_declared_c_int_type(decl: &str) -> Option<NirType> {
+    let int = |bits, signed| Some(NirType::Int { bits, signed });
+    match decl.trim() {
+        "signed char" | "int8_t" => int(8, true),
+        "unsigned char" | "uchar" | "uint8_t" => int(8, false),
+        "short" | "short int" | "signed short" | "int16_t" => int(16, true),
+        "unsigned short" | "unsigned short int" | "ushort" | "uint16_t" => int(16, false),
+        "int" | "signed" | "signed int" | "int32_t" => int(32, true),
+        "unsigned" | "unsigned int" | "uint" | "uint32_t" => int(32, false),
+        "long long" | "long long int" | "signed long long" | "int64_t" => int(64, true),
+        "unsigned long long" | "unsigned long long int" | "ulonglong" | "uint64_t" => {
+            int(64, false)
+        }
+        "__int128" | "signed __int128" => int(128, true),
+        "unsigned __int128" => int(128, false),
+        _ => None,
+    }
+}
+
 pub(crate) fn print_hir_function(func: &HirFunction) -> String {
     let mut ctx = PrintCtx::build_with_profile(func, PrintProfile::Nir);
     ctx.sanitize_symbols = true;
@@ -599,17 +786,28 @@ pub(crate) fn print_hir_function_with_provenance(
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
-    print_hir_function_with_address_spelling(func, global_names, None, profile, definitions)
+    print_hir_function_with_address_spelling(
+        func,
+        global_names,
+        None,
+        profile,
+        definitions,
+        CTarget::default(),
+        HashMap::new(),
+    )
 }
 
 /// [`print_hir_function_with_provenance`], spelling constant addresses as
-/// `address_spelling` says.
+/// `address_spelling` says, for `target`, beside the file-scope declarations
+/// `global_decl_text` (name to type text).
 pub(crate) fn print_hir_function_with_address_spelling(
     func: &HirFunction,
     global_names: Option<&HashMap<u64, String>>,
     address_spelling: Option<&crate::render::globals::AddressSpelling>,
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
+    target: CTarget,
+    global_decl_text: HashMap<String, String>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
     let mut counts = HashMap::new();
     count_var_assignments(&func.body, &mut counts);
@@ -627,6 +825,8 @@ pub(crate) fn print_hir_function_with_address_spelling(
     let mut ctx = PrintCtx::build_with_profile(func, profile);
     ctx.global_names = global_names;
     ctx.address_spelling = address_spelling;
+    ctx.target = target;
+    ctx.global_decl_text = global_decl_text;
     ctx.line_trace = Some(&trace);
     let code = print_hir_function_impl(func, ctx);
     let (_, _, mappings) = trace.state.into_inner();
@@ -731,10 +931,11 @@ fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
             if let Some(trace) = ctx.line_trace {
                 trace.definition(&local.name, &out);
             }
+            let bits = ctx.var_scalar(&local.name).map(|scalar| scalar.c.bits);
             out.push_str(&format!(
                 "    {} = {};\n",
                 print_binding_declaration(local),
-                print_expr_with_ctx(initializer, &ctx)
+                print_stored_expr(initializer, bits, &ctx)
             ));
         } else {
             out.push_str(&format!("    {};\n", print_binding_declaration(local)));

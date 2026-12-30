@@ -220,23 +220,21 @@ impl<'a> PreviewBuilder<'a> {
     /// block structuring never asked for is lowered on a copy of the builder.
     pub(super) fn lowered_bodies(&self) -> Option<LoweredBodies> {
         let mut probe = None;
-        with_discarded_register_origins(|| {
-            self.pcode
-                .blocks
-                .iter()
-                .enumerate()
-                .map(
-                    |(index, block)| match self.lowered_block_stmts_cache.get(&index) {
-                        Some(body) => Ok(Rc::clone(body)),
-                        None => probe
-                            .get_or_insert_with(|| self.clone())
-                            .lower_block_stmts(block)
-                            .map(Rc::new),
-                    },
-                )
-                .collect::<Result<LoweredBodies, _>>()
-        })
-        .ok()
+        self.pcode
+            .blocks
+            .iter()
+            .enumerate()
+            .map(
+                |(index, block)| match self.lowered_block_stmts_cache.get(&index) {
+                    Some(body) => Ok(Rc::clone(body)),
+                    None => probe
+                        .get_or_insert_with(|| self.clone())
+                        .lower_block_stmts(block)
+                        .map(Rc::new),
+                },
+            )
+            .collect::<Result<LoweredBodies, _>>()
+            .ok()
     }
 
     /// Whether some path from the entry to the end of `block` assigns `name`.
@@ -268,12 +266,7 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &LoweredBodies,
     ) -> Option<ReachingWrite> {
         let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
-        let name = match op.output.as_ref() {
-            Some(output) => self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(output, op))?,
-            None => self.call_result_bindings.get(&site)?,
-        };
+        let name = self.name_of_write(site)?;
         let width = self.temp_width(name)?;
         // The write must have shipped as a statement of its own, and be the
         // last one of its block to assign the variable.
@@ -286,6 +279,17 @@ impl<'a> PreviewBuilder<'a> {
             name: name.clone(),
             width,
         })
+    }
+
+    /// The variable that what the operation at `site` writes was named by.
+    pub(super) fn name_of_write(&self, site: LoweringSite) -> Option<&String> {
+        let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
+        match op.output.as_ref() {
+            Some(output) => self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op)),
+            None => self.call_result_bindings.get(&site),
+        }
     }
 
     /// Whether no path from `write` to the end of `block` assigns its variable
@@ -306,7 +310,7 @@ impl<'a> PreviewBuilder<'a> {
     /// The writes of `storage` that reach the end of `block`, as `(block, op)`.
     /// `None` when a path brings the entry value, a write of only a part of
     /// the storage, a guarded write, or a value a call may have replaced.
-    fn writes_reaching_end(
+    pub(super) fn writes_reaching_end(
         &self,
         block: usize,
         storage: &Varnode,
@@ -343,7 +347,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether `op` can change any byte of `storage`.
-    fn may_write_storage(&self, op: &PcodeOp, storage: &Varnode) -> bool {
+    pub(super) fn may_write_storage(&self, op: &PcodeOp, storage: &Varnode) -> bool {
         let is_call = matches!(
             op.opcode,
             PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
@@ -366,7 +370,7 @@ impl<'a> PreviewBuilder<'a> {
     /// then the low bytes of what it writes. A call does so for the register
     /// its result is read from; that register may be spelled in another of the
     /// register spaces, which share their offsets.
-    fn writes_all_of_storage(&self, site: LoweringSite, storage: &Varnode) -> bool {
+    pub(super) fn writes_all_of_storage(&self, site: LoweringSite, storage: &Varnode) -> bool {
         let covers = |written: &Varnode| {
             written.offset == storage.offset
                 && (written.size == storage.size
@@ -397,9 +401,6 @@ impl<'a> PreviewBuilder<'a> {
         }
         if join_web_diag_enabled() {
             eprintln!("[JOINWEB] split-join fn=0x{address:x} copies={copies:?}");
-        }
-        for (name, origin) in &checkpoint.origins {
-            record_register_origin(name, origin.0, origin.1);
         }
         let mut fresh = checkpoint.builder;
         fresh.join_web.edge_copies = Rc::new(copies);

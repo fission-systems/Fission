@@ -384,6 +384,8 @@ pub(crate) struct StructuringTelemetry {
     pub(crate) sese_child_localized_linear_count: usize,
     /// Edges virtualized via iterative select-bad-edge during collapse loop.
     pub(crate) structuring_select_bad_edge_count: usize,
+    /// `FISSION_FCS=only`: what became of this body.
+    pub(crate) fcs_only_outcome_counts: std::collections::BTreeMap<&'static str, usize>,
 }
 
 impl StructuringTelemetry {
@@ -584,5 +586,8 @@ impl StructuringTelemetry {
             self.structuring_orphan_goto_unrepairable_count;
         stats.sese_child_localized_linear_count = self.sese_child_localized_linear_count;
         stats.structuring_select_bad_edge_count = self.structuring_select_bad_edge_count;
+        stats.fcs_only_outcome_counts = (self.fcs_only_outcome_counts.iter())
+            .map(|(outcome, count)| (outcome.to_string(), *count))
+            .collect();
     }
 }

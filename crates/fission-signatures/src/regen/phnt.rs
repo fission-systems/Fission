@@ -971,8 +971,23 @@ fn field(name: &str, type_name: &str, offset: i64, size: i64) -> LayoutField {
 
 type TypeTable = HashMap<String, TypeInfo>;
 
-/// `compute_layout`; `None` for anything the script does not resolve.
+const MAX_LAYOUT_DEPTH: usize = 64;
+
+/// `compute_layout`; `None` for anything the script does not resolve or that
+/// nests deeper than [`MAX_LAYOUT_DEPTH`].
 fn compute_layout(body: &str, types: &TypeTable, is_union: bool) -> Option<Layout> {
+    compute_layout_depth(body, types, is_union, 0)
+}
+
+fn compute_layout_depth(
+    body: &str,
+    types: &TypeTable,
+    is_union: bool,
+    depth: usize,
+) -> Option<Layout> {
+    if depth >= MAX_LAYOUT_DEPTH {
+        return None;
+    }
     let mut c32 = Cursor {
         offset: 0,
         max_align: 1,
@@ -999,7 +1014,12 @@ fn compute_layout(body: &str, types: &TypeTable, is_union: bool) -> Option<Layou
         if let Some((sub_union, _)) = match_head(&chars, 0, false) {
             let open = chars.iter().position(|&c| c == '{')?;
             let close = match_brace(&chars, open)?;
-            let sub = compute_layout(&collect(&chars[open + 1..close]), types, sub_union)?;
+            let sub = compute_layout_depth(
+                &collect(&chars[open + 1..close]),
+                types,
+                sub_union,
+                depth + 1,
+            )?;
             let trailer = collect(&chars[close + 1..]);
             let trailer = py_strip(&trailer);
             let base32 = c32.place(is_union, sub.align32, sub.size32)?;
@@ -1813,5 +1833,24 @@ mod tests {
         let text = crate::regen::struct_layout::render(&out);
         assert!(text.starts_with("[\n  {\n    \"name\": \"A\",\n    \"size_32\": 1,"));
         assert!(!text.ends_with('\n'));
+    }
+
+    #[test]
+    fn deeply_nested_struct_is_skipped_without_stack_overflow() {
+        let depth = MAX_LAYOUT_DEPTH + 16;
+        let mut src = String::from("typedef struct _DEEP { ");
+        for _ in 0..depth {
+            src.push_str("struct { ");
+        }
+        src.push_str("UCHAR x; ");
+        for _ in 0..depth {
+            src.push_str("} s; ");
+        }
+        src.push_str("} DEEP;");
+        let out = run(&src);
+        assert!(
+            out.iter().all(|entry| entry.name != "DEEP"),
+            "struct nested past MAX_LAYOUT_DEPTH should be skipped"
+        );
     }
 }

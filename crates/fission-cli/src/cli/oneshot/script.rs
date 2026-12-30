@@ -31,6 +31,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             script,
             json,
             emulator,
+            relations,
             record_interval,
             timeout_ms,
             max_ops,
@@ -103,6 +104,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 fission_script::ScriptOptions {
                     machine: emulator,
                     record_interval,
+                    static_relations: relations,
                 },
             );
 

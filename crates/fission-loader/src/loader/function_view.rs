@@ -52,7 +52,9 @@ pub fn prefers_function_entry(candidate: &FunctionInfo, current: &FunctionInfo) 
         || (candidate_rank == current_rank && prefer_function_name(&candidate.name, &current.name))
 }
 
-fn dedupe_exact_functions<'a>(functions: Vec<&'a FunctionInfo>) -> Vec<&'a FunctionInfo> {
+/// Choose a single canonical entry per address from an address-sorted list.
+/// This keeps import and synthetic entries when they are the only candidate.
+pub fn dedupe_exact_functions<'a>(functions: Vec<&'a FunctionInfo>) -> Vec<&'a FunctionInfo> {
     let mut deduped: Vec<&'a FunctionInfo> = Vec::with_capacity(functions.len());
     for func in functions {
         match deduped.last_mut() {

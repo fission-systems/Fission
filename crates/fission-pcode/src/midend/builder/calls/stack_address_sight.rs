@@ -582,7 +582,7 @@ impl SightPass<'_, '_> {
             .fold(env.stored, |seen, vn| seen.join(env.read(vn)));
         let left = handed.derived();
         for vn in self.registers {
-            if self.builder.call_clobbers_register_varnode(vn, op) {
+            if self.builder.ends_argument_reach(vn, op) {
                 env.write(vn, left);
             }
         }

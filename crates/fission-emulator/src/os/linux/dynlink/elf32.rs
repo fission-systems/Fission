@@ -359,9 +359,10 @@ pub(super) fn elf32_dynamic_tables(data: &[u8]) -> Result<Elf32DynamicTables> {
                             }
                         }
                         symbol_count = Some(symoffset.saturating_add(chain_idx));
-                    } else if max_bucket == 0 {
-                        symbol_count = Some(symoffset);
                     }
+                    // When every bucket is 0 the table is empty, so
+                    // `symoffset` is only a lower bound; fall through to the
+                    // `.dynsym`/`.dynstr` span below.
                 }
             }
         }
@@ -791,7 +792,14 @@ pub(super) fn apply_main_fixups_elf32(
     let main_data = binary.inner().data.as_slice();
     let e_type = le_u16(main_data, 16).context("truncated ELF header")?;
     let main_bias = if e_type == ET_DYN {
-        binary.inner().image_base & 0xffff_ffff
+        binary
+            .inner()
+            .image_base
+            .wrapping_add(crate::os::linux::image_info::elf_load_bias(
+                binary.inner(),
+                state.pie_placement,
+            ))
+            & 0xffff_ffff
     } else {
         0
     };
