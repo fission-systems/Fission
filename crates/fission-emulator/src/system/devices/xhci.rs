@@ -33,12 +33,26 @@ const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_NOOP_CMD: u32 = 23;
+const TRB_CMD_COMPLETION: u32 = 33;
+
+const RTS_BASE: u64 = 0x2000;
+const IR0_IMAN: u64 = RTS_BASE + 0x20;
+const IR0_IMOD: u64 = RTS_BASE + 0x24;
+const IR0_ERSTSZ: u64 = RTS_BASE + 0x28;
+const IR0_ERSTBA_LO: u64 = RTS_BASE + 0x30;
+const IR0_ERSTBA_HI: u64 = RTS_BASE + 0x34;
+const IR0_ERDP_LO: u64 = RTS_BASE + 0x38;
+const IR0_ERDP_HI: u64 = RTS_BASE + 0x3C;
+
+const IMAN_IP: u32 = 1 << 0;
+const IMAN_IE: u32 = 1 << 1;
 
 const MAX_PORTS: usize = 4;
 const MAX_SLOTS: usize = 16;
 
 /// Cleanroom xHCI 1.1 controller supporting capability discovery, port reset,
-/// and Command Ring TRBs (`No-Op`, `Enable Slot`, `Disable Slot`, `Address Device`).
+/// Command Ring TRBs (`No-Op`, `Enable Slot`, `Disable Slot`, `Address Device`),
+/// and Interrupter 0 Event Ring Segment Table completion delivery.
 pub struct XhciController {
     irq_line: u8,
     usbcmd: u32,
@@ -50,6 +64,13 @@ pub struct XhciController {
     slots_used: [bool; MAX_SLOTS],
     cmd_pending: bool,
     last_cmd_completion: Option<(u32 /* slot */, u32 /* cc */)>,
+    iman: u32,
+    imod: u32,
+    erstsz: u32,
+    erstba: u64,
+    erdp: u64,
+    ev_index: u32,
+    ev_cycle: u32,
     pending_irqs: Vec<IrqEvent>,
 }
 
@@ -69,6 +90,13 @@ impl XhciController {
             slots_used: [false; MAX_SLOTS],
             cmd_pending: false,
             last_cmd_completion: None,
+            iman: 0,
+            imod: 0,
+            erstsz: 0,
+            erstba: 0,
+            erdp: 0,
+            ev_index: 0,
+            ev_cycle: 1,
             pending_irqs: Vec::new(),
         }
     }
@@ -90,6 +118,38 @@ impl XhciController {
         self.slots_used = [false; MAX_SLOTS];
         self.cmd_pending = false;
         self.last_cmd_completion = None;
+        self.iman = 0;
+        self.imod = 0;
+        self.erstsz = 0;
+        self.erstba = 0;
+        self.erdp = 0;
+        self.ev_index = 0;
+        self.ev_cycle = 1;
+    }
+
+    fn post_cmd_event(&mut self, bus: &mut SystemBus, cmd_trb_ptr: u64, slot_id: u32, cc: u32) {
+        if self.erstsz == 0 || self.erstba == 0 {
+            return;
+        }
+        let ring_base = bus.read_phys_u64(self.erstba) & !0x3F;
+        let ring_size = bus.read_phys_u32(self.erstba + 8) & 0xFFFF;
+        if ring_base == 0 || ring_size == 0 {
+            return;
+        }
+        let dst = ring_base + u64::from(self.ev_index) * 16;
+        let mut trb = [0u8; 16];
+        trb[0..8].copy_from_slice(&cmd_trb_ptr.to_le_bytes());
+        trb[8..12].copy_from_slice(&(cc << 24).to_le_bytes());
+        let ctrl = (TRB_CMD_COMPLETION << 10) | (slot_id << 24) | (self.ev_cycle & 1);
+        trb[12..16].copy_from_slice(&ctrl.to_le_bytes());
+        let _ = bus.write_phys_bytes(dst, &trb);
+
+        self.ev_index += 1;
+        if self.ev_index >= ring_size {
+            self.ev_index = 0;
+            self.ev_cycle ^= 1;
+        }
+        self.iman |= IMAN_IP;
     }
 
     /// Execute queued Command Ring TRBs starting at `CRCR & !0x3F`.
@@ -139,11 +199,14 @@ impl XhciController {
             };
 
             self.last_cmd_completion = Some((slot_out, cc));
+            self.post_cmd_event(bus, ptr, slot_out, cc);
             self.usbsts |= USBSTS_EINT;
-            self.pending_irqs.push(IrqEvent {
-                line: self.irq_line,
-                asserted: true,
-            });
+            if self.erstsz == 0 || (self.iman & IMAN_IE) != 0 {
+                self.pending_irqs.push(IrqEvent {
+                    line: self.irq_line,
+                    asserted: true,
+                });
+            }
             ptr = ptr.wrapping_add(16);
             processed += 1;
         }
@@ -170,6 +233,13 @@ impl XhciController {
             OP_DCBAAP_LO => self.dcbaap as u32,
             OP_DCBAAP_HI => (self.dcbaap >> 32) as u32,
             OP_CONFIG => self.config,
+            IR0_IMAN => self.iman,
+            IR0_IMOD => self.imod,
+            IR0_ERSTSZ => self.erstsz,
+            IR0_ERSTBA_LO => self.erstba as u32,
+            IR0_ERSTBA_HI => (self.erstba >> 32) as u32,
+            IR0_ERDP_LO => self.erdp as u32,
+            IR0_ERDP_HI => (self.erdp >> 32) as u32,
             off if (OP_PORTSC_BASE..OP_PORTSC_BASE + (MAX_PORTS as u64) * 16).contains(&off) => {
                 let rel = off - OP_PORTSC_BASE;
                 if rel.is_multiple_of(16) {
@@ -205,6 +275,22 @@ impl XhciController {
             OP_DCBAAP_LO => self.dcbaap = (self.dcbaap & !0xFFFF_FFFF) | u64::from(value),
             OP_DCBAAP_HI => self.dcbaap = (self.dcbaap & 0xFFFF_FFFF) | (u64::from(value) << 32),
             OP_CONFIG => self.config = value & 0xFF,
+            IR0_IMAN => {
+                // IP (bit 0) is RW1C, IE (bit 1) is RW.
+                if (value & IMAN_IP) != 0 {
+                    self.iman &= !IMAN_IP;
+                }
+                self.iman = (self.iman & IMAN_IP) | (value & IMAN_IE);
+            }
+            IR0_IMOD => self.imod = value,
+            IR0_ERSTSZ => self.erstsz = value & 0xFFFF,
+            IR0_ERSTBA_LO => self.erstba = (self.erstba & !0xFFFF_FFFF) | u64::from(value),
+            IR0_ERSTBA_HI => self.erstba = (self.erstba & 0xFFFF_FFFF) | (u64::from(value) << 32),
+            IR0_ERDP_LO => {
+                // EHB (bit 3) is RW1C; mask low 4 bits in stored pointer.
+                self.erdp = (self.erdp & !0xFFFF_FFFF) | u64::from(value & !0x0F);
+            }
+            IR0_ERDP_HI => self.erdp = (self.erdp & 0xFFFF_FFFF) | (u64::from(value) << 32),
             off if (OP_PORTSC_BASE..OP_PORTSC_BASE + (MAX_PORTS as u64) * 16).contains(&off) => {
                 let rel = off - OP_PORTSC_BASE;
                 if rel.is_multiple_of(16) {
@@ -282,6 +368,16 @@ mod tests {
         assert_ne!(p0 & (1 << 1), 0); // PED
         assert_ne!(p0 & (1 << 21), 0); // PRC
 
+        // Program Event Ring Segment Table (ERST) with 2 entries to verify wrap + cycle flip.
+        let erst = 0x2000u64;
+        let ev_ring = 0x3000u64;
+        bus.write_phys_u64(erst, ev_ring);
+        bus.write_phys_u32(erst + 8, 2);
+        xhci.mmio_write(IR0_ERSTSZ, 4, 1);
+        xhci.mmio_write(IR0_ERSTBA_LO, 8, erst);
+        xhci.mmio_write(IR0_ERDP_LO, 8, ev_ring);
+        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IE));
+
         // Program Command Ring with Enable Slot, Address Device(1), No-Op.
         let ring = 0x1000u64;
         bus.write_phys_u32(ring + 12, (TRB_ENABLE_SLOT << 10) | 1);
@@ -296,6 +392,22 @@ mod tests {
         assert!(xhci.slot_enabled(1));
         assert_eq!(xhci.last_completion(), Some((0, 1)));
         assert_eq!(xhci.poll_irqs().len(), 3);
+        // Verify Event Ring completion TRB[1] (Address Device, slot=1, cc=1, cycle=1)
+        // and wrap-around TRB[0] overwritten by command 3 with flipped cycle bit (0)!
+        assert_eq!(bus.read_phys_u64(ev_ring + 16), ring + 16);
+        assert_eq!(bus.read_phys_u32(ev_ring + 16 + 8) >> 24, 1);
+        assert_eq!(
+            bus.read_phys_u32(ev_ring + 16 + 12),
+            (TRB_CMD_COMPLETION << 10) | (1 << 24) | 1
+        );
+        assert_eq!(bus.read_phys_u64(ev_ring), ring + 32);
+        assert_eq!(
+            bus.read_phys_u32(ev_ring + 12),
+            (TRB_CMD_COMPLETION << 10) // cycle bit flipped to 0 after wrap!
+        );
+        assert_ne!(xhci.mmio_read(IR0_IMAN, 4) as u32 & IMAN_IP, 0);
+        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IP | IMAN_IE));
+        assert_eq!(xhci.mmio_read(IR0_IMAN, 4) as u32 & IMAN_IP, 0);
 
         // PcMachine attach smoke check.
         let mut m = PcMachine::new(0x40_0000).unwrap();
