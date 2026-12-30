@@ -468,6 +468,19 @@ impl X64Emitter {
         }
     }
 
+    pub fn add_mem64_imm32(&mut self, base: Gpr, disp: i32, imm: i32) {
+        self.rex_force(true, 0, 0, base.hi());
+        if (-128..=127).contains(&imm) {
+            self.emit_u8(0x83);
+            self.emit_mem_disp(0, base, disp);
+            self.emit_u8(imm as i8 as u8);
+        } else {
+            self.emit_u8(0x81);
+            self.emit_mem_disp(0, base, disp);
+            self.emit_i32(imm);
+        }
+    }
+
     pub fn imul_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.rex_force(true, dst.hi(), 0, src.hi());
         self.emit_u8(0x0F);

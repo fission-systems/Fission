@@ -139,18 +139,19 @@ impl JitSession {
     /// Compile and run one translation block against `state`, updating exit stats.
     /// Automatically compacts sparse SLEIGH `unique` offsets and restores them
     /// into `state` on `Fallback` so hybrid interpreter resumption stays exact.
-    /// Returns `(exit_reason, next_pc, exit_op_index)`.
-    pub fn execute_block(
+    /// Returns `(exit_reason, next_pc, exit_op_index, cycles_consumed)`.
+    pub fn execute_block_with_cost(
         &mut self,
         state: &mut MachineState,
         entry_pc: u64,
         ops: &[PcodeOp],
         fallthrough_pc: u64,
+        cycle_cost: i32,
         cycle_budget: i64,
-    ) -> Result<(JitExitReason, u64, u32), JitEngineError> {
+    ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
             let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = remapped.len().max(1) as i32;
+            let cost = cycle_cost.max(1);
             self.engine
                 .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
             self.unique_maps.insert(entry_pc, reverse);
@@ -176,7 +177,64 @@ impl JitSession {
             JitExitReason::BudgetExhausted => self.budget_exits += 1,
             JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
         }
-        Ok((reason, ctx.exit_pc, ctx.exit_op_index))
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        Ok((reason, ctx.exit_pc, ctx.exit_op_index, consumed))
+    }
+
+    /// Compile and run one translation block against `state`, updating exit stats.
+    /// Automatically compacts sparse SLEIGH `unique` offsets and restores them
+    /// into `state` on `Fallback` so hybrid interpreter resumption stays exact.
+    /// Returns `(exit_reason, next_pc, exit_op_index)`.
+    pub fn execute_block(
+        &mut self,
+        state: &mut MachineState,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<(JitExitReason, u64, u32), JitEngineError> {
+        let cost = ops.len().max(1) as i32;
+        let (reason, next_pc, op_idx, _) =
+            self.execute_block_with_cost(state, entry_pc, ops, fallthrough_pc, cost, cycle_budget)?;
+        Ok((reason, next_pc, op_idx))
+    }
+
+    /// Execute a block using the ADR 0044 hybrid contract with an explicit
+    /// per-block cycle cost (e.g. architectural instruction count).
+    /// Returns `(next_pc, cycles_consumed, exit_reason)`.
+    pub fn execute_block_hybrid_with_cost(
+        &mut self,
+        state: &mut MachineState,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+        cycle_budget: i64,
+    ) -> Result<(u64, u64, JitExitReason), JitEngineError> {
+        let (reason, next_pc, op_idx, consumed) = self.execute_block_with_cost(
+            state,
+            entry_pc,
+            ops,
+            fallthrough_pc,
+            cycle_cost,
+            cycle_budget,
+        )?;
+        if reason == JitExitReason::Fallback {
+            let start = (op_idx as usize).min(ops.len());
+            self.hybrid_ops_jit += start as u64;
+            self.hybrid_ops_fallback += (ops.len() - start) as u64;
+            let mut solver = fission_solver::Solver::new();
+            let mut eval = Evaluator::new(state, &mut solver);
+            for op in &ops[start..] {
+                if eval.step(op).is_err() {
+                    break;
+                }
+            }
+            Ok((fallthrough_pc, cycle_cost.max(1) as u64, reason))
+        } else {
+            self.hybrid_ops_jit += ops.len() as u64;
+            Ok((next_pc, consumed, reason))
+        }
     }
 
     /// Execute a block using the ADR 0044 hybrid contract: run the compiled
@@ -190,24 +248,16 @@ impl JitSession {
         fallthrough_pc: u64,
         cycle_budget: i64,
     ) -> Result<u64, JitEngineError> {
-        let (reason, next_pc, op_idx) =
-            self.execute_block(state, entry_pc, ops, fallthrough_pc, cycle_budget)?;
-        if reason == JitExitReason::Fallback {
-            let start = (op_idx as usize).min(ops.len());
-            self.hybrid_ops_jit += start as u64;
-            self.hybrid_ops_fallback += (ops.len() - start) as u64;
-            let mut solver = fission_solver::Solver::new();
-            let mut eval = Evaluator::new(state, &mut solver);
-            for op in &ops[start..] {
-                if eval.step(op).is_err() {
-                    break;
-                }
-            }
-            Ok(fallthrough_pc)
-        } else {
-            self.hybrid_ops_jit += ops.len() as u64;
-            Ok(next_pc)
-        }
+        let cost = ops.len().max(1) as i32;
+        let (next_pc, _, _) = self.execute_block_hybrid_with_cost(
+            state,
+            entry_pc,
+            ops,
+            fallthrough_pc,
+            cost,
+            cycle_budget,
+        )?;
+        Ok(next_pc)
     }
 
     /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
@@ -215,17 +265,18 @@ impl JitSession {
         self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
     }
 
-    /// Execute an already-compiled TB without re-lifting guest bytes through SLEIGH.
-    /// Returns `Some((fallthrough_pc, insn_count))` on cache hit.
+    /// Execute an already-compiled TB (including direct self-loops and chained
+    /// successor TBs) without re-lifting guest bytes through SLEIGH.
+    /// Returns `Some((exit_pc, cycles_consumed))` whenever at least one TB ran.
     pub fn try_run_cached_tb(
         &mut self,
         state: &mut MachineState,
         entry_pc: u64,
         cycle_budget: i64,
     ) -> Result<Option<(u64, u64)>, JitEngineError> {
-        let Some(&(fallthrough_pc, insn_count)) = self.tb_meta.get(&entry_pc) else {
+        if !self.tb_meta.contains_key(&entry_pc) {
             return Ok(None);
-        };
+        }
         if !self.engine.has_block(entry_pc) {
             self.tb_meta.remove(&entry_pc);
             return Ok(None);
@@ -235,10 +286,8 @@ impl JitSession {
         self.sync_regs_to_ctx(state, &mut ctx);
         let reason = self.engine.run_block(entry_pc, &mut ctx)?;
         self.sync_ctx_to_regs(&ctx, state);
-        if matches!(
-            reason,
-            JitExitReason::Fallback | JitExitReason::BudgetExhausted
-        ) {
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        if reason == JitExitReason::Fallback || consumed == 0 {
             if reason == JitExitReason::Fallback {
                 self.fallback_exits += 1;
             } else {
@@ -246,9 +295,13 @@ impl JitSession {
             }
             return Ok(None);
         }
-        self.branch_exits += 1;
+        if reason == JitExitReason::BudgetExhausted {
+            self.budget_exits += 1;
+        } else {
+            self.branch_exits += 1;
+        }
         self.relifts_skipped = self.relifts_skipped.saturating_add(1);
-        Ok(Some((fallthrough_pc, insn_count)))
+        Ok(Some((ctx.exit_pc, consumed)))
     }
 
     /// Flush all compiled blocks, IBTC pointers, SoftTLB entries, and hit counts

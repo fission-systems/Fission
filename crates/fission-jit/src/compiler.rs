@@ -254,11 +254,16 @@ impl BlockCompiler {
             epilogue_jumps.push(self.emitter.jmp_rel32_patchable());
         }
 
-        // Budget-exhausted exit stub.
+        // Budget-exhausted exit stub: restore unexecuted block's cycle cost so
+        // `initial_budget - ctx.remaining_cycles` is exact across chained TBs.
         if !budget_exits.is_empty() {
             let budget_pos = self.emitter.position();
             for p in budget_exits.drain(..) {
                 self.emitter.patch_rel32(p, budget_pos);
+            }
+            if cycle_cost > 0 {
+                self.emitter
+                    .add_mem64_imm32(Gpr::R15, offset::REMAINING_CYCLES, cycle_cost);
             }
             self.emit_exit_imm(entry_pc, JitExitReason::BudgetExhausted, 0);
         }

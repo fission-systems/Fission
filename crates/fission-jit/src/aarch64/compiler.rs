@@ -56,15 +56,16 @@ impl A64BlockCompiler {
 
         let chain_entry_offset = self.emitter.position();
 
-        // Cycle-budget preemption check.
+        // Cycle-budget preemption check (store deferred past b.le so
+        // `initial_budget - ctx.remaining_cycles` stays exact across chained TBs).
         if cycle_cost > 0 {
             self.emitter
                 .ldr_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
             self.emitter
                 .subs_imm12(A64Reg::X9, A64Reg::X9, cycle_cost as u32);
+            budget_exits.push(self.emitter.b_cond_patchable(A64Cond::Le));
             self.emitter
                 .str_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
-            budget_exits.push(self.emitter.b_cond_patchable(A64Cond::Le));
         }
 
         let mut ops_compiled = 0usize;
