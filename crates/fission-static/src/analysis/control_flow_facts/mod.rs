@@ -751,29 +751,29 @@ struct CachedNoReturnTargets {
 static NORETURN_TARGETS_CACHE: OnceLock<Mutex<LruCache<String, CachedNoReturnTargets>>> =
     OnceLock::new();
 
-/// OS-level syscall numbers that never return when executed directly with a
-/// statically known syscall-number register.
+/// The system calls that never return on the operating system `binary` is
+/// for, or `None` where that is not known.
 ///
-/// For Linux x86-64 ELF binaries, `exit` (60) and `exit_group` (231) terminate
-/// the calling thread/process and never return to the following byte.
+/// The numbers are the operating system's own: 60 and 231 end the thread or
+/// process on x86-64 Linux, and return on the BSDs, whose programs are ELF
+/// images too.
 fn noreturn_syscall_for(
     binary: &LoadedBinary,
 ) -> Option<fission_sleigh::runtime::NoreturnSyscallSpec> {
-    if !fission_core::core::ghidra_no_return::binary_format_to_ghidra_format(&binary.inner().format)
-        .is_some_and(|fmt| fmt == fission_core::core::ghidra_no_return::GHIDRA_FORMAT_ELF)
-    {
+    let is_x86_64 = binary
+        .load_spec()?
+        .pair
+        .language_id
+        .0
+        .starts_with("x86:LE:64:");
+    if !is_x86_64 || !fission_knowledge::elf_is_linux_program(binary.inner().data.as_slice()) {
         return None;
     }
-    let spec = binary.load_spec()?;
-    if spec.pair.language_id.0.starts_with("x86:LE:64:") {
-        Some(fission_sleigh::runtime::NoreturnSyscallSpec {
-            nr_reg_offset: 0x0, // RAX in x86-64 SLEIGH register space
-            nr_reg_size: 8,
-            numbers: vec![60, 231], // exit, exit_group
-        })
-    } else {
-        None
-    }
+    Some(fission_sleigh::runtime::NoreturnSyscallSpec {
+        nr_reg_offset: 0x0, // RAX in x86-64 SLEIGH register space
+        nr_reg_size: 8,
+        numbers: vec![60, 231], // exit, exit_group
+    })
 }
 
 /// The entries [`no_return_functions_for`](crate::analysis::noreturn::no_return_functions_for)
