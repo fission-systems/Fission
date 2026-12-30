@@ -411,24 +411,33 @@ impl NvmeController {
         }
     }
 
+    fn apply_cc(&mut self, value: u32) {
+        let was_enabled = (self.cc & 1) != 0;
+        self.cc = value;
+        let now_enabled = (value & 1) != 0;
+        if now_enabled && !was_enabled {
+            self.csts = 1; // RDY (clears prior SHST)
+            self.asq.size = ((self.aqa & 0x0FFF) as u16).saturating_add(1);
+            self.acq.size = (((self.aqa >> 16) & 0x0FFF) as u16).saturating_add(1);
+            self.acq.phase = true;
+        } else if !now_enabled && was_enabled {
+            self.csts = 0;
+            self.reset_queues();
+        }
+        // NVMe 1.4 §3.1.5 / §7.6.2: SHN (bits 15:14) != 0 triggers shutdown
+        // processing and completes immediately with CSTS.SHST (bits 3:2) = 2.
+        let shn = (value >> 14) & 0x03;
+        if shn == 1 || shn == 2 {
+            let _ = self.disk.flush();
+            self.csts = (self.csts & !(0x03 << 2)) | (0x02 << 2);
+        }
+    }
+
     fn write_reg32(&mut self, offset: u64, value: u32) {
         match offset {
             REG_INTMS => self.int_mask |= value,
             REG_INTMC => self.int_mask &= !value,
-            REG_CC => {
-                let was_enabled = (self.cc & 1) != 0;
-                self.cc = value;
-                let now_enabled = (value & 1) != 0;
-                if now_enabled && !was_enabled {
-                    self.csts = 1; // RDY
-                    self.asq.size = ((self.aqa & 0x0FFF) as u16).saturating_add(1);
-                    self.acq.size = (((self.aqa >> 16) & 0x0FFF) as u16).saturating_add(1);
-                    self.acq.phase = true;
-                } else if !now_enabled && was_enabled {
-                    self.csts = 0;
-                    self.reset_queues();
-                }
-            }
+            REG_CC => self.apply_cc(value),
             REG_AQA => self.aqa = value,
             REG_ASQ_LO => self.asq.base = (self.asq.base & !0xFFFF_FFFF) | u64::from(value),
             REG_ASQ_HI => self.asq.base = (self.asq.base & 0xFFFF_FFFF) | (u64::from(value) << 32),
@@ -689,5 +698,27 @@ mod tests {
         );
         assert_eq!(m.bus.read_phys_u32(NVME_DEFAULT_BASE + REG_VS), 0x0001_0400);
         assert_eq!(m.bus.read_phys_u32(AHCI_DEFAULT_BASE + 0x10), 0x0001_0301);
+    }
+
+    #[test]
+    fn nvme_cc_shn_flushes_and_sets_csts_shst_complete() {
+        let mut nvme = NvmeController::new(Box::new(MemoryDisk::new(32)), 11);
+        nvme.mmio_write(REG_AQA, 4, 0x0007_0007);
+        nvme.mmio_write(REG_CC, 4, 1); // EN=1
+        assert_eq!(nvme.mmio_read(REG_CSTS, 4), 1);
+
+        // Normal shutdown notification (SHN = 0b01 << 14).
+        nvme.mmio_write(REG_CC, 4, 1 | (1 << 14));
+        assert_eq!((nvme.mmio_read(REG_CSTS, 4) >> 2) & 0x03, 0x02);
+
+        // Disabling then re-enabling clears SHST back to 0.
+        nvme.mmio_write(REG_CC, 4, 0);
+        assert_eq!(nvme.mmio_read(REG_CSTS, 4), 0);
+        nvme.mmio_write(REG_CC, 4, 1);
+        assert_eq!(nvme.mmio_read(REG_CSTS, 4), 1);
+
+        // Abrupt shutdown notification (SHN = 0b10 << 14) also completes.
+        nvme.mmio_write(REG_CC, 4, 1 | (2 << 14));
+        assert_eq!((nvme.mmio_read(REG_CSTS, 4) >> 2) & 0x03, 0x02);
     }
 }
