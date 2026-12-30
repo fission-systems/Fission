@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-boot-data.v1.schema.json",
+  "title": "fission_cli boot data (v1)",
+  "description": "Outcome of booting a guest OS or firmware image (UEFI disk/PE32+, Linux bzImage, or Multiboot1) on PcMachine::standard_modern.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "boot_path",
+    "console_output",
+    "entry_pc",
+    "instructions",
+    "interrupts_delivered",
+    "jit_blocks_run",
+    "jit_compiled",
+    "kind",
+    "powered_off",
+    "reset_requested",
+    "serial_output",
+    "triple_faulted",
+    "uefi_calls"
+  ],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["auto", "uefi-disk", "uefi-pe", "bzimage", "multiboot1"]
+    },
+    "entry_pc": {
+      "type": "string"
+    },
+    "instructions": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "interrupts_delivered": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uefi_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "jit_blocks_run": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "powered_off": {
+      "type": "boolean"
+    },
+    "reset_requested": {
+      "type": "boolean"
+    },
+    "triple_faulted": {
+      "type": "boolean"
+    },
+    "serial_output": {
+      "type": "string"
+    },
+    "console_output": {
+      "type": "string"
+    },
+    "boot_path": {
+      "type": ["string", "null"]
+    },
+    "jit_compiled": {
+      "type": "boolean"
+    }
+  }
+}

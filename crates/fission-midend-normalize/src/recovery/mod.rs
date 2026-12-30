@@ -3,6 +3,9 @@
 mod flag_recovery;
 mod for_loops;
 mod iv_recovery;
+#[cfg(test)]
+mod join_coalescing_tests;
+mod join_index;
 mod phi_recovery;
 mod variable_merge;
 mod variable_split;
