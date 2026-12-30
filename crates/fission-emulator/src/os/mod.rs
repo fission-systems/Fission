@@ -3,6 +3,7 @@ pub mod env;
 pub mod format;
 pub mod linux;
 pub mod procedure;
+pub mod scan;
 pub mod vfs;
 pub mod windows;
 
