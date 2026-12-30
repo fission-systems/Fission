@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 fission-pcode-ir = { path = "../fission-pcode-ir" }
+fission-workspace-hack = { path = "../fission-workspace-hack" }
 thiserror = "2.0"
 
 [lints]
