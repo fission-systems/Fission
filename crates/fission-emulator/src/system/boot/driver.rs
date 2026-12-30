@@ -424,4 +424,130 @@ mod tests {
         assert!(mb_report.stats.powered_off);
         assert_eq!(mb_report.stats.serial_output, b"M");
     }
+
+    #[test]
+    fn driver_boots_clang_uefi_pe_and_gpt_disk_with_jit_if_available() {
+        use std::process::Command;
+
+        let tool_ok = |name: &str| {
+            Command::new(name)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !tool_ok("clang") || !tool_ok("lld-link") {
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("fission_drv_uefi_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let c_path = dir.join("drv.c");
+        let obj_path = dir.join("drv.obj");
+        let efi_path = dir.join("drv.efi");
+        let src = r#"
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+typedef uint64_t EFI_STATUS;
+typedef void* EFI_HANDLE;
+typedef struct { uint64_t Sig; uint32_t Rev; uint32_t HdrSz; uint32_t Crc; uint32_t Res; } EFI_TABLE_HEADER;
+typedef struct STO { EFI_STATUS (*Reset)(struct STO*, uint8_t); EFI_STATUS (*OutputString)(struct STO*, uint16_t*); } STO;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint64_t (*RaiseTPL)(uint64_t);
+    void (*RestoreTPL)(uint64_t);
+    EFI_STATUS (*AllocatePages)(uint32_t, uint32_t, uint64_t, uint64_t*);
+    EFI_STATUS (*FreePages)(uint64_t, uint64_t);
+    EFI_STATUS (*GetMemoryMap)(uint64_t*, void*, uint64_t*, uint64_t*, uint32_t*);
+    EFI_STATUS (*AllocatePool)(uint32_t, uint64_t, void**);
+    EFI_STATUS (*FreePool)(void*);
+    uint64_t _pad1[19];
+    EFI_STATUS (*ExitBootServices)(EFI_HANDLE, uint64_t);
+} EFI_BOOT_SERVICES;
+typedef struct { EFI_TABLE_HEADER Hdr; uint64_t _pad[10]; void (*ResetSystem)(uint32_t, EFI_STATUS, uint64_t, void*); } EFI_RUNTIME_SERVICES;
+typedef struct {
+    EFI_TABLE_HEADER Hdr;
+    uint16_t *Vendor; uint32_t Rev;
+    EFI_HANDLE InH; void *ConIn;
+    EFI_HANDLE OutH; STO *ConOut;
+    EFI_HANDLE ErrH; STO *StdErr;
+    EFI_RUNTIME_SERVICES *RT;
+    EFI_BOOT_SERVICES *BS;
+} EFI_SYSTEM_TABLE;
+static uint16_t g_msg[] = u"DRV EFI OK\n";
+uint16_t *g_msg_ptr = g_msg;
+EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
+    (void)img;
+    // Exercise a hot loop + UEFI ConOut + ResetSystem(EfiResetShutdown) under JIT.
+    volatile uint64_t acc = 0;
+    for (uint64_t i = 0; i < 64; i++) acc += (i * 3) ^ 5;
+    if (acc == 0) return 1;
+    st->ConOut->OutputString(st->ConOut, g_msg_ptr);
+    st->RT->ResetSystem(2, 0, 0, 0);
+    return 0;
+}
+"#;
+        std::fs::write(&c_path, src).unwrap();
+        let cc = Command::new("clang")
+            .args([
+                "-target",
+                "x86_64-unknown-windows",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-mno-red-zone",
+                "-O2",
+                "-c",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            cc.status.success(),
+            "clang failed: {}",
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let ld = Command::new("lld-link")
+            .args([
+                "/subsystem:efi_application",
+                "/entry:efi_main",
+                "/nodefaultlib",
+            ])
+            .arg(format!("/out:{}", efi_path.display()))
+            .arg(&obj_path)
+            .output()
+            .unwrap();
+        assert!(
+            ld.status.success(),
+            "lld-link failed: {}",
+            String::from_utf8_lossy(&ld.stderr)
+        );
+        let efi_bytes = std::fs::read(&efi_path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 1) Standalone PE32+ through boot_system_bytes with JIT enabled.
+        let cfg = SystemBootConfig {
+            ram_bytes: 16 * 1024 * 1024,
+            max_steps: 2000,
+            use_jit: true,
+            jit_hot_threshold: 2,
+            ..Default::default()
+        };
+        let pe_report = boot_system_bytes(&efi_bytes, &cfg).unwrap();
+        assert_eq!(pe_report.kind, SystemBootKind::UefiPe);
+        assert!(pe_report.stats.powered_off, "pe_report={pe_report:?}");
+        assert_eq!(pe_report.console_output, "DRV EFI OK\n");
+        assert_eq!(pe_report.stats.uefi_calls, 2);
+
+        // 2) Same real clang PE32+ packaged inside a GPT+FAT32 ESP disk image.
+        let disk = crate::system::boot::esp::build_synthetic_gpt_fat32_disk(&efi_bytes);
+        let disk_report = boot_system_bytes(&disk, &cfg).unwrap();
+        assert_eq!(disk_report.kind, SystemBootKind::UefiDisk);
+        assert!(disk_report.stats.powered_off, "disk_report={disk_report:?}");
+        assert_eq!(disk_report.console_output, "DRV EFI OK\n");
+        assert_eq!(disk_report.stats.uefi_calls, 2);
+        assert!(disk_report.boot_path.is_some());
+    }
 }

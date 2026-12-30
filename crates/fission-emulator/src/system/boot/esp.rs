@@ -423,6 +423,70 @@ pub fn prepare_uefi_disk_boot(
 }
 
 #[cfg(test)]
+pub(crate) fn build_synthetic_gpt_fat32_disk(pe_bytes: &[u8]) -> Vec<u8> {
+    let pe_clusters = pe_bytes.len().div_ceil(SECTOR_SIZE).max(1);
+    let total_sectors = (16 + pe_clusters).max(64);
+    let mut disk = vec![0u8; total_sectors * SECTOR_SIZE];
+    let esp_lba = 8usize;
+
+    let hdr = &mut disk[SECTOR_SIZE..2 * SECTOR_SIZE];
+    hdr[0..8].copy_from_slice(&GPT_SIGNATURE.to_le_bytes());
+    hdr[72..80].copy_from_slice(&2u64.to_le_bytes());
+    hdr[80..84].copy_from_slice(&4u32.to_le_bytes());
+    hdr[84..88].copy_from_slice(&128u32.to_le_bytes());
+
+    let ent0 = &mut disk[2 * SECTOR_SIZE..2 * SECTOR_SIZE + 128];
+    ent0[0..16].copy_from_slice(&EFI_SYSTEM_PARTITION_GUID);
+    ent0[32..40].copy_from_slice(&(esp_lba as u64).to_le_bytes());
+    ent0[40..48].copy_from_slice(&((total_sectors - 1) as u64).to_le_bytes());
+
+    let bpb = &mut disk[esp_lba * SECTOR_SIZE..(esp_lba + 1) * SECTOR_SIZE];
+    bpb[11..13].copy_from_slice(&512u16.to_le_bytes());
+    bpb[13] = 1;
+    bpb[14..16].copy_from_slice(&1u16.to_le_bytes());
+    bpb[16] = 1;
+    bpb[36..40].copy_from_slice(&1u32.to_le_bytes());
+    bpb[44..48].copy_from_slice(&2u32.to_le_bytes());
+    bpb[510] = 0x55;
+    bpb[511] = 0xAA;
+
+    let fat = &mut disk[(esp_lba + 1) * SECTOR_SIZE..(esp_lba + 2) * SECTOR_SIZE];
+    for (c, next) in [(2usize, 0x0FFF_FFFFu32), (3, 0x0FFF_FFFF), (4, 0x0FFF_FFFF)] {
+        fat[c * 4..c * 4 + 4].copy_from_slice(&next.to_le_bytes());
+    }
+    for i in 0..pe_clusters {
+        let cur = 5 + i;
+        let next = if i + 1 < pe_clusters {
+            (cur + 1) as u32
+        } else {
+            0x0FFF_FFFFu32
+        };
+        fat[cur * 4..cur * 4 + 4].copy_from_slice(&next.to_le_bytes());
+    }
+
+    let write_entry = |dst: &mut [u8], name83: &[u8; 11], attr: u8, cluster: u32, size: u32| {
+        dst[0..11].copy_from_slice(name83);
+        dst[11] = attr;
+        dst[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+        dst[26..28].copy_from_slice(&((cluster & 0xFFFF) as u16).to_le_bytes());
+        dst[28..32].copy_from_slice(&size.to_le_bytes());
+    };
+    let data_lba = esp_lba + 2;
+    let sec = |cluster: usize| (data_lba + (cluster - 2)) * SECTOR_SIZE;
+    write_entry(&mut disk[sec(2)..sec(2) + 32], b"EFI        ", 0x10, 3, 0);
+    write_entry(&mut disk[sec(3)..sec(3) + 32], b"BOOT       ", 0x10, 4, 0);
+    write_entry(
+        &mut disk[sec(4)..sec(4) + 32],
+        b"BOOTX64 EFI",
+        0x20,
+        5,
+        pe_bytes.len() as u32,
+    );
+    disk[sec(5)..sec(5) + pe_bytes.len()].copy_from_slice(pe_bytes);
+    disk
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::system::devices::MemoryDisk;
