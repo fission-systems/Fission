@@ -262,6 +262,12 @@ pub struct MemoryAccess {
 /// the guest made up is refused as an error instead of being allocated.
 pub const MAX_GUEST_BUFFER: usize = 1 << 30;
 
+/// Optional full-system memory backend intercepting guest RAM accesses.
+pub trait SystemRamAccess: Send + Sync {
+    fn read_ram(&self, addr: u64, buf: &mut [u8]) -> Result<()>;
+    fn write_ram(&self, addr: u64, data: &[u8]) -> Result<()>;
+}
+
 pub type MemoryAccessHook = std::sync::Arc<dyn Fn(&MemoryAccess) + Send + Sync>;
 
 /// The contents of RAM nobody mapped, byte by byte.
@@ -574,6 +580,11 @@ pub struct MachineState {
     #[serde(skip)]
     pub hooks: Vec<MemoryAccessHook>,
 
+    /// Optional full-system RAM/MMU/MMIO backend (`ADR 0043`). `None` for all
+    /// user-mode HLE runs so existing memory behavior and speed stay intact.
+    #[serde(skip)]
+    pub system_ram: Option<std::sync::Arc<dyn SystemRamAccess>>,
+
     /// What unmapped RAM holds. `None` (the default) leaves an access to an
     /// unmapped page a fault. See [`LazyMemory`].
     #[serde(skip)]
@@ -731,6 +742,7 @@ impl MachineState {
             spaces_layout: layout,
             enforce_page_faults: false,
             hooks: Vec::new(),
+            system_ram: None,
             lazy_memory: None,
             pie_placement: PiePlacement::default(),
             tracing_memory: false,
@@ -768,6 +780,7 @@ impl MachineState {
             spaces_layout,
             enforce_page_faults,
             hooks: _,
+            system_ram: _,
             lazy_memory,
             pie_placement,
             tracing_memory,
@@ -891,6 +904,11 @@ impl MachineState {
         {
             self.unique_file.read(addr, buf);
             return Ok(());
+        }
+        if space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            return sys.read_ram(addr, buf);
         }
         self.check_ram_access(
             space_id,
@@ -1182,6 +1200,13 @@ impl MachineState {
             self.unique_file.read(addr, &mut out);
             return Ok(out);
         }
+        if space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            let mut out = vec![0; size];
+            sys.read_ram(addr, &mut out)?;
+            return Ok(out);
+        }
         if let Some(space) = self.spaces.get(&space_id) {
             space.read(addr, size)
         } else {
@@ -1224,6 +1249,13 @@ impl MachineState {
     ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
+        }
+
+        if guest_write
+            && space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            return sys.write_ram(addr, data);
         }
 
         self.check_ram_access(
