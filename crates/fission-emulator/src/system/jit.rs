@@ -18,25 +18,53 @@ use crate::system::bus::SystemBus;
 
 /// Safe [`JitIoBus`] adapter routing out-of-RAM JIT MMIO accesses directly into
 /// [`SystemBus`] without ever caching them in `SoftTlb`.
-pub struct SystemBusJitIo<'a>(pub &'a mut SystemBus);
+pub struct SystemBusJitIo<'a> {
+    pub bus: &'a mut SystemBus,
+    code_bounds: Option<(u64, u64)>,
+    pub smc_detected: bool,
+}
+
+impl<'a> SystemBusJitIo<'a> {
+    pub fn new(bus: &'a mut SystemBus) -> Self {
+        Self {
+            bus,
+            code_bounds: None,
+            smc_detected: false,
+        }
+    }
+
+    pub fn with_code_bounds(bus: &'a mut SystemBus, code_bounds: Option<(u64, u64)>) -> Self {
+        Self {
+            bus,
+            code_bounds,
+            smc_detected: false,
+        }
+    }
+}
 
 impl JitIoBus for SystemBusJitIo<'_> {
     fn mmio_read(&mut self, addr: u64, size: u8) -> u64 {
         match size {
-            1 => u64::from(self.0.read_phys_u8(addr)),
-            2 => u64::from(self.0.read_phys_u16(addr)),
-            4 => u64::from(self.0.read_phys_u32(addr)),
-            8 => self.0.read_phys_u64(addr),
+            1 => u64::from(self.bus.read_phys_u8(addr)),
+            2 => u64::from(self.bus.read_phys_u16(addr)),
+            4 => u64::from(self.bus.read_phys_u32(addr)),
+            8 => self.bus.read_phys_u64(addr),
             _ => 0,
         }
     }
 
     fn mmio_write(&mut self, addr: u64, size: u8, value: u64) {
+        if let Some((lo, hi)) = self.code_bounds {
+            let end = addr.saturating_add(u64::from(size));
+            if addr < hi && end > lo {
+                self.smc_detected = true;
+            }
+        }
         match size {
-            1 => self.0.write_phys_u8(addr, value as u8),
-            2 => self.0.write_phys_u16(addr, value as u16),
-            4 => self.0.write_phys_u32(addr, value as u32),
-            8 => self.0.write_phys_u64(addr, value),
+            1 => self.bus.write_phys_u8(addr, value as u8),
+            2 => self.bus.write_phys_u16(addr, value as u16),
+            4 => self.bus.write_phys_u32(addr, value as u32),
+            8 => self.bus.write_phys_u64(addr, value),
             _ => {}
         }
     }
@@ -98,12 +126,15 @@ pub struct JitSession {
     unique_maps: HashMap<u64, Vec<u64>>,
     /// Cached `(fallthrough_pc, insn_count)` per compiled TB so hot loops skip SLEIGH re-lifting.
     tb_meta: HashMap<u64, (u64, u64)>,
+    /// Bounding guest physical/virtual range `[lo, hi)` of installed TBs for O(1) SMC checks.
+    code_bounds: Option<(u64, u64)>,
     pub fallback_exits: u64,
     pub budget_exits: u64,
     pub branch_exits: u64,
     pub hybrid_ops_jit: u64,
     pub hybrid_ops_fallback: u64,
     pub relifts_skipped: u64,
+    pub smc_flushes: u64,
 }
 
 impl JitSession {
@@ -124,12 +155,14 @@ impl JitSession {
             unique_space,
             unique_maps: HashMap::new(),
             tb_meta: HashMap::new(),
+            code_bounds: None,
             fallback_exits: 0,
             budget_exits: 0,
             branch_exits: 0,
             hybrid_ops_jit: 0,
             hybrid_ops_fallback: 0,
             relifts_skipped: 0,
+            smc_flushes: 0,
         })
     }
 
@@ -290,6 +323,117 @@ impl JitSession {
     /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
     pub fn record_tb_meta(&mut self, entry_pc: u64, fallthrough_pc: u64, insn_count: u64) {
         self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
+        if fallthrough_pc > entry_pc {
+            self.code_bounds = Some(match self.code_bounds {
+                Some((lo, hi)) => (lo.min(entry_pc), hi.max(fallthrough_pc)),
+                None => (entry_pc, fallthrough_pc),
+            });
+        }
+    }
+
+    /// Execute an already-compiled TB over a live [`SystemBus`] (identity-mapped
+    /// RAM + MMIO) with zero SLEIGH re-lifting and O(1) self-modifying-code checks.
+    pub fn try_run_cached_tb_with_bus(
+        &mut self,
+        state: &mut MachineState,
+        bus: &mut SystemBus,
+        entry_pc: u64,
+        cycle_budget: i64,
+    ) -> Result<Option<(u64, u64)>, JitEngineError> {
+        if !self.tb_meta.contains_key(&entry_pc) {
+            return Ok(None);
+        }
+        if !self.engine.has_block(entry_pc) {
+            self.tb_meta.remove(&entry_pc);
+            return Ok(None);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        let mut io = SystemBusJitIo::with_code_bounds(bus, self.code_bounds);
+        let reason = self
+            .engine
+            .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
+        let smc = io.smc_detected;
+        self.sync_ctx_to_regs(&ctx, state);
+        if smc {
+            self.smc_flushes = self.smc_flushes.saturating_add(1);
+            self.flush_all()?;
+        }
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        if reason == JitExitReason::Fallback || consumed == 0 {
+            if reason == JitExitReason::Fallback {
+                self.fallback_exits += 1;
+            } else {
+                self.budget_exits += 1;
+            }
+            return Ok(None);
+        }
+        if reason == JitExitReason::BudgetExhausted {
+            self.budget_exits += 1;
+        } else {
+            self.branch_exits += 1;
+        }
+        self.relifts_skipped = self.relifts_skipped.saturating_add(1);
+        Ok(Some((ctx.exit_pc, consumed)))
+    }
+
+    /// Compile and run one TB with an explicit `cycle_cost` directly against a
+    /// live [`SystemBus`] (no flat RAM copy required; every `Load`/`Store` sees
+    /// live RAM/ROM/MMIO and triggers O(1) SMC flush on writes into compiled code).
+    pub fn execute_block_with_bus_and_cost(
+        &mut self,
+        state: &mut MachineState,
+        bus: &mut SystemBus,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+        cycle_budget: i64,
+    ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
+        if !self.engine.has_block(entry_pc) {
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let cost = cycle_cost.max(1);
+            self.engine
+                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            self.unique_maps.insert(entry_pc, reverse);
+        }
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = cycle_budget;
+        self.sync_regs_to_ctx(state, &mut ctx);
+        let bounds = match (self.code_bounds, fallthrough_pc > entry_pc) {
+            (Some((lo, hi)), true) => Some((lo.min(entry_pc), hi.max(fallthrough_pc))),
+            (None, true) => Some((entry_pc, fallthrough_pc)),
+            (existing, false) => existing,
+        };
+        let mut io = SystemBusJitIo::with_code_bounds(bus, bounds);
+        let reason = self
+            .engine
+            .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
+        let smc = io.smc_detected;
+        self.sync_ctx_to_regs(&ctx, state);
+        if reason == JitExitReason::Fallback
+            && let Some(reverse) = self.unique_maps.get(&entry_pc)
+        {
+            for (slot, &orig_off) in reverse.iter().enumerate() {
+                let _ = state.write_space(
+                    self.unique_space,
+                    orig_off,
+                    &ctx.uniques[slot].to_le_bytes(),
+                );
+            }
+        }
+        if smc {
+            self.smc_flushes = self.smc_flushes.saturating_add(1);
+            self.flush_all()?;
+        }
+        match reason {
+            JitExitReason::Fallback => self.fallback_exits += 1,
+            JitExitReason::BudgetExhausted => self.budget_exits += 1,
+            JitExitReason::Branch | JitExitReason::Indirect => self.branch_exits += 1,
+        }
+        let consumed = cycle_budget.saturating_sub(ctx.remaining_cycles).max(0) as u64;
+        Ok((reason, ctx.exit_pc, ctx.exit_op_index, consumed))
     }
 
     /// Execute an already-compiled TB (including direct self-loops and chained
@@ -354,7 +498,7 @@ impl JitSession {
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
-        let mut io = SystemBusJitIo(bus);
+        let mut io = SystemBusJitIo::new(bus);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, ram, &mut io)?;
@@ -385,6 +529,7 @@ impl JitSession {
         self.hit_counts.clear();
         self.unique_maps.clear();
         self.tb_meta.clear();
+        self.code_bounds = None;
         self.engine.flush_all()?;
         Ok(())
     }

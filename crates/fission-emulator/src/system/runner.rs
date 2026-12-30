@@ -333,13 +333,31 @@ impl SystemRunner {
                             emu.observers.is_empty(),
                         ) {
                         const JIT_CYCLE_BUDGET: i64 = 4096;
+                        let allow_bus_mem = emu.state.system_ram.is_some()
+                            && (self
+                                .machine
+                                .lock()
+                                .expect("PcMachine lock poisoned")
+                                .cpu
+                                .cr0
+                                & crate::system::x86::cr0::PG)
+                                == 0;
                         let mut session = jit_arc.lock().expect("JitSession lock poisoned");
                         let start_pc = emu.pc;
                         // Fast path: execute already-compiled TB (including direct self-loops
                         // and chained successor TBs) with zero SLEIGH re-lifting.
-                        if let Ok(Some((next_pc, insns_run))) =
+                        let cached_res = if allow_bus_mem {
+                            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                            session.try_run_cached_tb_with_bus(
+                                &mut emu.state,
+                                &mut m.bus,
+                                start_pc,
+                                JIT_CYCLE_BUDGET,
+                            )
+                        } else {
                             session.try_run_cached_tb(&mut emu.state, start_pc, JIT_CYCLE_BUDGET)
-                        {
+                        };
+                        if let Ok(Some((next_pc, insns_run))) = cached_res {
                             emu.pc = next_pc;
                             stats.instructions = stats.instructions.saturating_add(insns_run);
                             stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
@@ -389,9 +407,12 @@ impl SystemRunner {
                                             | fission_pcode_ir::ir::PcodeOpcode::Call
                                             | fission_pcode_ir::ir::PcodeOpcode::CallInd
                                             | fission_pcode_ir::ir::PcodeOpcode::CallOther
-                                            | fission_pcode_ir::ir::PcodeOpcode::Load
-                                            | fission_pcode_ir::ir::PcodeOpcode::Store
-                                    )
+                                    ) || (!allow_bus_mem
+                                        && matches!(
+                                            op.opcode,
+                                            fission_pcode_ir::ir::PcodeOpcode::Load
+                                                | fission_pcode_ir::ir::PcodeOpcode::Store
+                                        ))
                                 });
                                 if unsafe_for_tb {
                                     break;
@@ -426,8 +447,24 @@ impl SystemRunner {
                             }
                             if insn_count > 0 {
                                 let prev_fb = session.fallback_exits;
-                                if let Ok((next_pc, insns_run, _reason)) = session
-                                    .execute_block_hybrid_with_cost(
+                                let run_res = if allow_bus_mem {
+                                    let mut m =
+                                        self.machine.lock().expect("PcMachine lock poisoned");
+                                    session
+                                        .execute_block_with_bus_and_cost(
+                                            &mut emu.state,
+                                            &mut m.bus,
+                                            start_pc,
+                                            &tb_ops,
+                                            cur_pc,
+                                            insn_count as i32,
+                                            JIT_CYCLE_BUDGET,
+                                        )
+                                        .map(|(reason, next_pc, _op_idx, consumed)| {
+                                            (next_pc, consumed, reason)
+                                        })
+                                } else {
+                                    session.execute_block_hybrid_with_cost(
                                         &mut emu.state,
                                         start_pc,
                                         &tb_ops,
@@ -435,6 +472,10 @@ impl SystemRunner {
                                         insn_count as i32,
                                         JIT_CYCLE_BUDGET,
                                     )
+                                };
+                                if let Ok((next_pc, insns_run, reason)) = run_res
+                                    && (reason != fission_jit::JitExitReason::Fallback
+                                        || !allow_bus_mem)
                                 {
                                     if session.engine.has_block(start_pc)
                                         && session.fallback_exits == prev_fb
@@ -1700,5 +1741,112 @@ mod tests {
         assert_eq!(stats.instructions, 400_006);
         assert!(stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 120);
         assert!(session.lock().unwrap().engine.links_patched() >= 1);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_accelerates_identity_mapped_ram_copy_checksum_loop() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Real x86-64 RAM copy + checksum loop (like UEFI CopyMem/CRC32) running
+        // over `SystemBus` with `CR0.PG = 0` so Load/Store stay INSIDE the JIT TB:
+        //   mov esi, 0x300000
+        //   mov edi, 0x320000
+        //   mov ecx, 2000
+        //   xor r10d, r10d
+        // loop:
+        //   mov r8, [rsi]
+        //   add r10, r8
+        //   mov [rdi], r8
+        //   add rsi, 8
+        //   add rdi, 8
+        //   dec rcx
+        //   jnz loop
+        //   mov dx, 0x604; mov ax, 0x2000; out dx, ax; hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xBE, 0x00, 0x00, 0x30, 0x00,             // mov esi, 0x300000
+            0xBF, 0x00, 0x00, 0x32, 0x00,             // mov edi, 0x320000
+            0xB9, 0xD0, 0x07, 0x00, 0x00,             // mov ecx, 2000
+            0x45, 0x31, 0xD2,                         // xor r10d, r10d
+            // loop @ +18:
+            0x4C, 0x8B, 0x06,                         // mov r8, [rsi]
+            0x4D, 0x01, 0xC2,                         // add r10, r8
+            0x4C, 0x89, 0x07,                         // mov [rdi], r8
+            0x48, 0x83, 0xC6, 0x08,                   // add rsi, 8
+            0x48, 0x83, 0xC7, 0x08,                   // add rdi, 8
+            0x48, 0xFF, 0xC9,                         // dec rcx
+            0x75, 0xEA,                               // jnz -22
+            0x66, 0xBA, 0x04, 0x06,                   // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                   // mov ax, 0x2000
+            0x66, 0xEF,                               // out dx, ax
+            0xF4,                                     // hlt
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        let mut expected_sum = 0u64;
+        for i in 0..2000u64 {
+            let v = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ 0x55AA_33CC;
+            machine.bus.write_phys_u64(0x30_0000 + i * 8, v);
+            expected_sum = expected_sum.wrapping_add(v);
+        }
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("memjit.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 2).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        assert_eq!(emu.read_register_u64("R10").unwrap(), expected_sum);
+        assert!(
+            stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 20,
+            "expected native self-chained memory loop in <=20 bursts (got {})",
+            stats.jit_blocks_run
+        );
+        let mut m = shared.lock().unwrap();
+        for i in [0u64, 1, 777, 1999] {
+            let want = (i.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ 0x55AA_33CC;
+            assert_eq!(m.bus.read_phys_u64(0x32_0000 + i * 8), want);
+        }
+        assert_eq!(session.lock().unwrap().smc_flushes, 0);
     }
 }
