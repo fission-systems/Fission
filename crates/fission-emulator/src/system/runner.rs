@@ -331,9 +331,7 @@ impl SystemRunner {
                         && JitSession::can_accelerate(
                             emu.shadow_mode == crate::observe::ShadowMode::Off,
                             emu.observers.is_empty(),
-                        )
-                        && emu.state.system_ram.is_none()
-                    {
+                        ) {
                         const JIT_CYCLE_BUDGET: i64 = 4096;
                         let mut session = jit_arc.lock().expect("JitSession lock poisoned");
                         let start_pc = emu.pc;
@@ -351,13 +349,20 @@ impl SystemRunner {
                             // Lift a multi-instruction basic block (up to 32 insns),
                             // allowing a trailing direct Branch/CBranch so hot loops
                             // self-chain natively inside the executable slab.
+                            // Speculative peeking stays within the current 4 KiB page and
+                            // clears `last_page_fault` so it never triggers a spurious #PF.
                             const MAX_TB_INSNS: u64 = 32;
                             let mut tb_ops = Vec::new();
                             let mut cur_pc = start_pc;
                             let mut insn_count = 0u64;
                             while insn_count < MAX_TB_INSNS {
-                                let Ok(bytes) = emu.state.read_space_readonly(ram, cur_pc, 15)
-                                else {
+                                let avail = (4096 - (cur_pc & 0x0FFF)).min(15) as usize;
+                                let read = emu.state.read_space_readonly(ram, cur_pc, avail);
+                                self.machine
+                                    .lock()
+                                    .expect("PcMachine lock poisoned")
+                                    .last_page_fault = None;
+                                let Ok(bytes) = read else {
                                     break;
                                 };
                                 if matches!(bytes.first(), Some(0xF4 | 0xFA | 0xFB | 0xCF))
@@ -1606,5 +1611,94 @@ mod tests {
         assert_eq!(emu.read_register_u64("R15").unwrap(), 0); // #PF not-present read error code
         assert_eq!(emu.read_register_u64("R8").unwrap(), 0xCAFE_BABE);
         assert_eq!(shared.lock().unwrap().cpu.cr2, 0x0020_0000);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_accelerates_paged_system_ram_guest() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Real 100k-iteration x86-64 loop running over `SystemBusRamAdapter` with
+        // active 4-level PML4 2 MiB huge-page paging (`CR0.PG=1`).
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+            0xBB, 0x07, 0x00, 0x00, 0x00,             // mov ebx, 7
+            0xB9, 0xA0, 0x86, 0x01, 0x00,             // mov ecx, 100_000
+            // loop @ +15:
+            0x48, 0x01, 0xD8,                         // add rax, rbx
+            0x48, 0x83, 0xF0, 0x03,                   // xor rax, 3
+            0x48, 0xFF, 0xC9,                         // dec rcx
+            0x75, 0xF4,                               // jnz -12
+            0x66, 0xBA, 0x04, 0x06,                   // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                   // mov ax, 0x2000
+            0x66, 0xEF,                               // out dx, ax
+            0xF4,                                     // hlt
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        machine.bus.write_phys_u64(pd, 0x0000_0000 | 0x83);
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        machine.cpu = crate::system::x86::X86SystemState::long_mode_flat(pml4);
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("sysjit.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 2).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 2000)
+            .unwrap();
+
+        assert!(stats.powered_off);
+        let mut expected_rax = 1u64;
+        for _ in 0..100_000 {
+            expected_rax = expected_rax.wrapping_add(7) ^ 3;
+        }
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        assert_eq!(
+            emu.read_register_u64("RAX").unwrap(),
+            (expected_rax & !0xFFFF) | 0x2000
+        );
+        assert_eq!(stats.instructions, 400_006);
+        assert!(stats.jit_blocks_run > 0 && stats.jit_blocks_run <= 120);
+        assert!(session.lock().unwrap().engine.links_patched() >= 1);
     }
 }
