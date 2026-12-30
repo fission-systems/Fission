@@ -351,3 +351,8 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "avr8_flags_stack_and_fmul"
+form = "in-place"
+args = ["Atmel/avr8.sinc"]

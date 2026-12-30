@@ -1515,8 +1515,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc",
-      "sha256": "cc1c3c6e82fb3a61759dc4e7723307e25a1efa89cbe94126074e975380d25a77",
-      "size": 36286,
+      "sha256": "81764d738a48dc8e5e307598661f0077596d28d9483bf7e3997a252a7f80c0df",
+      "size": 38320,
       "source_path": "crates/fission-sleigh/specs/languages/Atmel/avr8.sinc"
     },
     {
