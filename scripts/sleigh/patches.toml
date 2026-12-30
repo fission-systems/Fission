@@ -426,6 +426,11 @@ form = "in-place"
 args = ["FRV/frv.slaspec"]
 
 [[patch]]
-id = "ft32_bins_flip"
+id = "8085_borrow_compare"
 form = "in-place"
-args = ["FT32/ft32.slaspec"]
+args = ["8085/8085.slaspec"]
+
+[[patch]]
+id = "m68hc11_brset_compare"
+form = "in-place"
+args = ["M6800/mc68hc11.sinc"]

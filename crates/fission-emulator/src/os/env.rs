@@ -380,9 +380,23 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
 ///   marker with no operands and no output; the termination is the `return`
 ///   that follows it, so there is nothing for the userop itself to do.
+/// - FT32 `bit_insert` and `flip` compute a value ([`ft32_bit_insert`],
+///   [`ft32_flip`]). They stay user operations because the p-code of a `flip`
+///   is five mask-and-shift steps that nothing reads back as one operation.
 fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     if emu.arch.name.starts_with("21264:") && answer_alpha_userop(emu, name, inputs) {
         return true;
+    }
+    if emu.arch.name.starts_with("ft32:") {
+        if let ("bit_insert" | "flip", &[value, operand]) = (name, inputs) {
+            let answer = if name == "flip" {
+                ft32_flip
+            } else {
+                ft32_bit_insert
+            };
+            emu.callother_result = u64::from(answer(value as u32, operand as u32));
+            return true;
+        }
     }
     if name == "stop" && emu.arch.name.starts_with("EVM:") {
         emu.callother_result = 0;
@@ -413,6 +427,37 @@ fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u
         }
     }
     false
+}
+
+/// FT32 `bins`: the bits of `operand` above bit 9 go into `value` at the
+/// position in bits 0-4, at the width in bits 5-8 (0 means 16).
+fn ft32_bit_insert(value: u32, operand: u32) -> u32 {
+    let width = match (operand >> 5) & 0xf {
+        0 => 16,
+        width => width,
+    };
+    let position = operand & 0x1f;
+    let mask = ((1 << width) - 1) << position;
+    (value & !mask) | (((operand >> 10) << position) & mask)
+}
+
+/// FT32 `flip`: bit `n` of `operand` swaps the adjacent groups of `2^n` bits
+/// of `value`, so 31 reverses the bits and 24 the bytes.
+fn ft32_flip(value: u32, operand: u32) -> u32 {
+    const LOW_GROUPS: [u32; 5] = [
+        0x5555_5555,
+        0x3333_3333,
+        0x0f0f_0f0f,
+        0x00ff_00ff,
+        0x0000_ffff,
+    ];
+    let mut flipped = value;
+    for (n, low) in LOW_GROUPS.into_iter().enumerate() {
+        if operand & (1 << n) != 0 {
+            flipped = ((flipped & low) << (1 << n)) | ((flipped >> (1 << n)) & low);
+        }
+    }
+    flipped
 }
 
 /// The Alpha userops (`alpha.sinc`), per the Alpha Architecture Handbook.

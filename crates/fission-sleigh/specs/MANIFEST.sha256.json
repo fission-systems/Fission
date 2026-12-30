@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "409086f8f61df68ee81bea0dbde732769cb80447ca305d3731b7c5f725b6d8ea",
-      "size": 82530,
+      "sha256": "e953996a3648aad1af54b95858b28e4481cfcb7bbf8a3602ab8e3abacfb7958a",
+      "size": 82721,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "78cc09a63d72dd8d3319b52fad15f2decd8aad98c9ef8ffe83d0ad42490535d4",
+      "sha256": "da2a714f6ebaee11181ef3093ef6b12bff68390573aba23d900d92e7912500e2",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -477,8 +477,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/8085/8085.slaspec",
-      "sha256": "2fa3575f427b23e454675932c2f996cec2d48be4adfb1446a22bbb8362667b5e",
-      "size": 10566,
+      "sha256": "8a5433344a786dfd189cef9a691ed315e62e921d8a7cacd3d7164ff545a42855",
+      "size": 10690,
       "source_path": "crates/fission-sleigh/specs/languages/8085/8085.slaspec + local (scripts/sleigh/apply_8085_flags_psw_daa.py)"
     },
     {
@@ -2926,8 +2926,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/FT32/ft32.slaspec",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/FT32/data/languages/ft32.slaspec",
-      "sha256": "d1ee256b7b582a9d08d4598ca99e294fc95a45ee93dce9fcb5bded1c3546b64d",
-      "size": 13833
+      "sha256": "3741962f8fee35824bac2da265f3fcd4e357eea093dbfac815b4242d746de6df",
+      "size": 13109
     },
     {
       "path": "crates/fission-sleigh/specs/languages/H8500/h8500.ldefs",
@@ -3868,8 +3868,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc68hc11.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/M6800/data/languages/mc68hc11.sinc",
-      "sha256": "39a73dd5b8cfe213d4985367fd7d835b39a31a3895929e5d82ae4db85303817b",
-      "size": 9382
+      "sha256": "05ff8dff205c326e127c776ccf09e436fcdcfb9f6720b3c22f6cfee251aeb154",
+      "size": 9388
     },
     {
       "path": "crates/fission-sleigh/specs/languages/M6800/mc68hc11.slaspec",

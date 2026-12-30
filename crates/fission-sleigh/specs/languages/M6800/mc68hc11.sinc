@@ -381,18 +381,18 @@ OP1X: imm8,X  is addrMode & X; imm8
 
 :BRSET OP1 MASK REL     is op=0x12 ... & OP1; MASK; REL
 {
-    if ((~OP1 & MASK) == 0)
+    if ((OP1 & MASK) == MASK)
         goto REL;
 }
 # This opcode has the wrong addrMode for OP1.
 :BRSET OP1X MASK REL    is op=0x1E ... & OP1X; MASK; REL
 {
-    if ((~OP1X & MASK) == 0)
+    if ((OP1X & MASK) == MASK)
         goto REL;
 }
 :BRSET OP1Y MASK REL    is op=0x18; op=0x1E ... & OP1Y; MASK; REL
 {
-    if ((~OP1Y & MASK) == 0)
+    if ((OP1Y & MASK) == MASK)
         goto REL;
 }
 

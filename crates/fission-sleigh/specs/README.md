@@ -184,7 +184,8 @@ and logged here.
 | 2026-12-30 | `M6800/*` (4) | `LSRD` shifts right, `ROR` is a logical rotate, shifts and rotates set V, `TST` clears C, `DAA` keeps a carry, `ABA` sets H, `TAP`/`TPA` condition-code bits, `MUL` carry, 68HC11 `BRSET` and `BSET`/`BCLR` flags; control: the unchanged source reproduced the pinned digests of every edited entry, and no other digest moved | `apply_m6800_family_flags_and_shifts.py` |
 | 2026-12-30 | `FRV/frv` | A destination of `gr0` (and of its pair) is discarded; control as above | `apply_frv_gr0.py` |
 | 2026-12-30 | `FRV/frv` | The nine condition-register logic operations compute in p-code; control as above | `apply_frv_cr_logic.py` |
-| 2026-12-30 | `FT32/ft32` | `bins` and `flip` compute in p-code; control as above | `apply_ft32_bins_flip.py` |
+| 2026-12-31 | `8085/8085` | The borrow of `SUB`/`SBB`/`CMP` is a comparison again, with the same values; control as above | `apply_8085_borrow_compare.py` |
+| 2026-12-31 | `M6800/mc68hc11` | `BRSET` tests `(M & mask) == mask`, with the same values; control as above | `apply_m68hc11_brset_compare.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

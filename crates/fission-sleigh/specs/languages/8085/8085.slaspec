@@ -88,11 +88,18 @@ macro addA(value, cin) {
 	setResultFlags(A);
 }
 
-macro subA(value, cin, result) {
-	local diff:2 = zext(A) - zext(value) - zext(cin);
+macro subA(value, result) {
+	AC_flag = (((A & 0xf) + (~value & 0xf) + 1) & 0x10) != 0;
+	CY_flag = A < value;
+	result = A - value;
+	setResultFlags(result);
+}
+
+macro sbbA(value, cin, result) {
+	local diff:1 = A - value;
 	AC_flag = (((A & 0xf) + (~value & 0xf) + (cin ^ 1)) & 0x10) != 0;
-	CY_flag = diff > 0xff;
-	result = diff:1;
+	CY_flag = (A < value) || (diff < cin);
+	result = diff - cin;
 	setResultFlags(result);
 }
 
@@ -274,28 +281,28 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 
 :SUB reg0_3  is op6_2=0x2 & bits3_3=0x2 & reg0_3 {
 	local r:1 = 0;
-	subA(reg0_3, 0:1, r);
+	subA(reg0_3, r);
 	A = r;
 }
 
 :SUI imm8  is op0_8=0xd6; imm8 {
 	local n:1 = imm8;
 	local r:1 = 0;
-	subA(n, 0:1, r);
+	subA(n, r);
 	A = r;
 }
 
 :SUB (HL)  is op0_8=0x96 & HL {
 	val:1 = *:1 HL;
 	local r:1 = 0;
-	subA(val, 0:1, r);
+	subA(val, r);
 	A = r;
 }
 
 :SBB reg0_3  is op6_2=0x2 & bits3_3=0x3 & reg0_3 {
 	local c = CY_flag;
 	local r:1 = 0;
-	subA(reg0_3, c, r);
+	sbbA(reg0_3, c, r);
 	A = r;
 }
 
@@ -303,7 +310,7 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 	local n:1 = imm8;
 	local c = CY_flag;
 	local r:1 = 0;
-	subA(n, c, r);
+	sbbA(n, c, r);
 	A = r;
 }
 
@@ -311,7 +318,7 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 	val:1 = *:1 HL;
 	local c = CY_flag;
 	local r:1 = 0;
-	subA(val, c, r);
+	sbbA(val, c, r);
 	A = r;
 }
 
@@ -380,19 +387,19 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 
 :CMP reg0_3  is op6_2=0x2 & bits3_3=0x7 & reg0_3 {
 	local r:1 = 0;
-	subA(reg0_3, 0:1, r);
+	subA(reg0_3, r);
 }
 
 :CPI imm8  is op0_8=0xfe; imm8 {
 	local n:1 = imm8;
 	local r:1 = 0;
-	subA(n, 0:1, r);
+	subA(n, r);
 }
 
 :CMP (HL)  is op0_8=0xbe & HL {
 	val:1 = *:1 HL;
 	local r:1 = 0;
-	subA(val, 0:1, r);
+	subA(val, r);
 }
 
 :INR reg3_3  is op6_2=0x0 & reg3_3 & bits0_3=0x4 {

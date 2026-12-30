@@ -121,6 +121,12 @@ fn z80_add_iy_iy_doubles_iy() {
 }
 
 #[test]
+fn z80_rlc_of_an_indexed_byte_sets_parity() {
+    // (0xb000)=0x80; ld ix,0xb000; ld a,0x81; or a (sets P); rlc (ix+0) -> 1, odd parity
+    check(Z80, "3e80 3200b0 dd2100b0 3e81 b7 ddcb0006", &[("F", 0x01)]);
+}
+
+#[test]
 fn z80_cpir_stops_on_the_first_match() {
     // (0xb000..3) = 1 2 3 ; ld a,2; ld hl,0xb000; ld bc,3; cpir
     check(
@@ -142,6 +148,14 @@ fn i8085_adc_and_sbb_take_the_carry_in() {
     check(I8085, "b7 3ec7 de0f", &[("A", 0xb8), ("CY_flag", 0)]);
     // stc; mvi a,0; sbi 0xff -> wraps and borrows
     check(I8085, "37 3e00 deff", &[("A", 0), ("CY_flag", 1)]);
+}
+
+#[test]
+fn i8085_stc_and_rotates_keep_the_auxiliary_carry() {
+    // mvi a,0x0f; inr a (sets AC); stc / rlc / rrc / ral / rar
+    for last in ["37", "07", "0f", "17", "1f"] {
+        check(I8085, &format!("3e0f 3c {last}"), &[("AC_flag", 1)]);
+    }
 }
 
 #[test]
