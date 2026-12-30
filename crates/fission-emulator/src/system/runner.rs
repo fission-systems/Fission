@@ -227,7 +227,7 @@ impl SystemRunner {
                     stats.instructions = stats.instructions.saturating_add(1);
                 } else {
                     #[cfg(feature = "jit")]
-                    let ran_jit = if let Some(jit_arc) = &self.jit
+                    let jit_stepped: Option<u64> = if let Some(jit_arc) = &self.jit
                         && JitSession::can_accelerate(
                             emu.shadow_mode == crate::observe::ShadowMode::Off,
                             emu.observers.is_empty(),
@@ -235,54 +235,82 @@ impl SystemRunner {
                         && emu.state.system_ram.is_none()
                     {
                         let mut session = jit_arc.lock().expect("JitSession lock poisoned");
-                        let hot = session.record_hit(emu.pc);
-                        if hot
-                            && let Ok(bytes) = emu.state.read_space_readonly(ram, emu.pc, 15)
-                            && let Ok((ops, len, _)) = emu
-                                .sleigh
-                                .decode_and_lift_with_context_override(&bytes, emu.pc, None)
-                            && len > 0
-                            && !ops.iter().any(|op| {
-                                matches!(
-                                    op.opcode,
-                                    fission_pcode_ir::ir::PcodeOpcode::Branch
-                                        | fission_pcode_ir::ir::PcodeOpcode::CBranch
-                                        | fission_pcode_ir::ir::PcodeOpcode::BranchInd
-                                        | fission_pcode_ir::ir::PcodeOpcode::Return
-                                        | fission_pcode_ir::ir::PcodeOpcode::Call
-                                        | fission_pcode_ir::ir::PcodeOpcode::CallInd
-                                        | fission_pcode_ir::ir::PcodeOpcode::CallOther
-                                        | fission_pcode_ir::ir::PcodeOpcode::Load
-                                        | fission_pcode_ir::ir::PcodeOpcode::Store
-                                )
-                            })
-                        {
-                            let fallthrough = emu.pc.wrapping_add(len);
-                            if let Ok(next_pc) = session.execute_block_hybrid(
-                                &mut emu.state,
-                                emu.pc,
-                                &ops,
-                                fallthrough,
-                                1024,
-                            ) {
-                                emu.pc = next_pc;
-                                stats.instructions = stats.instructions.saturating_add(1);
-                                stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
-                                self.sync_control_regs(emu);
-                                true
+                        let start_pc = emu.pc;
+                        if session.record_hit(start_pc) {
+                            // Lift a multi-instruction straight-line basic block (up to 32 insns)
+                            // stopping cleanly before any branch, call, memory, or privileged op.
+                            const MAX_TB_INSNS: u64 = 32;
+                            let mut tb_ops = Vec::new();
+                            let mut cur_pc = start_pc;
+                            let mut insn_count = 0u64;
+                            while insn_count < MAX_TB_INSNS {
+                                let Ok(bytes) = emu.state.read_space_readonly(ram, cur_pc, 15)
+                                else {
+                                    break;
+                                };
+                                if bytes.first() == Some(&0xF4) {
+                                    break;
+                                }
+                                let Ok((ops, len, _)) = emu
+                                    .sleigh
+                                    .decode_and_lift_with_context_override(&bytes, cur_pc, None)
+                                else {
+                                    break;
+                                };
+                                if len == 0 {
+                                    break;
+                                }
+                                let unsafe_for_tb = ops.iter().any(|op| {
+                                    matches!(
+                                        op.opcode,
+                                        fission_pcode_ir::ir::PcodeOpcode::Branch
+                                            | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                            | fission_pcode_ir::ir::PcodeOpcode::BranchInd
+                                            | fission_pcode_ir::ir::PcodeOpcode::Return
+                                            | fission_pcode_ir::ir::PcodeOpcode::Call
+                                            | fission_pcode_ir::ir::PcodeOpcode::CallInd
+                                            | fission_pcode_ir::ir::PcodeOpcode::CallOther
+                                            | fission_pcode_ir::ir::PcodeOpcode::Load
+                                            | fission_pcode_ir::ir::PcodeOpcode::Store
+                                    )
+                                });
+                                if unsafe_for_tb {
+                                    break;
+                                }
+                                tb_ops.extend(ops);
+                                cur_pc = cur_pc.wrapping_add(len);
+                                insn_count += 1;
+                            }
+                            if insn_count > 0 {
+                                if let Ok(next_pc) = session.execute_block_hybrid(
+                                    &mut emu.state,
+                                    start_pc,
+                                    &tb_ops,
+                                    cur_pc,
+                                    1024,
+                                ) {
+                                    emu.pc = next_pc;
+                                    stats.instructions =
+                                        stats.instructions.saturating_add(insn_count);
+                                    stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
+                                    self.sync_control_regs(emu);
+                                    Some(insn_count)
+                                } else {
+                                    None
+                                }
                             } else {
-                                false
+                                None
                             }
                         } else {
-                            false
+                            None
                         }
                     } else {
-                        false
+                        None
                     };
                     #[cfg(not(feature = "jit"))]
-                    let ran_jit = false;
+                    let jit_stepped: Option<u64> = None;
 
-                    if !ran_jit {
+                    if jit_stepped.is_none() {
                         let keep_going = emu.step_single_instruction()?;
                         stats.instructions = stats.instructions.saturating_add(1);
                         self.sync_control_regs(emu);
@@ -860,6 +888,13 @@ mod tests {
         assert_eq!(
             emu_jit.read_register_u64("RCX").unwrap(),
             emu_interp.read_register_u64("RCX").unwrap()
+        );
+        // Multi-instruction TB fuses `add rax, rbx; xor rax, 3; dec rcx` into 1 TB call per iter!
+        assert_eq!(stats_jit.instructions, stats_interp.instructions);
+        assert!(
+            stats_jit.jit_blocks_run <= 4,
+            "expected multi-instruction TB fusion (got {} TB runs)",
+            stats_jit.jit_blocks_run
         );
     }
 }
