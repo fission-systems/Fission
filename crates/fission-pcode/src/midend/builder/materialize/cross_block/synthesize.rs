@@ -326,6 +326,11 @@ impl<'a> PreviewBuilder<'a> {
             {
                 continue;
             }
+            // Nothing reads the merged value: a binding for it only adds reads of
+            // what the two ways in computed.
+            if !self.is_observed_from_block_head(block_idx, &pending.output) {
+                continue;
+            }
             let args = pending
                 .predecessor_blocks
                 .iter()
@@ -587,19 +592,22 @@ impl<'a> PreviewBuilder<'a> {
         op: &PcodeOp,
         rhs: PreHirExpr,
     ) -> Option<PreHirExpr> {
-        let mut read = HashSet::default();
-        Self::collect_var_names_in_expr(&rhs, &mut read);
+        let read = Self::variables_read_by(&rhs);
         if read.is_empty() || !self.assigned_on_the_way(site, edge, &read) {
             return Some(rhs);
         }
-        let Some(name) = self.name_kept_for_definition(site.block as usize, op, true) else {
-            // An arm lowered without a variable for the value never assigns
-            // one: a merge left without a binding would read a register no arm
-            // writes. An SSA plan has its own variable for the merge.
-            return (!self.ssa_emission_is_active()).then_some(rhs);
-        };
-        let own = HashSet::from_iter([name.clone()]);
-        (!self.assigned_on_the_way(site, edge, &own)).then_some(PreHirExpr::Var(name))
+        let name = self.name_kept_for_definition(site.block as usize, op, true);
+        if let Some(name) = &name {
+            let own = HashSet::from_iter([name.clone()]);
+            if !self.assigned_on_the_way(site, edge, &own) {
+                return Some(PreHirExpr::Var(name.clone()));
+            }
+        }
+        // An arm lowered without a variable for the value never assigns one: a
+        // merge left without a binding would read a register no arm writes.
+        let refused =
+            name.is_some() && self.assigned_on_the_way(site, edge, &self.parameters_among(read));
+        (!refused).then_some(rhs)
     }
 
     /// Whether a write that can run after the one at `site`, on a way into the
@@ -678,42 +686,52 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether one of `arms` assigns a variable `cond` reads. The condition was
-    /// computed before the arms ran and a select at their merge computes it
-    /// again.
-    fn condition_is_stale_after(&mut self, cond: &PreHirExpr, arms: &[usize]) -> bool {
-        let mut read = HashSet::default();
-        Self::collect_var_names_in_expr(cond, &mut read);
-        !read.is_empty()
-            && arms
-                .iter()
-                .any(|&arm| self.assigns_one_of(arm, 0..usize::MAX, &read))
-    }
-
-    /// Whether no variable can hold what the two arms leave in `output`: they
-    /// have been lowered, and their last writes of it went to two variables or
-    /// one of them to none. Without a binding their merge would then be read as
-    /// a variable that is not assigned on some way there. An SSA plan has its
-    /// own variable for the merge.
-    pub(super) fn arms_share_no_variable(&self, output: &Varnode, arms: [usize; 2]) -> bool {
-        if self.ssa_emission_is_active() {
+    /// Whether the merge of `arms` in `output` must not select on `cond`, which
+    /// was computed before the arms in `after` ran: they assign a variable it
+    /// reads. Without the select the merge reads the variable the arms assign,
+    /// so the select stays where they are known to share none. Where that is
+    /// not decided, only a parameter's update is reason enough to give it up:
+    /// guarded writes make those in place.
+    fn condition_is_stale_at_merge(
+        &mut self,
+        cond: &PreHirExpr,
+        output: &Varnode,
+        arms: [usize; 2],
+        after: &[usize],
+    ) -> bool {
+        let read = Self::variables_read_by(cond);
+        if !self.one_of_them_assigns(after, &read) {
             return false;
         }
+        match self.arms_share_a_variable(output, arms) {
+            Some(shared) => shared,
+            None => self.one_of_them_assigns(after, &self.parameters_among(read)),
+        }
+    }
+
+    fn one_of_them_assigns(&mut self, blocks: &[usize], variables: &HashSet<String>) -> bool {
+        !variables.is_empty()
+            && blocks
+                .iter()
+                .any(|&block| self.assigns_one_of(block, 0..usize::MAX, variables))
+    }
+
+    /// Whether one variable holds what the two arms leave in `output`: their
+    /// last writes of it went to the same one. `None` where that is not decided:
+    /// an arm that is not lowered yet takes the name of what reads it, and a
+    /// read of the merge makes a zero the initial value of the variable the
+    /// other arm assigns.
+    pub(super) fn arms_share_a_variable(&self, output: &Varnode, arms: [usize; 2]) -> Option<bool> {
         let mut assigned = Vec::new();
+        let mut undecided = false;
         for arm in arms {
-            let Some(block) = self.pcode.blocks.get(arm) else {
-                return false;
-            };
+            let block = self.pcode.blocks.get(arm)?;
             let end = self
                 .block_terminator_index(block)
                 .unwrap_or(block.ops.len());
-            let Some((_, op)) = self.last_register_redefinition_before(block, end, output) else {
-                return false;
-            };
-            // A read of the merge makes a zero the initial value of the
-            // variable the other arm assigns.
+            let (_, op) = self.last_register_redefinition_before(block, end, output)?;
             if self.register_redefinition_is_zero(block, end, op) {
-                return false;
+                return None;
             }
             let key = op
                 .output
@@ -725,13 +743,12 @@ impl<'a> PreviewBuilder<'a> {
                     .lowered_block_stmts_cache
                     .contains_key(&self.pcode_block_idx(arm)) =>
                 {
-                    return true;
+                    return Some(false);
                 }
-                // Its statement takes the name of what reads it.
-                None => {}
+                None => undecided = true,
             }
         }
-        matches!(assigned[..], [one, other] if one != other)
+        (!undecided).then(|| assigned.windows(2).all(|pair| pair[0] == pair[1]))
     }
 
     fn synthesize_explicit_merge_select(
@@ -772,7 +789,8 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     continue;
                 };
-                if self.condition_is_stale_after(&cond, &[other_idx]) {
+                let arms = [pred_idx, other_idx];
+                if self.condition_is_stale_at_merge(&cond, output, arms, &[other_idx]) {
                     return None;
                 }
                 return Some(PreHirExpr::Select {
@@ -807,9 +825,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
 
                 let arms = [pred_idx_a, pred_idx_b];
-                if self.condition_is_stale_after(&cond, &arms)
-                    && !self.arms_share_no_variable(output, arms)
-                {
+                if self.condition_is_stale_at_merge(&cond, output, arms, &arms) {
                     return None;
                 }
 

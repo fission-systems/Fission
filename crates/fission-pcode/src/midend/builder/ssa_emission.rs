@@ -2045,13 +2045,6 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    /// Whether this lowering follows an SSA plan. A plan names the values of
-    /// its registers itself, and is given up if a statement reads a temporary
-    /// that some way there does not assign.
-    pub(super) fn ssa_emission_is_active(&self) -> bool {
-        !self.ssa_emission.storages.is_empty()
-    }
-
     /// Temporaries whose every read the plan must find initialized.
     ///
     /// All of them, with one exception: a binding named after a register

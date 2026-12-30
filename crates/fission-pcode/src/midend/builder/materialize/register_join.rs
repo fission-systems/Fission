@@ -249,20 +249,22 @@ impl<'a> PreviewBuilder<'a> {
         Some(carrier)
     }
 
-    /// Whether `expr`, the value of the write at `def_idx`, reads a variable that
-    /// a later write of the block before `end_idx` assigns: `b = c + 1; c = c - a`.
-    /// At the merge the variable no longer holds what the expression was
-    /// computed from.
-    pub(in crate::midend::builder) fn reads_variable_assigned_before(
-        &mut self,
-        block_idx: usize,
-        def_idx: usize,
-        end_idx: usize,
-        expr: &PreHirExpr,
-    ) -> bool {
+    /// The variables `expr` reads.
+    pub(in crate::midend::builder) fn variables_read_by(expr: &PreHirExpr) -> HashSet<String> {
         let mut read = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut read);
-        !read.is_empty() && self.assigns_one_of(block_idx, def_idx + 1..end_idx, &read)
+        read
+    }
+
+    /// Those of `variables` that are parameters. Guarded writes and the arms
+    /// beside them update a parameter in place, so its variable still holds the
+    /// register at the merge; no other variable is known to.
+    pub(in crate::midend::builder) fn parameters_among(
+        &self,
+        mut variables: HashSet<String>,
+    ) -> HashSet<String> {
+        variables.retain(|name| self.params.values().any(|param| param.name == *name));
+        variables
     }
 
     /// Whether a write in `span` of the block assigns one of `variables`. A
