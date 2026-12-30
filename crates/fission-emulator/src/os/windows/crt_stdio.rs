@@ -16,6 +16,7 @@ use anyhow::Result;
 
 use crate::core::Emulator;
 use crate::os::format::{VaList, format_c, read_c_string};
+use crate::os::scan::{ScanInput, TextBuffer, scan_c};
 use crate::os::windows::crt_data::CrtGlobals;
 
 /// The handles `GetStdHandle` hands out, which `_get_osfhandle` has to agree
@@ -43,18 +44,45 @@ fn stream_or_fd(globals: &CrtGlobals, value: u64) -> u64 {
     globals.stream_index(value).unwrap_or(value)
 }
 
+/// Argument `index` of a `__stdio_common_v*` function, whose argument 0 is
+/// `unsigned __int64 options`: two slots of a 32-bit guest's stack, so every
+/// argument after it is one slot further on.
+fn after_options(emu: &mut Emulator, index: usize) -> u64 {
+    let extra_slots = usize::from(emu.arch.pointer_size == 4);
+    emu.read_arg(index + extra_slots).unwrap_or(0)
+}
+
+/// `_CRT_INTERNAL_SCANF_SECURECRT`, the bit of `options` that makes a scan a
+/// `scanf_s`.
+const SCANF_SECURECRT: u64 = 1;
+
+/// How the `options` of a `__stdio_common_v*scanf` pass a text buffer. The bit
+/// that says so is in the low half, so in the first slot on every guest.
+fn text_buffer(emu: &mut Emulator) -> TextBuffer {
+    if emu.read_arg(0).unwrap_or(0) & SCANF_SECURECRT == 0 {
+        TextBuffer::Address
+    } else {
+        TextBuffer::AddressAndSize
+    }
+}
+
+/// The conversion values behind the `va_list` in argument `index` of a
+/// `__stdio_common_v*` function.
+fn arglist(emu: &mut Emulator, index: usize) -> VaList {
+    let address = after_options(emu, index);
+    VaList::new(address, emu.arch.pointer_size == 8)
+}
+
 /// `__stdio_common_vfprintf(options, stream, format, locale, arglist)`.
 ///
 /// Returns the number of characters written, which is what the `printf`
 /// inline returns to the program.
 pub fn stdio_common_vfprintf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
-    let stream = emu.read_arg(1).unwrap_or(0);
-    let format = emu.read_arg(2).unwrap_or(0);
-    let arglist = emu.read_arg(4).unwrap_or(0);
+    let stream = after_options(emu, 1);
+    let format = after_options(emu, 2);
+    let mut args = arglist(emu, 4);
 
     let fmt = read_c_string(emu, format, 4096);
-    let is_64bit = emu.arch.pointer_size == 8;
-    let mut args = VaList::new(arglist, is_64bit);
     let text = format_c(emu, &fmt, &mut args)?;
 
     match globals.stream_index(stream) {
@@ -71,14 +99,12 @@ pub fn stdio_common_vfprintf(emu: &mut Emulator, globals: &CrtGlobals) -> Result
 /// depends on the difference.
 pub fn stdio_common_vsprintf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let _ = globals;
-    let buffer = emu.read_arg(1).unwrap_or(0);
-    let count = emu.read_arg(2).unwrap_or(0);
-    let format = emu.read_arg(3).unwrap_or(0);
-    let arglist = emu.read_arg(5).unwrap_or(0);
+    let buffer = after_options(emu, 1);
+    let count = after_options(emu, 2);
+    let format = after_options(emu, 3);
+    let mut args = arglist(emu, 5);
 
     let fmt = read_c_string(emu, format, 4096);
-    let is_64bit = emu.arch.pointer_size == 8;
-    let mut args = VaList::new(arglist, is_64bit);
     let text = format_c(emu, &fmt, &mut args)?;
 
     if buffer != 0 && count > 0 {
@@ -96,218 +122,35 @@ pub fn stdio_common_vsprintf(emu: &mut Emulator, globals: &CrtGlobals) -> Result
 /// branches on.
 pub fn stdio_common_vsscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let _ = globals;
-    let input = emu.read_arg(1).unwrap_or(0);
-    let format = emu.read_arg(3).unwrap_or(0);
-    let arglist = emu.read_arg(5).unwrap_or(0);
+    let input = after_options(emu, 1);
+    let count = after_options(emu, 2);
+    let format = after_options(emu, 3);
+    let mut args = arglist(emu, 5);
 
-    let text = read_c_string(emu, input, 4096);
     let fmt = read_c_string(emu, format, 4096);
-    let is_64bit = emu.arch.pointer_size == 8;
-    let assigned = scan(emu, &text, &fmt, arglist, is_64bit)?;
+    let buffer = text_buffer(emu);
+    let input = ScanInput::memory(input, count);
+    let assigned = scan_c(emu, input, &fmt, &mut args, buffer)?;
     emu.write_return_val(assigned)
 }
 
-/// A `sscanf` for the conversions programs actually use on a string they
-/// just built themselves: whitespace, literals, `%d`, `%u`, `%x`, `%s`,
-/// `%c`, `%f`. Anything else stops the scan, which is what C does too -- a
-/// conversion that fails ends the call and the count says how far it got.
-fn scan(emu: &mut Emulator, text: &str, fmt: &str, arglist: u64, is_64bit: bool) -> Result<u64> {
-    let input = text.as_bytes();
-    let spec = fmt.as_bytes();
-    let step = if is_64bit { 8 } else { 4 };
-    let mut at = 0usize;
-    let mut i = 0usize;
-    let mut slot = arglist;
-    let mut assigned = 0u64;
+/// `__stdio_common_vfscanf(options, stream, format, locale, arglist)`.
+///
+/// Returns the number of assigned fields, or `EOF` when the stream ends
+/// before the first.
+pub fn stdio_common_vfscanf(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
+    let stream = after_options(emu, 1);
+    let format = after_options(emu, 2);
+    let mut args = arglist(emu, 4);
 
-    let next_pointer = |emu: &mut Emulator, slot: &mut u64| -> u64 {
-        let space = emu.state.ram_space();
-        let value = emu
-            .state
-            .read_space(space, *slot, step as usize)
-            .ok()
-            .map(|bytes| {
-                let mut word = [0u8; 8];
-                word[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
-                u64::from_le_bytes(word)
-            })
-            .unwrap_or(0);
-        *slot += step;
-        value
+    let Some(fd) = globals.stream_index(stream) else {
+        set_errno(emu, globals, 9)?; // EBADF
+        return emu.write_return_val(u64::MAX);
     };
-
-    while i < spec.len() {
-        if spec[i].is_ascii_whitespace() {
-            while at < input.len() && input[at].is_ascii_whitespace() {
-                at += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if spec[i] != b'%' {
-            if at >= input.len() || input[at] != spec[i] {
-                break;
-            }
-            at += 1;
-            i += 1;
-            continue;
-        }
-        i += 1;
-        // A width, and the assignment-suppressing star.
-        let suppress = spec.get(i) == Some(&b'*');
-        if suppress {
-            i += 1;
-        }
-        let mut width = 0usize;
-        while i < spec.len() && spec[i].is_ascii_digit() {
-            width = width * 10 + (spec[i] - b'0') as usize;
-            i += 1;
-        }
-        let width = (width == 0).then_some(usize::MAX).unwrap_or(width);
-        let modifier_start = i;
-        while i < spec.len() && matches!(spec[i], b'l' | b'h' | b'z' | b'j' | b't' | b'L') {
-            i += 1;
-        }
-        let modifier = &spec[modifier_start..i];
-        let Some(&conversion) = spec.get(i) else {
-            break;
-        };
-        i += 1;
-
-        if conversion != b'c' {
-            while at < input.len() && input[at].is_ascii_whitespace() {
-                at += 1;
-            }
-        }
-        if at >= input.len() {
-            break;
-        }
-
-        let start = at;
-        let (value, text_value) = match conversion {
-            b'd' | b'i' | b'u' => {
-                if matches!(input[at], b'-' | b'+') {
-                    at += 1;
-                }
-                let digits = at;
-                while at < input.len() && input[at].is_ascii_digit() && at - start < width {
-                    at += 1;
-                }
-                // A sign and no digits is a matching failure, not a zero.
-                if at == digits {
-                    break;
-                }
-                let Ok(parsed) = ascii(&input[start..at]).parse::<i64>() else {
-                    break;
-                };
-                (Some(parsed as u64), None)
-            }
-            b'x' | b'X' => {
-                while at < input.len() && input[at].is_ascii_hexdigit() && at - start < width {
-                    at += 1;
-                }
-                if at == start {
-                    break;
-                }
-                (u64::from_str_radix(ascii(&input[start..at]), 16).ok(), None)
-            }
-            b'f' | b'e' | b'g' => {
-                while at < input.len()
-                    && (input[at].is_ascii_digit()
-                        || matches!(input[at], b'.' | b'-' | b'+' | b'e' | b'E'))
-                    && at - start < width
-                {
-                    at += 1;
-                }
-                // A number needs a digit: a lone sign or point converts
-                // nothing.
-                if !input[start..at].iter().any(u8::is_ascii_digit) {
-                    break;
-                }
-                let Ok(parsed) = ascii(&input[start..at]).parse::<f64>() else {
-                    break;
-                };
-                (Some(parsed.to_bits()), None)
-            }
-            b'c' => {
-                // Bytes, not characters: the input need not split on a
-                // character boundary, and slicing the decoded text there
-                // panicked.
-                let take = if width == usize::MAX { 1 } else { width };
-                at = (at + take).min(input.len());
-                (None, Some(input[start..at].to_vec()))
-            }
-            b's' => {
-                while at < input.len() && !input[at].is_ascii_whitespace() && at - start < width {
-                    at += 1;
-                }
-                if at == start {
-                    break;
-                }
-                (None, Some(input[start..at].to_vec()))
-            }
-            b'%' => {
-                if input[at] != b'%' {
-                    break;
-                }
-                at += 1;
-                continue;
-            }
-            _ => break,
-        };
-
-        if suppress {
-            continue;
-        }
-        let destination = next_pointer(emu, &mut slot);
-        if destination == 0 {
-            break;
-        }
-        match (value, text_value) {
-            (Some(word), _) if matches!(conversion, b'f' | b'e' | b'g') => {
-                // `%f` stores a `float`; `%lf` and `%Lf` a `double` (MSVC's
-                // `long double` is a `double`). Eight bytes into a `float`
-                // overwrote the variable after it.
-                let value = f64::from_bits(word);
-                if modifier.is_empty() {
-                    emu.hle_write(destination, &(value as f32).to_le_bytes())?;
-                } else {
-                    emu.hle_write(destination, &word.to_le_bytes())?;
-                }
-            }
-            (Some(word), _) => {
-                let size = integer_width(modifier, step as usize);
-                emu.hle_write(destination, &word.to_le_bytes()[..size])?;
-            }
-            (_, Some(mut bytes)) => {
-                if conversion == b's' {
-                    bytes.push(0);
-                }
-                emu.hle_write(destination, &bytes)?;
-            }
-            _ => {}
-        }
-        assigned += 1;
-    }
-    Ok(assigned)
-}
-
-/// Bytes this scan accepted as numeric, which are ASCII by construction.
-fn ascii(bytes: &[u8]) -> &str {
-    std::str::from_utf8(bytes).unwrap_or("")
-}
-
-/// How many bytes an integer conversion stores, by its length modifier, on
-/// Windows' LLP64: `long` is four bytes, `long long` eight, and `size_t`,
-/// `ptrdiff_t` the pointer.
-fn integer_width(modifier: &[u8], pointer: usize) -> usize {
-    match modifier {
-        b"hh" => 1,
-        b"h" => 2,
-        b"ll" | b"L" | b"j" => 8,
-        b"z" | b"t" => pointer,
-        _ => 4,
-    }
+    let fmt = read_c_string(emu, format, 4096);
+    let buffer = text_buffer(emu);
+    let assigned = scan_c(emu, ScanInput::stream(fd), &fmt, &mut args, buffer)?;
+    emu.write_return_val(assigned)
 }
 
 /// `_fileno(FILE*)`.
@@ -530,7 +373,8 @@ pub fn dispatch(emu: &mut Emulator, globals: &CrtGlobals, name: &str) -> Result<
         | "__stdio_common_vsprintf_s"
         | "__stdio_common_vsnprintf_s"
         | "__stdio_common_vswprintf" => stdio_common_vsprintf(emu, globals)?,
-        "__stdio_common_vsscanf" | "__stdio_common_vfscanf" => stdio_common_vsscanf(emu, globals)?,
+        "__stdio_common_vsscanf" => stdio_common_vsscanf(emu, globals)?,
+        "__stdio_common_vfscanf" => stdio_common_vfscanf(emu, globals)?,
         "_fileno" | "fileno" => fileno(emu, globals)?,
         "_isatty" | "isatty" => isatty(emu, globals)?,
         "_setmode" | "setmode" => setmode(emu)?,

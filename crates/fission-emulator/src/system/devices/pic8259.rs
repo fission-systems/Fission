@@ -193,7 +193,9 @@ impl DualPic8259 {
             && let Some(s_pin) = self.slave.highest_pending()
         {
             let s_bit = 1u8 << s_pin;
-            self.slave.irr &= !s_bit;
+            if (self.slave.elcr & s_bit) == 0 {
+                self.slave.irr &= !s_bit;
+            }
             if !self.slave.auto_eoi {
                 self.slave.isr |= s_bit;
             }
@@ -209,7 +211,9 @@ impl DualPic8259 {
             return None;
         }
         let m_bit = 1u8 << m_pin;
-        self.master.irr &= !m_bit;
+        if (self.master.elcr & m_bit) == 0 {
+            self.master.irr &= !m_bit;
+        }
         if !self.master.auto_eoi {
             self.master.isr |= m_bit;
         }
@@ -334,6 +338,39 @@ mod tests {
         // Read ISR via OCW3.
         pic.pio_write(PIC1_CMD, 1, 0x0B);
         assert_eq!(pic.pio_read(PIC1_CMD, 1), 0);
+        assert!(!pic.has_pending());
+    }
+
+    #[test]
+    fn elcr_level_triggered_keeps_irr_until_deasserted() {
+        let mut pic = DualPic8259::new();
+        remap_pic(&mut pic, 0x20, 0x28);
+        // Mark master IRQ5 and slave IRQ11 (pin 3) as level-triggered.
+        pic.pio_write(0x4D0, 1, 1 << 5);
+        pic.pio_write(0x4D1, 1, 1 << 3);
+
+        // Master IRQ5 stays pending across EOI until the line is deasserted.
+        pic.set_irq(5, true);
+        assert_eq!(pic.ack_next_vector(), Some(0x25));
+        assert!(!pic.has_pending()); // masked by ISR until EOI
+        pic.pio_write(PIC1_CMD, 1, 0x20); // EOI
+        assert!(pic.has_pending());
+        assert_eq!(pic.ack_next_vector(), Some(0x25));
+        pic.set_irq(5, false);
+        pic.pio_write(PIC1_CMD, 1, 0x20);
+        assert!(!pic.has_pending());
+
+        // Slave IRQ11 likewise re-asserts via cascade after EOI while high.
+        pic.set_irq(11, true);
+        assert_eq!(pic.ack_next_vector(), Some(0x2B));
+        assert!(!pic.has_pending());
+        pic.pio_write(PIC2_CMD, 1, 0x20);
+        pic.pio_write(PIC1_CMD, 1, 0x20);
+        assert!(pic.has_pending());
+        assert_eq!(pic.ack_next_vector(), Some(0x2B));
+        pic.set_irq(11, false);
+        pic.pio_write(PIC2_CMD, 1, 0x20);
+        pic.pio_write(PIC1_CMD, 1, 0x20);
         assert!(!pic.has_pending());
     }
 }
