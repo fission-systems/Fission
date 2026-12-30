@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 
 use crate::core::Emulator;
+use crate::system::boot::{UefiFirmware, UefiServiceId, dispatch_uefi_call};
 use crate::system::devices::{AcpiPmDevice, Ps2Controller};
 use crate::system::machine::PcMachine;
 use crate::system::x86::{InterruptRegs, deliver_interrupt, rflags};
@@ -15,6 +16,7 @@ use crate::system::x86::{InterruptRegs, deliver_interrupt, rflags};
 pub struct SystemRunStats {
     pub instructions: u64,
     pub interrupts_delivered: u64,
+    pub uefi_calls: u64,
     pub triple_faulted: bool,
     pub powered_off: bool,
     pub reset_requested: bool,
@@ -22,10 +24,11 @@ pub struct SystemRunStats {
 }
 
 /// System-mode driver stepping an [`Emulator`] with synchronized [`PcMachine`]
-/// timers, IRQ delivery, and power/reset handling.
+/// timers, IRQ delivery, optional UEFI Win64 trap dispatch, and power/reset handling.
 pub struct SystemRunner {
     pub machine: Arc<Mutex<PcMachine>>,
     pub cycles_per_instruction: u64,
+    pub uefi: Option<Arc<Mutex<UefiFirmware>>>,
 }
 
 impl SystemRunner {
@@ -33,7 +36,13 @@ impl SystemRunner {
         Self {
             machine,
             cycles_per_instruction: 1000,
+            uefi: None,
         }
+    }
+
+    pub fn with_uefi(mut self, fw: Arc<Mutex<UefiFirmware>>) -> Self {
+        self.uefi = Some(fw);
+        self
     }
 
     /// Synchronize guest `CR0`/`CR3`/`CR4` register values into `PcMachine`
@@ -151,7 +160,36 @@ impl SystemRunner {
                 break;
             }
 
-            // 3. Execute one guest instruction (unless halted waiting for IRQ).
+            // 3. Intercept UEFI BootServices/RuntimeServices/ConOut Win64 trap addresses.
+            if let Some(fw_arc) = &self.uefi
+                && let Some(service) = UefiServiceId::from_trap_addr(emu.pc)
+            {
+                let rcx = emu.read_register_u64("RCX").unwrap_or(0);
+                let rdx = emu.read_register_u64("RDX").unwrap_or(0);
+                let r8 = emu.read_register_u64("R8").unwrap_or(0);
+                let r9 = emu.read_register_u64("R9").unwrap_or(0);
+                let rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                let (status, ret_addr) = {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    let mut fw = fw_arc.lock().expect("UefiFirmware lock poisoned");
+                    let st =
+                        dispatch_uefi_call(&mut fw, &mut m.bus, service, rcx, rdx, r8, r9, rsp);
+                    let mut ret_bytes = [0u8; 8];
+                    let ret = if m.read_virt_bytes(rsp, &mut ret_bytes, 0).is_ok() {
+                        u64::from_le_bytes(ret_bytes)
+                    } else {
+                        m.bus.read_phys_u64(rsp)
+                    };
+                    (st, ret)
+                };
+                let _ = emu.write_register_u64("RAX", status);
+                let _ = emu.write_register_u64("RSP", rsp.wrapping_add(8));
+                emu.pc = ret_addr;
+                stats.uefi_calls = stats.uefi_calls.saturating_add(1);
+                continue;
+            }
+
+            // 4. Execute one guest instruction (unless halted waiting for IRQ).
             let halted = self
                 .machine
                 .lock()
@@ -330,6 +368,7 @@ mod tests {
         let runner = SystemRunner {
             machine: Arc::clone(&shared),
             cycles_per_instruction: 1,
+            uefi: None,
         };
         let stats = runner.run(&mut emu, 64).unwrap();
         assert!(
@@ -538,5 +577,151 @@ mod tests {
         assert_eq!(m.vga_lines()[0], "HI");
         assert_eq!(m.bus.read_phys_u32(0x0030_0000), 0xCAFE_BABE);
         assert_eq!(m.bus.read_phys_u32(0x0020_0000), 0);
+    }
+
+    #[test]
+    fn real_x64_efi_stub_invokes_conout_gop_alloc_memmap_and_exit_boot_services() {
+        use crate::system::boot::{EFI_GOP_GUID, GopMode, install_uefi_dispatch_env};
+
+        // Real x86-64 machine-code EFI entry (`RCX=ImageHandle`, `RDX=SystemTable`):
+        //   mov r15, rdx                 ; save EFI_SYSTEM_TABLE
+        //   sub rsp, 0x38                ; Win64 shadow space + 5th arg + 16B alignment
+        //   ; 1) ConOut->OutputString(ConOut, L"EFI OK\n")
+        //   mov rcx, [r15 + 0x38]
+        //   mov rdx, 0x120000
+        //   call [rcx + 0x08]
+        //   ; 2) BootServices->LocateProtocol(&EFI_GOP_GUID, NULL, &gop_out)
+        //   mov r12, [r15 + 0x60]        ; save EFI_BOOT_SERVICES
+        //   mov rcx, 0x121000
+        //   xor rdx, rdx
+        //   mov r8, 0x121020
+        //   call [r12 + 0x140]
+        //   ; 3) BootServices->AllocatePages(AnyPages=0, LoaderData=2, 4, &page_out)
+        //   xor rcx, rcx
+        //   mov rdx, 2
+        //   mov r8, 4
+        //   mov r9, 0x122000
+        //   call [r12 + 0x28]
+        //   ; 4) BootServices->GetMemoryMap(&sz, map, &key, &desc_sz, &desc_ver)
+        //   mov rcx, 0x123000
+        //   mov rdx, 0x124000
+        //   mov r8, 0x123010
+        //   mov r9, 0x123018
+        //   mov rax, 0x123028
+        //   mov [rsp + 0x28], rax
+        //   call [r12 + 0x38]
+        //   ; 5) BootServices->ExitBootServices(ImageHandle=1, map_key)
+        //   mov rcx, 1
+        //   mov rdx, [0x123010]
+        //   call [r12 + 0xE8]
+        //   ; Power off via ACPI PM1a (port 0x604 <- 0x2000)
+        //   mov dx, 0x604
+        //   mov ax, 0x2000
+        //   out dx, ax
+        //   hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0x49, 0x89, 0xD7,                                     // mov r15, rdx
+            0x48, 0x83, 0xEC, 0x38,                               // sub rsp, 0x38
+            0x49, 0x8B, 0x4F, 0x38,                               // mov rcx, [r15+0x38]
+            0xBA, 0x00, 0x00, 0x12, 0x00,                         // mov edx, 0x120000
+            0xFF, 0x51, 0x08,                                     // call [rcx+0x08]
+            0x4D, 0x8B, 0x67, 0x60,                               // mov r12, [r15+0x60]
+            0xB9, 0x00, 0x10, 0x12, 0x00,                         // mov ecx, 0x121000
+            0x31, 0xD2,                                           // xor edx, edx
+            0x41, 0xB8, 0x20, 0x10, 0x12, 0x00,                   // mov r8d, 0x121020
+            0x41, 0xFF, 0x94, 0x24, 0x40, 0x01, 0x00, 0x00,       // call [r12+0x140]
+            0x31, 0xC9,                                           // xor ecx, ecx
+            0xBA, 0x02, 0x00, 0x00, 0x00,                         // mov edx, 2
+            0x41, 0xB8, 0x04, 0x00, 0x00, 0x00,                   // mov r8d, 4
+            0x41, 0xB9, 0x00, 0x20, 0x12, 0x00,                   // mov r9d, 0x122000
+            0x41, 0xFF, 0x54, 0x24, 0x28,                         // call [r12+0x28]
+            0xB9, 0x00, 0x30, 0x12, 0x00,                         // mov ecx, 0x123000
+            0xBA, 0x00, 0x40, 0x12, 0x00,                         // mov edx, 0x124000
+            0x41, 0xB8, 0x10, 0x30, 0x12, 0x00,                   // mov r8d, 0x123010
+            0x41, 0xB9, 0x18, 0x30, 0x12, 0x00,                   // mov r9d, 0x123018
+            0xB8, 0x28, 0x30, 0x12, 0x00,                         // mov eax, 0x123028
+            0x48, 0x89, 0x44, 0x24, 0x28,                         // mov [rsp+0x28], rax
+            0x41, 0xFF, 0x54, 0x24, 0x38,                         // call [r12+0x38]
+            0xB9, 0x01, 0x00, 0x00, 0x00,                         // mov ecx, 1
+            0xBA, 0x10, 0x30, 0x12, 0x00,                         // mov edx, 0x123010
+            0x48, 0x8B, 0x12,                                     // mov rdx, [rdx]
+            0x41, 0xFF, 0x94, 0x24, 0xE8, 0x00, 0x00, 0x00,       // call [r12+0xE8]
+            0x66, 0xBA, 0x04, 0x06,                               // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                               // mov ax, 0x2000
+            0x66, 0xEF,                                           // out dx, ax
+            0xF4,                                                 // hlt
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        let rsdp = machine.acpi_layout.unwrap().rsdp;
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, fw) =
+            install_uefi_dispatch_env(&mut machine.bus, 0xE1000, rsdp, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        let msg: Vec<u8> = "EFI OK\n\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        machine.bus.write_phys_bytes(0x12_0000, &msg).unwrap();
+        machine
+            .bus
+            .write_phys_bytes(0x12_1000, &EFI_GOP_GUID)
+            .unwrap();
+        machine
+            .bus
+            .write_phys_bytes(0x12_3000, &64u64.to_le_bytes())
+            .unwrap();
+
+        let shared = Arc::new(Mutex::new(machine));
+        let fw_shared = Arc::new(Mutex::new(fw));
+        let env_hle = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("efi.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env_hle)).unwrap();
+        emu.write_register_u64("RSP", STACK_BASE + 0x3000).unwrap();
+        emu.write_register_u64("RCX", 1).unwrap(); // ImageHandle
+        emu.write_register_u64("RDX", env.system_table).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared)).with_uefi(Arc::clone(&fw_shared));
+        let stats = runner.run(&mut emu, 128).unwrap();
+
+        assert!(stats.powered_off, "EFI stub must finish and power off");
+        assert_eq!(stats.uefi_calls, 5);
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), 0x2000);
+        assert_eq!(fw_shared.lock().unwrap().console_output(), "EFI OK\n");
+        assert!(!fw_shared.lock().unwrap().boot_services_active);
+        let mut m = shared.lock().unwrap();
+        assert_eq!(m.bus.read_phys_u64(0x12_1020), env.gop_protocol);
+        assert_eq!(m.bus.read_phys_u64(0x12_2000), 0x20_0000);
     }
 }
