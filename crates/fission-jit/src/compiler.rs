@@ -633,23 +633,36 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if a.size != 8 || b.size != 8 {
+                if a.size != b.size || !matches!(a.size, 4 | 8) {
                     return false;
                 }
                 if !self.emit_load_vn(a, Gpr::Rax) || !self.emit_load_vn(b, Gpr::Rcx) {
                     return false;
                 }
+                let is_32 = a.size == 4;
                 let cond = match op.opcode {
                     PcodeOpcode::IntCarry => {
-                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::B // CF=1
                     }
                     PcodeOpcode::IntSCarry => {
-                        self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.add_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.add_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::O // OF=1
                     }
                     _ => {
-                        self.emitter.sub_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        if is_32 {
+                            self.emitter.sub_r32_r32(Gpr::Rax, Gpr::Rcx);
+                        } else {
+                            self.emitter.sub_r64_r64(Gpr::Rax, Gpr::Rcx);
+                        }
                         Cond::O // OF=1
                     }
                 };
@@ -814,11 +827,11 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if matches!(
+                let is_signed = matches!(
                     op.opcode,
                     PcodeOpcode::IntSLess | PcodeOpcode::IntSLessEqual
-                ) && (a.size != 8 || b.size != 8)
-                {
+                );
+                if is_signed && (a.size != b.size || !matches!(a.size, 1 | 2 | 4 | 8)) {
                     return false;
                 }
                 if a.is_constant && b.is_constant && a.size == 8 && b.size == 8 {
@@ -839,9 +852,11 @@ impl BlockCompiler {
                 if !self.emit_load_vn(a, Gpr::Rax) {
                     return false;
                 }
+                let narrow_signed = is_signed && a.size < 8;
                 // Only fold negative sign-extended imm32 when both operands are 64-bit,
                 // because sub-64-bit values are zero-extended into RAX.
-                let can_fold_imm32 = b.is_constant
+                let can_fold_imm32 = !narrow_signed
+                    && b.is_constant
                     && ((b.constant_val >= 0 && b.constant_val <= i64::from(i32::MAX))
                         || (a.size == 8
                             && b.size == 8
@@ -852,6 +867,23 @@ impl BlockCompiler {
                 } else {
                     if !self.emit_load_vn(b, Gpr::Rcx) {
                         return false;
+                    }
+                    if narrow_signed {
+                        match a.size {
+                            1 => {
+                                self.emitter.movsx_r64_r8(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsx_r64_r8(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            2 => {
+                                self.emitter.movsx_r64_r16(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsx_r64_r16(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            4 => {
+                                self.emitter.movsxd_r64_r32(Gpr::Rax, Gpr::Rax);
+                                self.emitter.movsxd_r64_r32(Gpr::Rcx, Gpr::Rcx);
+                            }
+                            _ => {}
+                        }
                     }
                     self.emitter.cmp_r64_r64(Gpr::Rax, Gpr::Rcx);
                 }
@@ -1410,21 +1442,20 @@ mod tests {
     #[test]
     fn sub64_carry_div_and_signed_cmp_fall_back_safely() {
         let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
-        for opcode in [
-            PcodeOpcode::IntCarry,
-            PcodeOpcode::IntSCarry,
-            PcodeOpcode::IntSBorrow,
-            PcodeOpcode::IntDiv,
-            PcodeOpcode::IntRem,
-            PcodeOpcode::IntSDiv,
-            PcodeOpcode::IntSRem,
-            PcodeOpcode::IntSLess,
-            PcodeOpcode::IntSLessEqual,
+        // Sub-32-bit carry/overflow/borrow and 32-bit div/rem still fall back cleanly.
+        for (opcode, sz) in [
+            (PcodeOpcode::IntCarry, 2),
+            (PcodeOpcode::IntSCarry, 2),
+            (PcodeOpcode::IntSBorrow, 1),
+            (PcodeOpcode::IntDiv, 4),
+            (PcodeOpcode::IntRem, 4),
+            (PcodeOpcode::IntSDiv, 4),
+            (PcodeOpcode::IntSRem, 4),
         ] {
             let ops = vec![op(
                 opcode,
-                vec![reg_vn(0, 4), reg_vn(8, 4)],
-                Some(reg_vn(16, 4)),
+                vec![reg_vn(0, sz), reg_vn(8, sz)],
+                Some(reg_vn(16, sz)),
             )];
             let compiled = compiler.compile(0x6000, &ops, 0x6004, 1).unwrap();
             assert_eq!(compiled.ops_compiled, 0, "expected fallback for {opcode:?}");
@@ -1433,6 +1464,29 @@ mod tests {
                 Some(0),
                 "expected fallback for {opcode:?}"
             );
+        }
+        // 32-bit carry/overflow/borrow and 1/2/4-byte signed compares now compile natively
+        // (matching AArch64 backend parity).
+        for (opcode, sz) in [
+            (PcodeOpcode::IntCarry, 4),
+            (PcodeOpcode::IntSCarry, 4),
+            (PcodeOpcode::IntSBorrow, 4),
+            (PcodeOpcode::IntSLess, 1),
+            (PcodeOpcode::IntSLess, 2),
+            (PcodeOpcode::IntSLess, 4),
+            (PcodeOpcode::IntSLessEqual, 4),
+        ] {
+            let ops = vec![op(
+                opcode,
+                vec![reg_vn(0, sz), reg_vn(8, sz)],
+                Some(reg_vn(16, 1)),
+            )];
+            let compiled = compiler.compile(0x6100, &ops, 0x6104, 1).unwrap();
+            assert_eq!(
+                compiled.ops_compiled, 1,
+                "expected native lowering for {opcode:?} size={sz}"
+            );
+            assert_eq!(compiled.fell_back_at, None);
         }
     }
 

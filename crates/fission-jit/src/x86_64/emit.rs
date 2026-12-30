@@ -411,6 +411,11 @@ impl X64Emitter {
     pub fn add_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.alu_r64_r64(0x01, dst, src);
     }
+    pub fn add_r32_r32(&mut self, dst: Gpr, src: Gpr) {
+        self.rex(false, src.hi(), 0, dst.hi());
+        self.emit_u8(0x01);
+        self.modrm(3, src.low(), dst.low());
+    }
     pub fn or_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.alu_r64_r64(0x09, dst, src);
     }
@@ -419,6 +424,11 @@ impl X64Emitter {
     }
     pub fn sub_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.alu_r64_r64(0x29, dst, src);
+    }
+    pub fn sub_r32_r32(&mut self, dst: Gpr, src: Gpr) {
+        self.rex(false, src.hi(), 0, dst.hi());
+        self.emit_u8(0x29);
+        self.modrm(3, src.low(), dst.low());
     }
     pub fn xor_r64_r64(&mut self, dst: Gpr, src: Gpr) {
         self.alu_r64_r64(0x31, dst, src);
