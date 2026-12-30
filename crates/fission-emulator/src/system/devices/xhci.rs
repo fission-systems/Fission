@@ -55,6 +55,19 @@ const IMAN_IE: u32 = 1 << 1;
 const MAX_PORTS: usize = 4;
 const MAX_SLOTS: usize = 16;
 
+fn follow_link_trb(bus: &mut SystemBus, ptr: u64, control: u32, cycle: u32) -> Option<(u64, u32)> {
+    let next = bus.read_phys_u64(ptr) & !0x0F;
+    if next == 0 {
+        return None;
+    }
+    let next_cycle = if (control & (1 << 1)) != 0 {
+        cycle ^ 1
+    } else {
+        cycle
+    };
+    Some((next, next_cycle))
+}
+
 /// Cleanroom xHCI 1.1 controller supporting capability discovery, port reset,
 /// Command Ring TRBs (`No-Op`, `Enable Slot`, `Disable Slot`, `Address Device`),
 /// and Interrupter 0 Event Ring Segment Table completion delivery.
@@ -143,14 +156,14 @@ impl XhciController {
             }
             let trb_type = (control >> 10) & 0x3F;
             if trb_type == TRB_LINK {
-                let next = bus.read_phys_u64(ptr) & !0x0F;
-                if next == 0 || link_hops >= 16 {
+                let Some((next, next_cycle)) = (link_hops < 16)
+                    .then(|| follow_link_trb(bus, ptr, control, self.hid_cycle))
+                    .flatten()
+                else {
                     break;
-                }
+                };
                 ptr = next;
-                if (control & (1 << 1)) != 0 {
-                    self.hid_cycle ^= 1;
-                }
+                self.hid_cycle = next_cycle;
                 link_hops += 1;
                 continue;
             }
@@ -267,14 +280,11 @@ impl XhciController {
             let trb_type = (control >> 10) & 0x3F;
             if trb_type == TRB_LINK {
                 // TRB_LINK: follow ring segment pointer and toggle cycle if TC (bit 1) set.
-                let next = bus.read_phys_u64(ptr) & !0x0F;
-                if next == 0 {
+                let Some((next, next_cycle)) = follow_link_trb(bus, ptr, control, cycle) else {
                     break;
-                }
+                };
                 ptr = next;
-                if (control & (1 << 1)) != 0 {
-                    cycle ^= 1;
-                }
+                cycle = next_cycle;
                 continue;
             }
             let slot_in = ((control >> 24) & 0xFF) as usize;
