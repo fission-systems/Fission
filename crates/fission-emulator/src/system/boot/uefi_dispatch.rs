@@ -51,6 +51,7 @@ pub enum UefiServiceId {
     ConInReset = 25,
     ConInReadKeyStroke = 26,
     ConOutNoopSuccess = 27,
+    BsCalculateCrc32 = 28,
 }
 
 impl UefiServiceId {
@@ -91,9 +92,24 @@ impl UefiServiceId {
             25 => Some(Self::ConInReset),
             26 => Some(Self::ConInReadKeyStroke),
             27 => Some(Self::ConOutNoopSuccess),
+            28 => Some(Self::BsCalculateCrc32),
             _ => None,
         }
     }
+}
+
+/// Standard IEEE 802.3 CRC32 (polynomial `0xEDB8_8320`) used by UEFI 2.70
+/// `EFI_TABLE_HEADER.CRC32` and `BootServices->CalculateCrc32`.
+pub fn efi_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
 }
 
 /// Complete installed UEFI 2.70 memory layout with live service dispatch tables.
@@ -231,12 +247,15 @@ pub fn install_uefi_dispatch_env(
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF8, UefiServiceId::BsStall),
         (0x140, UefiServiceId::BsLocateProtocol),
+        (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
         (0x168, UefiServiceId::BsSetMem),
     ];
     for (off, id) in bs_entries {
         bs[off..off + 8].copy_from_slice(&id.trap_addr().to_le_bytes());
     }
+    let bs_crc = efi_crc32(&bs);
+    bs[16..20].copy_from_slice(&bs_crc.to_le_bytes());
     bus.load_phys_bytes(boot_services, &bs)?;
 
     // EFI_RUNTIME_SERVICES (128 bytes covering SetVirtualAddressMap +0x38, Get/SetVariable +0x48/+0x58).
@@ -252,6 +271,8 @@ pub fn install_uefi_dispatch_env(
     );
     rs[0x48..0x50].copy_from_slice(&UefiServiceId::RsGetVariable.trap_addr().to_le_bytes());
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
+    let rs_crc = efi_crc32(&rs);
+    rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
     bus.load_phys_bytes(runtime_services, &rs)?;
 
     // EFI_CONFIGURATION_TABLE[0]: ACPI 2.0 GUID -> RSDP.
@@ -272,6 +293,8 @@ pub fn install_uefi_dispatch_env(
     st[0x60..0x68].copy_from_slice(&boot_services.to_le_bytes());
     st[0x68..0x70].copy_from_slice(&1u64.to_le_bytes());
     st[0x70..0x78].copy_from_slice(&config_table.to_le_bytes());
+    let st_crc = efi_crc32(&st);
+    st[16..20].copy_from_slice(&st_crc.to_le_bytes());
     bus.load_phys_bytes(system_table, &st)?;
 
     let env = UefiInstalledEnv {
@@ -541,6 +564,22 @@ pub fn dispatch_uefi_call(
             Err(status) => status,
         },
         UefiServiceId::ConOutNoopSuccess => EFI_SUCCESS,
+        UefiServiceId::BsCalculateCrc32 => {
+            const MAX_CRC: usize = 64 * 1024 * 1024;
+            let len = rdx as usize;
+            if len > MAX_CRC {
+                return EFI_INVALID_PARAMETER;
+            }
+            let mut buf = vec![0u8; len];
+            if len > 0 && bus.read_phys_bytes(rcx, &mut buf).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            let crc = efi_crc32(&buf);
+            if bus.write_phys_bytes(r8, &crc.to_le_bytes()).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
     }
 }
 
@@ -961,6 +1000,36 @@ mod tests {
             ),
             crate::system::boot::uefi_services::EFI_NOT_READY
         );
+
+        // Verify IEEE 802.3 CRC32 vector + valid header CRC32 on SystemTable/BootServices/RuntimeServices.
+        assert_eq!(efi_crc32(b"123456789"), 0xCBF4_3926);
+        for (base, len) in [
+            (env.system_table, 120usize),
+            (env.boot_services, 376),
+            (env.runtime_services, 128),
+        ] {
+            let mut raw = vec![0u8; len];
+            bus.read_phys_bytes(base, &mut raw).unwrap();
+            let stored = u32::from_le_bytes(raw[16..20].try_into().unwrap());
+            raw[16..20].fill(0);
+            assert_eq!(stored, efi_crc32(&raw));
+        }
+        let crc_fn = bus.read_phys_u64(env.boot_services + 0x158);
+        bus.write_phys_bytes(0x13_0500, b"123456789").unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(crc_fn).unwrap(),
+                0x13_0500,
+                9,
+                0x13_0510,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u32(0x13_0510), 0xCBF4_3926);
     }
 
     #[test]
