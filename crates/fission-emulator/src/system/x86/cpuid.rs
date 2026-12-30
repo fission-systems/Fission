@@ -59,6 +59,10 @@ fn le_word(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn xsave_enabled_size(xcr0: u64) -> u32 {
+    if (xcr0 & (1 << 2)) != 0 { 832 } else { 576 }
+}
+
 /// Evaluate CPUID for `(leaf, subleaf)` under `profile`.
 pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResult {
     match leaf {
@@ -153,11 +157,7 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
                 // XCR0 supported bits: x87 (0) | SSE (1) | AVX (2); matches `SystemEnv`.
                 // EBX reflects the save-area size required by currently enabled XCR0 bits.
                 eax: 0x07,
-                ebx: if (profile.xcr0 & (1 << 2)) != 0 {
-                    832
-                } else {
-                    576
-                },
+                ebx: xsave_enabled_size(profile.xcr0),
                 ecx: 832, // 512 FX + 64 header + 256 AVX YMMH.
                 edx: 0,
             },
