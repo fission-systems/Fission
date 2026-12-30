@@ -12,7 +12,9 @@ use crate::pipeline::rust_sleigh::RustSleighDecompileConfig;
 use crate::pipeline::rust_sleigh::bounds::{clamp_to_available_execution, next_function_distance};
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::packed_context::PackedContextOverride;
-use fission_sleigh::runtime::{DecodeContract, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{
+    DecodeContract, DecodeMemoryContext, DecodedPcodeFunction, RuntimeSleighFrontend,
+};
 use fission_static::analysis::control_flow_facts::decode_memory_context_for;
 
 /// One decoded instruction, ready for direct GUI/API display.
@@ -149,17 +151,46 @@ fn lift_function(
         .view_bytes(decode_addr, max_bytes)
         .ok_or_else(|| format!("unable to read bytes at 0x{decode_addr:x}"))?;
     let mut memory_context = decode_memory_context_for(binary, decode_addr, max_bytes);
-    let lift_contract = DecodeContract::decomp_function(instruction_limit);
-    let mut result = frontend.lift_raw_pcode_function_with_context_and_memory_context(
+    lift_reaching_dispatches(
+        &frontend,
         bytes,
         decode_addr,
-        lift_contract,
-        &memory_context,
+        DecodeContract::decomp_function(instruction_limit),
+        &mut memory_context,
         context_override,
-    );
+        binary.is_little_endian(),
+    )
+}
+
+/// Lift the function at `decode_addr` and follow the computed jumps its own
+/// dispatch blocks name, so the arms of a `switch` are part of the result.
+///
+/// Recursive descent cannot enumerate a computed jump's successors, so the
+/// lift and the analysis alternate until no new target appears. The targets
+/// found are left in `memory_context.additional_decode_entries` and attached
+/// to the function as inferred edges. When a later round fails to lift, the
+/// last good one is returned; an error means no round lifted.
+pub fn lift_reaching_dispatches(
+    frontend: &RuntimeSleighFrontend,
+    bytes: &[u8],
+    decode_addr: u64,
+    contract: DecodeContract,
+    memory_context: &mut DecodeMemoryContext,
+    context_override: Option<PackedContextOverride>,
+    little_endian: bool,
+) -> Result<DecodedPcodeFunction, String> {
+    let lift = |memory_context: &DecodeMemoryContext| {
+        frontend.lift_raw_pcode_function_with_context_and_memory_context(
+            bytes,
+            decode_addr,
+            contract,
+            memory_context,
+            context_override,
+        )
+    };
+    let mut result = lift(memory_context);
     let mut last_good = result.as_ref().ok().cloned();
     let mut discovered_edges: std::collections::BTreeMap<u64, Vec<u64>> = Default::default();
-    let little_endian = binary.is_little_endian();
     const MAX_DECODE_ROUNDS: usize = 8;
     for _ in 0..MAX_DECODE_ROUNDS {
         let Ok(lifted) = result.as_ref() else {
@@ -175,7 +206,7 @@ fn lift_function(
                 &lifted.function,
                 decode_addr,
                 bytes,
-                &memory_context,
+                memory_context,
                 little_endian,
             )
             .into_iter()
@@ -197,13 +228,7 @@ fn lift_function(
             break;
         }
         memory_context.additional_decode_entries.extend(fresh);
-        let next = frontend.lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
-            decode_addr,
-            lift_contract,
-            &memory_context,
-            context_override,
-        );
+        let next = lift(memory_context);
         if let Ok(better) = &next {
             last_good = Some(better.clone());
         }
@@ -223,12 +248,10 @@ fn lift_function(
             );
         }
     }
-    let lifted = match result {
-        Ok(lifted) => lifted,
-        Err(err) => last_good.ok_or_else(|| err.to_string())?,
-    };
-
-    Ok(lifted)
+    match result {
+        Ok(lifted) => Ok(lifted),
+        Err(err) => last_good.ok_or_else(|| format!("{err:#}")),
+    }
 }
 
 pub fn disassemble_function(

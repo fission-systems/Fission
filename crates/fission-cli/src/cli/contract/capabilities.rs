@@ -93,6 +93,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "decomp-dir",
+        category: "decompilation",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "strings",
         category: "analysis",
         effects: &["read"],

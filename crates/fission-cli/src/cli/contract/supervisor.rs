@@ -409,6 +409,17 @@ fn batch_counts(data: &Value) -> Option<(usize, usize)> {
     Some((rows.len(), failed))
 }
 
+/// `decomp-dir` rows fail by status: a `partial` row may carry an `error` and
+/// still have output.
+fn file_counts(rows: &Value) -> Option<(usize, usize)> {
+    let rows = rows.as_array()?;
+    let failed = rows
+        .iter()
+        .filter(|row| matches!(row["status"].as_str(), Some("failed" | "crashed")))
+        .count();
+    Some((rows.len(), failed))
+}
+
 /// Warnings a command put in its own output (`data.warnings`, each
 /// `{code, message}`), for the envelope's `warnings`. A reader that checks
 /// only the envelope still learns that a verdict may be wrong.
@@ -462,11 +473,15 @@ fn build_success_envelope(
 ) -> (Map<String, Value>, i32) {
     // Skill installation is a side-effecting batch nested in an object.
     // A failed write must not become a successful partial install by default.
-    let counts = if command == "skill" {
-        batch_counts(&data["targets"])
-    } else {
-        batch_counts(&data)
+    let counts = match command {
+        "skill" => batch_counts(&data["targets"]),
+        "decomp-dir" => file_counts(&data["results"]),
+        _ => batch_counts(&data),
     };
+    let partial_files = command == "decomp-dir"
+        && data["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["status"] == "partial"));
     let mut map = base_with_elapsed(command, true, elapsed);
     let mut warnings = child_warnings;
     warnings.extend(data_warnings(&data));
@@ -486,6 +501,12 @@ fn build_success_envelope(
         } else if failed > 0 && (fail_on_partial || command == "skill") {
             outcome = Some(("partial_failure", "some requested items failed"));
         }
+    }
+    if outcome.is_none() && partial_files && fail_on_partial {
+        outcome = Some((
+            "partial_failure",
+            "some binaries were only partly decompiled",
+        ));
     }
     if outcome.is_none() && partly_lifted && fail_on_partial {
         outcome = Some(("partial_failure", "some functions were only partly lifted"));
