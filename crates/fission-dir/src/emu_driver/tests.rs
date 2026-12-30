@@ -1,3 +1,5 @@
+mod fallthrough_exit;
+mod register_snapshot;
 mod return_thunk;
 
 use super::{

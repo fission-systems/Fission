@@ -230,7 +230,9 @@ pub fn build_successor_index_map(
                     );
                 }
                 _ => {
-                    if let Some(next_idx) = layout_fallthrough[idx] {
+                    if let Some(next_idx) = layout_fallthrough[idx]
+                        && !block_ends_in_terminal_userop(pcode, block)
+                    {
                         succs.push(next_idx);
                     }
                 }
@@ -240,6 +242,34 @@ pub fn build_successor_index_map(
             succs
         })
         .collect()
+}
+
+/// Whether control ends with the last instruction of `block`: a user-defined
+/// operation, such as the system call that exits, with nothing after it.
+///
+/// The lifter records every edge it follows, falling through included, so in
+/// what it lifted such a block runs into no other, whichever is next in the
+/// layout. A function in which no block has a successor does not record them
+/// (it was built by hand), and tells nothing.
+pub fn block_ends_in_terminal_userop(
+    pcode: &PcodeFunction,
+    block: &crate::pcode::PcodeBasicBlock,
+) -> bool {
+    let Some(last) = block.ops.last() else {
+        return false;
+    };
+    block.successors.is_empty()
+        && block
+            .ops
+            .iter()
+            .rev()
+            .take_while(|op| op.address == last.address)
+            .any(|op| op.opcode == PcodeOpcode::CallOther)
+        && block_terminator_op(block).is_none()
+        && pcode
+            .blocks
+            .iter()
+            .any(|block| !block.successors.is_empty())
 }
 
 /// Builds the predecessor index list for each block from a successor list.
@@ -1152,6 +1182,52 @@ mod indirect_successor_tests {
                 asm_mnemonic: None,
             }],
         }
+    }
+
+    /// `if (a) { cold } exit()`, with the cold path laid out after the system
+    /// call that exits: the call does not run into it.
+    #[test]
+    fn a_terminal_userop_does_not_fall_through_to_the_next_block() {
+        let block = |index: u32, address: u64, opcode, successors: Vec<u32>| PcodeBasicBlock {
+            index,
+            start_address: address,
+            successors,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode,
+                address,
+                output: None,
+                inputs: vec![Varnode::constant(5, 4)],
+                asm_mnemonic: None,
+            }],
+        };
+        let successors = |pcode: &PcodeFunction| {
+            let addresses = build_address_to_index_map(pcode);
+            build_successor_index_map(pcode, &addresses, &build_layout_fallthrough_map(pcode))
+        };
+        let mut pcode = PcodeFunction {
+            blocks: vec![
+                block(0, 0x1000, PcodeOpcode::Copy, vec![1]),
+                block(1, 0x1010, PcodeOpcode::CallOther, vec![]),
+                block(2, 0x1020, PcodeOpcode::Copy, vec![1]),
+            ],
+        };
+        assert_eq!(successors(&pcode)[..2], [vec![1], vec![]]);
+        assert!(
+            structuring_cfg_edges(&pcode)
+                .iter()
+                .all(|edge| edge.from != 0x1010)
+        );
+
+        // Any other system call returns, and the lifter followed it.
+        pcode.blocks[1].successors = vec![2];
+        assert_eq!(successors(&pcode)[..2], [vec![1], vec![2]]);
+
+        // No block records a successor: only the layout is known.
+        for block in &mut pcode.blocks {
+            block.successors.clear();
+        }
+        assert_eq!(successors(&pcode)[..2], [vec![1], vec![2]]);
     }
 
     #[test]

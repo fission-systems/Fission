@@ -1,3 +1,4 @@
+use super::hooks::{Hooks, RenderPermit};
 use crate::cli::oneshot::rust_decomp::record::{
     AbortedRenderKind, InfrastructureFailureKind, RenderConfig,
 };
@@ -1289,6 +1290,39 @@ fn production_render_fn() -> RenderFn {
     Arc::new(render_one_function_catching_panic)
 }
 
+/// `render_fn` recorded as one unit of work, from the thread that renders.
+fn announced(render_fn: RenderFn, hooks: &Hooks) -> RenderFn {
+    let Some(hooks) = hooks.clone() else {
+        return render_fn;
+    };
+    Arc::new(move |binary, facts, func, config| {
+        let _unit = hooks.function(func.address, &func.name);
+        render_fn(binary, facts, func, config)
+    })
+}
+
+/// A permit when the batch shares a gate; `Err` once that gate is closed.
+fn permit(hooks: &Hooks) -> Result<Option<RenderPermit>, ()> {
+    match hooks {
+        Some(hooks) => hooks.acquire().map(Some).ok_or(()),
+        None => Ok(None),
+    }
+}
+
+fn gate_closed_result(
+    binary: &LoadedBinary,
+    func: &FunctionInfo,
+    config: RenderConfig,
+) -> FunctionRenderResult {
+    make_infrastructure_error_result(
+        binary,
+        func,
+        InfrastructureFailureKind::Cancelled,
+        "the run stopped before this function was rendered".to_string(),
+        config,
+    )
+}
+
 fn sync_cancel(cancel: &AtomicBool, token: &CancellationToken) {
     if cancel.load(Ordering::Acquire) {
         token.cancel();
@@ -1391,6 +1425,7 @@ struct WorkerSupervisorContext {
     slot_tracker: Arc<WorkerSlotTracker>,
     policy: WorkerLifecyclePolicy,
     render_fn: RenderFn,
+    hooks: Hooks,
 }
 
 /// Render `task` on the supervisor's persistent large-stack child, bounded
@@ -1566,6 +1601,11 @@ fn spawn_production_supervisor(
                 Err(_) => break,
             };
             let Ok(task) = task else { break };
+            // Held until the result is sent. Waited for before the task is
+            // claimed, so no watchdog counts the wait.
+            let Ok(_permit) = permit(&ctx.hooks) else {
+                break;
+            };
             sync_cancel(&ctx.cancel, &ctx.batch_token);
             if ctx.batch_token.is_cancelled() {
                 ctx.progress.mark_cancelled(task.task_id, ctx.worker);
@@ -1661,6 +1701,7 @@ pub(crate) fn run_sequential_batch(
     config: RenderConfig,
     stack_size_bytes: usize,
     on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+    hooks: Hooks,
 ) -> BatchFanoutReport {
     run_sequential_batch_with_policy(
         binary,
@@ -1672,6 +1713,7 @@ pub(crate) fn run_sequential_batch(
         CancellationToken::new(),
         production_render_fn(),
         on_result,
+        hooks,
     )
 }
 
@@ -1686,7 +1728,9 @@ fn run_sequential_batch_with_policy(
     batch_token: CancellationToken,
     render_fn: RenderFn,
     mut on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+    hooks: Hooks,
 ) -> BatchFanoutReport {
+    let render_fn = announced(render_fn, &hooks);
     let mut ledger = BatchTaskLedger::new(functions);
     let progress = BatchProgressTracker::new(functions.len(), false);
     let tracker = WorkerSlotTracker::new(policy.max_live_workers);
@@ -1707,6 +1751,9 @@ fn run_sequential_batch_with_policy(
             &progress,
             &task,
             |func| {
+                let Ok(_permit) = permit(&hooks) else {
+                    return gate_closed_result(binary_for_task.as_ref(), func, config);
+                };
                 let func_owned = func.clone();
                 let binary_for_render = Arc::clone(&binary_for_task);
                 let facts_for_render = Arc::clone(&facts_for_task);
@@ -1760,7 +1807,10 @@ pub(crate) fn run_worker_fanout_fanin(
     worker_count: usize,
     stack_size_bytes: usize,
     on_result: impl FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+    hooks: Hooks,
 ) -> BatchFanoutReport {
+    // A host that shares the process reports progress itself.
+    let progress_interval = hooks.is_none().then_some(BATCH_PROGRESS_INTERVAL);
     run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
         binary,
         facts,
@@ -1774,8 +1824,9 @@ pub(crate) fn run_worker_fanout_fanin(
         WorkerLifecyclePolicy::for_workers(worker_count),
         production_render_fn(),
         on_result,
-        Some(BATCH_PROGRESS_INTERVAL),
+        progress_interval,
         |line| eprintln!("{line}"),
+        hooks,
     )
 }
 
@@ -1807,6 +1858,7 @@ fn run_worker_fanout_fanin_with_policy(
         |_, _| Ok(()),
         Some(BATCH_PROGRESS_INTERVAL),
         |line| eprintln!("{line}"),
+        None,
     )
 }
 
@@ -1878,6 +1930,7 @@ where
         on_result,
         None,
         |_| {},
+        None,
     )
 }
 
@@ -1897,12 +1950,14 @@ fn run_worker_fanout_fanin_with_hooks_and_policy_and_progress<S, C, P>(
     mut on_result: C,
     progress_interval: Option<Duration>,
     mut on_progress: P,
+    hooks: Hooks,
 ) -> BatchFanoutReport
 where
     S: FnMut(WorkerSupervisorContext) -> Result<thread::JoinHandle<()>, std::io::Error>,
     C: FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
     P: FnMut(String),
 {
+    let render_fn = announced(render_fn, &hooks);
     let mut ledger = BatchTaskLedger::new(functions);
     let batch_started_at = Instant::now();
     let mut next_progress_at = progress_interval
@@ -1943,6 +1998,7 @@ where
             slot_tracker: Arc::clone(&slot_tracker),
             policy,
             render_fn: Arc::clone(&render_fn),
+            hooks: hooks.clone(),
         };
         match spawn_supervisor(ctx) {
             Ok(handle) => worker_handles.push(handle),
@@ -1979,6 +2035,9 @@ where
                     &progress,
                     &task,
                     |func| {
+                        let Ok(_permit) = permit(&hooks) else {
+                            return gate_closed_result(binary_for_task.as_ref(), func, config);
+                        };
                         let func_owned = func.clone();
                         let binary_for_render = Arc::clone(&binary_for_task);
                         let facts_for_render = Arc::clone(&facts_for_task);
@@ -2011,6 +2070,9 @@ where
                     &progress,
                     &task,
                     |func| {
+                        let Ok(_permit) = permit(&hooks) else {
+                            return gate_closed_result(binary.as_ref(), func, config);
+                        };
                         let out = with_cancellation_scope(task_token.clone(), || {
                             render_fn(binary.as_ref(), facts.as_ref(), func, config)
                         });
@@ -2257,6 +2319,7 @@ mod tests {
             |_, _| Ok(()),
             Some(Duration::from_millis(5)),
             |line| progress_lines.push(line),
+            None,
         );
 
         assert!(report.accounting.reconciles());
@@ -2367,6 +2430,7 @@ mod tests {
             0,
             8 * 1024 * 1024,
             |_, _| Ok(()),
+            None,
         );
         assert_eq!(zero_workers.results.len(), 2);
         assert!(zero_workers.accounting.sequential_fallback);
@@ -2384,6 +2448,7 @@ mod tests {
             2,
             usize::MAX / 2,
             |_, _| Ok(()),
+            None,
         );
         assert_eq!(impossible_stack.results.len(), 2);
         assert!(impossible_stack.accounting.sequential_fallback);
@@ -2394,8 +2459,14 @@ mod tests {
 
     mod ledger_fault_tests {
         use super::super::{
-            BatchTaskId, WorkerCompletion, WorkerSupervisorContext,
+            BatchTaskId, CancellationToken, RenderFn, WorkerCompletion, WorkerLifecyclePolicy,
+            WorkerSupervisorContext, run_sequential_batch_with_policy,
             run_worker_fanout_fanin_with_hooks,
+            run_worker_fanout_fanin_with_hooks_and_policy_and_progress,
+            spawn_production_supervisor,
+        };
+        use crate::cli::oneshot::rust_decomp::hooks::{
+            DecompHooks, RenderGate, RenderPermit, UnitGuard,
         };
         use crate::cli::oneshot::rust_decomp::record::{
             CliRustDecompileRecord, CliRustOutcome, RenderConfig,
@@ -2411,6 +2482,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
         use std::thread;
+        use std::time::Duration;
 
         fn test_config() -> RenderConfig {
             RenderConfig {
@@ -2460,6 +2532,163 @@ mod tests {
         }
 
         /// Every accepted task has exactly one row, stamped for that task.
+        /// Hooks that record what a batch asks of them.
+        struct Recording {
+            gate: Arc<RenderGate>,
+            opened: Mutex<Vec<(u64, thread::ThreadId)>>,
+            closed: Arc<Mutex<Vec<u64>>>,
+        }
+
+        impl Recording {
+            fn new(permits: usize) -> Arc<Self> {
+                Arc::new(Self {
+                    gate: RenderGate::new(permits),
+                    opened: Mutex::new(Vec::new()),
+                    closed: Arc::default(),
+                })
+            }
+        }
+
+        impl DecompHooks for Recording {
+            fn acquire(&self) -> Option<RenderPermit> {
+                self.gate.acquire()
+            }
+
+            fn function(&self, address: u64, _name: &str) -> UnitGuard {
+                self.opened
+                    .lock()
+                    .unwrap()
+                    .push((address, thread::current().id()));
+                let closed = Arc::clone(&self.closed);
+                UnitGuard::new(move || closed.lock().unwrap().push(address))
+            }
+        }
+
+        #[test]
+        fn every_render_takes_a_permit_and_is_announced() {
+            let (binary, facts) = make_test_binary(
+                (0..4)
+                    .map(|i| make_func(&format!("f{i}"), 0x1000 + i * 0x10, 1))
+                    .collect(),
+            );
+            let functions = binary.functions.clone();
+            let rendered = Arc::new(Mutex::new(Vec::new()));
+            let running = Arc::new(AtomicUsize::new(0));
+            let most = Arc::new(AtomicUsize::new(0));
+            let render_fn: RenderFn = {
+                let (rendered, most) = (Arc::clone(&rendered), Arc::clone(&most));
+                Arc::new(move |_, _, func, _| {
+                    rendered
+                        .lock()
+                        .unwrap()
+                        .push((func.address, thread::current().id()));
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(20));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    fake_success(func, "int f(void);")
+                })
+            };
+            let check = |hooks: &Recording, path: &str| {
+                let mut opened = hooks.opened.lock().unwrap().clone();
+                let mut on = std::mem::take(&mut *rendered.lock().unwrap());
+                opened.sort_by_key(|(address, _)| *address);
+                on.sort_by_key(|(address, _)| *address);
+                let mut closed = hooks.closed.lock().unwrap().clone();
+                closed.sort_unstable();
+                assert_eq!(on.len(), 4, "{path}");
+                assert_eq!(opened, on, "{path}: announced on the rendering thread");
+                assert_eq!(closed, [0x1000, 0x1010, 0x1020, 0x1030], "{path}");
+                assert_eq!(most.swap(0, Ordering::SeqCst), 1, "{path}: one at a time");
+                assert_eq!(hooks.gate.snapshot().idle, 1, "{path}");
+            };
+
+            let hooks = Recording::new(1);
+            run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+                Arc::clone(&binary),
+                Arc::clone(&facts),
+                &functions,
+                test_config(),
+                3,
+                1 << 20,
+                spawn_production_supervisor,
+                Arc::new(AtomicBool::new(false)),
+                CancellationToken::new(),
+                WorkerLifecyclePolicy::for_workers(3),
+                Arc::clone(&render_fn),
+                |_, _| Ok(()),
+                None,
+                |_| {},
+                Some(Arc::clone(&hooks) as _),
+            );
+            check(&hooks, "fan-out");
+
+            let hooks = Recording::new(1);
+            run_sequential_batch_with_policy(
+                binary,
+                facts,
+                &functions,
+                test_config(),
+                1 << 20,
+                WorkerLifecyclePolicy::for_workers(1),
+                CancellationToken::new(),
+                render_fn,
+                |_, _| Ok(()),
+                Some(Arc::clone(&hooks) as _),
+            );
+            check(&hooks, "sequential");
+        }
+
+        #[test]
+        fn an_abandoned_render_returns_its_permit() {
+            // The larger function is scheduled first.
+            let (binary, facts) = make_test_binary(vec![
+                make_func("slow", 0x1000, 4),
+                make_func("quick", 0x1010, 1),
+            ]);
+            let functions = binary.functions.clone();
+            let hooks = Recording::new(1);
+            let slow_was_open = Arc::new(AtomicBool::new(false));
+            let render_fn: RenderFn = {
+                let closed = Arc::clone(&hooks.closed);
+                let slow_was_open = Arc::clone(&slow_was_open);
+                Arc::new(move |_, _, func, _| {
+                    if func.address == 0x1000 {
+                        thread::sleep(Duration::from_secs(2));
+                    } else {
+                        let open = !closed.lock().unwrap().contains(&0x1000);
+                        slow_was_open.store(open, Ordering::SeqCst);
+                    }
+                    fake_success(func, "int f(void);")
+                })
+            };
+            let mut config = test_config();
+            config.timeout_ms = Some(50);
+            let report = run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+                binary,
+                facts,
+                &functions,
+                config,
+                1,
+                1 << 20,
+                spawn_production_supervisor,
+                Arc::new(AtomicBool::new(false)),
+                CancellationToken::new(),
+                WorkerLifecyclePolicy::for_workers(1),
+                render_fn,
+                |_, _| Ok(()),
+                None,
+                |_| {},
+                Some(Arc::clone(&hooks) as _),
+            );
+            assert_eq!(report.accounting.timed_out, 1);
+            assert!(
+                slow_was_open.load(Ordering::SeqCst),
+                "the next render starts while the abandoned one is still open"
+            );
+            assert_eq!(hooks.gate.snapshot().idle, 1);
+            assert_eq!(hooks.opened.lock().unwrap().len(), 2);
+        }
+
         fn assert_one_row_per_task(report: &super::super::BatchFanoutReport, accepted: usize) {
             let mut ids: Vec<usize> = report
                 .results
@@ -3788,6 +4017,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
                 |_, _| Ok(()),
+                None,
             );
             assert_eq!(seq_timed.results[0].json_entry()["timed_out"], true);
             assert_eq!(seq_timed.accounting.still_running_workers, 0);

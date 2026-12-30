@@ -55,6 +55,18 @@ const LOADS_WITHOUT_DB: &[IgnoredFlag] = &[
     global("--no-db", GLOBAL_ACCEPTED),
 ];
 
+const ONE_PROGRAM: &str = "describes one program; `decomp-dir` loads every program in a folder";
+
+/// `decomp-dir` honors the flags that can apply to every file it loads.
+const DECOMP_DIR: &[IgnoredFlag] = &[
+    global("--language", ONE_PROGRAM),
+    global("--arch", ONE_PROGRAM),
+    global("--member", ONE_PROGRAM),
+    global("--db", ONE_PROGRAM),
+    global("--base", ONE_PROGRAM),
+    global("--entry", ONE_PROGRAM),
+];
+
 /// `db` is the one command that reads `--db`.
 const DB: &[IgnoredFlag] = &[
     global("--language", GLOBAL_ACCEPTED),
@@ -76,6 +88,20 @@ const DEBUG: &[IgnoredFlag] = &[
 
 const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 
+const NO_PROGRAM: &str = "reads a model file and loads no program";
+
+/// `model` loads no program, so no flag that says which one, or how, applies.
+const MODEL: &[IgnoredFlag] = &[
+    global("--language", NO_PROGRAM),
+    global("--arch", NO_PROGRAM),
+    global("--member", NO_PROGRAM),
+    global("--db", NO_PROGRAM),
+    global("--no-db", NO_PROGRAM),
+    global("--library-path", NO_PROGRAM),
+    global("--base", NO_PROGRAM),
+    global("--entry", NO_PROGRAM),
+];
+
 /// The flags `command` ignores. `debug session` is the one nested command that
 /// honors the database flags, so it has its own entry; every command not named
 /// here honors all the global flags.
@@ -86,6 +112,8 @@ pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
         // Loads through `oneshot::load` and applies the database as `decomp` does.
         "verify" => &[],
         "db" => DB,
+        "model" => MODEL,
+        "decomp-dir" => DECOMP_DIR,
         "debug" => DEBUG,
         "debug session" | "resources" | "schema" | "skill" | "runtime" | "languages" | "api"
         | "compile" => RAW_LOAD_ONLY,

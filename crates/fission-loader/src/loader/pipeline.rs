@@ -1,10 +1,10 @@
 use super::{
-    DataBuffer, LoadedBinary, coff, containers, elf,
+    DataBuffer, LoadedBinary, ModelFormat, coff, containers, elf,
     formats::{
         aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
         nro, nso, omf, pebble, psxexe, te, uf2, wasm,
     },
-    macho, pe,
+    macho, model, model_refusal, pe,
 };
 use crate::prelude::*;
 use fission_core::architecture::ArchitectureDescriptor;
@@ -94,6 +94,8 @@ pub enum LoaderRoute {
     Executable(DetectedFormat),
     Container(containers::ContainerFormat),
     KnownUnsupported(KnownUnsupportedLoaderFamily),
+    /// A model file, which is not a program. No loader takes it.
+    Model(ModelFormat),
 }
 
 /// A language the caller supplies for a format whose bytes name no processor
@@ -169,6 +171,7 @@ impl LoaderPipeline {
                     loader_family.as_str()
                 )));
             }
+            LoaderRoute::Model(format) => return Err(model_refusal(format)),
         };
         match format {
             DetectedFormat::Pe => {
@@ -222,10 +225,16 @@ impl LoaderPipeline {
                 "UnsupportedLoaderFamily({})",
                 loader_family.as_str()
             ))),
+            LoaderRoute::Model(format) => Err(model_refusal(format)),
         }
     }
 
     pub fn route(bytes: &[u8]) -> Result<LoaderRoute> {
+        // Before every other check: a model file that one of the headerless
+        // checks below takes for a program would be disassembled.
+        if let Some(format) = model::model_format_of_bytes(bytes) {
+            return Ok(LoaderRoute::Model(format));
+        }
         if bytes.len() < 4 {
             return Err(FissionError::loader("Binary too small"));
         }
@@ -353,19 +362,32 @@ fn looks_like_te(bytes: &[u8]) -> bool {
     bytes.starts_with(b"VZ")
 }
 
-fn looks_like_pe(bytes: &[u8]) -> bool {
+/// What `e_lfanew` of a PE image points at.
+pub(super) const PE_SIGNATURE: &[u8; 4] = b"PE\0\0";
+
+/// Where an image that starts `MZ` says its [`PE_SIGNATURE`] is. `bytes` need
+/// only reach past `e_lfanew`.
+pub(super) fn pe_signature_offset(bytes: &[u8]) -> Option<u32> {
     if bytes.len() <= 0x3f || !bytes.starts_with(b"MZ") {
-        return false;
+        return None;
     }
-    let pe_offset =
-        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
-    pe_offset
-        .checked_add(4)
-        .and_then(|end| bytes.get(pe_offset..end))
-        .is_some_and(|sig| sig == b"PE\0\0")
+    Some(u32::from_le_bytes([
+        bytes[0x3c],
+        bytes[0x3d],
+        bytes[0x3e],
+        bytes[0x3f],
+    ]))
 }
 
-fn looks_like_macho(bytes: &[u8]) -> bool {
+fn looks_like_pe(bytes: &[u8]) -> bool {
+    pe_signature_offset(bytes)
+        .and_then(|offset| usize::try_from(offset).ok())
+        .and_then(|offset| bytes.get(offset..offset.checked_add(PE_SIGNATURE.len())?))
+        .is_some_and(|sig| sig == PE_SIGNATURE)
+}
+
+/// Also true of a Java class file, which starts with the universal magic.
+pub(super) fn looks_like_macho(bytes: &[u8]) -> bool {
     if bytes.len() < 4 {
         return false;
     }

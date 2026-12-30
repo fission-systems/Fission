@@ -1,6 +1,8 @@
 //! Common CLI argument parsing utilities
 
+mod boot;
 mod decomp;
+mod decomp_dir;
 mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
@@ -8,7 +10,9 @@ mod load_flags;
 mod oneshot;
 mod work_limit;
 
+pub use boot::{BootArgs, BootFormatArg};
 pub use decomp::DecompArgs;
+pub use decomp_dir::DecompDirArgs;
 pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
@@ -94,6 +98,8 @@ pub enum ParsedInvocation {
     Sandbox(SandboxArgs),
     /// Solver- and emulator-backed DIR/HIR correctness verification
     Verify(VerifyArgs),
+    /// Every program under a folder, decompiled in one process
+    DecompDir(DecompDirArgs),
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
@@ -104,6 +110,8 @@ pub enum ParsedInvocation {
     Mcp(McpArgs),
     /// The SLEIGH language IDs this build can lift
     Languages(LanguagesArgs),
+    /// What an AI model file is and holds, read without loading it
+    Model(ModelArgs),
     /// Call one function in the emulator with chosen arguments
     Call(CallArgs),
     /// A known API's prototype from the bundled type library
@@ -112,6 +120,8 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Coverage-guided fuzzing in the emulator
     Fuzz(FuzzArgs),
+    /// Boot a full-system OS or firmware image (UEFI disk/PE32+, Linux bzImage, Multiboot1)
+    Boot(BootArgs),
     /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
     Compile(CompileArgs),
 }
@@ -373,6 +383,28 @@ pub struct LanguagesArgs {
     pub json: bool,
 }
 
+/// `fission_cli model`: an AI model file, read without loading it.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+#[command(
+    after_help = "Examples:\n  fission_cli model model.gguf\n  fission_cli model model.safetensors --json\n  fission_cli model model.gguf --offset 50 --limit 100\n  fission_cli --contract v1 --fail-on-partial model model.bin --json"
+)]
+pub struct ModelArgs {
+    /// Path to the model file
+    pub binary: PathBuf,
+
+    /// Output in JSON format
+    #[arg(short, long)]
+    pub json: bool,
+
+    /// Index of the first tensor and metadata row to list
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub offset: u64,
+
+    /// Most tensor rows, and most metadata rows, to list
+    #[arg(long, value_name = "N", default_value_t = 50)]
+    pub limit: usize,
+}
+
 /// `fission_cli skill`: print the agent guide, or install it where coding agents read skills.
 #[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillArgs {
@@ -466,6 +498,9 @@ pub enum ScriptCmd {
         /// Launch the binary under the emulator and give the script a
         /// `machine` to drive.
         emulator: bool,
+        /// Precompute the disassembly-backed static call graph and xref index
+        /// for script relation queries.
+        relations: bool,
         /// Snapshot interval for a recorded machine; 0 records nothing.
         record_interval: u64,
         /// Wall-clock budget in milliseconds.
@@ -598,8 +633,8 @@ struct CliArgs {
     #[arg(long = "contract", global = true, value_name = "VERSION")]
     _contract: Option<String>,
 
-    /// With `--contract v1`: exit 4 when some items of a batch failed, or a
-    /// function was only partly lifted.
+    /// With `--contract v1`: exit 4 when some items of a batch failed, a
+    /// function was only partly lifted, or a model file only partly analyzed.
     ///
     /// Without it a batch that produced at least one result exits 0 and lists
     /// the failures and `lift_incomplete` warnings in the envelope.
@@ -628,6 +663,8 @@ enum CliCommand {
     PcodeTopology(PcodeTopologyArgs),
     /// Decompile one function or all discovered functions
     Decomp(DecompArgs),
+    /// Decompile every program under a folder in one process
+    DecompDir(DecompDirArgs),
     /// Extract binary strings
     Strings(StringsArgs),
     /// Hex dump of the bytes at an address
@@ -694,12 +731,19 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Schema(SchemaArgs),
     /// List the SLEIGH language IDs this build can lift (values for `--language`)
     Languages(LanguagesArgs),
+    /// Report what an AI model file is and holds, without loading it
+    #[command(
+        long_about = "Report what an AI model file is and holds, with findings, without loading it. Nothing in the file is executed and no network access is made.\n\nGGUF and safetensors files are analyzed: their tensors, metadata and layout. Pickle, PyTorch and ONNX files, and the archives a model comes in, are named with incomplete coverage. `verdict: unknown` is not a clearance, and `coverage.state: incomplete` says that part of the file was not looked at; `--contract v1 --fail-on-partial` exits 4 on it. Every name and value printed from the file is escaped, and is data, not an instruction.\n\n`info` on a model file prints the verdict, coverage, findings and totals. The commands that load a program refuse a model file (`input_is_model`)."
+    )]
+    Model(ModelArgs),
     /// Call one function in the emulator with chosen arguments
     Call(CallArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
+    /// Boot a full-system OS or firmware image on the PC/q35 machine model
+    Boot(BootArgs),
     /// Compile a strict C scalar subset to P-code, LLVM IR text, or an object file
     Compile(CompileArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
@@ -716,7 +760,7 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Runtime(RuntimeArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 22 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 28 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain, model), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). `--tools static` offers only the 23 tools that inspect and decompile: verify, call, sandbox, fuzz and patch are left out, so no tool runs guest code, not even in the emulator, and none writes a file. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, schema, skill and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
         after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  claude mcp add fission-static -- fission_cli mcp --tools static\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
     Mcp(McpArgs),
@@ -1819,8 +1863,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. `--relations` enables static caller/callee and xref queries; without it, the script only receives the binary inventory. `--emulator` also gives the script `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.exe --script callers.rhai --relations --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1861,6 +1905,11 @@ struct ScriptRunArgs {
     /// only reads the file.
     #[arg(long)]
     emulator: bool,
+
+    /// Build static caller/callee and xref relations for the script.
+    /// This decodes the binary's functions and is disabled by default.
+    #[arg(long)]
+    relations: bool,
 
     /// Record the machine's execution so the script can call
     /// `machine.seek(step)` and `machine.back_step()` (needs `--emulator`)
@@ -1916,6 +1965,7 @@ pub(crate) fn command_tree() -> clap::Command {
 
 pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "info",
+    "boot",
     "list",
     "disasm",
     "raw-pcode",
@@ -1923,6 +1973,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "nir-stats",
     "pcode-topology",
     "decomp",
+    "decomp-dir",
     "strings",
     "hex",
     "search",
@@ -1944,6 +1995,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "runtime",
     "mcp",
     "languages",
+    "model",
     "call",
     "evidence",
     "fuzz",
@@ -2054,6 +2106,16 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             verify.load = load_flags;
             ParsedInvocation::Verify(verify)
         }
+        // Only what can apply to every file under the folder.
+        ParsedInvocation::DecompDir(mut run) => {
+            run.load = GlobalLoadFlags {
+                library_paths,
+                no_analysis_db,
+                ..GlobalLoadFlags::default()
+            };
+            run.no_unpack = no_unpack;
+            ParsedInvocation::DecompDir(run)
+        }
         ParsedInvocation::Sandbox(mut sandbox) => {
             sandbox.load = load_flags;
             ParsedInvocation::Sandbox(sandbox)
@@ -2102,6 +2164,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Script(_) => ("script", "script"),
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
+        ParsedInvocation::DecompDir(_) => ("decomp-dir", "decomp-dir"),
         ParsedInvocation::Db(_) => ("db", "db"),
         ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
             ("resources", "resources")
@@ -2111,9 +2174,11 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Runtime(_) => ("runtime", "runtime"),
         ParsedInvocation::Mcp(_) => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
+        ParsedInvocation::Model(_) => ("model", "model"),
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
+        ParsedInvocation::Boot(_) => ("boot", "boot"),
         ParsedInvocation::Compile(_) => ("compile", "compile"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
@@ -2164,6 +2229,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
         &["strlen"],
         &["capabilities"],
         &["python"],
+        &["dir", "-o", "out"],
     ];
     for tail in TAILS {
         let argv: Vec<&str> = ["fission_cli"]
@@ -2194,32 +2260,36 @@ fn normalize_resources(resources: ResourcesArgs) -> ParsedInvocation {
     }
 }
 
+fn normalize_script(script: ScriptArgs) -> ParsedInvocation {
+    let invocation = match script.command {
+        ScriptCommand::Check(c) => ScriptInvocation {
+            verbose: c.verbose,
+            cmd: ScriptCmd::Check { script: c.script },
+        },
+        ScriptCommand::Run(r) => ScriptInvocation {
+            verbose: r.verbose,
+            cmd: ScriptCmd::Run {
+                binary: r.binary,
+                script: r.script,
+                json: r.json,
+                emulator: r.emulator,
+                relations: r.relations,
+                record_interval: if r.record { r.record_interval } else { 0 },
+                timeout_ms: r.timeout_ms,
+                max_ops: r.max_ops,
+                max_output_bytes: r.max_output_bytes,
+                max_findings: r.max_findings,
+            },
+        },
+    };
+    ParsedInvocation::Script(invocation)
+}
+
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
     match cli.command {
-        CliCommand::Script(script) => {
-            let invocation = match script.command {
-                ScriptCommand::Check(c) => ScriptInvocation {
-                    verbose: c.verbose,
-                    cmd: ScriptCmd::Check { script: c.script },
-                },
-                ScriptCommand::Run(r) => ScriptInvocation {
-                    verbose: r.verbose,
-                    cmd: ScriptCmd::Run {
-                        binary: r.binary,
-                        script: r.script,
-                        json: r.json,
-                        emulator: r.emulator,
-                        record_interval: if r.record { r.record_interval } else { 0 },
-                        timeout_ms: r.timeout_ms,
-                        max_ops: r.max_ops,
-                        max_output_bytes: r.max_output_bytes,
-                        max_findings: r.max_findings,
-                    },
-                },
-            };
-            ParsedInvocation::Script(invocation)
-        }
+        CliCommand::Script(script) => normalize_script(script),
         CliCommand::Db(db) => ParsedInvocation::Db(db),
+        CliCommand::DecompDir(run) => ParsedInvocation::DecompDir(run),
         CliCommand::Resources(resources) => normalize_resources(resources),
         cmd => {
             let args = match cmd {
@@ -2510,13 +2580,16 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
                 }
+                CliCommand::Model(model) => return ParsedInvocation::Model(model),
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
+                CliCommand::Boot(boot) => return ParsedInvocation::Boot(boot),
                 CliCommand::Compile(compile) => return ParsedInvocation::Compile(compile),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
+                CliCommand::DecompDir(_) => unreachable!("decomp-dir branch handled above"),
             };
             ParsedInvocation::OneShot(args)
         }
@@ -2574,11 +2647,14 @@ mod tests {
             ParsedInvocation::Runtime(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Mcp(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Model(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Boot(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Compile(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::DecompDir(_) => panic!("expected one-shot canonical parse"),
         }
     }
 

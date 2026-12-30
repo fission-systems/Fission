@@ -10,6 +10,7 @@
 use super::archive::{ArchiveMember, ArchiveMemberKind, classify_member};
 use super::inflate::{MAX_INFLATED_BYTES, crc32, inflate, inflate_prefix};
 use super::{ContainerFormat, cab, cfb, gzip, sevenz, wasm_component, xz, zip};
+use crate::loader::model::{model_format_of_bytes, model_member_refusal};
 use crate::prelude::*;
 
 /// How much of a member the listing looks at to recognise it.
@@ -247,7 +248,7 @@ pub fn read_container_member(
         }
     };
     let data = expand(bytes, entry)?;
-    let kind = classify(&entry.name, &data[..data.len().min(CLASSIFY_PREFIX)]);
+    let kind = classify(&entry.name, classified(&data));
     let member = ArchiveMember {
         name: entry.name.clone(),
         offset: entry.offset,
@@ -255,6 +256,11 @@ pub fn read_container_member(
         kind,
     };
     Ok((member, data))
+}
+
+/// The part of an expanded member that says what it is.
+fn classified(data: &[u8]) -> &[u8] {
+    &data[..data.len().min(CLASSIFY_PREFIX)]
 }
 
 /// [`read_container_member`] for a member that can be loaded: one that is not
@@ -268,11 +274,14 @@ pub fn extract_container_member(
     let (member, data) = read_container_member(bytes, format, stem, selector)?;
     match &member.kind {
         ArchiveMemberKind::Object(_) => Ok((member, data)),
-        ArchiveMemberKind::Other(what) => Err(err!(
-            loader,
-            "UnsupportedFormat: container member `{}` is {what}, not an object file",
-            member.name
-        )),
+        ArchiveMemberKind::Other(what) => Err(match model_format_of_bytes(classified(&data)) {
+            Some(format) => model_member_refusal(format),
+            None => err!(
+                loader,
+                "UnsupportedFormat: container member `{}` is {what}, not an object file",
+                member.name
+            ),
+        }),
         _ => Err(err!(
             loader,
             "UnsupportedFormat: container member `{}` holds no code to load",
