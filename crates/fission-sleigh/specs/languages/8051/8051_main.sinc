@@ -621,6 +621,9 @@ Direct:  direct    is bank=1 & direct 	{ export *[SFR]:1 direct; }
 Direct:  PSW       is bank=1 & direct=0xD0 & PSW  { export PSW;  }
 Direct:  "A"       is bank=1 & direct=0xE0 	{ export ACC; }
 Direct:  B         is bank=1 & direct=0xF0 & B  { export B;  }
+@if defined(MCS51) || defined(MCS80390) || defined(CIP51)
+Direct:  SP      is bank=1 & direct=0x81 & SP  { export SP;  }
+@endif
 Direct:  DPL       is bank=1 & direct=0x82 & DPL 	{ export DPL; }
 Direct:  DPH       is bank=1 & direct=0x83 & DPH  { export DPH;  }
 @if defined(MCS80390)
@@ -641,6 +644,9 @@ Direct2: direct2   is bank2=1 & direct2  	{ export *[SFR]:1 direct2; }
 Direct2: PSW       is bank2=1 & direct2=0xD0 & PSW  { export PSW;  }
 Direct2: "A"       is bank2=1 & direct2=0xE0	{ export ACC; }
 Direct2:  B        is bank2=1 & direct2=0xF0 & B  { export B;  }
+@if defined(MCS51) || defined(MCS80390) || defined(CIP51)
+Direct2: SP      is bank2=1 & direct2=0x81 & SP  { export SP;  }
+@endif
 Direct2:  DPL      is bank2=1 & direct2=0x82 & DPL 	{ export DPL; }
 Direct2:  DPH      is bank2=1 & direct2=0x83 & DPH  { export DPH;  }
 @if defined(MCS80390)

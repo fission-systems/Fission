@@ -128,7 +128,7 @@ fn stm8_sbc_subtracts_the_incoming_carry() {
 #[test]
 fn stm8_subw_sets_h_from_the_borrow_into_the_high_byte() {
     let values = [
-        0x0000u16, 0x0001, 0x00FF, 0x0100, 0x1234, 0x7FFF, 0x8000, 0xFFFF,
+        0x0000u16, 0x0001, 0x0018, 0x00F0, 0x00FF, 0x0100, 0x1234, 0x7FFF, 0x8000, 0xFFFF,
     ];
     let mut code = Vec::new();
     let mut cases = Vec::new();
@@ -438,23 +438,49 @@ fn hc_flat_image_has_reset_stack_ram_and_vector() {
 
 // ── MCS-51 ──────────────────────────────────────────────────────────────────
 
+/// The MCS-51 languages whose data lives in `INTMEM`.
+const MCS51_LANGUAGES: [&str; 3] = [
+    "8051:BE:16:default",
+    "8051:BE:24:cip-51",
+    "80390:BE:24:default",
+];
+
+/// `lcall target`; the flat 80390 takes and pushes a 24-bit address.
+fn lcall(language: &str, target: u8) -> Vec<u8> {
+    if language.starts_with("80390") {
+        vec![0x12, 0x00, 0x00, target]
+    } else {
+        vec![0x12, 0x00, target]
+    }
+}
+
 #[test]
 fn mcs51_languages_start_with_sp_07_and_run() {
-    // mov a,sp; mov 0x30,a; lcall 0x0009; sjmp .; (0x0009) mov 0x31,#0x42; ret
-    let code = [
-        0xE5, 0x81, 0xF5, 0x30, 0x12, 0x00, 0x09, 0x80, 0xFE, 0x75, 0x31, 0x42, 0x22,
-    ];
-    for language in [
-        "8051:BE:16:default",
-        "8051:BE:24:cip-51",
-        "8051:BE:24:mx51",
-        "80251:BE:24:default",
-        "80390:BE:24:default",
-    ] {
+    for language in MCS51_LANGUAGES {
+        // mov a,sp; mov 0x30,a; lcall f; sjmp .; f: mov 0x31,#0x42; ret
+        let end = 4 + lcall(language, 0).len() as u8;
+        let mut code = vec![0xE5, 0x81, 0xF5, 0x30];
+        code.extend(lcall(language, end + 2));
+        code.extend([0x80, 0xFE, 0x75, 0x31, 0x42, 0x22]);
         let emu = run(language, 0, &code, 12);
         assert_eq!(read(&emu, "INTMEM", 0x30, 2), [0x07, 0x42], "{language}");
-        // The two return-address bytes, above SP = 07H.
-        assert_eq!(read(&emu, "INTMEM", 0x08, 2), [0x07, 0x00], "{language}");
+        // The return address, above SP = 07H, low byte first.
+        assert_eq!(read(&emu, "INTMEM", 0x08, 2), [end, 0x00], "{language}");
+    }
+}
+
+#[test]
+fn mcs51_direct_address_81_is_the_stack_pointer() {
+    for language in MCS51_LANGUAGES {
+        // mov sp,#0x40; lcall f; sjmp .; f: mov 0x30,sp; ret
+        let end = 3 + lcall(language, 0).len() as u8;
+        let mut code = vec![0x75, 0x81, 0x40];
+        code.extend(lcall(language, end + 2));
+        code.extend([0x80, 0xFE, 0x85, 0x81, 0x30, 0x22]);
+        let width = lcall(language, 0).len() as u8 - 1;
+        let emu = run(language, 0, &code, 8);
+        assert_eq!(read(&emu, "INTMEM", 0x30, 1), [0x40 + width], "{language}");
+        assert_eq!(read(&emu, "INTMEM", 0x41, 1), [end], "{language}");
     }
 }
 

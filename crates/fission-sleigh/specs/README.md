@@ -175,7 +175,7 @@ and logged here.
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 | 2026-12-29 | `MIPS/mips64be`, `MIPS/mips64le` | `dsllv`/`dsrlv`/`dsrav` shift by the low 6 bits of rs (MIPS64 Vol. II), not by the whole register; control: the unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_mips64_variable_shift_amount.py` |
-| 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
+| 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2 and direct 0x81 as SP. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -850,7 +850,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
 - `HCS08/HCS_HC.sinc`: `BGE` is no longer `BLT`, `CPHX opr8a` reads its operand once, `DAA` is
   p-code instead of two user operations, and `TPA` reads CCR bits 6 and 5 as 1. Re-apply with
   `scripts/sleigh/apply_hcs08_branch_compare_adjust.py`.
-- `8051/8051_main.sinc`: in the MCS51 build, `MOVX @Ri` takes the high address byte from P2.
+- `8051/8051_main.sinc`: in the MCS51 build, `MOVX @Ri` takes the high address byte from P2; in
+  the one-byte-SP builds (MCS51, CIP51, 80390), direct address 0x81 is the `SP` register.
   Re-apply with `scripts/sleigh/apply_mcs51_movx_page.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.

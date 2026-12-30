@@ -70,7 +70,9 @@ impl ArchInfo {
         }
     }
 
-    /// Intel MCS-51 and its relatives (`8051.ldefs`).
+    /// Intel MCS-51 and the relatives that keep its `INTMEM`/`SFR` spaces
+    /// (`8051.ldefs`). `mx51` and `80251` put data in the code space, so they
+    /// need a memory map before they can run, and are not listed.
     pub fn mcs51(name: &'static str) -> Self {
         Self::mcu_8bit(
             name,
@@ -113,7 +115,7 @@ impl ArchInfo {
     pub fn mcu_reset(&self) -> Option<McuReset> {
         let family = self.name.split(':').next().unwrap_or("");
         match family {
-            "8051" | "80251" | "80390" => Some(McuReset {
+            "8051" | "80390" => Some(McuReset {
                 stack_pointer: 0x07,
                 ram: 0..0,
                 entry: ResetEntry::At(0),
