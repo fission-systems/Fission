@@ -13,6 +13,7 @@ const VIRTIO_NET_HDR_SIZE: usize = 12;
 const VIRTIO_NET_F_MAC: u32 = 1 << 5;
 const VIRTIO_NET_F_STATUS: u32 = 1 << 16;
 const VIRTIO_NET_S_LINK_UP: u16 = 1;
+const VIRTQ_DESC_F_NEXT: u16 = 1;
 
 const REG_MAGIC: u64 = 0x000;
 const REG_VERSION: u64 = 0x004;
@@ -97,18 +98,29 @@ impl VirtioNet {
             while self.queues[1].last_avail_idx != avail_idx {
                 let slot = (self.queues[1].last_avail_idx % qsz) as u64;
                 let head = bus.read_phys_u16(self.queues[1].driver + 4 + slot * 2);
-                let d_addr = self.queues[1].desc + u64::from(head) * 16;
-                let addr = bus.read_phys_u64(d_addr);
-                let len = bus.read_phys_u32(d_addr + 8) as usize;
-                if len >= VIRTIO_NET_HDR_SIZE {
-                    let mut buf = vec![0u8; len];
-                    if bus.read_phys_bytes(addr, &mut buf).is_ok() {
-                        let frame = buf[VIRTIO_NET_HDR_SIZE..].to_vec();
-                        if self.loopback {
-                            self.rx_packets.push_back(frame.clone());
-                        }
-                        self.tx_packets.push_back(frame);
+                let mut idx = head;
+                let mut buf = Vec::new();
+                for _ in 0..32 {
+                    let d_addr = self.queues[1].desc + u64::from(idx) * 16;
+                    let addr = bus.read_phys_u64(d_addr);
+                    let len = bus.read_phys_u32(d_addr + 8) as usize;
+                    let flags = bus.read_phys_u16(d_addr + 12);
+                    let next = bus.read_phys_u16(d_addr + 14);
+                    let mut seg = vec![0u8; len];
+                    if len > 0 && bus.read_phys_bytes(addr, &mut seg).is_ok() {
+                        buf.extend_from_slice(&seg);
                     }
+                    if (flags & VIRTQ_DESC_F_NEXT) == 0 {
+                        break;
+                    }
+                    idx = next;
+                }
+                if buf.len() >= VIRTIO_NET_HDR_SIZE {
+                    let frame = buf[VIRTIO_NET_HDR_SIZE..].to_vec();
+                    if self.loopback {
+                        self.rx_packets.push_back(frame.clone());
+                    }
+                    self.tx_packets.push_back(frame);
                 }
                 let used_idx = bus.read_phys_u16(self.queues[1].device + 2);
                 let used_slot = (used_idx % qsz) as u64;
@@ -131,13 +143,30 @@ impl VirtioNet {
                 };
                 let slot = (self.queues[0].last_avail_idx % qsz) as u64;
                 let head = bus.read_phys_u16(self.queues[0].driver + 4 + slot * 2);
-                let d_addr = self.queues[0].desc + u64::from(head) * 16;
-                let addr = bus.read_phys_u64(d_addr);
-                let cap = bus.read_phys_u32(d_addr + 8) as usize;
                 let mut pkt = vec![0u8; VIRTIO_NET_HDR_SIZE];
                 pkt.extend_from_slice(&frame);
-                let write_len = pkt.len().min(cap);
-                let _ = bus.write_phys_bytes(addr, &pkt[..write_len]);
+                let mut written = 0usize;
+                let mut idx = head;
+                for _ in 0..32 {
+                    if written >= pkt.len() {
+                        break;
+                    }
+                    let d_addr = self.queues[0].desc + u64::from(idx) * 16;
+                    let addr = bus.read_phys_u64(d_addr);
+                    let cap = bus.read_phys_u32(d_addr + 8) as usize;
+                    let flags = bus.read_phys_u16(d_addr + 12);
+                    let next = bus.read_phys_u16(d_addr + 14);
+                    let chunk = cap.min(pkt.len() - written);
+                    if chunk > 0 {
+                        let _ = bus.write_phys_bytes(addr, &pkt[written..written + chunk]);
+                        written += chunk;
+                    }
+                    if (flags & VIRTQ_DESC_F_NEXT) == 0 {
+                        break;
+                    }
+                    idx = next;
+                }
+                let write_len = written;
 
                 let used_idx = bus.read_phys_u16(self.queues[0].device + 2);
                 let used_slot = (used_idx % qsz) as u64;
@@ -315,6 +344,40 @@ mod tests {
         let mut got = vec![0u8; pkt.len()];
         bus.read_phys_bytes(rx_buf, &mut got).unwrap();
         assert_eq!(&got[VIRTIO_NET_HDR_SIZE..], b"HELLO_ETH");
+
+        // Multi-descriptor TX/RX (12B virtio_net_hdr in desc 0, payload in desc 1).
+        let tx_hdr = 0x7100u64;
+        let tx_pay = 0x7200u64;
+        let rx_hdr = 0x8100u64;
+        let rx_pay = 0x8200u64;
+        bus.write_phys_bytes(tx_hdr, &[0u8; VIRTIO_NET_HDR_SIZE])
+            .unwrap();
+        bus.write_phys_bytes(tx_pay, b"SG_FRAME").unwrap();
+        // TX desc 1 -> 2
+        bus.write_phys_u64(0x4010, tx_hdr);
+        bus.write_phys_u32(0x4018, VIRTIO_NET_HDR_SIZE as u32);
+        bus.write_phys_u16(0x401C, VIRTQ_DESC_F_NEXT);
+        bus.write_phys_u16(0x401E, 2);
+        bus.write_phys_u64(0x4020, tx_pay);
+        bus.write_phys_u32(0x4028, 8);
+        bus.write_phys_u16(0x402C, 0);
+        bus.write_phys_u16(0x5006, 1);
+        bus.write_phys_u16(0x5002, 2);
+        // RX desc 1 -> 2
+        bus.write_phys_u64(0x1010, rx_hdr);
+        bus.write_phys_u32(0x1018, VIRTIO_NET_HDR_SIZE as u32);
+        bus.write_phys_u16(0x101C, VIRTQ_DESC_F_NEXT);
+        bus.write_phys_u16(0x101E, 2);
+        bus.write_phys_u64(0x1020, rx_pay);
+        bus.write_phys_u32(0x1028, 32);
+        bus.write_phys_u16(0x102C, 0);
+        bus.write_phys_u16(0x2006, 1);
+        bus.write_phys_u16(0x2002, 2);
+
+        assert_eq!(net.process_queues(&mut bus), 2);
+        let mut sg_got = [0u8; 8];
+        bus.read_phys_bytes(rx_pay, &mut sg_got).unwrap();
+        assert_eq!(&sg_got, b"SG_FRAME");
 
         // Verify 64-bit queue address HI/LO preservation and IRQ deassert on device reset.
         let _ = net.poll_irqs();
