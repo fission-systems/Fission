@@ -5,5 +5,6 @@
 //! analysis semantics.
 
 pub mod bus;
+pub mod devices;
 
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
