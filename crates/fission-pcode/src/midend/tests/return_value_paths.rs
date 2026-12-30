@@ -170,6 +170,66 @@ fn an_argument_register_left_untouched_is_the_argument_handed_back() {
     );
 }
 
+/// `*rdi = 1`, then a return whose target is put together from the two popped
+/// halves, as AVR's `RET` does, whose return address is big-endian on a
+/// little-endian machine.
+#[test]
+fn a_return_address_put_together_from_popped_bytes_is_not_a_result() {
+    let (rdi, rsp) = (reg(0x38, 8), reg(0x20, 8));
+    let store = op(
+        0,
+        BASE,
+        PcodeOpcode::Store,
+        None,
+        vec![cst(3, 8), rdi, cst(1, 1)],
+    );
+    let leave = [
+        (
+            PcodeOpcode::Load,
+            Some(uniq(0x100, 8)),
+            vec![cst(3, 8), rsp.clone()],
+        ),
+        (PcodeOpcode::IntAdd, Some(rsp.clone()), vec![rsp, cst(8, 8)]),
+        (
+            PcodeOpcode::IntLeft,
+            Some(uniq(0x108, 8)),
+            vec![uniq(0x100, 8), cst(32, 4)],
+        ),
+        (
+            PcodeOpcode::IntRight,
+            Some(uniq(0x110, 8)),
+            vec![uniq(0x100, 8), cst(32, 4)],
+        ),
+        (
+            PcodeOpcode::IntOr,
+            Some(uniq(0x118, 8)),
+            vec![uniq(0x108, 8), uniq(0x110, 8)],
+        ),
+        (PcodeOpcode::Return, None, vec![uniq(0x118, 8)]),
+    ];
+    let ops = std::iter::once(store)
+        .chain(
+            (1..)
+                .zip(leave)
+                .map(|(seq, (opcode, output, inputs))| op(seq, BASE + 4, opcode, output, inputs)),
+        )
+        .collect();
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: BASE,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let code = render(&func, CallingConvention::SystemVAmd64);
+    assert!(
+        code.lines().any(|line| line.starts_with("void ")),
+        "nothing here writes `rax`, and the popped address is no result:\n{code}"
+    );
+    assert!(!code.contains("<<"), "{code}");
+}
+
 /// `xmm0`, SysV's floating-point return register and first float argument.
 fn xmm0() -> Varnode {
     reg(0x1100, 8)

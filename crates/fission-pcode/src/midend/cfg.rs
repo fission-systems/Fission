@@ -989,6 +989,108 @@ pub(super) fn with_return_thunk_jumps(
     Some(rewritten)
 }
 
+/// Read a jump to the return address the function popped as the return it is
+/// (`popw x; addw sp, #2; jp (x)` on STM8, where the callee drops its stack
+/// arguments and `ret` cannot). Left as a jump it is a tail call through the
+/// caller's return address. See [`fission_cspec::popped_jumps`].
+///
+/// The convention may have several result registers and the jump does not say
+/// which one the caller reads. The registers the address was popped into are
+/// not it; among the others, the one the function writes for its caller is
+/// (`fission_cspec::registers_written_for_the_caller`), and becomes the result
+/// register of the returned options.
+///
+/// Fails when the jump may be such a return but neither can be settled: a tail
+/// call through the popped address, or a `return` without the value the
+/// function computed, would be wrong output.
+pub(super) fn with_popped_returns(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Result<Option<(PcodeFunction, MlilPreviewOptions)>, MlilPreviewError> {
+    use fission_cspec::PoppedJump;
+
+    let Some(slot) = pushed_return_address(options) else {
+        return Ok(None);
+    };
+    let namer = crate::midend::cspec::RegisterNamer::from_options(options);
+    let jumps = fission_cspec::popped_jumps(pcode, &namer, options.cspec_extrapop, slot);
+    if jumps.is_empty() {
+        return Ok(None);
+    }
+    let mut held_in = Vec::new();
+    let mut returns = Vec::new();
+    for (block, jump) in jumps {
+        match jump {
+            PoppedJump::ReturnAddress { held_in: held } => {
+                returns.push(block);
+                held_in.extend(held);
+            }
+            PoppedJump::Unknown if options.calling_convention == CallingConvention::Generic => {
+                return Err(MlilPreviewError::UnsupportedCfgBranchTarget);
+            }
+            PoppedJump::Unknown => {}
+        }
+    }
+    if returns.is_empty() {
+        return Ok(None);
+    }
+    let holds_address = |&(offset, size): &(u64, u32)| {
+        held_in.iter().any(|vn| {
+            fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                && vn.offset < offset.saturating_add(u64::from(size))
+                && offset < vn.offset.saturating_add(u64::from(vn.size))
+        })
+    };
+
+    let mut options = options.clone();
+    // A built-in convention returns integers in one register.
+    if options.calling_convention == CallingConvention::Generic {
+        let candidates: Vec<(u64, u32)> = fission_cspec::apply::return_output_registers(&options)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|storage| {
+                !holds_address(storage) && options.cspec_float_return_offset != Some(storage.0)
+            })
+            .collect();
+        match candidates[..] {
+            [] => {}
+            [(only, _)] => options.cspec_return_offset = Some(only),
+            _ => {
+                let written = fission_cspec::registers_written_for_the_caller(pcode, &candidates);
+                match written.as_deref() {
+                    // Nothing it computed is left for the caller to read.
+                    Some([]) => {}
+                    Some(&[(result, _)]) => options.cspec_return_offset = Some(result),
+                    _ => return Err(MlilPreviewError::UnsupportedCfgBranchTarget),
+                }
+            }
+        }
+    }
+    let mut rewritten = pcode.clone();
+    for block in returns {
+        if let Some(jump) = rewritten.blocks[block].ops.last_mut() {
+            jump.opcode = PcodeOpcode::Return;
+        }
+    }
+    Ok(Some((rewritten, options)))
+}
+
+/// Where the convention's call instruction pushes the return address, or
+/// `None` where it does not: the prototype's `extrapop` bytes in front of the
+/// first stack argument.
+fn pushed_return_address(options: &MlilPreviewOptions) -> Option<fission_cspec::ReturnAddressSlot> {
+    let bytes = options.cspec_extrapop.filter(|&bytes| bytes > 0)?;
+    let offset = if options.calling_convention.call_pushes_return_address() {
+        0
+    } else {
+        options.cspec_stack_arg_base?.checked_sub(bytes)?
+    };
+    Some(fission_cspec::ReturnAddressSlot {
+        offset,
+        size: u32::try_from(bytes).ok()?,
+    })
+}
+
 /// Give a conditional jump to a function outside this one a block of its own.
 ///
 /// `jcc callee` (the compiler's tail call guarded by a test, with the other

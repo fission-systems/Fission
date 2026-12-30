@@ -583,6 +583,52 @@ fn a_known_block_terminator_is_left_to_the_cfg_owners() {
     assert!(fold_proven_local_branches(&f, &facts).is_none());
 }
 
+fn jump(opcode: PcodeOpcode, target: u64) -> Vec<PcodeOp> {
+    let mut inputs = vec![Varnode {
+        space_id: RAM,
+        offset: target,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    }];
+    if opcode == PcodeOpcode::CBranch {
+        inputs.push(reg(R9, 1));
+    }
+    vec![op(opcode, None, inputs)]
+}
+
+#[test]
+fn a_tail_call_keeps_the_proof() {
+    let f = func(vec![vec![
+        instr(Asm::push),
+        jump(PcodeOpcode::Branch, 0x9000),
+    ]]);
+    assert_eq!(
+        facts_of(&f, config(empty_stack(), vec![])),
+        vec![BranchFact::NeverTaken]
+    );
+}
+
+#[test]
+fn a_jump_the_blocks_do_not_explain_proves_nothing() {
+    // Into the middle of block 0, whose state there is not enumerated.
+    let inward = func(vec![
+        vec![instr(Asm::push), ret()],
+        vec![jump(PcodeOpcode::Branch, block_addr(0) + 8)],
+    ]);
+    // Conditionally out: the code there may be this function's own.
+    let outlined = func(vec![
+        vec![instr(Asm::push), jump(PcodeOpcode::CBranch, 0x9000)],
+        vec![ret()],
+    ]);
+    for f in [inward, outlined] {
+        assert_eq!(
+            facts_of(&f, config(empty_stack(), vec![])),
+            vec![BranchFact::Unknown]
+        );
+    }
+}
+
 #[test]
 fn a_user_op_forgets_the_entry_state() {
     let userop = vec![op(PcodeOpcode::CallOther, None, vec![c(7, 4)])];

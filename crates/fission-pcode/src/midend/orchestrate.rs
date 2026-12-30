@@ -286,6 +286,11 @@ pub fn build_raw_hir(
     let thunk_returns =
         super::cfg::with_return_thunk_jumps(pcode, address, binary, type_context, options);
     let pcode = thunk_returns.as_ref().unwrap_or(pcode);
+    let popped_returns = super::cfg::with_popped_returns(pcode, options)?;
+    let (pcode, options) = match &popped_returns {
+        Some((pcode, options)) => (pcode, options),
+        None => (pcode, options),
+    };
     let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
     // Only call arities and parameter types are read from this build.
     builder.disable_join_web_repair();
@@ -433,6 +438,11 @@ fn render_mlil_preview_with_binary_and_context_output(
     let thunk_returns =
         super::cfg::with_return_thunk_jumps(pcode, address, binary, type_context, options);
     let pcode = thunk_returns.as_ref().unwrap_or(pcode);
+    let popped_returns = super::cfg::with_popped_returns(pcode, options)?;
+    let (pcode, options) = match &popped_returns {
+        Some((pcode, options)) => (pcode, options),
+        None => (pcode, options),
+    };
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {

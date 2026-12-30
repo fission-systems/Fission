@@ -18,7 +18,7 @@ use crate::{CallingConvention, RegisterNamer};
 use fission_midend_core::ir::NirCalleeStackFrame;
 use fission_pcode_ir::block_cfg;
 use fission_pcode_ir::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-use std::collections::{HashMap as StdHashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap as StdHashMap, VecDeque};
 
 type HashMap<K, V> = StdHashMap<K, V, rustc_hash::FxBuildHasher>;
 
@@ -254,6 +254,13 @@ struct Findings {
     /// The stack pointer, relative to entry, once a return has executed.
     return_delta: Option<i64>,
     return_failed: bool,
+    /// The indirect jumps out of the function whose target was popped, by the
+    /// block they end (see [`popped_jumps`]).
+    /// With each, whether the stack pointer was known at the jump.
+    popped_jumps: BTreeMap<usize, (PoppedJump, bool)>,
+    /// Something other than the caller may have written the return address.
+    return_address_written: bool,
+    has_call: bool,
 }
 
 impl Findings {
@@ -289,6 +296,90 @@ struct Walk<'a> {
     /// Every varnode that names the stack pointer in this body.
     stack_pointers: Vec<Varnode>,
     call_return_delta: Option<i64>,
+    /// Where a call leaves the return address, for [`popped_jumps`].
+    return_address: Option<ReturnAddressSlot>,
+}
+
+/// Where the convention's call instruction puts the return address: its offset
+/// from the entry stack pointer and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReturnAddressSlot {
+    pub offset: i64,
+    pub size: u32,
+}
+
+/// What the target of an indirect jump out of a function is, when the function
+/// read it off the stack and gave its slot back before it jumped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PoppedJump {
+    /// The return address the caller pushed: the jump is a return. `held_in`
+    /// lists the storage that holds the address at the jump, and so nothing
+    /// the function returns.
+    ReturnAddress { held_in: Vec<Varnode> },
+    /// Not known: the function calls others, which may have moved the stack
+    /// pointer by more than the prototype says, or it wrote the slot.
+    Unknown,
+}
+
+/// The values one block loaded off the stack, by the varnode that holds each,
+/// with the slot's offset from the entry stack pointer where that is known.
+#[derive(Debug, Default)]
+struct StackLoads(Vec<(Varnode, Option<i64>)>);
+
+impl StackLoads {
+    fn offset_of(&self, vn: &Varnode) -> Option<Option<i64>> {
+        self.0
+            .iter()
+            .find(|(held, _)| held == vn)
+            .map(|&(_, offset)| offset)
+    }
+
+    fn holders_of(&self, offset: i64) -> Vec<Varnode> {
+        self.0
+            .iter()
+            .filter(|&&(_, held)| held == Some(offset))
+            .map(|(vn, _)| vn.clone())
+            .collect()
+    }
+
+    /// Follow `op`, before its result is written: a load off the stack, and the
+    /// moves that keep the loaded value whole.
+    fn step(&mut self, op: &PcodeOp, env: &Env, conditional: bool) {
+        if matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) {
+            self.0.clear();
+            return;
+        }
+        let Some(output) = op.output.as_ref() else {
+            return;
+        };
+        let loaded = match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::Load, [_, address, ..]) => match env.read(address) {
+                Val::Stack { lo, hi } if lo == hi => Some(Some(lo)),
+                Val::Stack { .. } | Val::StackAny => Some(None),
+                Val::Other | Val::Const(_) => None,
+            },
+            (PcodeOpcode::Copy, [value]) => self.offset_of(value),
+            // `0 | value`: the bank bits a two-byte program counter lacks.
+            (PcodeOpcode::IntOr, [lhs, rhs]) => match (env.read(lhs), env.read(rhs)) {
+                (Val::Const(0), _) => self.offset_of(rhs),
+                (_, Val::Const(0)) => self.offset_of(lhs),
+                _ => None,
+            },
+            _ => None,
+        };
+        let end = |vn: &Varnode| vn.offset.saturating_add(u64::from(vn.size));
+        self.0.retain(|(held, _)| {
+            held.space_id != output.space_id
+                || end(held) <= output.offset
+                || end(output) <= held.offset
+        });
+        if let Some(offset) = loaded.filter(|_| !conditional) {
+            self.0.push((output.clone(), offset));
+        }
+    }
 }
 
 impl Walk<'_> {
@@ -353,11 +444,18 @@ impl Walk<'_> {
     ) {
         // Where a load's value came from, for the return-address check.
         let mut loaded_from: HashMap<Key, Val> = HashMap::default();
+        let mut stack_loads = StackLoads::default();
         // Ops after an instruction-local forward branch may be skipped.
         let mut conditional_address = None;
         for (op_idx, op) in block.ops.iter().enumerate() {
             if conditional_address.is_some_and(|address| address != op.address) {
                 conditional_address = None;
+            }
+            if let Some(slot) = self.return_address {
+                if op.opcode == PcodeOpcode::BranchInd && block.successors.is_empty() {
+                    self.record_popped_jump(block_idx, op, env, slot, &stack_loads, findings);
+                }
+                stack_loads.step(op, env, conditional_address.is_some());
             }
             self.step_op(
                 block_idx,
@@ -419,10 +517,21 @@ impl Walk<'_> {
             }
             PcodeOpcode::Store => {
                 let size = op.inputs.get(2).map_or(1, |value| value.size);
+                if let Some(slot) = self.return_address {
+                    findings.return_address_written |= match input(1) {
+                        Val::Stack { lo, hi } => {
+                            lo < slot.offset + i64::from(slot.size)
+                                && slot.offset < hi.saturating_add(i64::from(size))
+                        }
+                        Val::StackAny => true,
+                        Val::Other | Val::Const(_) => false,
+                    };
+                }
                 findings.access(input(1), size);
                 findings.escape(input(2));
             }
             PcodeOpcode::Call | PcodeOpcode::CallInd => {
+                findings.has_call = true;
                 for value in op.inputs.iter().skip(1) {
                     findings.escape(env.read(value));
                 }
@@ -483,6 +592,13 @@ impl Walk<'_> {
             PcodeOpcode::IntAdd => add(input(0), input(1)),
             PcodeOpcode::IntSub => sub(input(0), input(1)),
             PcodeOpcode::IntAnd => and(input(0), input(1)),
+            PcodeOpcode::IntZExt => match (input(0), op.inputs.first()) {
+                (Val::Const(c), Some(narrow)) if narrow.size < 8 => {
+                    Val::Const(c & ((1_i64 << (narrow.size * 8)) - 1))
+                }
+                (value, _) if value.is_stack() => Val::StackAny,
+                _ => Val::Other,
+            },
             PcodeOpcode::IntMult => match (input(0), input(1)) {
                 (Val::Const(a), Val::Const(b)) => a.checked_mul(b).map_or(Val::Other, Val::Const),
                 (a, b) if a.is_stack() || b.is_stack() => Val::StackAny,
@@ -529,6 +645,42 @@ impl Walk<'_> {
             loaded_from.remove(&(output.space_id, output.offset));
         }
         env.write(output, value);
+    }
+
+    /// An indirect jump out of the function: whether its target was loaded off
+    /// the stack from a slot the function has given back, and which one.
+    fn record_popped_jump(
+        &self,
+        block_idx: usize,
+        op: &PcodeOp,
+        env: &Env,
+        slot: ReturnAddressSlot,
+        stack_loads: &StackLoads,
+        findings: &mut Findings,
+    ) {
+        findings.popped_jumps.remove(&block_idx);
+        let Some((target, offset)) = op
+            .inputs
+            .first()
+            .and_then(|target| Some((target, stack_loads.offset_of(target)?)))
+        else {
+            return;
+        };
+        let stack_pointer = self.read_stack_pointer(env);
+        if matches!(stack_pointer, Val::Stack { lo, .. } if offset.is_none_or(|at| lo <= at)) {
+            // Still on the stack, or picked out of a table there: a tail call
+            // through an argument or a local.
+            return;
+        }
+        let known = matches!(stack_pointer, Val::Stack { lo, hi } if lo == hi);
+        let jump = if known && offset == Some(slot.offset) && target.size == slot.size {
+            PoppedJump::ReturnAddress {
+                held_in: stack_loads.holders_of(slot.offset),
+            }
+        } else {
+            PoppedJump::Unknown
+        };
+        findings.popped_jumps.insert(block_idx, (jump, known));
     }
 
     /// A return: the stack pointer it leaves behind, checked against where the
@@ -606,12 +758,79 @@ pub fn summarize_callee_stack_frame(
     namer: &RegisterNamer,
     call_return_delta: Option<i64>,
 ) -> NirCalleeStackFrame {
+    let Some(findings) = walk_function(pcode, namer, call_return_delta, None) else {
+        return NirCalleeStackFrame::default();
+    };
+    NirCalleeStackFrame {
+        return_stack_delta: (!findings.return_failed)
+            .then_some(findings.return_delta)
+            .flatten(),
+        incoming_stack_extent: (!findings.extent_failed)
+            .then(|| u64::try_from(findings.extent).ok())
+            .flatten(),
+    }
+}
+
+/// The indirect jumps out of `pcode` that go to an address the function popped
+/// off the stack, by the index of the block each ends.
+///
+/// Where the callee removes its own stack arguments, a compiler for a machine
+/// whose return instruction cannot do so pops the return address, drops the
+/// arguments and jumps (STM8 `popw x; addw sp, #2; jp (x)`). Such a jump is a
+/// return, whatever register it goes through.
+///
+/// A jump that is not listed was not popped: a tail call through an argument
+/// still on the stack, or through a register. `call_return_delta` is as for
+/// [`summarize_callee_stack_frame`].
+pub fn popped_jumps(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    call_return_delta: Option<i64>,
+    return_address: ReturnAddressSlot,
+) -> Vec<(usize, PoppedJump)> {
+    let leaves_by_jump = pcode.blocks.iter().any(|block| {
+        block.successors.is_empty()
+            && block
+                .ops
+                .last()
+                .is_some_and(|op| op.opcode == PcodeOpcode::BranchInd)
+    });
+    if !leaves_by_jump {
+        return Vec::new();
+    }
+    let Some(findings) = walk_function(pcode, namer, call_return_delta, Some(return_address))
+    else {
+        return Vec::new();
+    };
+    findings
+        .popped_jumps
+        .into_iter()
+        .filter_map(|(block, (jump, stack_pointer_known))| match jump {
+            PoppedJump::ReturnAddress { .. } if findings.return_address_written => {
+                Some((block, PoppedJump::Unknown))
+            }
+            // Offsets past a call hold only as far as the callee did what its
+            // prototype says, so there another offset is no evidence that the
+            // target is something else. Without calls it is: a local.
+            PoppedJump::Unknown if stack_pointer_known && !findings.has_call => None,
+            jump => Some((block, jump)),
+        })
+        .collect()
+}
+
+/// Walk `pcode` to a fixpoint. `None` when it does not converge, or when both
+/// facts of a callee summary have already failed and nothing else is asked.
+fn walk_function(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    call_return_delta: Option<i64>,
+    return_address: Option<ReturnAddressSlot>,
+) -> Option<Findings> {
     const MAX_VISITS_PER_BLOCK: usize = 32;
     const WIDEN_AFTER_VISITS: usize = 4;
 
-    let unknown = NirCalleeStackFrame::default();
     if pcode.blocks.is_empty() {
-        return unknown;
+        return None;
     }
     let mut stack_pointers: Vec<Varnode> = Vec::new();
     for block in &pcode.blocks {
@@ -639,6 +858,7 @@ pub fn summarize_callee_stack_frame(
         address_to_index,
         stack_pointers,
         call_return_delta,
+        return_address,
     };
 
     let mut entry = Env::default();
@@ -654,12 +874,12 @@ pub fn summarize_callee_stack_frame(
         queued[block_idx] = false;
         visits[block_idx] += 1;
         if visits[block_idx] > MAX_VISITS_PER_BLOCK {
-            return unknown;
+            return None;
         }
         let mut env = in_envs[block_idx].clone().unwrap_or_default();
         walk.step_block(block_idx, &pcode.blocks[block_idx], &mut env, &mut findings);
-        if findings.extent_failed && findings.return_failed {
-            return unknown;
+        if return_address.is_none() && findings.extent_failed && findings.return_failed {
+            return None;
         }
         let out = env.for_successor();
         for &succ in &successors[block_idx] {
@@ -676,14 +896,7 @@ pub fn summarize_callee_stack_frame(
             }
         }
     }
-    NirCalleeStackFrame {
-        return_stack_delta: (!findings.return_failed)
-            .then_some(findings.return_delta)
-            .flatten(),
-        incoming_stack_extent: (!findings.extent_failed)
-            .then(|| u64::try_from(findings.extent).ok())
-            .flatten(),
-    }
+    Some(findings)
 }
 
 #[cfg(test)]
@@ -872,6 +1085,11 @@ mod tests {
             self.insn(ops)
         }
 
+        /// `jmp target`
+        fn jump_to(&mut self, target: Varnode) -> &mut Self {
+            self.insn(vec![(PcodeOpcode::BranchInd, None, vec![target])])
+        }
+
         fn block(&mut self, index: u32, successors: Vec<u32>) -> PcodeBasicBlock {
             let ops = std::mem::take(&mut self.ops);
             PcodeBasicBlock {
@@ -891,6 +1109,13 @@ mod tests {
 
     fn summarize(func: &PcodeFunction) -> NirCalleeStackFrame {
         summarize_callee_stack_frame(func, &namer(), Some(4))
+    }
+
+    /// The jumps of `func` to a popped address; x86 pushes the return address
+    /// at the entry stack pointer.
+    fn popped(func: &PcodeFunction, call_return_delta: Option<i64>) -> Vec<(usize, PoppedJump)> {
+        let slot = ReturnAddressSlot { offset: 0, size: 4 };
+        popped_jumps(func, &namer(), call_return_delta, slot)
     }
 
     /// `mov eax, [esp+4]; add eax, [esp+8]; ret`: two parameters, caller
@@ -1206,5 +1431,92 @@ mod tests {
             .ret(0)
             .function();
         assert_eq!(summarize(&func), NirCalleeStackFrame::default());
+    }
+
+    /// `pop ecx; mov edi, ecx; add esp, 8; jmp edi`: the callee drops its
+    /// arguments and goes back to its caller. Both registers hold the address.
+    #[test]
+    fn a_jump_to_the_popped_return_address_is_a_return() {
+        let func = Asm::new()
+            .pop(reg(ECX))
+            .insn(vec![(PcodeOpcode::Copy, Some(reg(EDI)), vec![reg(ECX)])])
+            // The displacement of `add esp, 8` as a zero-extended byte.
+            .insn(vec![
+                (
+                    PcodeOpcode::IntZExt,
+                    Some(tmp(0x400)),
+                    vec![Varnode::constant(8, 1)],
+                ),
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(reg(ESP)),
+                    vec![reg(ESP), tmp(0x400)],
+                ),
+            ])
+            .jump_to(reg(EDI))
+            .function();
+        assert_eq!(
+            popped(&func, Some(4)),
+            vec![(
+                0,
+                PoppedJump::ReturnAddress {
+                    held_in: vec![reg(ECX), reg(EDI)]
+                }
+            )]
+        );
+    }
+
+    /// `mov ecx, [esp+4]; jmp ecx` calls through an argument, and
+    /// `push edi; pop ecx; jmp ecx` through a value the function pushed.
+    #[test]
+    fn a_jump_to_an_argument_or_a_pushed_value_is_not_a_return() {
+        let argument = Asm::new()
+            .load(reg(ECX), ESP, 4)
+            .jump_to(reg(ECX))
+            .function();
+        assert_eq!(popped(&argument, Some(4)), vec![]);
+        let pushed = Asm::new()
+            .push(reg(EDI))
+            .pop(reg(ECX))
+            .jump_to(reg(ECX))
+            .function();
+        assert_eq!(popped(&pushed, Some(4)), vec![]);
+    }
+
+    /// `mov [esp], eax; pop ecx; jmp ecx`: the slot no longer holds what the
+    /// caller pushed.
+    #[test]
+    fn a_popped_slot_the_function_wrote_is_unknown() {
+        let func = Asm::new()
+            .insn(vec![(
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3), reg(ESP), reg(EAX)],
+            )])
+            .pop(reg(ECX))
+            .jump_to(reg(ECX))
+            .function();
+        assert_eq!(popped(&func, Some(4)), vec![(0, PoppedJump::Unknown)]);
+    }
+
+    /// `call f; pop ecx; jmp ecx`: the return address where the prototype says
+    /// what a call leaves of the stack, unknown where it does not.
+    #[test]
+    fn a_pop_after_a_call_depends_on_what_the_call_leaves() {
+        let func = Asm::new()
+            .call(0x2000)
+            .pop(reg(ECX))
+            .jump_to(reg(ECX))
+            .function();
+        assert_eq!(
+            popped(&func, Some(4)),
+            vec![(
+                0,
+                PoppedJump::ReturnAddress {
+                    held_in: vec![reg(ECX)]
+                }
+            )]
+        );
+        assert_eq!(popped(&func, None), vec![(0, PoppedJump::Unknown)]);
     }
 }
