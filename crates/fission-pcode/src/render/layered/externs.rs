@@ -298,35 +298,6 @@ pub(super) fn render_called_extern(
             );
         }
     }
-    if let Some(signature) = known_non_variadic_api_signature(target) {
-        let params = signature
-            .params
-            .iter()
-            .enumerate()
-            .filter(|param| {
-                !param.1.type_name.trim().eq_ignore_ascii_case("void")
-                    || !param.1.name.trim().is_empty()
-            })
-            .map(|(index, param)| {
-                let ty = runtime_api_parameter_surface_type(target, index, &param.type_name);
-                let name = param.name.trim();
-                if name.is_empty() {
-                    ty
-                } else {
-                    format!("{ty} {name}")
-                }
-            })
-            .collect::<Vec<_>>();
-        let param_list = if params.is_empty() {
-            "void".to_string()
-        } else {
-            params.join(", ")
-        };
-        return format!(
-            "extern {} {target}({param_list});\n",
-            signature.return_type.trim()
-        );
-    }
     let return_type = match return_ty {
         NirType::Unknown => "unsigned long long".to_string(),
         _ => print_type(return_ty),

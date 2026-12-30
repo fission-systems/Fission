@@ -448,32 +448,6 @@ fn known_variadic_api_without_stream_keeps_its_typed_prefix() {
 }
 
 #[test]
-fn known_non_variadic_api_extern_emits_posix_prototype_and_stdio_header() {
-    assert_eq!(
-        render_called_extern(
-            "close",
-            &NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-            None,
-            None,
-        ),
-        "extern int close(int __fd);\n"
-    );
-    assert_eq!(
-        render_called_extern("exit", &NirType::Unknown, None, None),
-        "extern void exit(int __status);\n"
-    );
-    assert_eq!(
-        render_called_extern("fclose", &NirType::Unknown, None, None),
-        "extern int fclose(FILE* __stream);\n"
-    );
-    assert!(called_api_uses_file_surface("fclose"));
-    assert!(called_api_uses_file_surface("fopen"));
-}
-
-#[test]
 fn flag_intrinsics_emit_self_contained_c_definitions_at_operand_width() {
     let params = Some(vec!["int".to_string(), "int".to_string()]);
     let carry = render_called_extern("__carry", &NirType::Bool, None, params.clone());
