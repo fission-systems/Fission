@@ -1475,6 +1475,12 @@ mod tests {
             .jump_to(reg(ECX))
             .function();
         assert_eq!(popped(&argument, Some(4)), vec![]);
+        let after_a_call = Asm::new()
+            .call(0x2000)
+            .load(reg(ECX), ESP, 4)
+            .jump_to(reg(ECX))
+            .function();
+        assert_eq!(popped(&after_a_call, Some(4)), vec![]);
         let pushed = Asm::new()
             .push(reg(EDI))
             .pop(reg(ECX))
