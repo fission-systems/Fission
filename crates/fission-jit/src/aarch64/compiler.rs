@@ -663,7 +663,7 @@ impl A64BlockCompiler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::*;
 
@@ -693,7 +693,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_arch = "aarch64")]
     fn live_aarch64_exec_verifies_alu_flags_div_tlb_chaining_and_ibtc() {
         use crate::context::JitContext;
         use crate::exec_mem::CodeSlab;
