@@ -101,14 +101,25 @@ impl VirtioNet {
                 let mut idx = head;
                 let mut buf = Vec::new();
                 for _ in 0..32 {
+                    if idx >= qsz {
+                        break;
+                    }
                     let d_addr = self.queues[1].desc + u64::from(idx) * 16;
                     let addr = bus.read_phys_u64(d_addr);
                     let len = bus.read_phys_u32(d_addr + 8) as usize;
                     let flags = bus.read_phys_u16(d_addr + 12);
                     let next = bus.read_phys_u16(d_addr + 14);
-                    let mut seg = vec![0u8; len];
-                    if len > 0 && bus.read_phys_bytes(addr, &mut seg).is_ok() {
-                        buf.extend_from_slice(&seg);
+                    const MAX_TX_BYTES: usize = 65_536 + VIRTIO_NET_HDR_SIZE;
+                    let remaining = MAX_TX_BYTES.saturating_sub(buf.len());
+                    if len > remaining {
+                        buf.clear();
+                        break;
+                    }
+                    if len > 0 {
+                        let mut seg = vec![0u8; len];
+                        if bus.read_phys_bytes(addr, &mut seg).is_ok() {
+                            buf.extend_from_slice(&seg);
+                        }
                     }
                     if (flags & VIRTQ_DESC_F_NEXT) == 0 {
                         break;
@@ -378,6 +389,16 @@ mod tests {
         let mut sg_got = [0u8; 8];
         bus.read_phys_bytes(rx_pay, &mut sg_got).unwrap();
         assert_eq!(&sg_got, b"SG_FRAME");
+
+        // Oversized TX descriptor length must be rejected without host OOM allocation.
+        let prev_tx = net.tx_packets.len();
+        bus.write_phys_u64(0x4000, tx_hdr);
+        bus.write_phys_u32(0x4008, u32::MAX);
+        bus.write_phys_u16(0x400C, 0);
+        bus.write_phys_u16(0x5004 + 2 * 2, 0);
+        bus.write_phys_u16(0x5002, 3);
+        let _ = net.process_queues(&mut bus);
+        assert_eq!(net.tx_packets.len(), prev_tx);
 
         // Verify 64-bit queue address HI/LO preservation and IRQ deassert on device reset.
         let _ = net.poll_irqs();
