@@ -531,7 +531,7 @@ impl<'a> PreviewBuilder<'a> {
     /// A real call that also takes the registers' values away. A user operation
     /// that only writes memory (a masked store) is a barrier to effects, not to
     /// registers.
-    fn is_register_barrier(
+    pub(in crate::midend::builder) fn is_register_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
@@ -555,7 +555,7 @@ impl<'a> PreviewBuilder<'a> {
             .rposition(|(idx, op)| self.is_register_barrier(block, idx, op))
     }
 
-    pub(in crate::midend::builder) fn last_primary_return_def_after_barrier(
+    pub(super) fn last_primary_return_def_after_barrier(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,

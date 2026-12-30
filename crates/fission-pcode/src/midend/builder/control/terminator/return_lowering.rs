@@ -975,16 +975,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if self.uses_primary_return_registers()
             && let Some(call_idx) = self.last_call_barrier(block, term_idx)
-            && self
-                .guarded_call_prior_primary_return_def(block, call_idx)
-                .is_some()
-            && let Some(name) = self
-                .call_result_bindings
-                .get(&LoweringSite {
-                    block_idx: idx,
-                    op_idx: call_idx,
-                })
-                .cloned()
+            && let Some(name) = self.guarded_call_carrier_name(block, call_idx)
         {
             if preview_builder_diag_enabled() {
                 eprintln!(

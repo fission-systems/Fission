@@ -7,6 +7,17 @@
 
 use super::*;
 
+/// A value a guarded call's return register keeps on the path that skips the
+/// call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptReturnValue {
+    /// The value the register was called with.
+    Argument,
+    Write(LoweringSite),
+    /// The result of an unguarded call.
+    Call(LoweringSite),
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn is_call_return_scaffold_store(
         &self,
@@ -139,38 +150,287 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
-    /// Whether the function shows that a `ret` after `call` may hand the
-    /// call's result on: it writes the return register somewhere, or jumps to
-    /// the same callee elsewhere. Without either, a void call that merely
-    /// precedes a `ret` would be turned into a value.
-    /// When `call_idx` is a guarded call inside a same-block forward branch
-    /// (e.g. ARM `mov r0, #50; blgt callee; pop {r4, pc}`), the skip path
-    /// keeps the prior primary-return write live while the taken path replaces
-    /// it with the call's return value.
-    pub(in crate::midend::builder) fn guarded_call_prior_primary_return_def(
+    /// The name of the guarded call at `call_idx` when every value the path
+    /// that skips it can keep in the return register has the same name
+    /// (`mov r0, #50; blgt callee`): a read past the guard is that variable on
+    /// both paths.
+    pub(in crate::midend::builder) fn guarded_call_carrier_name(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
-    ) -> Option<(usize, Varnode)> {
+    ) -> Option<String> {
+        let site = LoweringSite {
+            block_idx: self.lowering_block_index(block),
+            op_idx: call_idx,
+        };
+        let name = self.call_result_bindings.get(&site)?;
+        let (register, kept) = self.return_values_kept_past_guarded_call(block, call_idx)?;
+        kept.iter()
+            .all(|value| match value {
+                KeptReturnValue::Argument => self
+                    .register_namer()
+                    .register_name_with_param_owned(register.offset, register.size)
+                    .is_some_and(|(param, _)| param == *name),
+                KeptReturnValue::Call(site) => self.call_result_bindings.get(site) == Some(name),
+                KeptReturnValue::Write(site) => {
+                    self.name_of_written_value(*site).as_ref() == Some(name)
+                }
+            })
+            .then(|| name.clone())
+    }
+
+    /// Whether the path that skips the guarded call at `call_idx` keeps a value
+    /// the function wrote to the primary return register. An argument that was
+    /// already in the register, or an earlier call's result, does not show that
+    /// the function returns one.
+    fn guarded_call_replaces_written_return_value(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> bool {
+        self.return_values_kept_past_guarded_call(block, call_idx)
+            .is_some_and(|(_, kept)| {
+                kept.iter()
+                    .all(|value| matches!(value, KeptReturnValue::Write(_)))
+            })
+            && !self.floating_point_return_value_reaches(block, call_idx)
+    }
+
+    /// Whether a value the function wrote to the floating-point return
+    /// register reaches the op at `op_idx`. With one in each return register,
+    /// the integer one may only be an argument set up ahead of the guard.
+    fn floating_point_return_value_reaches(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let block_idx = self.lowering_block_index(block);
+        self.call_result_registers()
+            .iter()
+            .filter(|register| self.register_namer().is_float_return_register(register))
+            .any(|register| {
+                self.values_reaching_op(block_idx, op_idx, register)
+                    .is_none_or(|values| {
+                        values
+                            .iter()
+                            .any(|value| matches!(value, KeptReturnValue::Write(_)))
+                    })
+            })
+    }
+
+    /// The register the guarded call at `call_idx` returns in, and the values
+    /// it may hold on the path that skips the call. `None` when the call is not
+    /// guarded, is known to return nothing, or when one of the values is not a
+    /// definition of exactly that register.
+    fn return_values_kept_past_guarded_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<(Varnode, Vec<KeptReturnValue>)> {
         let call = block.ops.get(call_idx)?;
         if !matches!(call.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
             return None;
         }
+        let guard_idx = self
+            .same_block_forward_cmov_spans(block)
+            .iter()
+            .filter(|&&(branch, target)| branch < call_idx && call_idx < target)
+            .map(|&(branch, _)| branch)
+            .min()?;
         if let Some(target) =
             super::super::resolve_lifted_direct_call_target(call, self.options, self.type_context)
             && self.call_result_is_proven_non_source(&target)
         {
             return None;
         }
-        let spans = self.same_block_forward_cmov_spans(block);
-        let branch_idx = spans
-            .iter()
-            .filter(|&&(b, target)| b < call_idx && call_idx < target)
-            .map(|&(b, _)| b)
-            .min()?;
-        self.last_primary_return_def_after_barrier(block, branch_idx)
+        let registers = self.call_result_registers_of(call);
+        let is_float =
+            |register: &Varnode| self.register_namer().is_float_return_register(register);
+        // The integer register says nothing about a result read from the
+        // floating-point one.
+        if self
+            .observed_call_result_register(block, call_idx, &registers)
+            .is_some_and(|observed| is_float(&observed))
+        {
+            return None;
+        }
+        let register = registers.into_iter().find(|register| !is_float(register))?;
+        let kept =
+            self.values_reaching_op(self.lowering_block_index(block), guard_idx, &register)?;
+        Some((register, kept))
     }
 
+    /// Every value of `register` that reaches the op at `block_idx`/`op_idx`
+    /// along a path that skipped each guarded write and guarded call on it.
+    ///
+    /// Those are the values a guarded write replaces: it takes their name
+    /// (`guarded_write_carried_name`), so it is not one of its own.
+    fn values_reaching_op(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        register: &Varnode,
+    ) -> Option<Vec<KeptReturnValue>> {
+        let register_end = register.offset + u64::from(register.size);
+        let mut values = Vec::new();
+        let mut entered = HashSet::default();
+        let mut pending = vec![(block_idx, op_idx)];
+        while let Some((block_idx, end)) = pending.pop() {
+            let block = self.pcode.blocks.get(block_idx)?;
+            let spans = self.same_block_forward_cmov_spans(block);
+            let mut found = None;
+            for (idx, op) in block.ops[..end.min(block.ops.len())]
+                .iter()
+                .enumerate()
+                .rev()
+            {
+                let site = LoweringSite {
+                    block_idx,
+                    op_idx: idx,
+                };
+                let value = match op.output.as_ref() {
+                    Some(written)
+                        if !is_register_space_id(written.space_id)
+                            || written.offset >= register_end
+                            || written.offset + u64::from(written.size) <= register.offset =>
+                    {
+                        continue;
+                    }
+                    Some(written)
+                        if written.offset == register.offset && written.size == register.size =>
+                    {
+                        KeptReturnValue::Write(site)
+                    }
+                    Some(_) => return None,
+                    None if !self.is_register_barrier(block, idx, op) => continue,
+                    None if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) => {
+                        KeptReturnValue::Call(site)
+                    }
+                    None => return None,
+                };
+                if !spans
+                    .iter()
+                    .any(|&(branch, target)| branch < idx && idx < target && target <= end)
+                {
+                    found = Some(value);
+                    break;
+                }
+            }
+            if let Some(value) = found {
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+                continue;
+            }
+            if block_idx == 0 && !values.contains(&KeptReturnValue::Argument) {
+                values.push(KeptReturnValue::Argument);
+            }
+            for &predecessor in self.heritage_predecessors.get(block_idx)? {
+                if entered.insert(predecessor) {
+                    pending.push((predecessor, usize::MAX));
+                }
+            }
+        }
+        Some(values)
+    }
+
+    /// Give the guarded call at `site` the variable of the values the path
+    /// that skips it keeps, before anything is lowered: a return is lowered
+    /// ahead of its block, and a read of the merged value it holds must find
+    /// the name both paths assign. Returns false, and names nothing, when those
+    /// values cannot share one.
+    fn name_guarded_call_after_kept_values(&mut self, site: LoweringSite, call: &PcodeOp) -> bool {
+        let Some((register, mut kept)) = self
+            .return_values_kept_past_guarded_call(&self.pcode.blocks[site.block_idx], site.op_idx)
+        else {
+            return false;
+        };
+        if kept.is_empty() {
+            return false;
+        }
+        if kept.contains(&KeptReturnValue::Argument) {
+            if kept.len() > 1 || self.suppress_entry_register_params {
+                return false;
+            }
+            let Some(name) = self.register_param_for_write(&register) else {
+                return false;
+            };
+            self.call_result_types
+                .insert(site, type_from_size(register.size, false));
+            self.call_result_carriers.insert(site, register);
+            self.call_result_bindings.insert(site, name);
+            return true;
+        }
+        kept.sort_by_key(|value| match value {
+            KeptReturnValue::Argument => (0, 0),
+            KeptReturnValue::Call(site) | KeptReturnValue::Write(site) => {
+                (site.block_idx, site.op_idx)
+            }
+        });
+        // Every call among them is bound already or can be bound now; the
+        // writes may have been named for another guarded call.
+        let mut name: Option<String> = None;
+        for value in &kept {
+            let known = match value {
+                KeptReturnValue::Argument => return false,
+                KeptReturnValue::Call(prior) => {
+                    let prior_block = &self.pcode.blocks[prior.block_idx];
+                    if !self.call_result_is_observed(prior_block, prior.op_idx) {
+                        return false;
+                    }
+                    let prior_call = prior_block.ops[prior.op_idx].clone();
+                    Some(self.ensure_call_result_binding(*prior, &prior_call))
+                }
+                KeptReturnValue::Write(prior) => self.name_of_written_value(*prior),
+            };
+            match (&name, known) {
+                (Some(name), Some(known)) if *name != known => return false,
+                (None, Some(known)) => name = Some(known),
+                _ => {}
+            }
+        }
+        let name = match name {
+            Some(name) => {
+                self.call_result_types
+                    .insert(site, type_from_size(register.size, false));
+                self.call_result_carriers.insert(site, register.clone());
+                self.call_result_bindings.insert(site, name.clone());
+                name
+            }
+            None => self.ensure_call_result_binding(site, call),
+        };
+        for value in kept {
+            let KeptReturnValue::Write(prior) = value else {
+                continue;
+            };
+            let op = self.pcode.blocks[prior.block_idx].ops[prior.op_idx].clone();
+            let Some(output) = op.output.clone() else {
+                continue;
+            };
+            self.bind_materialized_output_to_existing_name(&op, &output, &name, true);
+            self.early_named_definitions
+                .insert(MaterializedVarnodeKey::new(&output, &op));
+        }
+        true
+    }
+
+    fn name_of_written_value(&self, site: LoweringSite) -> Option<String> {
+        let op = self
+            .pcode
+            .blocks
+            .get(site.block_idx)?
+            .ops
+            .get(site.op_idx)?;
+        let output = op.output.as_ref()?;
+        self.materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .cloned()
+    }
+
+    /// Whether the function shows that a `ret` after `call` may hand the
+    /// call's result on: it writes the return register somewhere, or jumps to
+    /// the same callee elsewhere. Without either, a void call that merely
+    /// precedes a `ret` would be turned into a value.
     fn call_result_can_be_returned(&self, call: &PcodeOp) -> bool {
         self.function_has_primary_return_def() || self.function_tail_calls_callee_of(call)
     }
@@ -211,9 +471,7 @@ impl<'a> PreviewBuilder<'a> {
             // requires; without it, the checks after the loop decide.
             if candidate.opcode == PcodeOpcode::Return {
                 if self.call_result_can_be_returned(&block.ops[op_idx])
-                    || self
-                        .guarded_call_prior_primary_return_def(block, op_idx)
-                        .is_some()
+                    || self.guarded_call_replaces_written_return_value(block, op_idx)
                 {
                     return true;
                 }
@@ -711,21 +969,15 @@ impl<'a> PreviewBuilder<'a> {
                 if !self.call_result_is_observed(block, op_idx) {
                     continue;
                 }
-                // Defer guarded calls with a prior primary-return write so
-                // materialization can reuse the kept path's binding name.
-                if self
-                    .guarded_call_prior_primary_return_def(block, op_idx)
-                    .is_some()
-                {
-                    continue;
-                }
                 let resolved_block_idx = self.lowering_block_index(block);
                 let op_owned = op.clone();
                 let site = LoweringSite {
                     block_idx: resolved_block_idx,
                     op_idx,
                 };
-                self.ensure_call_result_binding(site, &op_owned);
+                if !self.name_guarded_call_after_kept_values(site, &op_owned) {
+                    self.ensure_call_result_binding(site, &op_owned);
+                }
             }
         }
     }
