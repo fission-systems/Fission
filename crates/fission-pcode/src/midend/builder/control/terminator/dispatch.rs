@@ -251,6 +251,7 @@ impl<'a> PreviewBuilder<'a> {
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
+        let mut skip_terminator_cache = false;
         let mut lowered = if crate::midend::cfg::block_ends_in_proven_noreturn_call(
             block,
             self.options,
@@ -515,7 +516,7 @@ impl<'a> PreviewBuilder<'a> {
                                         &this.options,
                                     )
                                     .map_or(0, |recovered| recovered.min_val);
-                                    this.branchind_jump_table_targets.insert(
+                                    this.dispatch.jump_table_targets.insert(
                                         block_key,
                                         (
                                             found.unique_targets.clone(),
@@ -541,7 +542,7 @@ impl<'a> PreviewBuilder<'a> {
                                     )?
                                     .min_val;
                                     let (unique_targets, positions, cardinality, mode) =
-                                        this.branchind_jump_table_targets.get(&block_key)?.clone();
+                                        this.dispatch.jump_table_targets.get(&block_key)?.clone();
                                     let recovered_cases = positions
                                         .into_iter()
                                         .map(|(position, target)| {
@@ -569,6 +570,33 @@ impl<'a> PreviewBuilder<'a> {
                                     switch_var,
                                 )
                             {
+                                // Record emulator-recovered jump-table cases just like
+                                // `infer_branchind_targets_from_jump_table_expr` so a later
+                                // lowering after materializing the loaded entry still
+                                // remembers the table expression and recovers the index
+                                // discriminant instead of switching on the label address.
+                                if let Some(selector) =
+                                    super::super::switch_table::recover_switch_discriminant(
+                                        &switch_expr,
+                                        &this.options,
+                                    )
+                                {
+                                    this.dispatch.jump_table_targets.insert(
+                                        block_key,
+                                        (
+                                            recovered_targets.unique_targets.clone(),
+                                            recovered_targets
+                                                .recovered_cases
+                                                .iter()
+                                                .map(|(value, target)| {
+                                                    (value.wrapping_sub(selector.min_val), *target)
+                                                })
+                                                .collect(),
+                                            recovered_targets.selector_cardinality,
+                                            recovered_targets.decode_mode,
+                                        ),
+                                    );
+                                }
                                 merge_inferred_branchind_targets(
                                     &mut targets,
                                     recovered_targets,
@@ -779,11 +807,29 @@ impl<'a> PreviewBuilder<'a> {
                                 // Attempt to recover a proof-bearing selector before we synthesize
                                 // a switch. Single-target self-loop dispatcher shapes stay as
                                 // explicit indirect surfaces instead of becoming degenerate switches.
+                                let mut used_cached_table_selector = false;
                                 let recovered_selector =
                                     super::super::switch_table::recover_switch_discriminant(
                                         &switch_expr,
                                         &this.options,
-                                    );
+                                    )
+                                    .or_else(|| {
+                                        if targets.len() < 2 {
+                                            return None;
+                                        }
+                                        let cached = this
+                                            .dispatch
+                                            .jump_table_exprs
+                                            .get(&block_key)
+                                            .and_then(|cached| {
+                                                super::super::switch_table::recover_switch_discriminant(
+                                                    cached,
+                                                    &this.options,
+                                                )
+                                            })?;
+                                        used_cached_table_selector = true;
+                                        Some(cached)
+                                    });
                                 let single_target_dispatcher =
                                     super::super::switch_table::proves_single_target_dispatcher_surface(
                                         &switch_expr,
@@ -797,26 +843,44 @@ impl<'a> PreviewBuilder<'a> {
                                     recovered_selector
                                         .as_ref()
                                         .map(|selector| {
-                                            let render_expr =
-                                                if Self::selector_expr_is_side_effect_free(
-                                                    &selector.discriminant,
-                                                ) {
-                                                    selector.discriminant.clone()
-                                                } else {
-                                                    selector_alias
-                                                        .as_ref()
-                                                        .map(|alias| {
-                                                            this.recover_branchind_render_selector_expr(
-                                                                idx,
-                                                                alias,
-                                                                selector.discriminant.clone(),
-                                                                &mut visiting,
-                                                            )
-                                                        })
-                                                        .unwrap_or_else(|| {
-                                                            selector.discriminant.clone()
-                                                        })
-                                                };
+                                            let (load_mutated, mutated_load_binding) =
+                                                selector_alias
+                                                    .as_ref()
+                                                    .map(|alias| {
+                                                        this.selector_alias_binding_if_load_mutated(
+                                                            idx, term_idx, alias,
+                                                        )
+                                                    })
+                                                    .unwrap_or((false, None));
+                                            if load_mutated && mutated_load_binding.is_none() {
+                                                // Avoid caching an unsound `*ptr` switch expr
+                                                // before `lower_block_stmts` binds the loaded
+                                                // selector.
+                                                skip_terminator_cache = true;
+                                            }
+                                            let render_expr = if let Some(binding) =
+                                                mutated_load_binding
+                                            {
+                                                binding
+                                            } else if !used_cached_table_selector && Self::selector_expr_is_side_effect_free(
+                                                &selector.discriminant,
+                                            ) {
+                                                selector.discriminant.clone()
+                                            } else {
+                                                selector_alias
+                                                    .as_ref()
+                                                    .map(|alias| {
+                                                        this.recover_branchind_render_selector_expr(
+                                                            idx,
+                                                            alias,
+                                                            selector.discriminant.clone(),
+                                                            &mut visiting,
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        selector.discriminant.clone()
+                                                    })
+                                            };
                                             this.normalize_rendered_selector_expr(
                                                 render_expr,
                                                 selector.min_val,
@@ -992,7 +1056,9 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.web_reads != web_reads_before {
             self.join_web.terminator_web_reads.insert(idx);
         }
-        self.terminator_cache.insert(idx, lowered.clone());
+        if !skip_terminator_cache {
+            self.terminator_cache.insert(idx, lowered.clone());
+        }
         Ok(lowered)
     }
 
@@ -1005,7 +1071,7 @@ impl<'a> PreviewBuilder<'a> {
         if !self.join_web.terminator_web_reads.contains(&idx) {
             return;
         }
-        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+        let Some(placed) = self.join_web.pin.or(self.lowering.placement_site) else {
             return;
         };
         let pcode_idx = self.pcode_block_idx(idx);

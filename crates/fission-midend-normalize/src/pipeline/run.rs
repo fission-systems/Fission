@@ -832,7 +832,7 @@ pub fn normalize_function_body(body: &mut Vec<PreHirStmt>) {
 /// What a call or a store through a pointer can change with no assignment to
 /// its name: the exposed locals, and the file-scope storage when the context
 /// asks for it.
-fn names_memory_may_change(func: &PreHirFunction) -> HashSet<String> {
+pub(crate) fn names_memory_may_change(func: &PreHirFunction) -> HashSet<String> {
     let mut names = crate::analysis::exposure::exposed_locals(func);
     names.extend(super::storage_calls_change(&func.body));
     names
@@ -2750,7 +2750,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
             changed = true;
             last_changed_pass = Some("canonicalize_minmax_conditional_returns");
         }
-        if conditional_select_pass(stmts) {
+        if conditional_select_pass(stmts, options.binding_types) {
             changed = true;
             last_changed_pass = Some("conditional_select_pass");
         }

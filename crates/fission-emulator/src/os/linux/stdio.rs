@@ -160,13 +160,15 @@ impl LinuxStdio {
         if crate::os::linux::dynlink::should_skip_got_hle(&binary) {
             return Ok(());
         }
+        let load_bias =
+            crate::os::linux::image_info::elf_load_bias(binary.inner(), emu.state.pie_placement);
         let ptr = usize::from(emu.arch.pointer_size);
         let ram = emu.state.ram_space();
         let mut entries: Vec<(u64, String)> = binary
             .inner()
             .iat_symbols
             .iter()
-            .map(|(&slot, name)| (slot, name.clone()))
+            .map(|(&slot, name)| (slot.wrapping_add(load_bias), name.clone()))
             .collect();
         entries.sort_unstable_by_key(|(slot, _)| *slot);
         let mut bound_data: std::collections::HashMap<String, u64> =

@@ -36,18 +36,24 @@ use super::{
 use crate::pipeline::rust_sleigh::decode_rust_sleigh_pcode_with_completion;
 use crate::{PcodeFunction, PcodeOp, PcodeOpcode, RegisterNamer, Varnode};
 use fission_loader::loader::LoadedBinary;
-use fission_pcode::PcodeBasicBlock;
+use fission_pcode::ir::clobbers_call_registers;
 use fission_pcode::midend::cspec::apply::return_output_registers;
 use fission_pcode::space::PcodeSpaceNumbering;
+use fission_pcode::{PcodeBasicBlock, UseropClass};
 use fission_static::analysis::xrefs::address_taken::{
     functions_with_unrecorded_address, reference_scan_sees_every_address_formation,
 };
-use fission_static::analysis::{XrefDatabase, XrefType, resolve_enclosing_function};
+use fission_static::analysis::{
+    XrefDatabase, XrefType, reference_index, resolve_enclosing_function,
+};
 use fission_util::lru::LruCache;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, LazyLock, Mutex};
+
+/// The language's classed user operations, by index.
+type UseropClasses = std::collections::HashMap<u32, UseropClass>;
 
 const XREF_CACHE_CAPACITY: usize = 8;
 const CALLER_PCODE_CACHE_CAPACITY: usize = 4096;
@@ -126,7 +132,7 @@ fn build_reference_facts(binary: &LoadedBinary) -> Option<Arc<ReferenceFacts>> {
     if !reference_scan_sees_every_address_formation(binary) {
         return None;
     }
-    let (xrefs, coverage) = XrefDatabase::build_from_binary_with_coverage(binary);
+    let (xrefs, coverage) = reference_index(binary);
     // Missing any executable or pointer-data scan unit means a hidden
     // reference (in particular an address-taken function pointer) could be
     // absent from the database; fail closed instead of treating the xrefs as
@@ -402,15 +408,15 @@ fn leaves_without_returning(callee: &PcodeFunction) -> bool {
 /// Marks the carriers `callee` may leave a result in: those it writes, and all
 /// of them when it calls on or leaves without returning, where other code
 /// decides. The float carrier also counts when the body only reads it.
-fn mark_possible_carriers(carriers: &mut [Carrier], callee: &PcodeFunction, namer: &RegisterNamer) {
+fn mark_possible_carriers(
+    carriers: &mut [Carrier],
+    callee: &PcodeFunction,
+    namer: &RegisterNamer,
+    userop_classes: &UseropClasses,
+) {
     let ops = || callee.blocks.iter().flat_map(|block| block.ops.iter());
     let hands_on = leaves_without_returning(callee)
-        || ops().any(|op| {
-            matches!(
-                op.opcode,
-                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-            )
-        });
+        || ops().any(|op| clobbers_call_registers(op, userop_classes));
     let layout = carriers.to_vec();
     for (index, carrier) in carriers.iter_mut().enumerate().skip(1) {
         let covers = |vn: &Varnode| {
@@ -474,6 +480,7 @@ struct Clobbers<'a> {
     binary: &'a LoadedBinary,
     namer: &'a RegisterNamer,
     carriers: &'a [Carrier],
+    userop_classes: &'a UseropClasses,
 }
 
 impl Clobbers<'_> {
@@ -553,7 +560,12 @@ impl Clobbers<'_> {
                         }
                     }
                     // A system call reads registers its inputs do not name.
-                    PcodeOpcode::CallOther | PcodeOpcode::Return => {
+                    // A classed user operation reads only its inputs.
+                    PcodeOpcode::CallOther if clobbers_call_registers(op, self.userop_classes) => {
+                        keep(&mut kept, &pending);
+                        pending.fill(0);
+                    }
+                    PcodeOpcode::Return => {
                         keep(&mut kept, &pending);
                         pending.fill(0);
                     }
@@ -787,6 +799,7 @@ fn call_result_use_in_caller_pcode(
     call_site: u64,
     carriers: &[Carrier],
     overwritten: &Overwritten<'_>,
+    userop_classes: &UseropClasses,
 ) -> CallResultUse {
     let mut found = None;
     for block in &pcode.blocks {
@@ -895,7 +908,7 @@ fn call_result_use_in_caller_pcode(
                 path_ended = true;
                 break;
             }
-            if op.opcode == PcodeOpcode::CallOther {
+            if op.opcode == PcodeOpcode::CallOther && clobbers_call_registers(op, userop_classes) {
                 return CallResultUse::Unknown;
             }
             if op.opcode == PcodeOpcode::Return {
@@ -972,6 +985,7 @@ struct CallerReturnResolver<'a> {
     binary: &'a LoadedBinary,
     namer: &'a RegisterNamer,
     carriers: &'a [Carrier],
+    userop_classes: &'a UseropClasses,
 }
 
 impl CallerReturnResolver<'_> {
@@ -1020,11 +1034,17 @@ impl CallerReturnResolver<'_> {
             return CallerReturnStatus::Unknown;
         };
         let mut carriers = self.carriers.to_vec();
-        mark_possible_carriers(&mut carriers, &callee.pcode, self.namer);
+        mark_possible_carriers(
+            &mut carriers,
+            &callee.pcode,
+            self.namer,
+            self.userop_classes,
+        );
         let clobbers = Clobbers {
             binary: self.binary,
             namer: self.namer,
             carriers: &carriers,
+            userop_classes: self.userop_classes,
         };
         let overwritten = |op: &PcodeOp| clobbers.overwritten(op);
         if may_return_a_memory_read(&callee.pcode, self.namer, &carriers, &overwritten) {
@@ -1041,6 +1061,7 @@ impl CallerReturnResolver<'_> {
                 call_site,
                 &carriers,
                 &overwritten,
+                self.userop_classes,
             );
             match use_kind {
                 CallResultUse::Unobserved => {}
@@ -1085,6 +1106,7 @@ pub(super) fn internal_function_caller_return_status(
                 binary,
                 namer: namer.as_ref(),
                 carriers: &carriers,
+                userop_classes: &options.userop_classes,
             }
             .function_caller_return_status(target, &mut HashSet::new())
         });
@@ -1218,7 +1240,14 @@ mod tests {
             op(0x1005, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
     }
@@ -1233,7 +1262,14 @@ mod tests {
             op(0x1005, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&overwritten, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &overwritten,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unobserved
         );
         let clobbered = one_block(vec![
@@ -1242,13 +1278,27 @@ mod tests {
             op(0x100a, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&clobbered, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &clobbered,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unobserved
         );
         // A second call shown to leave `RAX` alone does not end the result.
         let preserves = |_: &PcodeOp| vec![0; 16];
         assert_eq!(
-            call_result_use_in_caller_pcode(&clobbered, &namer, 0x1000, &sysv(false), &preserves),
+            call_result_use_in_caller_pcode(
+                &clobbered,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &preserves,
+                &Default::default()
+            ),
             CallResultUse::Unknown
         );
     }
@@ -1276,7 +1326,14 @@ mod tests {
             op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&byte_write, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &byte_write,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
         // `mov eax, 0` is `EAX = 0; RAX = zext(EAX)` in p-code: the 4-byte
@@ -1295,7 +1352,14 @@ mod tests {
             op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&zero_extended, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &zero_extended,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unobserved
         );
     }
@@ -1317,7 +1381,14 @@ mod tests {
             op(0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&two_calls, &aarch64, 0x1000, &carriers, &by_abi),
+            call_result_use_in_caller_pcode(
+                &two_calls,
+                &aarch64,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
         // Overwriting x0 first leaves nothing for the second call to read.
@@ -1333,7 +1404,14 @@ mod tests {
             op(0x100c, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&rewritten, &aarch64, 0x1000, &carriers, &by_abi),
+            call_result_use_in_caller_pcode(
+                &rewritten,
+                &aarch64,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unobserved
         );
     }
@@ -1379,7 +1457,14 @@ mod tests {
             ],
         };
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode(vec![1]), &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode(vec![1]),
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unknown
         );
     }
@@ -1405,13 +1490,27 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(true), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(true),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
         // Direct reads of the float carrier are observed even when the callee
         // body itself did not show a float result (e.g. optimized identity).
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
     }
@@ -1461,7 +1560,14 @@ mod tests {
             ],
         };
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unobserved
         );
     }
@@ -1491,7 +1597,14 @@ mod tests {
             op(0x1005, PcodeOpcode::Return, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&forwarded, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &forwarded,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Forwarded
         );
         let read = op(
@@ -1520,13 +1633,27 @@ mod tests {
             ],
         };
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Observed
         );
 
         pcode.blocks[0].successors.clear();
         assert_eq!(
-            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &pcode,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unknown
         );
 
@@ -1535,7 +1662,14 @@ mod tests {
             op(0x1002, PcodeOpcode::BranchInd, None, vec![cst(0, 8)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&indirect, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &indirect,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unknown
         );
         let userop = one_block(vec![
@@ -1543,9 +1677,39 @@ mod tests {
             op(0x1002, PcodeOpcode::CallOther, None, vec![cst(1, 4)]),
         ]);
         assert_eq!(
-            call_result_use_in_caller_pcode(&userop, &namer, 0x1000, &sysv(false), &by_abi),
+            call_result_use_in_caller_pcode(
+                &userop,
+                &namer,
+                0x1000,
+                &sysv(false),
+                &by_abi,
+                &Default::default()
+            ),
             CallResultUse::Unknown
         );
+    }
+
+    #[test]
+    fn an_ordered_user_operation_does_not_hide_the_use_of_a_call_result() {
+        let namer = namer();
+        let pcode = one_block(vec![
+            call_op(0x1000),
+            op(0x1002, PcodeOpcode::CallOther, None, vec![cst(1, 4)]),
+            op(
+                0x1005,
+                PcodeOpcode::IntAdd,
+                Some(reg(0x08, 8)),
+                vec![reg(0x00, 8), cst(1, 8)],
+            ),
+            op(0x1008, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+        ]);
+        let use_of = |classes: &UseropClasses| {
+            call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &sysv(false), &by_abi, classes)
+        };
+
+        let ordered = UseropClasses::from([(1, UseropClass::Ordered)]);
+        assert_eq!(use_of(&ordered), CallResultUse::Observed);
+        assert_eq!(use_of(&Default::default()), CallResultUse::Unknown);
     }
 
     #[test]
@@ -1597,14 +1761,28 @@ mod tests {
             ]);
             carriers[pair].possible = true;
             assert_eq!(
-                call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &carriers, &by_abi),
+                call_result_use_in_caller_pcode(
+                    &pcode,
+                    &namer,
+                    0x1000,
+                    &carriers,
+                    &by_abi,
+                    &Default::default()
+                ),
                 CallResultUse::Observed,
                 "{convention:?}"
             );
             // A callee that never writes it leaves the caller's own value.
             carriers[pair].possible = false;
             assert_eq!(
-                call_result_use_in_caller_pcode(&pcode, &namer, 0x1000, &carriers, &by_abi),
+                call_result_use_in_caller_pcode(
+                    &pcode,
+                    &namer,
+                    0x1000,
+                    &carriers,
+                    &by_abi,
+                    &Default::default()
+                ),
                 CallResultUse::Unobserved,
                 "{convention:?}"
             );

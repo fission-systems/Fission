@@ -265,10 +265,12 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
     let type_context = build_nir_type_context(binary, fact_store, 0);
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
-    options.userops = crate::pipeline::rust_sleigh::language_userops(binary)
-        .as_ref()
-        .clone()
-        .into();
+    crate::pipeline::rust_sleigh::set_userops(
+        &mut options,
+        crate::pipeline::rust_sleigh::language_userops(binary)
+            .as_ref()
+            .clone(),
+    );
 
     let name_to_addr = unique_call_target_addrs_by_name(&type_context.call_targets);
 

@@ -74,6 +74,33 @@ fn test_options() -> MlilPreviewOptions {
     }
 }
 
+#[test]
+fn narrow_immediate_in_pie_image_does_not_resolve_as_symbol_name() {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let mut options = test_options();
+    options.image_base = 0;
+    options.pointer_size = 8;
+    options.global_names.insert(0x1000, "_init".to_string());
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let narrow = Varnode::constant(0x1000, 4);
+    assert_eq!(
+        builder
+            .lower_varnode(&narrow, &mut HashSet::default())
+            .expect("lower narrow immediate"),
+        PreHirExpr::Const(0x1000, type_from_size(4, false))
+    );
+
+    // Positive control: a pointer-sized constant still resolves.
+    let wide = Varnode::constant(0x1000, 8);
+    assert_eq!(
+        builder
+            .lower_varnode(&wide, &mut HashSet::default())
+            .expect("lower wide constant"),
+        PreHirExpr::AddressOfGlobal("_init".to_string())
+    );
+}
+
 /// A wider varnode zero-extends a p-code constant, while the IR reads a
 /// negative constant of a wide type as sign-extended: `vinsgr2vr.d` cleared the
 /// whole register with a mask meant for one lane.
@@ -530,6 +557,102 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     // Control: with no known size there is no object to place the access in.
     let code = render(false);
     assert!(!code.contains("(&pair) + 4"), "{code}");
+}
+
+/// Reading a GOT/IAT slot (`indirect_global_names`) yields `&symbol`, not
+/// `symbol`, while a direct global (`global_names` only) still yields the
+/// object itself.
+#[test]
+fn indirect_global_slot_read_yields_address_of_global() {
+    let got_slot = Varnode {
+        space_id: 3,
+        offset: 0x2470,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let direct_global = Varnode {
+        space_id: 3,
+        offset: 0x3478,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax = register(0, 8);
+    let eax = register(0, 4);
+    let tmp = Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = pcode_function(vec![block_at(
+        0x1390,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![got_slot.clone()],
+            ),
+            op(
+                1,
+                PcodeOpcode::Load,
+                Some(tmp.clone()),
+                vec![constant_sized(3, 4), rax.clone()],
+            ),
+            op(2, PcodeOpcode::Copy, Some(eax), vec![tmp]),
+            op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(0x18, 4)),
+                vec![direct_global.clone()],
+            ),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.global_names.insert(0x2470, "g".to_string());
+    options.global_names.insert(0x3478, "g".to_string());
+    options.global_names.insert(0x347c, "h".to_string());
+    options
+        .indirect_global_names
+        .insert(0x2470, "g".to_string());
+    options.sections = vec![(0x1000, 0x4000)];
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    assert_eq!(
+        builder
+            .lower_varnode(&got_slot, &mut HashSet::default())
+            .expect("lower GOT slot"),
+        PreHirExpr::AddressOfGlobal("g".to_string())
+    );
+    let direct_h = Varnode {
+        offset: 0x347c,
+        ..direct_global
+    };
+    assert_eq!(
+        builder
+            .lower_varnode(&direct_h, &mut HashSet::default())
+            .expect("lower direct global"),
+        PreHirExpr::Var("h".to_string())
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    let resolved = builder
+        .resolve_relocated_pointer(&rax, 8)
+        .expect("resolve GOT pointer for stores");
+    assert_eq!(resolved.name, "g");
+    assert_eq!(resolved.byte_offset, 0);
 }
 
 /// The object index behind a partial access is kept per pair of symbol
@@ -8015,6 +8138,43 @@ fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
     );
 }
 
+#[test]
+fn copy_from_rsp_resolves_to_stack_local_address() {
+    let rsp = register(0x20, 8);
+    let rdx = register(0x10, 8);
+    let rdi = register(0x38, 8);
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(0x28)],
+        ),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), rdi.clone()],
+        ),
+        op(2, PcodeOpcode::Copy, Some(rdx.clone()), vec![rsp.clone()]),
+        op(
+            3,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rdi.clone(), rdx.clone()],
+        ),
+        op(4, PcodeOpcode::Return, None, vec![constant(0)]),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = test_options();
+    let code = crate::midend::render_mlil_preview(&pcode, "copy_rsp", 0x1000, &options)
+        .expect("preview render");
+    assert!(
+        code.contains('&') && !code.contains("- 40") && !code.contains("- 0x28"),
+        "mov rdx, rsp must resolve to the stack local's address instead of entry_rsp - 40:\n{code}"
+    );
+}
+
 /// `push rbp; mov rbp, rsp; sub rsp, 0x90; lea rsi, [rbp-0x90]`: a free `rsp`
 /// in the output is the stack pointer on entry -- the value a reader, and the
 /// verifier, bind it to -- so a stack-pointer read past the push is that
@@ -8862,6 +9022,84 @@ fn s390x_cmov_pick_false_arm_preserves_join_addition() {
 }
 
 #[test]
+fn guarded_write_does_not_skip_intervening_subregister_write() {
+    let rax = register(0x00, 8);
+    let al = register(0x00, 1);
+    let cf = register(0x200, 1);
+    let init_zero = op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(0)]);
+    let setb_al = op(1, PcodeOpcode::Copy, Some(al.clone()), vec![cf]);
+    let guard_skip = PcodeOp {
+        address: 0x1004,
+        ..op(
+            2,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(2, 8), register(0x206, 1)],
+        )
+    };
+    let cmov_write = PcodeOp {
+        address: 0x1004,
+        ..op(
+            3,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0xff)],
+        )
+    };
+    let ret = PcodeOp {
+        address: 0x1008,
+        ..op(4, PcodeOpcode::Return, None, vec![rax.clone()])
+    };
+
+    // With an intervening sub-register write (`setb al`), `guarded_write_carried_name`
+    // must NOT walk past it to reuse `mov eax, 0`'s binding.
+    let pcode_with_setb = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            init_zero.clone(),
+            setb_al,
+            guard_skip.clone(),
+            cmov_write.clone(),
+            ret.clone(),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode_with_setb, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert!(
+        builder.op_is_inside_same_block_forward_cmov_body(&pcode_with_setb.blocks[0], 3),
+        "test setup must place cmov_write inside a same-block forward cmov body"
+    );
+    assert_eq!(
+        builder.guarded_write_carried_name(0, 3),
+        Err(Vec::new()),
+        "must not bypass intervening sub-register write `al`"
+    );
+
+    // Negative control: without the intervening sub-register write, the guarded
+    // write reuses `zero_init`.
+    let pcode_direct = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![init_zero.clone(), guard_skip, cmov_write, ret],
+    )]);
+    let mut clean_builder = PreviewBuilder::new(&pcode_direct, &options, None);
+    clean_builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &init_zero),
+        "zero_init".to_string(),
+    );
+    assert_eq!(
+        clean_builder.guarded_write_carried_name(0, 2),
+        Ok(("zero_init".to_string(), None))
+    );
+}
+
+#[test]
 fn spliced_partial_register_preserves_big_and_little_endian_writes() {
     // 1) Big-Endian (s390x): Copy r1l (0xc, 4) <- r3l (0x1c, 4), then read r1 (0x8, 8) in IntRight
     let r1 = register(0x8, 8);
@@ -9316,6 +9554,45 @@ fn ppc64_entry_registers_resolve_toc_setup_operands() {
         expr,
         PreHirExpr::Const(0x1400_3456, type_from_size(8, false)),
         "ELFv1 r2 is the .TOC. address"
+    );
+}
+
+#[test]
+fn distinct_unnamed_registers_do_not_collide_on_reg() {
+    let pcode = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops: vec![],
+            successors: vec![],
+        }],
+    };
+    let options = MlilPreviewOptions {
+        is_64bit: false,
+        pointer_size: 2,
+        calling_convention: CallingConvention::Generic,
+        ..Default::default()
+    };
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let r24 = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x18,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let z = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x1e,
+        size: 2,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let n1 = builder.register_fallback_binding_name(&r24);
+    let n2 = builder.register_fallback_binding_name(&z);
+    assert_ne!(
+        n1, n2,
+        "unnamed registers at different offsets must not alias"
     );
 }
 

@@ -427,6 +427,7 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
     assert_eq!(image.dynlink.mode, DynlinkMode::HleGot);
     assert!(image.dynlink.loaded_libs.is_empty());
 
+    let bias = image.load_addr.wrapping_sub(binary.inner().image_base);
     let entries = relocation_entries(&data);
     let (relative_slot, relative_addend) = entries
         .iter()
@@ -434,15 +435,15 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .map(|(slot, _, addend, _)| (*slot, *addend))
         .expect("fixture contains R_AARCH64_RELATIVE");
     let relocated = state
-        .read_space(state.ram_space(), relative_slot, 8)
+        .read_space(state.ram_space(), relative_slot.wrapping_add(bias), 8)
         .unwrap();
     assert_eq!(
         u64::from_le_bytes(relocated.try_into().unwrap()),
-        relative_addend as u64
+        (relative_addend as u64).wrapping_add(bias)
     );
 
     let sentinel = 0x0000_0000_0042_4242u64;
-    let stats = apply_rela_aarch64(&mut state, &data, 0, |name| {
+    let stats = apply_rela_aarch64(&mut state, &data, bias, |name| {
         (name == "puts").then_some(sentinel)
     })
     .expect("apply supported AArch64 relocations");
@@ -454,7 +455,9 @@ fn aarch64_dynamic_fixture_applies_relative_and_import_relocations() {
         .find(|(_, kind, _, _)| *kind == R_AARCH64_JUMP_SLOT)
         .map(|(slot, _, _, _)| *slot)
         .expect("fixture contains R_AARCH64_JUMP_SLOT");
-    let imported = state.read_space(state.ram_space(), jump_slot, 8).unwrap();
+    let imported = state
+        .read_space(state.ram_space(), jump_slot.wrapping_add(bias), 8)
+        .unwrap();
     assert_eq!(u64::from_le_bytes(imported.try_into().unwrap()), sentinel);
 }
 
@@ -917,12 +920,13 @@ fn empty_gnu_hash_does_not_truncate_dynsym_to_symoffset() {
     let mut state = MachineState::new();
     state.page_map.map_region(0x400000, 0x1000, prot::RW, true);
 
-    let stats = super::reloc::apply_rela_x86_64_strict(
+    let stats = super::reloc::apply_rela_x86_64_strict_with_copy_scope(
         &mut state,
         &elf,
         0x400000,
         "<main>",
         |_| false,
+        |_| None,
         |_| None,
     )
     .expect("empty GNU_HASH must not cap symbol_count at symoffset");
@@ -1281,4 +1285,43 @@ fn riscv64_and_loongarch64_hle_relocators_apply_reject_and_rollback() {
         );
         assert_eq!(untouched, 0xdead_beef, "{label} rollback");
     }
+}
+
+mod copy_relocation;
+
+#[test]
+fn is_bound_got_slot_preserves_main_data_section_and_rejects_exec_stub() {
+    let data = testdata("x64_needs_prelinked.elf");
+    let binary = LoadedBinary::from_bytes(data, "fixture".into()).unwrap();
+    let exec_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| s.is_executable && s.virtual_size > 0)
+        .expect("executable section")
+        .virtual_address;
+    let data_addr = binary
+        .inner()
+        .sections
+        .iter()
+        .find(|s| !s.is_executable && s.virtual_address != 0 && s.virtual_size > 0)
+        .expect("data section")
+        .virtual_address;
+    let mut state = MachineState::new();
+    state
+        .page_map
+        .map_region(exec_addr & !0xfff, 0x1000, prot::RX, true);
+    state
+        .page_map
+        .map_region(data_addr & !0xfff, 0x1000, prot::RW, true);
+
+    assert!(
+        !super::is_bound_got_slot(&state, &binary, exec_addr),
+        "executable main-image address (PLT stub) {exec_addr:#x} must not be treated as bound"
+    );
+    assert!(
+        super::is_bound_got_slot(&state, &binary, data_addr),
+        "bound data-section global address {data_addr:#x} must be preserved (mapped={})",
+        state.page_map.is_mapped(data_addr)
+    );
 }

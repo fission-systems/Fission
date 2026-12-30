@@ -327,6 +327,7 @@ impl Emulator {
             fs_base: 0,
             gs_base: 0,
             clear_child_tid: 0,
+            slept_ns: 0,
             current_tid: 1000,
             callother_result: 0,
             memory_fault: None,
@@ -466,8 +467,14 @@ impl Emulator {
         &mut self,
         info: crate::os::linux::image_info::ImageInfo,
     ) -> Result<()> {
-        self.pc = info.entry;
+        // An ARM ELF marks a Thumb entry point with the address's low bit.
+        self.pc = self.normalize_low_bit_code_entry(info.entry);
         crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        // Linux starts an Alpha process with the FPCR dynamic rounding mode
+        // (bits 59:58) set to round-to-nearest; `/D` instructions read it.
+        if self.arch.name.starts_with("21264:") {
+            self.write_register_u64("FPCR", 2 << 58)?;
+        }
         self.state.page_map.brk = info.brk;
         self.state.page_map.brk_base = info.brk;
         // Heap bump starts at program break.
@@ -733,7 +740,15 @@ impl Emulator {
     /// unchanged.
     pub fn normalize_low_bit_code_entry(&mut self, address: u64) -> u64 {
         let low_bit = address & 1 == 1;
-        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(address);
+        let load_bias = self.image_info.as_ref().map_or(0, |info| {
+            info.load_addr.wrapping_sub(self.binary.inner().image_base)
+        });
+        let lookup_addr = if load_bias != 0 && address >= load_bias {
+            address - load_bias
+        } else {
+            address
+        };
+        let wants_low = low_bit || self.binary.decodes_in_low_bit_mode(lookup_addr);
         let Some(low_mode) = self.sleigh.low_bit_code_mode_override() else {
             return if low_bit { address } else { address };
         };
