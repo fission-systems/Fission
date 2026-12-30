@@ -617,6 +617,16 @@ Direct:  mainreg   is bank=0 & mainreg	{ tmp:3 = mainreg + 0x7f0000; export *[RA
 @elif defined(MCS51) || defined(MCS80390) || defined(CIP51)
 Direct:  mainreg   is bank=0 & mainreg	{ export *[INTMEM]:1 mainreg; }
 @endif
+@if defined(MCS51) || defined(MCS80390) || defined(CIP51)
+Direct:  R0        is bank=0 & mainreg=0x00 & R0 { export R0; }
+Direct:  R1        is bank=0 & mainreg=0x01 & R1 { export R1; }
+Direct:  R2        is bank=0 & mainreg=0x02 & R2 { export R2; }
+Direct:  R3        is bank=0 & mainreg=0x03 & R3 { export R3; }
+Direct:  R4        is bank=0 & mainreg=0x04 & R4 { export R4; }
+Direct:  R5        is bank=0 & mainreg=0x05 & R5 { export R5; }
+Direct:  R6        is bank=0 & mainreg=0x06 & R6 { export R6; }
+Direct:  R7        is bank=0 & mainreg=0x07 & R7 { export R7; }
+@endif
 Direct:  direct    is bank=1 & direct 	{ export *[SFR]:1 direct; }
 Direct:  PSW       is bank=1 & direct=0xD0 & PSW  { export PSW;  }
 Direct:  "A"       is bank=1 & direct=0xE0 	{ export ACC; }
@@ -639,6 +649,16 @@ Direct2:  mainreg2  is bank2=0 & mainreg2	{ export *[RAM]:1 mainreg2; }
 Direct2:  mainreg2  is bank2=0 & mainreg2	{ tmp:3 = mainreg2 + 0x7f0000; export *[RAM]:1 tmp; }
 @elif defined(MCS51) || defined(MCS80390) || defined(CIP51)
 Direct2:  mainreg2  is bank2=0 & mainreg2	{ export *[INTMEM]:1 mainreg2; }
+@endif
+@if defined(MCS51) || defined(MCS80390) || defined(CIP51)
+Direct2: R0        is bank2=0 & mainreg2=0x00 & R0 { export R0; }
+Direct2: R1        is bank2=0 & mainreg2=0x01 & R1 { export R1; }
+Direct2: R2        is bank2=0 & mainreg2=0x02 & R2 { export R2; }
+Direct2: R3        is bank2=0 & mainreg2=0x03 & R3 { export R3; }
+Direct2: R4        is bank2=0 & mainreg2=0x04 & R4 { export R4; }
+Direct2: R5        is bank2=0 & mainreg2=0x05 & R5 { export R5; }
+Direct2: R6        is bank2=0 & mainreg2=0x06 & R6 { export R6; }
+Direct2: R7        is bank2=0 & mainreg2=0x07 & R7 { export R7; }
 @endif
 Direct2: direct2   is bank2=1 & direct2  	{ export *[SFR]:1 direct2; }
 Direct2: PSW       is bank2=1 & direct2=0xD0 & PSW  { export PSW;  }

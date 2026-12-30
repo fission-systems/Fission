@@ -499,6 +499,24 @@ fn mcs51_direct_address_81_is_the_stack_pointer() {
 }
 
 #[test]
+fn mcs51_direct_addresses_0_to_7_are_the_registers() {
+    // mov r4,#0x55; push 0x04; pop 0x30; mov 0x05,#0x66; mov a,r5; mov 0x31,a;
+    // mov 0x32,0x04; sjmp .
+    let code = [
+        0x7C, 0x55, 0xC0, 0x04, 0xD0, 0x30, 0x75, 0x05, 0x66, 0xED, 0xF5, 0x31, 0x85, 0x04, 0x32,
+        0x80, 0xFE,
+    ];
+    for language in MCS51_LANGUAGES {
+        let emu = run(language, 0, &code, 9);
+        assert_eq!(
+            read(&emu, "INTMEM", 0x30, 3),
+            [0x55, 0x66, 0x55],
+            "{language}"
+        );
+    }
+}
+
+#[test]
 fn mcs51_movx_at_ri_uses_p2_as_the_page() {
     // mov P2,#0x12; mov r0,#0x34; mov a,#0x5a; movx @r0,a;
     // mov dptr,#0x1234; movx a,@dptr; mov 0x30,a;
