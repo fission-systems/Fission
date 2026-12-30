@@ -398,8 +398,15 @@ BIT_OP_V16: #$imm16    is op=0x89; imm16  { export *[const]:2 imm16; }
     goto MemPCRelBra;
 }
 
+# fission: mos6502-family
+# The M and X bits of the status byte, as this instruction was decoded.
+WidthBits: is ctx_MF=0 & ctx_XF=0  { export 0x00:1; }
+WidthBits: is ctx_MF=0 & ctx_XF=1  { export 0x10:1; }
+WidthBits: is ctx_MF=1 & ctx_XF=0  { export 0x20:1; }
+WidthBits: is ctx_MF=1 & ctx_XF=1  { export 0x30:1; }
+
 # BRK native.
-:BRK $unused8    is (ctx_EF=0 & op=0x00); unused8
+:BRK $unused8    is (ctx_EF=0 & op=0x00) & WidthBits; unused8
 {
     local this_pc_full:3 = inst_start;
     local this_pc:2 = this_pc_full:2;
@@ -407,7 +414,7 @@ BIT_OP_V16: #$imm16    is op=0x89; imm16  { export *[const]:2 imm16; }
 
     push8_native(PBR);
     push16_native(pc_inc);
-    push_status_native();
+    push_status_native(WidthBits);
     IF = 1;
     DF = 0;
     PBR = 0;
@@ -479,7 +486,7 @@ BIT_OP_V16: #$imm16    is op=0x89; imm16  { export *[const]:2 imm16; }
 
     result = sext(A) - sext(data);
     flag8_NZ(result:1);
-    CF = result s>= 0;
+    CF = A >= data;
 }
 
 # CMP 16 bit.
@@ -493,11 +500,11 @@ BIT_OP_V16: #$imm16    is op=0x89; imm16  { export *[const]:2 imm16; }
 
     result = sext(C) - sext(data);
     flag16_NZ(result:2);
-    CF = result s>= 0;
+    CF = C >= data;
 }
 
 # COP native.
-:COP $unused8    is (ctx_EF=0 & op=0x02); unused8
+:COP $unused8    is (ctx_EF=0 & op=0x02) & WidthBits; unused8
 {
     local this_pc_full:3 = inst_start;
     local this_pc:2 = this_pc_full:2;
@@ -505,7 +512,7 @@ BIT_OP_V16: #$imm16    is op=0x89; imm16  { export *[const]:2 imm16; }
 
     push8_native(PBR);
     push16_native(pc_inc);
-    push_status_native();
+    push_status_native(WidthBits);
     IF = 1;
     DF = 0;
     PBR = 0;
@@ -541,7 +548,7 @@ CPXY_OP_V16: #$imm16    is bbb=0; imm16  { export *[const]:2 imm16; }
     local data:1 = CPXY_OP_V8;
     local result:4 = sext(XLow) - sext(data);
     flag8_NZ(result:1);
-    CF = result s>= 0;
+    CF = XLow >= data;
 }
 
 # CPX 16 bit.
@@ -549,7 +556,7 @@ CPXY_OP_V16: #$imm16    is bbb=0; imm16  { export *[const]:2 imm16; }
     local data:2 = CPXY_OP_V16;
     local result:4 = sext(X) - sext(data);
     flag16_NZ(result:2);
-    CF = result s>= 0;
+    CF = X >= data;
 }
 
 # CPY 8 bit.
@@ -557,7 +564,7 @@ CPXY_OP_V16: #$imm16    is bbb=0; imm16  { export *[const]:2 imm16; }
     local data:1 = CPXY_OP_V8;
     local result:4 = sext(YLow) - sext(data);
     flag8_NZ(result:1);
-    CF = result s>= 0;
+    CF = YLow >= data;
 }
 
 # CPY 16 bit.
@@ -565,7 +572,7 @@ CPXY_OP_V16: #$imm16    is bbb=0; imm16  { export *[const]:2 imm16; }
     local data:2 = CPXY_OP_V16;
     local result:4 = sext(Y) - sext(data);
     flag16_NZ(result:2);
-    CF = result s>= 0;
+    CF = Y >= data;
 }
 
 DEC_INC_OP: SEC_OP_X    is (cc=2) ... & SEC_OP_X  { export SEC_OP_X; }
@@ -744,23 +751,31 @@ macro do_inc16(_out, _data) {
     Y = result;
 }
 
-JMP_OP: MemAbsJmp    is op=0x4c; MemAbsJmp  { export MemAbsJmp; }
 JMP_OP: MemAbsIndJmp    is op=0x6c; MemAbsIndJmp  { export MemAbsIndJmp; }
 JMP_OP: MemAbsIdxIndJmp    is op=0x7c; MemAbsIdxIndJmp  { export MemAbsIdxIndJmp; }
 
 # JMP
-:JMP JMP_OP    is (op=0x4c | op=0x6c | op=0x7c) ... & JMP_OP
+:JMP MemAbsJmp    is op=0x4c; MemAbsJmp
 {
-    goto JMP_OP;
+    goto MemAbsJmp;
 }
 
-JML_OP: MemAbsLongJmp    is op=0x5c; MemAbsLongJmp  { export MemAbsLongJmp; }
+:JMP JMP_OP    is (op=0x6c | op=0x7c) ... & JMP_OP
+{
+    goto [JMP_OP];
+}
+
 JML_OP: MemAbsIndLongJmp    is op=0xdc; MemAbsIndLongJmp  { export MemAbsIndLongJmp; }
 
 # JML
-:JML JML_OP    is (op=0x5c | op=0xdc) ... & JML_OP
+:JML MemAbsLongJmp    is op=0x5c; MemAbsLongJmp
 {
-    goto JML_OP;
+    goto MemAbsLongJmp;
+}
+
+:JML JML_OP    is op=0xdc ... & JML_OP
+{
+    goto [JML_OP];
 }
 
 macro jsl_calculate_push_addr(_out) {
@@ -795,7 +810,6 @@ macro jsl_calculate_push_addr(_out) {
     call MemAbsLongJmp;
 }
 
-JSR_OP: MemAbsJmp    is op=0x20; MemAbsJmp  { export MemAbsJmp; }
 JSR_OP: MemAbsIdxIndJmp    is op=0xfc; MemAbsIdxIndJmp  { export MemAbsIdxIndJmp; }
 
 macro jsr_calculate_push_addr(_out) {
@@ -809,19 +823,26 @@ macro jsr_calculate_push_addr(_out) {
 }
 
 # JSR native, absolute addressing or absolute indexed indirect addressing.
-:JSR JSR_OP    is ctx_EF=0 & (op=0x20 | op=0xfc) ... & JSR_OP
+:JSR MemAbsJmp    is ctx_EF=0 & op=0x20; MemAbsJmp
 {
     local push_addr:2; jsr_calculate_push_addr(push_addr);
     push16_native(push_addr);
-    call JSR_OP;
+    call MemAbsJmp;
+}
+
+:JSR JSR_OP    is ctx_EF=0 & op=0xfc ... & JSR_OP
+{
+    local push_addr:2; jsr_calculate_push_addr(push_addr);
+    push16_native(push_addr);
+    call [JSR_OP];
 }
 
 # JSR emulation, absolute addressing.
-:JSR JSR_OP    is ctx_EF=1 & op=0x20 ... & JSR_OP
+:JSR MemAbsJmp    is ctx_EF=1 & op=0x20; MemAbsJmp
 {
     local push_addr:2; jsr_calculate_push_addr(push_addr);
     push16_emulation(push_addr);
-    call JSR_OP;
+    call MemAbsJmp;
 }
 
 # JSR emulation, absolute indexed indirect addressing.
@@ -831,7 +852,7 @@ macro jsr_calculate_push_addr(_out) {
     local push_addr:2; jsr_calculate_push_addr(push_addr);
     push16_native(push_addr);
     SPHigh = 1;
-    call JSR_OP;
+    call [JSR_OP];
 }
 
 # LDA 8 bit.
@@ -1154,18 +1175,22 @@ macro do_lsr16(_out, _data) {
 # PHK native.
 :PHK    is ctx_EF=0 & op=0x4b
 {
-    push8_native(PBR);
+    local here:3 = inst_start;
+    local bank:1 = here(2);
+    push8_native(bank);
 }
 # PHK emulation.
 :PHK    is ctx_EF=1 & op=0x4b
 {
-    push8_emulation(PBR);
+    local here:3 = inst_start;
+    local bank:1 = here(2);
+    push8_emulation(bank);
 }
 
 # PHP native.
-:PHP    is (ctx_EF=0 & op=0x08)
+:PHP    is (ctx_EF=0 & op=0x08) & WidthBits
 {
-    push_status_native();
+    push_status_native(WidthBits);
 }
 # PHP emulation.
 :PHP    is (ctx_EF=1 & op=0x08)
@@ -1274,19 +1299,14 @@ macro do_lsr16(_out, _data) {
 # PLP native.
 # UNSUPPORTED: pulling the context flags MF and XF.
 define pcodeop unknown_native_status_pull;
-:PLP    is (ctx_EF=0 & op=0x28)
+:PLP    is (ctx_EF=0 & op=0x28) & WidthBits
 {
-    pull_status_native();
-    # Don't know whether XF is now set.
-    local is_x16:1 = unknown_native_status_pull();
-
-    if (is_x16) goto <skip_shrink>;
-    # "When a sixteen-bit index register is switched to eight bits, the high byte is lost
-    # irretrievably and replaced by a zero."
-    XHigh = 0;
-    YHigh = 0;
-
-    <skip_shrink>
+    local status:1 = 0;
+    pull_status_native(status);
+    # The decoder cannot follow a width change made by a pulled status.
+    if ((status & 0x30) == WidthBits) goto <widths_kept>;
+    unknown_native_status_pull();
+    <widths_kept>
 }
 # PLP emulation.
 :PLP    is (ctx_EF=1 & op=0x28)
@@ -1482,18 +1502,14 @@ macro do_ror16(_out, _data) {
 
 # RTI native.
 # UNSUPPORTED: pulling the context flags MF and XF.
-:RTI    is (ctx_EF=0 & op=0x40)
+:RTI    is (ctx_EF=0 & op=0x40) & WidthBits
 {
-    pull_status_native();
-    local is_x16:1 = unknown_native_status_pull();
-
-    if (is_x16) goto <skip_shrink>;
-    # "When a sixteen-bit index register is switched to eight bits, the high byte is lost
-    # irretrievably and replaced by a zero."
-    XHigh = 0;
-    YHigh = 0;
-
-    <skip_shrink>
+    local status:1 = 0;
+    pull_status_native(status);
+    # The decoder cannot follow a width change made by a pulled status.
+    if ((status & 0x30) == WidthBits) goto <widths_kept>;
+    unknown_native_status_pull();
+    <widths_kept>
 
     local pc:2;
     pull16_native(pc);
@@ -1523,7 +1539,9 @@ macro do_ror16(_out, _data) {
     # "Unlike the RTS instruction, the program counter address pulled off the stack is the exact
     # address to return to... It does not need to be incremented as a subroutine’s return address
     # does."
-    local ret_addr:3 = (zext(PBR) << 16) | zext(pc);
+    local here:3 = inst_start;
+    local bank:1 = here(2);
+    local ret_addr:3 = (zext(bank) << 16) | zext(pc);
     goto [ret_addr];
 }
 
@@ -1564,7 +1582,9 @@ macro do_ror16(_out, _data) {
     pull16_native(pc);
     pc = pc + 1;
 
-    local ret_addr:3 = (zext(PBR) << 16) | zext(pc);
+    local here:3 = inst_start;
+    local bank:1 = here(2);
+    local ret_addr:3 = (zext(bank) << 16) | zext(pc);
     return [ret_addr];
 }
 # RTS emulation.
@@ -1574,7 +1594,9 @@ macro do_ror16(_out, _data) {
     pull16_emulation(pc);
     pc = pc + 1;
 
-    local ret_addr:3 = (zext(PBR) << 16) | zext(pc);
+    local here:3 = inst_start;
+    local bank:1 = here(2);
+    local ret_addr:3 = (zext(bank) << 16) | zext(pc);
     return [ret_addr];
 }
 
@@ -2016,7 +2038,7 @@ define pcodeop wai;
 
 :XBA    is op=0xeb
 {
-    local old_b:1 = A;
+    local old_b:1 = B;
     B = A;
     A = old_b;
     flag8_NZ(old_b);

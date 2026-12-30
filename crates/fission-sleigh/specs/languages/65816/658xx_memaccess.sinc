@@ -132,12 +132,11 @@ macro pull16_emulation(var16) {
     var16 = temp;
 }
 
-macro push_status_native() {
-    local status:1;
+# fission: mos6502-family
+macro push_status_native(widths) {
+    local status:1 = widths;
     status[7,1] = NF;
     status[6,1] = VF;
-    status[5,1] = $(MF);
-    status[4,1] = $(XF);
     status[3,1] = DF;
     status[2,1] = IF;
     status[1,1] = ZF;
@@ -146,11 +145,10 @@ macro push_status_native() {
 }
 
 macro push_status_emulation() {
-    local status:1 = 0;
+    # Instructions push bits 4 (B) and 5 set in emulation mode.
+    local status:1 = 0x30;
     status[7,1] = NF;
     status[6,1] = VF;
-    # bit 5 unused
-    status[4,1] = BF;
     status[3,1] = DF;
     status[2,1] = IF;
     status[1,1] = ZF;
@@ -159,13 +157,10 @@ macro push_status_emulation() {
 }
 
 # UNSUPPORTED: pulling the context flags MF and XF.
-macro pull_status_native() {
-    local status:1;
+macro pull_status_native(status) {
     pull8_native(status);
     NF = status[7,1];
     VF = status[6,1];
-    # MF = status[5,1];
-    # XF = status[4,1];
     DF = status[3,1];
     IF = status[2,1];
     ZF = status[1,1];

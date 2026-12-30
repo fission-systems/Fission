@@ -69,6 +69,7 @@ mod linux_process_identity;
 mod linux_signal_syscalls;
 mod metrics_unit;
 mod mini_dynlink_closure;
+mod mos6502_semantics;
 mod observe_coverage;
 mod observe_indirect;
 mod qemu_differential;

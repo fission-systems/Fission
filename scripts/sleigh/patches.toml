@@ -25,6 +25,14 @@ base_path = "utils/sleigh-specs/languages"
 rev = "8776018f973273504368431e6362ab9f22594b51"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.65816]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.HuC6280]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -351,3 +359,8 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "mos6502_family"
+form = "in-place"
+args = ["6502", "65816", "HuC6280"]

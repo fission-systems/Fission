@@ -53,6 +53,7 @@ mod pebble_loader;
 mod psxexe_loader;
 mod relocation_symbol_address;
 mod sevenz_members;
+mod sim65_loader;
 mod truncate_after_load;
 mod upx_unpack;
 mod wasm_component;

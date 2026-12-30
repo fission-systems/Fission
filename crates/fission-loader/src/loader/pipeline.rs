@@ -2,7 +2,7 @@ use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
     formats::{
         aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
-        nro, nso, omf, pebble, psxexe, te, uf2, wasm,
+        nro, nso, omf, pebble, psxexe, sim65, te, uf2, wasm,
     },
     macho, pe,
 };
@@ -39,6 +39,7 @@ pub enum DetectedFormat {
     GameBoy,
     Nso,
     Nes,
+    Sim65,
     Pebble,
     Avr,
     Bios,
@@ -201,6 +202,7 @@ impl LoaderPipeline {
             DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
             DetectedFormat::Nso => nso::NsoLoader::parse(data, path),
             DetectedFormat::Nes => nes::NesLoader::parse(data, path),
+            DetectedFormat::Sim65 => sim65::Sim65Loader::parse(data, path),
             DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
             DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
             DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
@@ -304,6 +306,9 @@ impl LoaderPipeline {
         }
         if nes::NesLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Nes));
+        }
+        if sim65::Sim65Loader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Sim65));
         }
         if pebble::PebbleLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Pebble));

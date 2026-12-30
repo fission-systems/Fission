@@ -353,9 +353,11 @@ impl Emulator {
         let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
         // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
         // register-window save area there below the top of the stack.
-        let sp_init = sp_base
-            .saturating_sub(emu.arch.cc.register_window_save_bytes())
-            .saturating_sub(emu.arch.cc.stack_bias());
+        let sp_init = emu.arch.fixed_stack_reset().unwrap_or_else(|| {
+            sp_base
+                .saturating_sub(emu.arch.cc.register_window_save_bytes())
+                .saturating_sub(emu.arch.cc.stack_bias())
+        });
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         // Architectural reset values for ordinary x86 floating-point state.
@@ -469,7 +471,9 @@ impl Emulator {
     ) -> Result<()> {
         // An ARM ELF marks a Thumb entry point with the address's low bit.
         self.pc = self.normalize_low_bit_code_entry(info.entry);
-        crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        if self.arch.fixed_stack_reset().is_none() {
+            crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        }
         self.state.page_map.brk = info.brk;
         self.state.page_map.brk_base = info.brk;
         // Heap bump starts at program break.
