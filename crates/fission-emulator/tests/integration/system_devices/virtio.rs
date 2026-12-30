@@ -193,7 +193,11 @@ fn virtio_blk_bad_requests_fail_without_moving_data() {
 #[test]
 fn virtqueue_protocol_errors_stop_the_device_until_it_is_reset() {
     let mut m = blk();
-    // Further ahead than the queue is long.
+    // Every slot holds a valid flush, but the index is further ahead than the
+    // queue is long.
+    m.bus.write_phys_u32(HEADER, 4);
+    set_desc(&mut m, 0, 0, HEADER, 16, NEXT, 1);
+    set_desc(&mut m, 0, 1, STATUS, 1, WRITE, 0);
     m.bus.write_phys_u16(avail(0) + 2, SIZE + 1);
     m.bus.write_phys_u32(BASE + 0x50, 0);
     assert_needs_reset(&mut m, "available index");

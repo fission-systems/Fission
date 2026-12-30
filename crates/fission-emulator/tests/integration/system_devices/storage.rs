@@ -280,23 +280,23 @@ const CQ: [u64; 2] = [0x10_1000, 0x10_3000];
 const LIST: u64 = 0x10_4000;
 const ENTRIES: u32 = 16;
 
-struct Nvme {
-    m: PcMachine,
+pub(super) struct Nvme {
+    pub(super) m: PcMachine,
     tail: [u32; 2],
     head: [u32; 2],
     phase: [bool; 2],
 }
 
 #[derive(Default)]
-struct Command {
-    opcode: u8,
-    nsid: u32,
-    prp: [u64; 2],
-    cdw: [u32; 3],
+pub(super) struct Command {
+    pub(super) opcode: u8,
+    pub(super) nsid: u32,
+    pub(super) prp: [u64; 2],
+    pub(super) cdw: [u32; 3],
 }
 
 impl Nvme {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut m = machine();
         m.attach_nvme(disk(1024), 11).expect("attach");
         init_pic(&mut m, &[11]);
@@ -326,7 +326,7 @@ impl Nvme {
     }
 
     /// Queue a command without ringing the doorbell.
-    fn queue(&mut self, queue: usize, cid: u16, command: &Command) {
+    pub(super) fn queue(&mut self, queue: usize, cid: u16, command: &Command) {
         let mut entry = [0u32; 16];
         entry[0] = u32::from(command.opcode) | u32::from(cid) << 16;
         entry[1] = command.nsid;

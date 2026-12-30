@@ -8,6 +8,7 @@ use fission_emulator::system::machine::PcMachine;
 
 mod hostile;
 mod interrupts;
+mod runner;
 mod storage;
 mod virtio;
 mod xhci;
