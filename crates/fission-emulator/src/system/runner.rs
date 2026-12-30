@@ -384,4 +384,72 @@ mod tests {
         assert_eq!(emu.read_register_u64("R12").unwrap(), CODE_BASE + 2);
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 0x2000);
     }
+
+    #[test]
+    fn real_mode_boot_sector_matches_qemu_serial_output() {
+        // Exact 16-bit Real Mode boot sector verified on qemu-system-x86_64:
+        //   COM1 ("FISS\n") + ACPI PM1a S5 poweroff (port 0x604 <- 0x2000) + cli; hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'F', 0xEE,       // out dx, 'F'
+            0xB0, b'I', 0xEE,       // out dx, 'I'
+            0xB0, b'S', 0xEE,       // out dx, 'S'
+            0xB0, b'S', 0xEE,       // out dx, 'S'
+            0xB0, b'\n', 0xEE,      // out dx, '\n'
+            0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0xEF,                   // out dx, ax
+            0xFA,                   // cli
+            0xF4,                   // hlt
+        ];
+        const BOOT_ADDR: u64 = 0x7C00;
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu = crate::system::x86::X86SystemState::reset_real_mode();
+        machine.cpu.cs = crate::system::x86::SegmentCache::real_mode_cs(0);
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+
+        let binary = LoadedBinaryBuilder::new("mbr.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(false)
+            .image_base(BOOT_ADDR)
+            .entry_point(BOOT_ADDR)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: BOOT_ADDR,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:16:Real Mode")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:16:Real Mode", Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, Box::new(env)).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(0x7000, 0x1000, prot::RWX, true);
+        emu.state.write_space(ram, BOOT_ADDR, code).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 32).unwrap();
+        assert!(
+            stats.powered_off,
+            "real-mode boot sector must trigger S5 poweroff"
+        );
+        assert_eq!(stats.serial_output, b"FISS\n");
+        assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+    }
 }
