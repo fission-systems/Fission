@@ -692,7 +692,7 @@ mod tests {
 
     /// Add `\EFI\MICROSOFT` (a long name) with `BOOT\BOOTMGFW.EFI` in it.
     #[test]
-    fn windows_boot_manager_is_found_first_through_a_long_name() {
+    fn the_bootmgfw_path_is_tried_first_and_found_by_its_long_name() {
         let pe = small_pe();
         let mut disk = build_disk(&pe, 1);
         let short = b"MICROS~1   ";
@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn full_gpt_esp_disk_boots_real_x64_pe32_on_standard_modern() {
+    fn a_hand_written_uefi_program_runs_from_a_gpt_disk() {
         // ConOut->OutputString(L"DISK OK\n")
         // BS->HandleProtocol(ImageHandle, &EFI_SIMPLE_FILE_SYSTEM_GUID, &sfs)
         // sfs->OpenVolume(sfs, &root)

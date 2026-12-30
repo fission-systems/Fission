@@ -1,7 +1,7 @@
 //! Timers through the 8259A pair and the I/O APIC, and the trigger modes.
 
 use super::{enable_lapic, init_pic, lapic_eoi, machine, take_irq};
-use fission_emulator::system::devices::{Hpet, IOAPIC_DEFAULT_BASE, Pit8254};
+use fission_emulator::system::devices::{Hpet, IOAPIC_DEFAULT_BASE, LAPIC_DEFAULT_BASE, Pit8254};
 use fission_emulator::system::machine::PcMachine;
 
 const HPET: u64 = 0xFED0_0000;
@@ -185,4 +185,30 @@ fn a_keyboard_command_acknowledgement_raises_irq1() {
     assert_eq!(ack, 0xFA);
     m.tick_and_route(1);
     assert_eq!(take_irq(&mut m, |_| {}), None);
+}
+
+#[test]
+fn a_logical_broadcast_of_the_ioapic_reaches_a_cluster() {
+    let mut m = machine();
+    enable_lapic(&mut m);
+    let mut arrives = |ldr: u32, destination: u32| {
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0xD0, ldr << 24);
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0xE0, 0x0FFF_FFFF); // cluster model
+        route_gsi(&mut m, 10, 1 << 11 | 0x51); // logical destination, edge
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE, 0x25);
+        m.bus
+            .write_phys_u32(IOAPIC_DEFAULT_BASE + 0x10, destination << 24);
+        m.bus.set_irq_line(10, true);
+        m.bus.set_irq_line(10, false);
+        m.tick_and_route(1);
+        let vector = m.poll_next_interrupt();
+        if vector.is_some() {
+            lapic_eoi(&mut m);
+        }
+        vector
+    };
+    assert_eq!(arrives(0x21, 0x21), Some(0x51));
+    assert_eq!(arrives(0x21, 0x31), None);
+    assert_eq!(arrives(0x21, 0x22), None);
+    assert_eq!(arrives(0x21, 0xFF), Some(0x51));
 }

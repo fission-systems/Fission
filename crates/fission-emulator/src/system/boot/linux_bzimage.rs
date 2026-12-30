@@ -527,7 +527,7 @@ mod tests {
     /// and the initrd to COM1, and powers off through ACPI PM1a_CNT.
     #[test]
     #[cfg_attr(target_os = "macos", ignore = "Xcode has no lld")]
-    fn clang_64bit_kernel_boots_via_bzimage_loader() {
+    fn a_clang_built_test_kernel_runs_from_the_bzimage_loader() {
         let (Some(clang), Some(lld)) = (llvm_tool("clang"), llvm_tool("ld.lld")) else {
             fission_core::test_inputs::absent("clang and ld.lld");
             return;

@@ -1457,7 +1457,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(target_os = "macos", ignore = "Xcode has no lld")]
-    fn clang_compiled_uefi_application_boots_end_to_end() {
+    fn a_clang_built_uefi_test_program_runs_to_reset_system() {
         let (Some(clang), Some(lld)) = (llvm_tool("clang"), llvm_tool("lld-link")) else {
             fission_core::test_inputs::absent("clang and lld-link");
             return;

@@ -319,7 +319,7 @@ impl Nvme {
         assert_eq!(bus.read_phys_u32(CSTS), 1);
     }
 
-    fn create_io_queues(&mut self) {
+    pub(super) fn create_io_queues(&mut self) {
         let size = (ENTRIES - 1) << 16 | 1;
         assert_eq!(self.admin(0x05, 0, CQ[1], [size, 0b11, 0]), 0);
         assert_eq!(self.admin(0x01, 0, SQ[1], [size, 1 << 16 | 1, 0]), 0);
@@ -387,12 +387,12 @@ impl Nvme {
         )
     }
 
-    fn io(&mut self, opcode: u8, lba: u64, sectors: u32, prp: [u64; 2]) -> u16 {
+    pub(super) fn io(&mut self, opcode: u8, lba: u64, sectors: u32, prp: [u64; 2]) -> u16 {
         self.run(1, &io(opcode, lba, sectors, prp))
     }
 }
 
-fn io(opcode: u8, lba: u64, sectors: u32, prp: [u64; 2]) -> Command {
+pub(super) fn io(opcode: u8, lba: u64, sectors: u32, prp: [u64; 2]) -> Command {
     Command {
         opcode,
         nsid: 1,

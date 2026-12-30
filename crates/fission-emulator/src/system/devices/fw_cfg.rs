@@ -1,7 +1,8 @@
 //! Cleanroom `fw_cfg` firmware configuration device (ports `0x510` selector, `0x511` data).
 //!
-//! Used by SeaBIOS, OVMF, and Linux guests to discover CPU count, RAM size,
-//! and firmware tables (e.g. `etc/acpi/tables`, `etc/e820`).
+//! Tells a guest the CPU count, the RAM size and named files. The selector and
+//! data ports only: no DMA interface, and no file is there unless
+//! [`FwCfgDevice::add_file`] put it there (`PcMachine` adds none).
 
 use std::any::Any;
 use std::borrow::Cow;

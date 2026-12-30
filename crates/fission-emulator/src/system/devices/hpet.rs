@@ -122,7 +122,7 @@ impl HpetTimer {
     }
 }
 
-/// Cleanroom HPET model required by modern Linux and Windows kernels.
+/// HPET with three 64-bit timers.
 pub struct Hpet {
     gen_conf: u64,
     int_status: u64,

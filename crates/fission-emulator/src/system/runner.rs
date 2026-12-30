@@ -241,10 +241,10 @@ mod tests {
     const STACK_BASE: u64 = 0x20_0000;
 
     #[test]
-    fn real_x64_efi_stub_invokes_conout_gop_alloc_memmap_and_exit_boot_services() {
+    fn a_hand_written_uefi_program_calls_five_services_and_powers_off() {
         use crate::system::boot::{EFI_GOP_GUID, GopMode, install_uefi_dispatch_env};
 
-        // Real x86-64 machine-code EFI entry (`RCX=ImageHandle`, `RDX=SystemTable`):
+        // `RCX` = ImageHandle, `RDX` = SystemTable:
         //   mov r15, rdx                 ; save EFI_SYSTEM_TABLE
         //   sub rsp, 0x38                ; Win64 shadow space + 5th arg + 16B alignment
         //   ; 1) ConOut->OutputString(ConOut, L"EFI OK\n")
