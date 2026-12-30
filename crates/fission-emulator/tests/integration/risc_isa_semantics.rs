@@ -259,6 +259,52 @@ const RV64_FLOAT_CASES: &[Case] = &[
         mem: 0x0,
         out: ("fa0", 0x7ff8000000000000),
     },
+    Case {
+        name: "fcvt.d.lu of a wide source, frm = rup",
+        code: "73d02100537535d2",
+        regs: &[("a0", 0x20000000000001)],
+        mem: 0x0,
+        out: ("fa0", 0x4340000000000001),
+    },
+    Case {
+        name: "fcvt.s.lu of a wide source, frm = rup",
+        code: "73d02100537535d0",
+        regs: &[("a0", 0x1000001)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff4b800001),
+    },
+    Case {
+        name: "fcvt.d.lu rne under frm = rup",
+        code: "73d02100530535d2",
+        regs: &[("a0", 0x20000000000001)],
+        mem: 0x0,
+        out: ("fa0", 0x4340000000000000),
+    },
+    Case {
+        name: "fadd.d rne under frm = rup",
+        code: "73d021005305b502",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000000),
+    },
+    Case {
+        name: "fmadd.d rne under frm = rup",
+        code: "73d021004385c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000000000),
+            ("fa2", 0x3ff0000000000000),
+            ("fa3", 0x3c30000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000000),
+    },
+    Case {
+        name: "fadd.d rup under frm = rne",
+        code: "5335b502",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000001),
+    },
 ];
 
 const PPC_FLOAT_CASES: &[Case] = &[
@@ -334,6 +380,27 @@ const PPC_FLOAT_CASES: &[Case] = &[
         mem: 0x0,
         out: ("r3", 0x3f800000),
     },
+    Case {
+        name: "fcfidu of a wide source, RN = +inf",
+        code: "0c2180ff9c1720fc",
+        regs: &[("f2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f1", 0x4340000000000001),
+    },
+    Case {
+        name: "fcfidus of a wide source, RN = +inf",
+        code: "0c2180ff9c1720ec",
+        regs: &[("f2", 0x1000001)],
+        mem: 0x0,
+        out: ("f1", 0x4170000020000000),
+    },
+    Case {
+        name: "xscvuxdsp of a wide source, RN = +inf",
+        code: "0c2180ffa01420f0",
+        regs: &[("f2", 0x1000001)],
+        mem: 0x0,
+        out: ("f1", 0x4170000020000000),
+    },
 ];
 
 const SPARC_FLOAT_CASES: &[Case] = &[
@@ -403,6 +470,55 @@ const S390X_FLOAT_CASES: &[Case] = &[
         ],
         mem: 0x0,
         out: ("f0", 0x8000000000000000),
+    },
+    Case {
+        name: "cdlgbr of a wide source, FPC = +inf",
+        code: "b2990002b3a10002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000001),
+    },
+    Case {
+        name: "celgbr of a wide source, FPC = +inf",
+        code: "b2990002b3a00002",
+        regs: &[("r2", 0x1000001)],
+        mem: 0x0,
+        out: ("f0", 0x4b80000100000000),
+    },
+    Case {
+        name: "ledbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3444002",
+        regs: &[("f2", 0x3ff0000000400000)],
+        mem: 0x0,
+        out: ("f0", 0x3f80000000000000),
+    },
+    Case {
+        name: "cdgbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3a54002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000000),
+    },
+    Case {
+        name: "cegbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3a44002",
+        regs: &[("r2", 0x1000001)],
+        mem: 0x0,
+        out: ("f0", 0x4b80000000000000),
+    },
+    Case {
+        name: "cdgbra M3 = 6 under FPC = nearest",
+        code: "b3a56002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000001),
+    },
+    Case {
+        name: "vcdgb M5 = 4 under FPC = +inf",
+        code: "b2990002e702004030c3",
+        regs: &[("f2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000000),
     },
 ];
 

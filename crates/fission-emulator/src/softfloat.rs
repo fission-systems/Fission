@@ -612,7 +612,7 @@ pub fn fused_multiply_add_with_context(
     [a, b, c]: [u128; 3],
     ctx: &mut FpContext,
 ) -> Option<u128> {
-    use Class::{Finite, Inf, Zero};
+    use Class::Finite;
     if src == Format::X87 || dst == Format::X87 {
         return None;
     }
@@ -621,34 +621,20 @@ pub fn fused_multiply_add_with_context(
         return Some(n.map_or(default_nan(dst, dn), |n| convert(src, dst, quiet(src, n))));
     }
     let (ua, ub, uc) = (unpack(src, a), unpack(src, b), unpack(src, c));
+    if let Some(special) = fused_infinity(dst, dn, [ua, ub, uc]) {
+        return Some(special);
+    }
     let sign = ua.sign != ub.sign;
     let product = match (ua.class, ub.class) {
-        (Inf, Zero) | (Zero, Inf) => return Some(default_nan(dst, dn)),
-        (Inf, _) | (_, Inf) => {
-            return Some(match uc.class {
-                Inf if uc.sign != sign => default_nan(dst, dn),
-                _ => inf(dst, sign),
-            });
-        }
         (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => Some((sign, ea + eb, ma * mb)),
         _ => None,
     };
     let addend = match uc.class {
-        Inf => return Some(inf(dst, uc.sign)),
         Finite { e, m } => Some((uc.sign, e, m)),
         _ => None,
     };
     let sum = match (product, addend) {
-        // A sum of zeros of one sign keeps it; of two signs it is +0, or -0
-        // toward negative.
-        (None, None) => {
-            let negative = if ctx.rounding == RoundingMode::TowardNegative {
-                sign || uc.sign
-            } else {
-                sign && uc.sign
-            };
-            return Some(zero(dst, negative));
-        }
+        (None, None) => return Some(sum_of_zeros(dst, sign, uc.sign, ctx.rounding)),
         (Some(p), Some(q)) => add_exact(p, q),
         (one, other) => one.or(other),
     };
@@ -657,6 +643,31 @@ pub fn fused_multiply_add_with_context(
         // Exact cancellation (IEEE 754-2019 6.3).
         None => zero(dst, ctx.rounding == RoundingMode::TowardNegative),
     })
+}
+
+/// What an infinite operand makes of `a * b + c`, the invalid cases included.
+/// `None` when all three are finite.
+fn fused_infinity(dst: Format, dn: DefaultNan, [a, b, c]: [Unpacked; 3]) -> Option<u128> {
+    use Class::{Inf, Zero};
+    let sign = a.sign != b.sign;
+    match (a.class, b.class, c.class) {
+        (Inf, Zero, _) | (Zero, Inf, _) => Some(default_nan(dst, dn)),
+        (Inf, _, Inf) | (_, Inf, Inf) if c.sign != sign => Some(default_nan(dst, dn)),
+        (Inf, _, _) | (_, Inf, _) => Some(inf(dst, sign)),
+        (_, _, Inf) => Some(inf(dst, c.sign)),
+        _ => None,
+    }
+}
+
+/// A sum of zeros of one sign keeps it; of two signs it is +0, or -0 toward
+/// negative.
+fn sum_of_zeros(fmt: Format, a: bool, b: bool, rounding: RoundingMode) -> u128 {
+    let negative = if rounding == RoundingMode::TowardNegative {
+        a || b
+    } else {
+        a && b
+    };
+    zero(fmt, negative)
 }
 
 fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {

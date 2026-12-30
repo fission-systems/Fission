@@ -24,6 +24,45 @@ pub(crate) enum FpRegisters {
     S390,
 }
 
+/// The `rm` field (bits 14:12) of a RISC-V instruction that has one, unless it
+/// is DYN (7), which names `frm`. In the other OP-FP instructions those bits
+/// select the operation.
+pub(crate) fn riscv_static_rounding(code: [u8; 6]) -> Option<u64> {
+    let insn = u32::from_le_bytes([code[0], code[1], code[2], code[3]]);
+    let has_rm = match insn & 0x7f {
+        // FMADD, FMSUB, FNMSUB, FNMADD
+        0x43 | 0x47 | 0x4b | 0x4f => true,
+        // OP-FP, by funct5: add, sub, mul, div, sqrt, float and integer source conversions
+        0x53 => matches!(insn >> 27, 0..=3 | 0x08 | 0x0b | 0x1a),
+        _ => false,
+    };
+    let rm = u64::from(insn >> 12) & 7;
+    (has_rm && rm != 7).then_some(rm)
+}
+
+/// The BFP rounding modifier of a z/Architecture instruction (`M3` of the RRF-e
+/// conversions and LOAD ROUNDED, `M5` of the vector ones), in the encoding of
+/// the FPC rounding mode. `None` when the FPC applies.
+pub(crate) fn s390_static_rounding(code: [u8; 6]) -> Result<Option<u64>> {
+    let modifier = match code {
+        [
+            0xb3,
+            0x44 | 0x90 | 0x91 | 0x94 | 0x95 | 0xa0 | 0xa1 | 0xa4 | 0xa5,
+            fields,
+            ..,
+        ]
+        | [0xe7, _, _, fields, _, 0xc1 | 0xc3 | 0xc5] => fields >> 4,
+        _ => 0,
+    };
+    Ok(match modifier {
+        0 => None,
+        // Prepare for shorter precision is FPC mode 7, refused as that is.
+        3 => Some(7),
+        4..=7 => Some(u64::from(modifier - 4)),
+        _ => anyhow::bail!("s390x rounding modifier {modifier} not implemented"),
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FpEnvironment {
     pub registers: FpRegisters,

@@ -831,14 +831,18 @@ impl Emulator {
             ) => a.size == out.size && b.size == out.size,
             (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
             (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
-            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            // The RISC-V, PowerPC and s390x specs spell an unsigned doubleword
+            // source as a 9 or 16 byte zero extension.
+            (PcodeOpcode::FloatInt2Float, [a]) => {
+                matches!(a.size, 1 | 2 | 4 | 8) || (directed_guest && a.size <= 16)
+            }
             _ => false,
         };
         if !admitted {
             return Ok(None);
         }
         if directed_guest {
-            return self.directed_fp_environment();
+            return self.directed_fp_environment(op.address);
         }
         let env = if x86 {
             let mxcsr = self.read_register_u64("MXCSR")?;
@@ -858,15 +862,51 @@ impl Emulator {
         Ok(Some(env))
     }
 
-    /// The rounding direction a RISC-V, PowerPC, SPARC or s390x guest has
-    /// selected, for arithmetic, square roots, conversions and fused
-    /// multiply-adds. `None` for round to nearest even, which is what the
-    /// evaluator does without an environment. PowerPC AltiVec arithmetic,
-    /// which ignores `FPSCR.RN`, is not told apart from VSX and is rounded
-    /// by it too; a RISC-V static rounding mode does not reach the p-code.
-    fn directed_fp_environment(&mut self) -> anyhow::Result<Option<FpEnvironment>> {
+    /// The rounding direction of the RISC-V, PowerPC, SPARC or s390x
+    /// instruction at `address`, for arithmetic, square roots, conversions and
+    /// fused multiply-adds: the mode the instruction names, else the one the
+    /// guest control register selects. `None` for round to nearest even, which
+    /// is what the evaluator does without an environment. PowerPC AltiVec
+    /// arithmetic, which ignores `FPSCR.RN`, is not told apart from VSX and is
+    /// rounded by it too.
+    fn directed_fp_environment(&mut self, address: u64) -> anyhow::Result<Option<FpEnvironment>> {
+        let (registers, control) = match self.instruction_rounding(address)? {
+            Some(named) => named,
+            None => self.control_register_rounding()?,
+        };
+        if control == 0 {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(FpEnvironment::new(registers, control, control)?))
+    }
+
+    /// The mode in the RISC-V `rm` or s390x `M3`/`M5` field of the instruction
+    /// at `address`, when it overrides the control register.
+    fn instruction_rounding(&mut self, address: u64) -> anyhow::Result<Option<(FpRegisters, u64)>> {
+        let riscv = self.arch.name.starts_with("RISCV");
+        if !riscv && !self.arch.name.starts_with("s390x") {
+            return Ok(None);
+        }
+        let ram = self.state.ram_space();
+        let mut code = [0u8; 6];
+        let len = if riscv { 4 } else { 6 };
+        code[..len].copy_from_slice(&self.state.read_space(ram, address, len)?);
+        Ok(if riscv {
+            crate::fp_environment::riscv_static_rounding(code)
+                .map(|mode| (FpRegisters::Riscv, mode))
+        } else {
+            crate::fp_environment::s390_static_rounding(code)?.map(|mode| (FpRegisters::S390, mode))
+        })
+    }
+
+    /// `frm`, `FPSCR.RN`, `FSR.RD` or the FPC BFP rounding mode.
+    fn control_register_rounding(&mut self) -> anyhow::Result<(FpRegisters, u64)> {
         let name = self.arch.name;
-        let (registers, control) = if name.starts_with("RISCV") {
+        Ok(if name.starts_with("RISCV") {
             (FpRegisters::Riscv, self.read_register_u64("frm")? & 7)
         } else if name.starts_with("PowerPC") {
             let high = self.read_register_u64("fp_rn0")? & 1;
@@ -877,15 +917,7 @@ impl Emulator {
             (FpRegisters::Sparc, (fsr >> 30) & 3)
         } else {
             (FpRegisters::S390, self.read_register_u64("fpc")? & 7)
-        };
-        if control == 0 {
-            return Ok(None);
-        }
-        anyhow::ensure!(
-            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
-            "symbolic FP dynamic rounding not implemented"
-        );
-        Ok(Some(FpEnvironment::new(registers, control, control)?))
+        })
     }
 
     /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
@@ -1673,7 +1705,7 @@ impl Emulator {
                     .iter()
                     .any(|prefix| self.arch.name.starts_with(prefix))
             {
-                self.directed_fp_environment()?
+                self.directed_fp_environment(op.address)?
             } else {
                 None
             };
