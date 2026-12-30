@@ -40,8 +40,6 @@ const TARGETS: [Target; 2] = [
 /// Where the proof writes its words: a page's last instruction, so that the
 /// next one is on another page.
 const PROOF_ADDRESS: u64 = 0x1000_0ffc;
-/// How many parts the proof is split into.
-const SHARDS: u64 = 32;
 
 /// The table of `forms`, or every form that has no template.
 fn generate(language: &str, forms: &[Form]) -> Result<String, String> {
@@ -102,7 +100,7 @@ fn the_tables_are_what_generation_produces() {
 }
 
 /// Shard `shard` of the proof: every word of every form of both targets whose
-/// index is `shard` modulo [`SHARDS`].
+/// index is `shard` modulo the number of [`SHARDS`].
 fn prove(shard: u64) {
     let started = Instant::now();
     let mut words = 0;
@@ -123,7 +121,7 @@ fn prove(shard: u64) {
         );
         let prover = Prover::new(&frontend).expect("a prover");
         for (form, template) in target.forms.iter().zip(target.templates) {
-            match prover.check_shard(form, template, PROOF_ADDRESS, shard, SHARDS) {
+            match prover.check_shard(form, template, PROOF_ADDRESS, shard, SHARDS.len() as u64) {
                 Ok(checked) => words += checked,
                 Err(failure) => failures.push(failure.to_string()),
             }
@@ -137,13 +135,18 @@ fn prove(shard: u64) {
 }
 
 macro_rules! proof_shards {
-    ($($name:ident: $shard:literal,)*) => {$(
-        #[test]
-        #[ignore = "exhaustive: runs in the template-proof job"]
-        fn $name() {
-            prove($shard);
-        }
-    )*};
+    ($($name:ident: $shard:literal,)*) => {
+        /// The parts the proof is split into, one test each.
+        const SHARDS: &[u64] = &[$($shard),*];
+
+        $(
+            #[test]
+            #[ignore = "exhaustive: runs in the template-proof job"]
+            fn $name() {
+                prove($shard);
+            }
+        )*
+    };
 }
 
 proof_shards! {
@@ -179,4 +182,11 @@ proof_shards! {
     proof_shard_29: 29,
     proof_shard_30: 30,
     proof_shard_31: 31,
+}
+
+/// [`prove`] splits the words by the number of parts listed, so a part listed
+/// twice, or out of range, leaves another without a test.
+#[test]
+fn every_part_of_the_proof_has_a_test() {
+    assert!(SHARDS.iter().copied().eq(0..SHARDS.len() as u64));
 }

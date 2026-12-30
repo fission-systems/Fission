@@ -1,10 +1,12 @@
 //! Instruction templates and the one decode that checks them.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use fission_sleigh::instruction_form::{
-    Domain, Field, Form, GenerateCause, Generator, InstructionTemplate, Prover, Range, Why,
+    BitRun, Domain, Field, Form, GenerateCause, Generator, InstructionTemplate, Prover, Range,
+    TemplateError, Why,
 };
 use fission_sleigh::runtime::{
     Alias, Base, ConstructorTracer, Encoder, Operand, Required, RuntimeSleighFrontend,
@@ -687,4 +689,148 @@ fn a_value_discovery_missed_fails_even_when_checked_first() {
         .check_word(&ALL, &template, &operands, ADDRESS, &mut regions)
         .expect_err("a width of 1 binds another constructor");
     assert!(matches!(failure.why, Why::Tree), "{failure}");
+}
+
+/// The proof visits the form's values. A template that takes others makes
+/// words that no shard decodes.
+#[test]
+fn a_template_that_takes_other_values_than_its_form_fails() {
+    fn refused(language: &str, whole: &Form, narrowed: &[Domain], operand: usize) {
+        let (prover, template) = proven(language, whole);
+        let narrowed = Form {
+            domains: Box::leak(narrowed.to_vec().into_boxed_slice()),
+            ..*whole
+        };
+        let failure = prover
+            .check_shard(&narrowed, &template, ADDRESS, 0, narrowed.count())
+            .expect_err(narrowed.name);
+        assert_eq!(failure.why, Why::Domain { operand }, "{failure}");
+    }
+    const FEWER: &[Range] = &[Range {
+        min: 0,
+        max: 4088,
+        stride: 8,
+    }];
+    let [rd, rs1, rs2] = [Domain::Registers(R); 3];
+    refused(
+        RV64,
+        &RV_ADD,
+        &[Domain::Registers(R.split_at(31).0), rs1, rs2],
+        0,
+    );
+    refused(RV64, &RV_ADD, &[rd, rs1, Domain::Registers(&R[1..])], 2);
+    refused(
+        A64,
+        &LDR,
+        &[LDR.domains[0], LDR.domains[1], Domain::Integers(FEWER)],
+        2,
+    );
+    refused(
+        A64,
+        &B,
+        &[Domain::Address {
+            base: Base::Instruction,
+            displacements: FEWER,
+        }],
+        0,
+    );
+}
+
+/// The last two registers of the slowest operand, swapped: every shard holds
+/// words with them, far from its first.
+#[test]
+fn every_shard_reports_a_wrong_word() {
+    let (prover, mut template) = proven(RV64, &RV_ADD);
+    for (name, number) in names(&mut template, 0) {
+        match *name {
+            "t5" => *number = 31,
+            "t6" => *number = 30,
+            _ => {}
+        }
+    }
+    for shard in 0..3 {
+        let failure = prover
+            .check_shard(&RV_ADD, &template, ADDRESS, shard, 3)
+            .expect_err("a shard with a wrong word");
+        assert!(matches!(failure.why, Why::Text { .. }), "{failure}");
+    }
+}
+
+#[test]
+fn a_form_names_every_tuple_once() {
+    let tuples: BTreeSet<String> = (0..RV_ADD.count())
+        .map(|index| format!("{:?}", RV_ADD.operands(index, ADDRESS)))
+        .collect();
+    assert_eq!(tuples.len() as u64, RV_ADD.count());
+}
+
+/// At a page's first instruction a page base and an instruction base give the
+/// same text and bytes, so only the base itself tells them apart.
+#[test]
+fn a_wrong_address_base_fails_the_proof() {
+    let (prover, mut template) = proven(A64, &ADRP);
+    match &mut template.fields.to_mut()[1] {
+        Field::Address { base, .. } => *base = Base::Instruction,
+        other => panic!("{other:?}"),
+    }
+    let operands = [Operand::Register("x10".into()), Operand::Address(ADDRESS)];
+    let why = refusal(&prover, &ADRP_AS_INSTRUCTION_RELATIVE, &template, &operands);
+    assert_eq!(why, Why::AddressBase);
+}
+
+/// `ldar` has bits that should be one and that the decoder ignores. The search
+/// encoder says it did not decide them; a word equal to its bytes proves
+/// nothing about them.
+#[test]
+fn an_undecided_bit_fails_the_proof() {
+    let operands = registers(&["x0", "x0"]);
+    let found = Encoder::new(&frontend(A64))
+        .unwrap()
+        .encode(&LDAR.request(&operands), ADDRESS)
+        .unwrap();
+    assert!(found.unspecified.iter().any(|&bits| bits != 0));
+    let numbered = |names: &[&'static str], to| Field::Register {
+        names: names.iter().copied().zip(0..).collect(),
+        runs: Cow::Owned(vec![BitRun {
+            from: 0,
+            to,
+            len: 5,
+        }]),
+    };
+    let template = InstructionTemplate {
+        word: u32::from_le_bytes(found.bytes.as_slice().try_into().unwrap()),
+        fields: Cow::Owned(vec![numbered(X, 0), numbered(XSP, 5)]),
+    };
+    let prover = Prover::new(&frontend(A64)).unwrap();
+    let why = refusal(&prover, &LDAR, &template, &operands);
+    assert!(matches!(why, Why::Representative(Ok(_))), "{why:?}");
+}
+
+/// A compressed instruction is not a word of 4 bytes.
+#[test]
+fn a_shorter_instruction_fails_the_proof() {
+    const C_MV: Form = form("CMv", "mv", "a0, a1", &[]);
+    let template = InstructionTemplate {
+        word: 0x852e,
+        fields: Cow::Borrowed(&[]),
+    };
+    let prover = Prover::new(&frontend(RV64)).unwrap();
+    assert_eq!(refusal(&prover, &C_MV, &template, &[]), Why::Length(2));
+}
+
+#[test]
+fn operands_the_template_refuses_fail_the_proof() {
+    let (prover, template) = proven(RV64, &RV_ADD);
+    let why = refusal(&prover, &RV_ADD, &template, &registers(&["a0", "a1", "q9"]));
+    assert_eq!(why, Why::Template(TemplateError::Operand { index: 2 }));
+}
+
+/// The constructors a word binds include those of its operands' tables.
+#[test]
+fn a_witness_tells_operand_constructors_apart() {
+    let frontend = frontend(A64);
+    let tracer = ConstructorTracer::new(&frontend).unwrap();
+    let bound = |word| tracer.witness(&window(word), ADDRESS).unwrap().constructors;
+    // `add x0, x1, x2` and `add x0, xzr, x2`.
+    assert_ne!(bound(0x8b02_0020), bound(0x8b02_03e0));
 }

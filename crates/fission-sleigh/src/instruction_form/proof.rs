@@ -12,7 +12,7 @@ use crate::runtime::{
 };
 
 use super::generate::sample_indices;
-use super::{Domain, Form, InstructionTemplate, TemplateError};
+use super::{Domain, Field, Form, InstructionTemplate, TemplateError};
 
 /// Zeros after a word, for the decoder to look into.
 const WINDOW: usize = 16;
@@ -22,6 +22,9 @@ const WINDOW: usize = 16;
 pub enum Why {
     /// The template makes no word for the operands.
     Template(TemplateError),
+    /// The template takes other values for this operand than the form
+    /// enumerates, so the proof would not visit every word it makes.
+    Domain { operand: usize },
     /// The word does not decode.
     Decode(String),
     /// The instruction is not 4 bytes long.
@@ -34,8 +37,11 @@ pub enum Why {
         operands_text: String,
     },
     /// The decoder bound other constructors than for the other words of its
-    /// kind, or reads an address the form does not declare.
+    /// kind.
     Tree,
+    /// The word's addresses are not measured from the bases the form
+    /// declares.
+    AddressBase,
     /// The search encoder writes other bytes for these operands, or none.
     Representative(Result<Vec<u8>, EncodeError>),
 }
@@ -44,6 +50,10 @@ impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Template(error) => error.fmt(f),
+            Self::Domain { operand } => write!(
+                f,
+                "operand {operand} of the template takes other values than the form's"
+            ),
             Self::Decode(error) => write!(f, "the word does not decode: {error}"),
             Self::Length(length) => write!(f, "the word decodes as {length} bytes"),
             Self::ReadPastWord(end) => write!(f, "the decoder read {end} bytes"),
@@ -51,9 +61,10 @@ impl std::fmt::Display for Why {
                 mnemonic,
                 operands_text,
             } => write!(f, "the word reads as `{mnemonic} {operands_text}`"),
-            Self::Tree => f.write_str(
-                "the word binds other constructors or addresses than its form and kind do",
-            ),
+            Self::Tree => f.write_str("the word binds other constructors than its kind does"),
+            Self::AddressBase => {
+                f.write_str("the word measures an address from another base than its form does")
+            }
             Self::Representative(Ok(bytes)) => {
                 write!(f, "the search encoder writes {bytes:02x?}")
             }
@@ -284,7 +295,7 @@ impl Prover {
             });
         }
         if witness.address_bases != form.address_bases() {
-            return fail(Why::Tree);
+            return fail(Why::AddressBase);
         }
         let kind = regions.kind(form, operands, address);
         match regions.bound.get(&kind) {
@@ -319,7 +330,9 @@ impl Prover {
     }
 
     /// Checks the tuples at `shard`, `shard + shards`, and so on, and returns
-    /// how many there were. `shards` shards check every tuple once.
+    /// how many there were. `shards` shards check every tuple once, which is
+    /// every word of the template: one that takes other values than the form
+    /// enumerates is refused.
     pub fn check_shard(
         &self,
         form: &Form,
@@ -328,6 +341,17 @@ impl Prover {
         shard: u64,
         shards: u64,
     ) -> Result<u64, ProofFailure> {
+        let failed = |why| failure(form, &[], address, why);
+        if template.fields.len() != form.domains.len() {
+            return Err(failed(Why::Template(TemplateError::OperandCount {
+                expected: template.fields.len(),
+                got: form.domains.len(),
+            })));
+        }
+        let mut pairs = template.fields.iter().zip(form.domains);
+        if let Some(operand) = pairs.position(|(field, domain)| !takes(field, domain)) {
+            return Err(failed(Why::Domain { operand }));
+        }
         let mut regions = self.regions(form, template, address)?;
         let mut checked = 0;
         for index in (shard..form.count()).step_by(shards as usize) {
@@ -366,5 +390,58 @@ fn failure(form: &Form, operands: &[Operand], address: u64, why: Why) -> ProofFa
         operands: operands.to_vec(),
         address,
         why,
+    }
+}
+
+/// Whether `field` takes exactly the values of `domain`.
+fn takes(field: &Field, domain: &Domain) -> bool {
+    match (field, domain) {
+        (Field::Register { names, .. }, Domain::Registers(enumerated)) => {
+            names.iter().map(|(name, _)| name).eq(enumerated.iter())
+        }
+        (Field::Integer { domain: taken, .. }, Domain::Integers(enumerated)) => {
+            taken.as_ref() == *enumerated
+        }
+        (
+            Field::Address {
+                base: from,
+                domain: taken,
+                ..
+            },
+            Domain::Address {
+                base,
+                displacements,
+            },
+        ) => from == base && taken.as_ref() == *displacements,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another encoding of 0 or -1 must be compared with the search encoder
+    /// even when other numbers of the operand were seen first.
+    #[test]
+    fn zero_and_minus_one_are_kinds_of_their_own() {
+        const FORM: Form = Form {
+            name: "Numbers",
+            mnemonic: "numbers",
+            syntax: "{}",
+            domains: &[Domain::Integers(&[])],
+            aliases: &[],
+        };
+        let regions = Regions {
+            registers: BTreeSet::new(),
+            numbers: BTreeSet::new(),
+            common: Vec::new(),
+            bound: BTreeMap::new(),
+        };
+        let kind = |number| regions.kind(&FORM, &[Operand::Immediate(number)], 0);
+        assert_eq!(kind(5), kind(6));
+        assert_ne!(kind(0), kind(5));
+        assert_ne!(kind(-1), kind(5));
+        assert_ne!(kind(0), kind(-1));
     }
 }

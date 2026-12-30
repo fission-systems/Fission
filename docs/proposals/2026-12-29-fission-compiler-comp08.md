@@ -143,8 +143,9 @@ interact, and on a value in a domain that no rule explains.
 
 Output: Rust source checked into `fission-compiler`, with a header recording
 the spec digests and the resolved default context words. The output depends
-only on the declarations. The generator compiles the embedded spec afresh and
-refuses a spec root override (`FISSION_SLEIGH_SPEC_DIR`,
+only on the declarations. The generator reads the embedded spec without the
+cached runtime frontend (the `.sla` image may be cached, and is checked against
+its pinned digest) and refuses a spec root override (`FISSION_SLEIGH_SPEC_DIR`,
 `FISSION_RESOURCE_ROOT`), so neither a stale cache nor another `.pspec` can
 shape the table.
 

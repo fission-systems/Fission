@@ -273,9 +273,10 @@ impl RuntimeSleighFrontend {
         Self::from_entry(entry, language_name.to_string(), language_id.as_deref())
     }
 
-    /// A frontend compiled afresh from the spec compiled into this binary,
-    /// reading and writing no cache of the compiled form: for what is written
-    /// down and checked in, such as generated tables. A spec root override
+    /// A frontend for the spec compiled into this binary that does not use the
+    /// cached runtime frontend: for what is written down and checked in, such
+    /// as generated tables. The `.sla` image it reads may be a cached one,
+    /// checked against the digest pinned in the binary. A spec root override
     /// (`FISSION_SLEIGH_SPEC_DIR`, a resource root) is refused.
     pub fn new_uncached(language_name: &str) -> Result<Self> {
         let root = crate::compiler::sleigh_specs_root();
