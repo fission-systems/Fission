@@ -51,3 +51,56 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 - **Unit & hardware-sequence tests:** every device and MMU mode tested against Intel/AMD SDM and OSDev/datasheet programming sequences (PIC ICW1–ICW4, PIT latch/modes, 16550A DLAB/FIFO/loopback/IRQs, PCI CF8/CFC probing, ACPI checksums, page-table permission/NX/WP/SMEP/SMAP/A/D/huge-page matrices, IDT/IST/ring-transition/double-fault/triple-fault frames).
 - **External oracle (test-only):** where `llvm-mc` and `qemu-system-x86_64` are present, compare minimal bare-metal kernel serial (COM1) output byte-for-byte.
 - **No regressions to existing engine:** `cargo nextest run -p fission-emulator`, `cargo clippy -p fission-emulator --locked -- -D warnings -A clippy::style -A clippy::complexity`, `cargo fmt --all --check`, and `cargo xtask preflight` on every PR.
+
+## Implementation Status (PR #3215 – #3250)
+
+| Subsystem | PR(s) | Status & Evidence |
+|---|---|---|
+| Physical bus, RAM/ROM/MMIO/PIO, IRQ | #3216 | Implemented (`system::bus`), CI passed |
+| Legacy PC devices (UART/PIC/PIT/CMOS/PS2/PCI) | #3218 | Implemented (`system::devices`), CI passed |
+| x86 control regs, MSRs, MMU (2/3/4/5-level), CPUID, IVT/IDT | #3219, #3224 | Implemented (`system::x86`), CI passed |
+| APIC, IOAPIC, HPET, ACPI (`RSDP`/`RSDT`/`XSDT`/`FADT`/`MADT`/`MCFG`/`HPET`/`DSDT` `_S5_`) | #3220, #3246 | Implemented; all 8 ACPI checksums verified |
+| Storage, net, display, firmware (`ATA`/`AHCI`/`NVMe 1.4`/`VirtIO-blk`/`VirtIO-net`/`VGA`/`fw_cfg`/`xHCI 1.1`+Event Ring) | #3221, #3228, #3230, #3236, #3244, #3245 | Implemented (`system::devices`), `system::` 47/47 passed |
+| PCIe ECAM (`0xB000_0000`) & 64-bit MSI → `LocalApic` | #3243 | Implemented (`pci.rs`, `machine.rs`), CI passed |
+| Runtime loop, `SystemEnv`, `SystemBusRamAdapter`, Real Mode QEMU parity | #3222, #3223, #3225, #3226 | `real_mode_boot_sector_matches_qemu_serial_output` matches `qemu-system-x86_64` (`"FISS\n"` + S5) |
+| Dynamic mode switching (`Real16↔Prot32↔Long64`), `XSAVE`/`XRSTOR`, SMP (`INIT`/`SIPI`/TLB shootdown) | #3227, #3230 | Implemented (`mode_switch.rs`, `smp.rs`), tests passed |
+| Boot protocols (`bzImage`, Multiboot1, UEFI 2.70 PE32+ loader, BootServices/RuntimeServices/ConOut/GOP + Win64 trap dispatch) | #3222, #3223, #3229, #3237, #3241, #3242 | Live x86-64 EFI stub ran `OutputString` → `GOP` → `AllocatePages` → `GetMemoryMap` → `ExitBootServices` → S5 |
+| Opt-in `fission-jit` (ADR 0044: Win64 x86-64 + AArch64 `MAP_JIT`, RegCache, SoftTLB, IBTC, TB fusion, `1 KiB` regs) | #3231–#3235, #3238–#3240, #3247–#3250 | Apple Silicon: `1,000,000 TBs / 0.53 ms (1,886.3 M TBs/s)`; `x86_64` Linux CI (PR #3240) 4/4 shards passed; `fission-emulator --features jit` `0/33 → 33/33 (100% native)`, `forbid(unsafe_code)` + `wasm32-wasip1` clean |
+
+### Remaining External Items
+1. Unmodified real Windows (`bootmgfw.efi`/`winload.efi`/`ntoskrnl.exe`) and Linux (`bzImage` + initrd) guest images are not present in this repo and have not been booted end-to-end yet.
+2. Sequential merge of stacked PRs #3215–#3279 and formal Linux revalidation for `formal/registry` `source_sha256` (root `Cargo.toml` added `crates/fission-jit`; `formal.yml` is observational).
+
+### Additional Hardening & Bug Fixes (PR #3251 – #3279)
+- **#3251:** Gap matrix refresh + `fission-workspace-hack` integration (`Tests (Linux)` core 1–3/3 green on `x86_64`).
+- **#3252:** xHCI HID keyboard transfer ring (`TRB_NORMAL` + `TRB_TRANSFER_EVENT`).
+- **#3253:** `PcMachine::standard_modern` QEMU-`q35`-equivalent preset wiring `fw_cfg`, `AHCI`, `NVMe 1.4`, `VirtIO-blk`/`net`, `xHCI 1.1`, PCIe ECAM + 64-bit MSI, ACPI v2 `HPET`/`DSDT _S5_`, UEFI 2.70.
+- **#3254:** Exact cycle accounting across chained TBs (`x86_64` + `aarch64`), safe `try_run_cached_tb`, `CR3`/`CR0.{PG,PE}`/`CR4.PGE` JIT flush, and native self-chaining `Branch`/`CBranch` loop TBs (400,006 real x86-64 guest insns verified).
+- **#3255:** Cross-page/end-of-RAM alignment fast-path guards + `JitEngine::run_block_with_ram` (`64 KiB / 8,192 u64 loads` in `0.109 ms = 576 MiB/s`, `misses=16` / `99.80%` hit rate on Apple Silicon).
+- **#3256:** `CPUID.0DH` XSAVE, dynamic `OSXSAVE` mirroring `CR4.OSXSAVE`, `logical_cpus`, and `IA32_FEATURE_CONTROL` (lock `#GP`) / `IA32_PLATFORM_ID` / `IA32_DEBUGCTL`.
+- **#3257:** UEFI 2.70 `EFI_LOADED_IMAGE_PROTOCOL`, `HandleProtocol`, `Stall`, `CopyMem`, `SetMem`, and `SetVirtualAddressMap`.
+- **#3258:** `JitIoBus` disjoint MMIO callback routing bypassing `SoftTlb`.
+- **#3259:** Safe `SystemBusJitIo` bridge wiring `fission-jit` directly to `PcMachine::standard_modern` RAM + live MMIO (`AHCI`/`NVMe`/`xHCI`/`ECAM`/`LAPIC`) under `#![forbid(unsafe_code)]`.
+- **#3260:** Cleanroom GPT (UEFI 2.70 §5.3) parser and read-only FAT32 (8.3 + LFN + multi-cluster) ESP loader (`load_efi_boot_image`).
+- **#3261:** UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` + `EFI_FILE_PROTOCOL` (`OpenVolume`, `Open`, `Close`, `Read`, `GetPosition`, `SetPosition`).
+- **#3262:** UEFI `EFI_BLOCK_IO_PROTOCOL` (`Reset`, `ReadBlocks`, `WriteBlocks`, `FlushBlocks` + `EFI_BLOCK_IO_MEDIA`).
+- **#3263:** One-shot `prepare_uefi_disk_boot` pipeline and full live x86-64 GPT/FAT32/PE32+ boot test on `PcMachine::standard_modern` (`x86_64` Linux CI: 17 pass, 0 test/lint failures).
+- **#3264:** UEFI `ConIn` FIFO keystroke queue (`Reset`/`ReadKeyStroke`/`EFI_NOT_READY`), `StdErr -> ConOut`, and `ConOut::{Reset, TestString, ClearScreen}`.
+- **#3265:** Full regression sweep (`fission-jit` **20/20** in `0.11s`, `fission-emulator --features jit --lib` **582/582** in `0.76s`, `doc_drift`/`ci_hygiene`/`owner_boundaries`/`pass_gate_patterns` green).
+- **#3266:** IEEE 802.3 `efi_crc32` table headers for `SystemTable`/`BootServices`/`RuntimeServices` + `BootServices::CalculateCrc32`.
+- **#3267:** UEFI `OpenProtocol`/`CloseProtocol`, `RuntimeServices::GetTime`, and `ResetSystem`.
+- **#3268:** `SystemRunner` honoring `RuntimeServices::ResetSystem` (`EfiResetShutdown` → `powered_off`, Cold/Warm/Platform → `reset_requested`).
+- **#3269:** UEFI Event services (`CreateEvent`/`SetTimer`/`WaitForEvent`/`SignalEvent`/`CloseEvent`/`CheckEvent`), `LocateHandle`, and `LocateHandleBuffer`.
+- **#3270–#3279:** Self-audit hardware/firmware bug fixes: FAT32 LFN NUL sub-slice termination (`#3270`), UEFI `FileProtocol`/`BlockIo` pool-allocated non-overlap (`#3271`), NVMe `Identify CNS=0x02` + `NSID=1` check (`#3272`), AHCI `P0_TFD` clear + `FLUSH CACHE EXT` + `GHC.HR` reset (`#3273`), xHCI `CRCR` 16B alignment + `TRB_LINK` + HID reset (`#3274`), VirtIO-net 64-bit queue `_HI`/`_LO` + reset IRQ deassert (`#3275`), VirtIO-blk multi-descriptor SG + reset IRQ deassert (`#3276`), VirtIO-net TX/RX SG chains (`#3277`), `PcMachine::standard_modern` `MADT` `cpu_count` parity (`#3278`), and `Pe32PlusEntry::parse` overflow-safe `e_lfanew` bounds check (`#3279`).
+- **#3280–#3283:** Deep OS-boot runtime audit + real compiler-generated guest verification:
+  - **#3280:** `read_space_readonly` delegating to `system_ram` (fixing `HLT`/`STI`/`IRETQ` detection on real OS boots), `FS_OFFSET`/`GS_OFFSET` sync on `WRMSR(IA32_FS_BASE/GS_BASE)` & `SWAPGS`, authoritative live `IF` register (no stale `rflags.IF` OR), `STI` 1-insn interrupt shadow, full 5-qword `IRETQ`/real-mode `IRET` unwind, and live `SYSCALL`/`SYSRETQ` flag packing.
+  - **#3281:** UEFI `RaiseTPL`/`RestoreTPL`/`SetWatchdogTimer`/`GetNextVariableName`/`QueryVariableInfo` table entries, `AllocatePages` `EfiMemoryType` preservation + dynamic coalescing `GetMemoryMap`, ACPI v2 `FADT` `X_PM1a_CNT_BLK`/`X_PM_TMR_BLK` GAS blocks, HPET IRQ deassert on W1C, and I/O APIC edge-triggered deduplication.
+  - **#3282:** Real `clang -target x86_64-unknown-windows` + `lld-link /subsystem:efi_application` PE32+ boot exposed & fixed `EFI_SYSTEM_TABLE` `ConOut` (`+0x38`→`+0x40`) / `StdErr` (`+0x48`→`+0x50`), `EFI_RUNTIME_SERVICES::QueryVariableInfo` (`+0x70`→`+0x80`, 144B table), PE32+ `.reloc` (`DIR64`/`HIGHLOW`/`ABSOLUTE`), and COFF `.bss` zero-fill.
+  - **#3283:** Real `clang -target x86_64-unknown-none-elf` + `ld.lld` + `llvm-objcopy` bare-metal 64-bit Linux `bzImage` boot test under 4-level PML4 2 MiB huge-page paging (`CR0.PG=1`) on `PcMachine::standard_modern`.
+- **#3284, #3292–#3297:** Kernel fault delivery, full-system JIT over `system_ram`, SMC guard, unified boot driver:
+  - **#3284:** In-guest `#PF` (vector 14) IDT delivery with faulting `RIP`/`CR2`/error code, live `RFLAGS`/`SMAP` `AC` forwarding in `SystemBusRamAdapter`, and `SystemRunner::with_mode_switcher`.
+  - **#3292:** Removed `system_ram.is_none()` blocker in `SystemRunner::with_jit` (4-level PML4 `CR0.PG=1` 100k-iteration loop self-chained natively in `<= 120` bursts).
+  - **#3293:** Kept `Load`/`Store` inside JIT TBs on `CR0.PG=0` identity-mapped guests via `SystemBusJitIo` with O(1) `code_bounds` SMC flush (2,000-qword copy+checksum loop in `<= 20` bursts).
+  - **#3294:** Multiboot1 `.bss` zero-fill (`[load_end_addr, bss_end_addr)`) + self-modifying loop SMC flush regression test.
+  - **#3296–#3297:** Unified `boot_system_bytes` / `boot_system_file` / `detect_boot_kind` driver (`system/boot/driver.rs`) verified with real `clang`+`lld-link` Win64 PE32+ (standalone & GPT+FAT32 ESP disk) with `use_jit: true`, Linux `bzImage` (`CR0.PG=1`), and Multiboot1.
+- **Measured `fission-jit` (`quick-release`):** `compile_win64_tb (7 ops)` `mean=482.1ns` (**2.07 M blocks/s**, `0.00 allocs/op`), `(32 ops)` `1882.3ns`, `(128 ops)` `7174.1ns`; `soft_tlb_lookup` **1,607.7 M lookups/s** (`100.00%` hit).

@@ -995,7 +995,11 @@ impl Emulator {
     fn compact_path(&self, shadow_off: bool) -> CompactPath {
         // A shadow on registers or temporaries carries taint through every
         // op, and the compact path does none of that bookkeeping.
-        if !shadow_off || self.state.register_shadowed || self.state.unique_shadowed {
+        if !shadow_off
+            || self.state.register_shadowed
+            || self.state.unique_shadowed
+            || self.state.system_ram.is_some()
+        {
             return CompactPath::Closed;
         }
         // Something is called per op: the comparison observer hears every
@@ -1814,7 +1818,8 @@ impl Emulator {
                 HleResult::Continue
             })
         } else {
-            os.dispatch_userop(self, &userop_name, input_vals, output_size)
+            let input_sizes: Vec<u32> = op.inputs.iter().skip(1).map(|vn| vn.size).collect();
+            os.dispatch_userop_sized(self, &userop_name, input_vals, &input_sizes, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
                     // A failed dispatch is swallowed into a no-op: the output
