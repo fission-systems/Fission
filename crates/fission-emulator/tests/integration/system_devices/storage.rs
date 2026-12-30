@@ -276,6 +276,34 @@ fn ahci_failures_are_fatal_until_the_port_restarts() {
     assert_eq!(ahci_irq(&mut m), Some(HBFS));
 }
 
+/// The sector count is checked against the disk before anything is moved,
+/// however much the PRD table describes.
+#[test]
+fn ahci_refuses_transfers_past_the_end_of_the_disk() {
+    for (command, lba, prd) in [
+        // A count of 0 asks for 65,536 sectors; the disk has 6 left.
+        (0x25, 250, (BUF, 0x40_0000)),
+        (0x35, 250, (BUF, 0x40_0000)),
+        (0x35, u64::MAX >> 16, (BUF, 512)),
+    ] {
+        let mut m = ahci_machine();
+        let count = u16::from(prd.1 == 512);
+        m.bus.write_phys_u32(BUF, 0x5A5A_5A5A);
+        ahci_issue(&mut m, 0, command, lba, count, &[prd]);
+        assert_eq!(ahci_irq(&mut m), Some(TFES | DHRS), "{command:#x} {lba:#x}");
+        // DRDY, DSC and ERR, with IDNF in the Error register.
+        assert_eq!(m.bus.read_phys_u32(PXTFD), 0x1051);
+        assert_eq!(m.bus.read_phys_u32(CLB + 4), 0, "PRDBC");
+        assert_eq!(m.bus.read_phys_u32(BUF), 0x5A5A_5A5A);
+        // The sectors the command could have reached are as they were.
+        m.bus.write_phys_u32(PXCMD, 1 << 4);
+        m.bus.write_phys_u32(PXCMD, 1 << 4 | 1);
+        ahci_issue(&mut m, 0, 0x25, 250, 6, &[(BUF, 6 * 512)]);
+        assert_eq!(ahci_irq(&mut m), Some(DHRS));
+        assert!(read_ram(&m, BUF, 6 * 512) == pattern(256 * 512)[250 * 512..]);
+    }
+}
+
 // --------------------------------------------------------------------- NVMe
 
 const NVME: u64 = NVME_DEFAULT_BASE;

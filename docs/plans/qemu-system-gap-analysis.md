@@ -5,7 +5,7 @@
 
 This document compares `crates/fission-emulator/src/system/` with what `qemu-system-x86_64` provides to an unmodified operating system. The module is experimental; `fission_cli boot` runs it.
 
-**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3374) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
+**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3375) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
 
 ## Subsystems
 
@@ -51,13 +51,14 @@ Never done: a boot to user space; a run of a firmware image; a comparison with `
 
 ## What was taken out
 
-These were merged into `main` between #3215 and #3374 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
+These were merged into `main` between #3215 and #3375 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
 
 | Feature | Why it is not here | What happens now |
 |---|---|---|
 | JIT for paged guests, with loads and stores through a TLB (#3300) | The differential tests of this branch, run on `main`: code that the interpreter overwrites went on running in its old form (`code_the_interpreter_overwrites_is_not_run_again`), and timer interrupts arrived at other instructions than with the interpreter (`a_timer_interrupts_at_the_same_instruction`). Random programs without page faults did agree | Such guests are interpreted (ADR 0044) |
 | Calls and returns through inline caches in compiled code (#3301) | They load and store the return address, so they need the memory path above | An indirect branch, a call or a return ends the compiled block |
 | `XSAVE`, `XRSTOR`, `XCR0` and AVX state (#3321, #3356, #3363) | `XSAVE` stored a header and zeroes in place of the registers, and `XRSTOR` restored nothing | Not advertised; the instructions raise `#UD` |
+| USB keyboard reports (#3299, #3375) | No guest could receive one: the machine never ran the xHCI rings, and a test had to hand the controller the address of the transfer ring. Port 1 showed a device that answered nothing | Every port is empty |
 | More than one processor (#3317) | The other processors got start-up messages and ran nothing | An error from the loader; a start-up message stops the run |
 | Changing the processor mode while running, and 32-bit and PAE paging | The decoder changed, but code outside 64-bit mode ran without segment bases and limits | The run stops |
 | 32-bit interrupts that change the privilege level (#3374) | `IRETD` to ring 3 went on without a look at the descriptors, and an interrupt from ring 3 stayed on the stack of ring 3 | The run stops. The rest of 32-bit delivery is here, with the checks of gates and segments that it lacked (`tests/integration/system_x86/flat32.rs`; seven of its eight tests were run on `main`, and none passed) |
