@@ -1865,6 +1865,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#implementation-status-pr-3215-3250" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implementation Status (PR #3215 – #3250)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Implementation Status (PR #3215 – #3250)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#remaining-external-items" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Remaining External Items
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#additional-hardening-bug-fixes-pr-3251-3279" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additional Hardening &amp; Bug Fixes (PR #3251 – #3279)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2027,6 +2066,108 @@
 <li><strong>Unit &amp; hardware-sequence tests:</strong> every device and MMU mode tested against Intel/AMD SDM and OSDev/datasheet programming sequences (PIC ICW1–ICW4, PIT latch/modes, 16550A DLAB/FIFO/loopback/IRQs, PCI CF8/CFC probing, ACPI checksums, page-table permission/NX/WP/SMEP/SMAP/A/D/huge-page matrices, IDT/IST/ring-transition/double-fault/triple-fault frames).</li>
 <li><strong>External oracle (test-only):</strong> where <code>llvm-mc</code> and <code>qemu-system-x86_64</code> are present, compare minimal bare-metal kernel serial (COM1) output byte-for-byte.</li>
 <li><strong>No regressions to existing engine:</strong> <code>cargo nextest run -p fission-emulator</code>, <code>cargo clippy -p fission-emulator --locked -- -D warnings -A clippy::style -A clippy::complexity</code>, <code>cargo fmt --all --check</code>, and <code>cargo xtask preflight</code> on every PR.</li>
+</ul>
+<h2 id="implementation-status-pr-3215-3250">Implementation Status (PR #3215 – #3250)<a class="headerlink" href="#implementation-status-pr-3215-3250" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Subsystem</th>
+<th>PR(s)</th>
+<th>Status &amp; Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Physical bus, RAM/ROM/MMIO/PIO, IRQ</td>
+<td>#3216</td>
+<td>Implemented (<code>system::bus</code>), CI passed</td>
+</tr>
+<tr>
+<td>Legacy PC devices (UART/PIC/PIT/CMOS/PS2/PCI)</td>
+<td>#3218</td>
+<td>Implemented (<code>system::devices</code>), CI passed</td>
+</tr>
+<tr>
+<td>x86 control regs, MSRs, MMU (2/3/4/5-level), CPUID, IVT/IDT</td>
+<td>#3219, #3224</td>
+<td>Implemented (<code>system::x86</code>), CI passed</td>
+</tr>
+<tr>
+<td>APIC, IOAPIC, HPET, ACPI (<code>RSDP</code>/<code>RSDT</code>/<code>XSDT</code>/<code>FADT</code>/<code>MADT</code>/<code>MCFG</code>/<code>HPET</code>/<code>DSDT</code> <code>_S5_</code>)</td>
+<td>#3220, #3246</td>
+<td>Implemented; all 8 ACPI checksums verified</td>
+</tr>
+<tr>
+<td>Storage, net, display, firmware (<code>ATA</code>/<code>AHCI</code>/<code>NVMe 1.4</code>/<code>VirtIO-blk</code>/<code>VirtIO-net</code>/<code>VGA</code>/<code>fw_cfg</code>/<code>xHCI 1.1</code>+Event Ring)</td>
+<td>#3221, #3228, #3230, #3236, #3244, #3245</td>
+<td>Implemented (<code>system::devices</code>), <code>system::</code> 47/47 passed</td>
+</tr>
+<tr>
+<td>PCIe ECAM (<code>0xB000_0000</code>) &amp; 64-bit MSI → <code>LocalApic</code></td>
+<td>#3243</td>
+<td>Implemented (<code>pci.rs</code>, <code>machine.rs</code>), CI passed</td>
+</tr>
+<tr>
+<td>Runtime loop, <code>SystemEnv</code>, <code>SystemBusRamAdapter</code>, Real Mode QEMU parity</td>
+<td>#3222, #3223, #3225, #3226</td>
+<td><code>real_mode_boot_sector_matches_qemu_serial_output</code> matches <code>qemu-system-x86_64</code> (<code>"FISS\n"</code> + S5)</td>
+</tr>
+<tr>
+<td>Dynamic mode switching (<code>Real16↔Prot32↔Long64</code>), <code>XSAVE</code>/<code>XRSTOR</code>, SMP (<code>INIT</code>/<code>SIPI</code>/TLB shootdown)</td>
+<td>#3227, #3230</td>
+<td>Implemented (<code>mode_switch.rs</code>, <code>smp.rs</code>), tests passed</td>
+</tr>
+<tr>
+<td>Boot protocols (<code>bzImage</code>, Multiboot1, UEFI 2.70 PE32+ loader, BootServices/RuntimeServices/ConOut/GOP + Win64 trap dispatch)</td>
+<td>#3222, #3223, #3229, #3237, #3241, #3242</td>
+<td>Live x86-64 EFI stub ran <code>OutputString</code> → <code>GOP</code> → <code>AllocatePages</code> → <code>GetMemoryMap</code> → <code>ExitBootServices</code> → S5</td>
+</tr>
+<tr>
+<td>Opt-in <code>fission-jit</code> (ADR 0044: Win64 x86-64 + AArch64 <code>MAP_JIT</code>, RegCache, SoftTLB, IBTC, TB fusion, <code>1 KiB</code> regs)</td>
+<td>#3231–#3235, #3238–#3240, #3247–#3250</td>
+<td>Apple Silicon: <code>1,000,000 TBs / 0.53 ms (1,886.3 M TBs/s)</code>; <code>x86_64</code> Linux CI (PR #3240) 4/4 shards passed; <code>fission-emulator --features jit</code> <code>0/33 → 33/33 (100% native)</code>, <code>forbid(unsafe_code)</code> + <code>wasm32-wasip1</code> clean</td>
+</tr>
+</tbody>
+</table>
+<h3 id="remaining-external-items">Remaining External Items<a class="headerlink" href="#remaining-external-items" title="Permanent link">&para;</a></h3>
+<ol>
+<li>Unmodified real Windows (<code>bootmgfw.efi</code>/<code>winload.efi</code>/<code>ntoskrnl.exe</code>) and Linux (<code>bzImage</code> + initrd) guest images are not present in this repo and have not been booted end-to-end yet.</li>
+<li>Sequential merge of stacked PRs #3215–#3279 and formal Linux revalidation for <code>formal/registry</code> <code>source_sha256</code> (root <code>Cargo.toml</code> added <code>crates/fission-jit</code>; <code>formal.yml</code> is observational).</li>
+</ol>
+<h3 id="additional-hardening-bug-fixes-pr-3251-3279">Additional Hardening &amp; Bug Fixes (PR #3251 – #3279)<a class="headerlink" href="#additional-hardening-bug-fixes-pr-3251-3279" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>#3251:</strong> Gap matrix refresh + <code>fission-workspace-hack</code> integration (<code>Tests (Linux)</code> core 1–3/3 green on <code>x86_64</code>).</li>
+<li><strong>#3252:</strong> xHCI HID keyboard transfer ring (<code>TRB_NORMAL</code> + <code>TRB_TRANSFER_EVENT</code>).</li>
+<li><strong>#3253:</strong> <code>PcMachine::standard_modern</code> QEMU-<code>q35</code>-equivalent preset wiring <code>fw_cfg</code>, <code>AHCI</code>, <code>NVMe 1.4</code>, <code>VirtIO-blk</code>/<code>net</code>, <code>xHCI 1.1</code>, PCIe ECAM + 64-bit MSI, ACPI v2 <code>HPET</code>/<code>DSDT _S5_</code>, UEFI 2.70.</li>
+<li><strong>#3254:</strong> Exact cycle accounting across chained TBs (<code>x86_64</code> + <code>aarch64</code>), safe <code>try_run_cached_tb</code>, <code>CR3</code>/<code>CR0.{PG,PE}</code>/<code>CR4.PGE</code> JIT flush, and native self-chaining <code>Branch</code>/<code>CBranch</code> loop TBs (400,006 real x86-64 guest insns verified).</li>
+<li><strong>#3255:</strong> Cross-page/end-of-RAM alignment fast-path guards + <code>JitEngine::run_block_with_ram</code> (<code>64 KiB / 8,192 u64 loads</code> in <code>0.109 ms = 576 MiB/s</code>, <code>misses=16</code> / <code>99.80%</code> hit rate on Apple Silicon).</li>
+<li><strong>#3256:</strong> <code>CPUID.0DH</code> XSAVE, dynamic <code>OSXSAVE</code> mirroring <code>CR4.OSXSAVE</code>, <code>logical_cpus</code>, and <code>IA32_FEATURE_CONTROL</code> (lock <code>#GP</code>) / <code>IA32_PLATFORM_ID</code> / <code>IA32_DEBUGCTL</code>.</li>
+<li><strong>#3257:</strong> UEFI 2.70 <code>EFI_LOADED_IMAGE_PROTOCOL</code>, <code>HandleProtocol</code>, <code>Stall</code>, <code>CopyMem</code>, <code>SetMem</code>, and <code>SetVirtualAddressMap</code>.</li>
+<li><strong>#3258:</strong> <code>JitIoBus</code> disjoint MMIO callback routing bypassing <code>SoftTlb</code>.</li>
+<li><strong>#3259:</strong> Safe <code>SystemBusJitIo</code> bridge wiring <code>fission-jit</code> directly to <code>PcMachine::standard_modern</code> RAM + live MMIO (<code>AHCI</code>/<code>NVMe</code>/<code>xHCI</code>/<code>ECAM</code>/<code>LAPIC</code>) under <code>#![forbid(unsafe_code)]</code>.</li>
+<li><strong>#3260:</strong> Cleanroom GPT (UEFI 2.70 §5.3) parser and read-only FAT32 (8.3 + LFN + multi-cluster) ESP loader (<code>load_efi_boot_image</code>).</li>
+<li><strong>#3261:</strong> UEFI <code>EFI_SIMPLE_FILE_SYSTEM_PROTOCOL</code> + <code>EFI_FILE_PROTOCOL</code> (<code>OpenVolume</code>, <code>Open</code>, <code>Close</code>, <code>Read</code>, <code>GetPosition</code>, <code>SetPosition</code>).</li>
+<li><strong>#3262:</strong> UEFI <code>EFI_BLOCK_IO_PROTOCOL</code> (<code>Reset</code>, <code>ReadBlocks</code>, <code>WriteBlocks</code>, <code>FlushBlocks</code> + <code>EFI_BLOCK_IO_MEDIA</code>).</li>
+<li><strong>#3263:</strong> One-shot <code>prepare_uefi_disk_boot</code> pipeline and full live x86-64 GPT/FAT32/PE32+ boot test on <code>PcMachine::standard_modern</code> (<code>x86_64</code> Linux CI: 17 pass, 0 test/lint failures).</li>
+<li><strong>#3264:</strong> UEFI <code>ConIn</code> FIFO keystroke queue (<code>Reset</code>/<code>ReadKeyStroke</code>/<code>EFI_NOT_READY</code>), <code>StdErr -&gt; ConOut</code>, and <code>ConOut::{Reset, TestString, ClearScreen}</code>.</li>
+<li><strong>#3265:</strong> Full regression sweep (<code>fission-jit</code> <strong>20/20</strong> in <code>0.11s</code>, <code>fission-emulator --features jit --lib</code> <strong>582/582</strong> in <code>0.76s</code>, <code>doc_drift</code>/<code>ci_hygiene</code>/<code>owner_boundaries</code>/<code>pass_gate_patterns</code> green).</li>
+<li><strong>#3266:</strong> IEEE 802.3 <code>efi_crc32</code> table headers for <code>SystemTable</code>/<code>BootServices</code>/<code>RuntimeServices</code> + <code>BootServices::CalculateCrc32</code>.</li>
+<li><strong>#3267:</strong> UEFI <code>OpenProtocol</code>/<code>CloseProtocol</code>, <code>RuntimeServices::GetTime</code>, and <code>ResetSystem</code>.</li>
+<li><strong>#3268:</strong> <code>SystemRunner</code> honoring <code>RuntimeServices::ResetSystem</code> (<code>EfiResetShutdown</code> → <code>powered_off</code>, Cold/Warm/Platform → <code>reset_requested</code>).</li>
+<li><strong>#3269:</strong> UEFI Event services (<code>CreateEvent</code>/<code>SetTimer</code>/<code>WaitForEvent</code>/<code>SignalEvent</code>/<code>CloseEvent</code>/<code>CheckEvent</code>), <code>LocateHandle</code>, and <code>LocateHandleBuffer</code>.</li>
+<li><strong>#3270–#3279:</strong> Self-audit hardware/firmware bug fixes: FAT32 LFN NUL sub-slice termination (<code>#3270</code>), UEFI <code>FileProtocol</code>/<code>BlockIo</code> pool-allocated non-overlap (<code>#3271</code>), NVMe <code>Identify CNS=0x02</code> + <code>NSID=1</code> check (<code>#3272</code>), AHCI <code>P0_TFD</code> clear + <code>FLUSH CACHE EXT</code> + <code>GHC.HR</code> reset (<code>#3273</code>), xHCI <code>CRCR</code> 16B alignment + <code>TRB_LINK</code> + HID reset (<code>#3274</code>), VirtIO-net 64-bit queue <code>_HI</code>/<code>_LO</code> + reset IRQ deassert (<code>#3275</code>), VirtIO-blk multi-descriptor SG + reset IRQ deassert (<code>#3276</code>), VirtIO-net TX/RX SG chains (<code>#3277</code>), <code>PcMachine::standard_modern</code> <code>MADT</code> <code>cpu_count</code> parity (<code>#3278</code>), and <code>Pe32PlusEntry::parse</code> overflow-safe <code>e_lfanew</code> bounds check (<code>#3279</code>).</li>
+<li><strong>#3280–#3283:</strong> Deep OS-boot runtime audit + real compiler-generated guest verification:</li>
+<li><strong>#3280:</strong> <code>read_space_readonly</code> delegating to <code>system_ram</code> (fixing <code>HLT</code>/<code>STI</code>/<code>IRETQ</code> detection on real OS boots), <code>FS_OFFSET</code>/<code>GS_OFFSET</code> sync on <code>WRMSR(IA32_FS_BASE/GS_BASE)</code> &amp; <code>SWAPGS</code>, authoritative live <code>IF</code> register (no stale <code>rflags.IF</code> OR), <code>STI</code> 1-insn interrupt shadow, full 5-qword <code>IRETQ</code>/real-mode <code>IRET</code> unwind, and live <code>SYSCALL</code>/<code>SYSRETQ</code> flag packing.</li>
+<li><strong>#3281:</strong> UEFI <code>RaiseTPL</code>/<code>RestoreTPL</code>/<code>SetWatchdogTimer</code>/<code>GetNextVariableName</code>/<code>QueryVariableInfo</code> table entries, <code>AllocatePages</code> <code>EfiMemoryType</code> preservation + dynamic coalescing <code>GetMemoryMap</code>, ACPI v2 <code>FADT</code> <code>X_PM1a_CNT_BLK</code>/<code>X_PM_TMR_BLK</code> GAS blocks, HPET IRQ deassert on W1C, and I/O APIC edge-triggered deduplication.</li>
+<li><strong>#3282:</strong> Real <code>clang -target x86_64-unknown-windows</code> + <code>lld-link /subsystem:efi_application</code> PE32+ boot exposed &amp; fixed <code>EFI_SYSTEM_TABLE</code> <code>ConOut</code> (<code>+0x38</code>→<code>+0x40</code>) / <code>StdErr</code> (<code>+0x48</code>→<code>+0x50</code>), <code>EFI_RUNTIME_SERVICES::QueryVariableInfo</code> (<code>+0x70</code>→<code>+0x80</code>, 144B table), PE32+ <code>.reloc</code> (<code>DIR64</code>/<code>HIGHLOW</code>/<code>ABSOLUTE</code>), and COFF <code>.bss</code> zero-fill.</li>
+<li><strong>#3283:</strong> Real <code>clang -target x86_64-unknown-none-elf</code> + <code>ld.lld</code> + <code>llvm-objcopy</code> bare-metal 64-bit Linux <code>bzImage</code> boot test under 4-level PML4 2 MiB huge-page paging (<code>CR0.PG=1</code>) on <code>PcMachine::standard_modern</code>.</li>
+<li><strong>#3284, #3292–#3297:</strong> Kernel fault delivery, full-system JIT over <code>system_ram</code>, SMC guard, unified boot driver:</li>
+<li><strong>#3284:</strong> In-guest <code>#PF</code> (vector 14) IDT delivery with faulting <code>RIP</code>/<code>CR2</code>/error code, live <code>RFLAGS</code>/<code>SMAP</code> <code>AC</code> forwarding in <code>SystemBusRamAdapter</code>, and <code>SystemRunner::with_mode_switcher</code>.</li>
+<li><strong>#3292:</strong> Removed <code>system_ram.is_none()</code> blocker in <code>SystemRunner::with_jit</code> (4-level PML4 <code>CR0.PG=1</code> 100k-iteration loop self-chained natively in <code>&lt;= 120</code> bursts).</li>
+<li><strong>#3293:</strong> Kept <code>Load</code>/<code>Store</code> inside JIT TBs on <code>CR0.PG=0</code> identity-mapped guests via <code>SystemBusJitIo</code> with O(1) <code>code_bounds</code> SMC flush (2,000-qword copy+checksum loop in <code>&lt;= 20</code> bursts).</li>
+<li><strong>#3294:</strong> Multiboot1 <code>.bss</code> zero-fill (<code>[load_end_addr, bss_end_addr)</code>) + self-modifying loop SMC flush regression test.</li>
+<li><strong>#3296–#3297:</strong> Unified <code>boot_system_bytes</code> / <code>boot_system_file</code> / <code>detect_boot_kind</code> driver (<code>system/boot/driver.rs</code>) verified with real <code>clang</code>+<code>lld-link</code> Win64 PE32+ (standalone &amp; GPT+FAT32 ESP disk) with <code>use_jit: true</code>, Linux <code>bzImage</code> (<code>CR0.PG=1</code>), and Multiboot1.</li>
+<li><strong>Measured <code>fission-jit</code> (<code>quick-release</code>):</strong> <code>compile_win64_tb (7 ops)</code> <code>mean=482.1ns</code> (<strong>2.07 M blocks/s</strong>, <code>0.00 allocs/op</code>), <code>(32 ops)</code> <code>1882.3ns</code>, <code>(128 ops)</code> <code>7174.1ns</code>; <code>soft_tlb_lookup</code> <strong>1,607.7 M lookups/s</strong> (<code>100.00%</code> hit).</li>
 </ul>
 
 
