@@ -2069,7 +2069,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 28, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 29, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),
@@ -2214,15 +2214,21 @@ mod tests {
                 .trim()
                 .to_string()
         };
-        // Linting fission-cli also lints its opt-in `sentry` feature.
+        // Linting fission-cli also lints its opt-in `sentry` feature, and
+        // fission-emulator its opt-in `jit`.
         let sentry = format!("clippy -p fission-cli --features sentry {lints}");
+        let jit = format!("clippy -p fission-emulator --features jit {lints}");
         assert_eq!(
             run("fission-pcode, fission-signatures,fission-cli"),
             format!("clippy -p fission-pcode -p fission-cli {lints}\n{sentry}")
         );
         assert_eq!(
             run(""),
-            format!("clippy --workspace --exclude fission-signatures {lints}\n{sentry}")
+            format!("clippy --workspace --exclude fission-signatures {lints}\n{sentry}\n{jit}")
+        );
+        assert_eq!(
+            run("fission-emulator"),
+            format!("clippy -p fission-emulator {lints}\n{jit}")
         );
         assert_eq!(
             run("fission-pcode"),
