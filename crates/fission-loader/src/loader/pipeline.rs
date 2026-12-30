@@ -325,11 +325,17 @@ impl LoaderPipeline {
         // DOL has no magic; its shape check runs after the container magics
         // so an archive that happens to fill the header fields is not taken
         // for a headerless DOL.
-        if dol::DolLoader::looks_like(bytes) {
+        // A DOL whose text does not fit in the file gives way to an AVR vector
+        // table; otherwise it stays a DOL so its parser reports the bounds.
+        let dol_shaped = dol::DolLoader::looks_like(bytes);
+        if dol_shaped && dol::DolLoader::text_sections_fit(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
         }
         if avr::AvrLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Avr));
+        }
+        if dol_shaped {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
         }
         if bios::BiosLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Bios));

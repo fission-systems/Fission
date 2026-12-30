@@ -201,9 +201,7 @@ fn parse_dol_header(bytes: &[u8]) -> Result<DolHeader> {
 
 /// A raw header-shaped check used for routing. `parse` validates the full
 /// section bounds and entry; this requires the shape a DOL header has before
-/// accepting the route, so arbitrary files do not fall through here. A text
-/// section that does not fit in the file is not that shape: an AVR flash image
-/// begins with `JMP` vectors whose words would otherwise pass as offsets.
+/// accepting the route, so arbitrary files do not fall through here.
 fn looks_like_dol(bytes: &[u8]) -> bool {
     if bytes.len() < HEADER_SIZE {
         return false;
@@ -224,9 +222,6 @@ fn looks_like_dol(bytes: &[u8]) -> bool {
         if size == 0 || offset < HEADER_SIZE as u32 || address == 0 {
             return false;
         }
-        if u64::from(offset) + u64::from(size) > bytes.len() as u64 {
-            return false;
-        }
         any_text = true;
     }
     any_text && reader.u32(ENTRY_POINT).is_ok_and(|entry| entry != 0)
@@ -235,6 +230,23 @@ fn looks_like_dol(bytes: &[u8]) -> bool {
 impl DolLoader {
     pub fn looks_like(bytes: &[u8]) -> bool {
         looks_like_dol(bytes)
+    }
+
+    /// Whether every text section of the header lies inside the file. A file
+    /// with the DOL shape that fails this is either a truncated DOL or another
+    /// format: an AVR flash image begins with `JMP` vectors whose words pass
+    /// as section offsets.
+    pub fn text_sections_fit(bytes: &[u8]) -> bool {
+        let reader = ByteReader::big(bytes);
+        (0..TEXT_SECTIONS).all(|index| {
+            let (Ok(offset), Ok(size)) = (
+                reader.u32(TEXT_FILE_OFFSETS + index * 4),
+                reader.u32(TEXT_SIZES + index * 4),
+            ) else {
+                return false;
+            };
+            u64::from(offset) + u64::from(size) <= bytes.len() as u64
+        })
     }
 
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
@@ -342,19 +354,6 @@ mod tests {
         assert_eq!(binary.sections.len(), 1);
         assert_eq!(binary.sections[0].name, "text_0");
         assert_eq!(binary.sections[0].file_offset, 0x100);
-    }
-
-    #[test]
-    fn dol_route_refuses_sections_past_the_end_of_the_file() {
-        assert!(DolLoader::looks_like(&synthetic_dol()));
-        // An ATmega328P vector table: `jmp 0x68`, then `jmp 0x90` repeated.
-        let mut avr = [0x0c, 0x94, 0x34, 0x00].to_vec();
-        for _ in 0..63 {
-            avr.extend_from_slice(&[0x0c, 0x94, 0x48, 0x00]);
-        }
-        avr.resize(0x400, 0);
-        assert!(!DolLoader::looks_like(&avr));
-        assert!(crate::loader::formats::avr::AvrLoader::looks_like(&avr));
     }
 
     #[test]
