@@ -1,6 +1,11 @@
 # Fission Compiler — COMP-07 SLEIGH-derived Instruction Encoder
 
-**Status:** Draft, 2026-12-29
+**Status:** Implemented, 2026-12-30. Amendment 1 of
+[COMP-08](2026-12-29-fission-compiler-comp08.md) replaces the read-back and
+alias rules below: an alias is declared with its operand syntax, and bytes that
+print the request through other constructors are accepted when no others are
+found. The current contract is in the
+[`fission-sleigh` README](../../crates/fission-sleigh/README.md).
 **Related:** [COMP-00](2026-12-27-fission-compiler-comp00.md) (names SLEIGH-guided selection as later work), [COMP-06](2026-12-27-fission-compiler-comp06.md) (hand-written RV64I / AArch64 encoders), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent

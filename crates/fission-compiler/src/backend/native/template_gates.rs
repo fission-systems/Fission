@@ -254,8 +254,9 @@ fn tuples(form: &Form, drawn: u64) -> Vec<Vec<Operand>> {
     tuples
 }
 
-/// What the pull-request check can afford: the tables are of this spec and of
-/// these forms, and their corners and a few other words read back.
+/// What the pull-request check can afford: the tables are of this spec, and the
+/// corners of these forms and a few other words encode and read back. A domain
+/// narrowed without regeneration passes here; the proof compares domains.
 #[test]
 fn the_tables_match_their_declarations() {
     let mut wrong = Vec::new();

@@ -49,7 +49,7 @@ fn sp() -> Operand {
 }
 
 fn immediate(value: u64) -> Operand {
-    // The encoder compares immediates modulo 2^64.
+    // An operand holds a signed number, and the domains are declared that way.
     Operand::Immediate(value as i64)
 }
 

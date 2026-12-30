@@ -1,6 +1,6 @@
 # Fission Compiler — COMP-08 Instruction Templates
 
-**Status:** Implemented, 2026-12-30 (see Results). Approved by the owner, 2026-12-29; amendments 1-7 at the end, found while planning, approved 2026-12-30.
+**Status:** Implemented, 2026-12-30; the FreshBench sample sweeps are still to run (see Results). Approved by the owner, 2026-12-29; amendments 1-7 at the end, found while planning, approved 2026-12-30.
 **Related:** [COMP-07](2026-12-29-fission-compiler-comp07.md) (the search encoder this builds on; this document changes one of its rules), [COMP-06](2026-12-27-fission-compiler-comp06.md), ADR 0009 (ISA-agnostic rules), ADR 0029 (crate layout)
 
 ## Intent
@@ -285,9 +285,10 @@ are those of *Intent*.
 
 The tables hold 57 AArch64 and 38 RV64I forms. The proof covers 289,418,403
 words in 32 shards, and 292 more across the address space; `llvm-mc` 22.1.8
-assembled 25,151 printed instructions to the same words. Four shards running
-together on an `ubuntu-24.04` runner took 83 s each, about 11 minutes for the
-whole proof on one runner. CI splits it over two.
+assembled 25,151 printed instructions to the same words. CI splits the proof
+over two `ubuntu-24.04` runners: in run 52691149595 each half passed in 255 s of
+tests (about 7 minutes a job, with the build), the tables were what generation
+writes, and `llvm-mc` 18.1.3 agreed.
 
 ## Limits
 
@@ -338,3 +339,7 @@ Added while implementing:
 9. **A region is held to one representative** (section 5; the builder's call):
    the constructors recorded for it are those of a fixed tuple, not of the first
    word a shard meets.
+10. **`lsb` is 0 for another reason** (section 2): `lsb` other than 0 in `sbfx`
+    or `ubfx` is not another instruction. The `imms` field holds
+    `lsb + width - 1`, one field for two operands, which a per-operand template
+    cannot express.

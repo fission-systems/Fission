@@ -46,6 +46,9 @@ const HALFWORD3: Domain = Domain::Integers(&[
 ]);
 const IMM12: Domain = Domain::Integers(&[range(0, 4095, 1)]);
 const DOUBLEWORD_OFFSET: Domain = Domain::Integers(&[range(0, 32760, 8)]);
+/// `lsb` of `sbfx` and `ubfx`. Their `imms` field holds `lsb + width - 1`, one
+/// field for two operands, which a template cannot express (and the search
+/// encoder refuses a nonzero `lsb`).
 const ZERO: Domain = Domain::Integers(&[range(0, 0, 1)]);
 /// Widths of `sbfx` from bit 0. Widths 8, 16 and 32 read as `sxtb`, `sxth`
 /// and `sxtw`.

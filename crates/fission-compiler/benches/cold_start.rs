@@ -1,8 +1,8 @@
 //! The first native compile in a fresh process.
 //!
-//! `throughput` times a warm process. What a run pays once (loading a SLEIGH spec,
-//! for one) shows only here: the parent runs this binary again for every sample
-//! and the child times one compile.
+//! `throughput` times a warm process. What a run pays once (the first use of
+//! anything built lazily) shows only here: the parent runs this binary again for
+//! every sample and the child times one compile.
 
 mod common;
 

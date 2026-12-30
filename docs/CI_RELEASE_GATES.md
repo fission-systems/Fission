@@ -469,8 +469,10 @@ reads back.
   `.config/nextest.toml` or `ci.yml`, on `ubuntu-24.04`, the proof's 33 parts
   split over two runners. `llvm-mc` is the pinned 18.1.3.
 - **Quick check.** `the_tables_match_their_declarations` runs with the crate's
-  ordinary tests: the tables are of the current spec and of the current forms,
-  and the edges of every operand read back.
+  ordinary tests: the tables are of the current spec, and the edges of every
+  operand of the current forms encode and read back. It does not compare a
+  template's domains with its form's, so a domain narrowed without
+  regeneration is caught by the proof job only.
 - **Locally** (the proof takes minutes of every core):
   `cargo nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only -E 'test(proof_shard_)'`.
   After a spec or form change, rewrite the tables with
