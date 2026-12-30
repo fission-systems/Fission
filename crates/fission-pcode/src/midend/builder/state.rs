@@ -208,6 +208,8 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
+    /// The whole value of a join held as two halves, by block and register.
+    pub(crate) halved_join_carriers: HashMap<(usize, VarnodeKey), String>,
     /// Writes that reach an exact call's argument register together with
     /// other writes, to be emitted under one variable. See
     /// [`CallArgumentMergePlan`].

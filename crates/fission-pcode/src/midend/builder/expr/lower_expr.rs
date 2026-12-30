@@ -1435,6 +1435,11 @@ impl<'a> PreviewBuilder<'a> {
                 {
                     return Ok(PreHirExpr::Var(name.clone()));
                 }
+                // Before a half: the half would be zero-extended into the
+                // register.
+                if let Some(carrier) = self.halved_join_at_head(vn, site) {
+                    return Ok(PreHirExpr::Var(carrier.to_string()));
+                }
                 if let Some(((_, candidate_key), name)) =
                     self.explicit_merge_bindings
                         .iter()

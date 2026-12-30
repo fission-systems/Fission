@@ -326,7 +326,9 @@ impl<'a> PreviewBuilder<'a> {
         }
         let key = (block, VarnodeKey::from(storage));
         let is_named = |bound: Option<&String>| bound.is_some_and(|bound| bound == name);
-        if is_named(self.explicit_merge_bindings.get(&key)) {
+        if is_named(self.explicit_merge_bindings.get(&key))
+            || is_named(self.halved_join_carriers.get(&key))
+        {
             return Some((HEAD, true));
         }
         (self.explicit_merge_bindings.iter())

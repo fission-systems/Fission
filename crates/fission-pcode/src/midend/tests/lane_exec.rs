@@ -77,6 +77,8 @@ struct Machine {
     variables: HashMap<String, Value>,
     types: HashMap<String, NirType>,
     steps: u32,
+    /// What the `return` that ran handed back, at its own width.
+    returned: Option<Value>,
 }
 
 impl Machine {
@@ -371,7 +373,12 @@ impl Machine {
                         }
                     }
                 }
-                HirStmt::Return(..) => return Ok(Flow::Return),
+                HirStmt::Return(value, _) => {
+                    if let Some(value) = value {
+                        self.returned = Some(self.eval(value)?);
+                    }
+                    return Ok(Flow::Return);
+                }
                 HirStmt::Break => return Ok(Flow::Break),
                 HirStmt::Continue => return Ok(Flow::Continue),
                 other => return Err(format!("cannot run {other:?}")),
@@ -404,7 +411,7 @@ impl Printed {
     /// Run the function with `arguments` in its parameters, in order, over
     /// memory holding `source` at [`SOURCE`], and return the `size` bytes it
     /// leaves at [`DESTINATION`].
-    fn run(&self, arguments: &[u64], source: &[u8], size: u32) -> Vec<u8> {
+    fn execute(&self, arguments: &[u64], source: &[u8]) -> Machine {
         let mut machine = Machine {
             memory: BTreeMap::new(),
             variables: HashMap::new(),
@@ -416,6 +423,7 @@ impl Printed {
                 .map(|binding| (binding.name.clone(), binding.ty.clone()))
                 .collect(),
             steps: 0,
+            returned: None,
         };
         for (address, &byte) in (SOURCE..).zip(source) {
             machine.memory.insert(address, byte);
@@ -448,6 +456,18 @@ impl Printed {
         if let Err(error) = machine.run(body) {
             panic!("{error}, with arguments {arguments:x?}:\n{}", self.code);
         }
+        machine
+    }
+
+    /// The value the function returns, converted to its return type.
+    fn returned(&self, arguments: &[u64], source: &[u8]) -> u128 {
+        let value = self.execute(arguments, source).returned;
+        let value = value.unwrap_or_else(|| panic!("nothing is returned:\n{}", self.code));
+        value.extended(bits_of(&self.function.return_type))
+    }
+
+    fn run(&self, arguments: &[u64], source: &[u8], size: u32) -> Vec<u8> {
+        let machine = self.execute(arguments, source);
         (DESTINATION..DESTINATION + u64::from(size))
             .map(|address| {
                 *machine.memory.get(&address).unwrap_or_else(|| {
@@ -753,4 +773,208 @@ fn a_vector_loaded_through_a_temporary_is_copied_whole() {
     });
     let code = print_x86_64(&function).code;
     assert!(!code.contains(">>") && !code.contains('|'), "{code}");
+}
+
+/// Eight little-endian bytes of `source`, from `at`.
+fn qword(source: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(source[at..at + 8].try_into().expect("eight bytes"))
+}
+
+/// The bytes `mov [rdi], rax; mov [rdi+8], eax` leave.
+fn whole_then_low(value: u64) -> Vec<u8> {
+    [&value.to_le_bytes()[..], &value.to_le_bytes()[..4]].concat()
+}
+
+/// `test rcx, rcx; je 1f; mov [rdi+16], rax; 1: mov rax, [rsi];
+/// test rdx, rdx; je 2f; mov r10, rdi; jmp 3f; 2: movabs rax, imm64;
+/// 3: mov [rdi], rax; mov [rdi+8], eax; ret`.
+///
+/// The 32-bit read of `eax` splits `rax` into halves; the read of `rax` at
+/// entry keeps SSA emission off it, so the join's variables come from the
+/// phi of each half, whose operands are whole 64-bit writes.
+#[test]
+fn a_loaded_or_constant_register_split_into_halves_keeps_all_eight_bytes() {
+    const OTHER: u64 = 0x1122_3344_5566_7788;
+    let mut code = vec![
+        0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x47, 0x10, 0x48, 0x8b, 0x06, 0x48, 0x85, 0xd2,
+        0x74, 0x05, 0x49, 0x89, 0xfa, 0xeb, 0x0a, 0x48, 0xb8,
+    ];
+    code.extend(OTHER.to_le_bytes());
+    code.extend([0x48, 0x89, 0x07, 0x89, 0x47, 0x08, 0xc3]);
+    check_x86_64(
+        &code,
+        &[&[DESTINATION, SOURCE, 1, 0], &[DESTINATION, SOURCE, 0, 0]],
+        12,
+        |arguments, source| {
+            whole_then_low(if arguments[2] != 0 {
+                qword(source, 0)
+            } else {
+                OTHER
+            })
+        },
+    );
+}
+
+/// `test rcx, rcx; je 1f; mov [rdi+16], rax; 1: mov rax, [rsi];
+/// test rdx, rdx; je 2f; mov r10, rdi; jmp 3f; 2: mov rax, [rsi+8];
+/// 3: mov [rdi+8], eax`, then whatever `tail` does with `rax`.
+///
+/// One load sits above the branch, so no predecessor of the join holds it.
+fn two_loads_joined_below_one_of_them(tail: &[u8]) -> Vec<u8> {
+    let mut code = vec![
+        0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x47, 0x10, 0x48, 0x8b, 0x06, 0x48, 0x85, 0xd2,
+        0x74, 0x05, 0x49, 0x89, 0xfa, 0xeb, 0x04, 0x48, 0x8b, 0x46, 0x08, 0x89, 0x47, 0x08,
+    ];
+    code.extend_from_slice(tail);
+    code
+}
+
+/// `mov [rdi], rax; ret`.
+#[test]
+fn one_of_two_loads_split_into_halves_keeps_all_eight_bytes() {
+    check_x86_64(
+        &two_loads_joined_below_one_of_them(&[0x48, 0x89, 0x07, 0xc3]),
+        &[&[DESTINATION, SOURCE, 0, 0], &[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |arguments, source| whole_then_low(qword(source, if arguments[2] != 0 { 0 } else { 8 })),
+    );
+}
+
+/// `mov [rdi], rax; ret` with `rax` still in place at the `ret`: the value
+/// returned is the whole register.
+#[test]
+fn a_split_join_is_returned_whole() {
+    let printed = print_x86_64(&two_loads_joined_below_one_of_them(&[
+        0x48, 0x89, 0x07, 0xc3,
+    ]));
+    let source = sample();
+    for flag in [0, 1] {
+        assert_eq!(
+            printed.returned(&[DESTINATION, SOURCE, flag, 0], &source),
+            u128::from(qword(&source, if flag != 0 { 0 } else { 8 })),
+            "{}",
+            printed.code
+        );
+    }
+}
+
+/// `mov r13, rdi; test rcx, rcx; je 1f; mov [rdi+16], rbx; 1: mov rbx, [rsi];
+/// test rdx, rdx; je 2f; mov r10, rdi; jmp 3f; 2: mov rbx, [rsi+8];
+/// 3: call helper; mov [r13+8], ebx; mov [r13], rbx; ret`. The call keeps
+/// `rbx`.
+#[test]
+fn a_split_join_of_a_callee_saved_register_is_whole_after_a_call() {
+    check_x86_64(
+        &[
+            0x49, 0x89, 0xfd, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x5f, 0x10, 0x48, 0x8b,
+            0x1e, 0x48, 0x85, 0xd2, 0x74, 0x05, 0x49, 0x89, 0xfa, 0xeb, 0x04, 0x48, 0x8b, 0x5e,
+            0x08, 0xe8, 0x00, 0x01, 0x00, 0x00, 0x41, 0x89, 0x5d, 0x08, 0x49, 0x89, 0x5d, 0x00,
+            0xc3,
+        ],
+        &[&[DESTINATION, SOURCE, 0, 0], &[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |arguments, source| whole_then_low(qword(source, if arguments[2] != 0 { 0 } else { 8 })),
+    );
+}
+
+/// `shr rax, 32; mov [rdi], rax; ret`: the read is of the upper half.
+#[test]
+fn the_upper_half_of_a_split_join_holds_the_upper_bytes() {
+    check_x86_64(
+        &two_loads_joined_below_one_of_them(&[0x48, 0xc1, 0xe8, 0x20, 0x48, 0x89, 0x07, 0xc3]),
+        &[&[DESTINATION, SOURCE, 0, 0], &[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |arguments, source| {
+            let value = qword(source, if arguments[2] != 0 { 0 } else { 8 });
+            [&(value >> 32).to_le_bytes()[..], &value.to_le_bytes()[..4]].concat()
+        },
+    );
+}
+
+/// `add rax, 1; mov [rdi], rax; ret`: the joined value is updated in place.
+#[test]
+fn an_update_of_a_split_join_starts_from_all_eight_bytes() {
+    check_x86_64(
+        &two_loads_joined_below_one_of_them(&[0x48, 0x83, 0xc0, 0x01, 0x48, 0x89, 0x07, 0xc3]),
+        &[&[DESTINATION, SOURCE, 0, 0], &[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |arguments, source| {
+            let value = qword(source, if arguments[2] != 0 { 0 } else { 8 });
+            [
+                &value.wrapping_add(1).to_le_bytes()[..],
+                &value.to_le_bytes()[..4],
+            ]
+            .concat()
+        },
+    );
+}
+
+/// `mov r12, [rsi+8]; test rcx, rcx; je 1f; mov [rdi+16], rax; 1: mov rax, r12;
+/// test rdx, rdx; je 2f; sub eax, 1; 2: mov [rdi+8], eax; mov [rdi], rax; ret`.
+///
+/// Control. The 32-bit result has bit 31 set (0xa27d5832) and the machine
+/// zeroes the upper half: a join widened from a signed 32-bit expression
+/// stores 0xffffffff there.
+#[test]
+fn a_32_bit_write_joined_with_a_whole_register_zeroes_the_upper_half() {
+    check_x86_64(
+        &[
+            0x4c, 0x8b, 0x66, 0x08, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x47, 0x10, 0x4c,
+            0x89, 0xe0, 0x48, 0x85, 0xd2, 0x74, 0x03, 0x83, 0xe8, 0x01, 0x89, 0x47, 0x08, 0x48,
+            0x89, 0x07, 0xc3,
+        ],
+        &[&[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |_, source| {
+            let low = (qword(source, 8) as u32).wrapping_sub(1);
+            assert!(low >> 31 == 1, "the case needs bit 31 set");
+            whole_then_low(u64::from(low))
+        },
+    );
+}
+
+/// `test rcx, rcx; je 1f; mov [rdi+16], rax; 1: mov rax, [rsi];
+/// test rdx, rdx; je 2f; sub eax, 0x7f000000; 2: mov [rdi+8], eax;
+/// mov [rdi], rax; ret`.
+///
+/// Control. One edge computes its value, and bit 31 of the result is set. A
+/// computed value is not taken as the whole register: as a signed 32-bit
+/// expression it would store 0xffffffff in the upper half.
+#[test]
+fn a_32_bit_result_computed_on_one_edge_is_not_sign_extended() {
+    check_x86_64(
+        &[
+            0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x47, 0x10, 0x48, 0x8b, 0x06, 0x48, 0x85,
+            0xd2, 0x74, 0x05, 0x2d, 0x00, 0x00, 0x00, 0x7f, 0x89, 0x47, 0x08, 0x48, 0x89, 0x07,
+            0xc3,
+        ],
+        &[&[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |_, source| {
+            let low = (qword(source, 0) as u32).wrapping_sub(0x7f00_0000);
+            assert!(low >> 31 == 1, "the case needs bit 31 set");
+            whole_then_low(u64::from(low))
+        },
+    );
+}
+
+/// Control. `mov r13, [rsi+8]; test rcx, rcx; je 1f; mov [rdi+16], rax;
+/// 1: mov rax, [rsi]; test rdx, rdx; je 2f; add rax, r13; 2: mov [rdi+8], eax;
+/// test rdx, rdx; je 3f; mov [rdi], rax; 3: ret`.
+///
+/// The later block reads the register the guarded `add` wrote. A join variable
+/// that takes over that write's name must not leave the later read with the
+/// loaded value.
+#[test]
+fn a_guarded_update_reaches_the_whole_read_after_the_join() {
+    check_x86_64(
+        &[
+            0x4c, 0x8b, 0x6e, 0x08, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x89, 0x47, 0x10, 0x48,
+            0x8b, 0x06, 0x48, 0x85, 0xd2, 0x74, 0x03, 0x4c, 0x01, 0xe8, 0x89, 0x47, 0x08, 0x48,
+            0x85, 0xd2, 0x74, 0x03, 0x48, 0x89, 0x07, 0xc3,
+        ],
+        &[&[DESTINATION, SOURCE, 1, 0]],
+        12,
+        |_, source| whole_then_low(qword(source, 0).wrapping_add(qword(source, 8))),
+    );
 }

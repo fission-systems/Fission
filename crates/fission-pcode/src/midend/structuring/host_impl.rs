@@ -45,6 +45,9 @@ fn commit_isolated_semantic_identities<'a>(
     for (key, name) in isolated.explicit_merge_bindings {
         target.explicit_merge_bindings.entry(key).or_insert(name);
     }
+    for (key, name) in isolated.halved_join_carriers {
+        target.halved_join_carriers.entry(key).or_insert(name);
+    }
     for (site, name) in isolated.call_result_bindings {
         target.call_result_bindings.entry(site).or_insert(name);
     }
