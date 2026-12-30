@@ -598,8 +598,13 @@ impl<'c> CompiledTableEmitter<'c> {
     /// A memory varnode's offset, wrapped into its space (Ghidra's
     /// `AddrSpace::wrapOffset`): a signed 32-bit absolute operand such as
     /// m68k's `jsr 0x800013bc.l` names `0x800013bc`, not its sign extension.
-    /// Unique and register offsets are not guest addresses.
-    fn wrap_space_offset(space: &crate::runtime::spine::RuntimeSpaceRef, offset: u64) -> u64 {
+    /// Unique and register offsets are not guest addresses, and an instruction
+    /// that itself lies outside the code space keeps the addresses it names.
+    fn wrap_space_offset(
+        &self,
+        space: &crate::runtime::spine::RuntimeSpaceRef,
+        offset: u64,
+    ) -> u64 {
         if space.addr_size == 0
             || space.addr_size >= 8
             || &*space.name == "unique"
@@ -608,7 +613,11 @@ impl<'c> CompiledTableEmitter<'c> {
             return offset;
         }
         let modulus = (1i128 << (space.addr_size * 8)) * i128::from(space.word_size.max(1));
-        if i128::from(offset) < modulus {
+        if i128::from(offset) < modulus
+            || self
+                .compiled
+                .is_outside_code_space(space.index, self.inst_start_address)
+        {
             return offset;
         }
         // The offset is the two's-complement image of a signed address.
@@ -1838,10 +1847,8 @@ impl<'c> CompiledTableEmitter<'c> {
                         }
                         return Ok(Varnode {
                             space_id: offset_space.index,
-                            offset: Self::wrap_space_offset(
-                                offset_space,
-                                handle.fixed.offset_offset,
-                            ),
+                            offset: self
+                                .wrap_space_offset(offset_space, handle.fixed.offset_offset),
                             size,
                             is_constant: false,
                             constant_val: 0,
@@ -1856,7 +1863,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 }
                 Ok(Varnode {
                     space_id: space.index,
-                    offset: Self::wrap_space_offset(&space, offset),
+                    offset: self.wrap_space_offset(&space, offset),
                     size,
                     is_constant: false,
                     constant_val: 0,
@@ -1881,7 +1888,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     }
                     return Ok(Varnode {
                         space_id: ptr_space.index,
-                        offset: Self::wrap_space_offset(&ptr_space, ptr_offset),
+                        offset: self.wrap_space_offset(&ptr_space, ptr_offset),
                         size: ptr_size,
                         is_constant: false,
                         constant_val: 0,
@@ -1908,7 +1915,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 }
                 Ok(Varnode {
                     space_id: space.index,
-                    offset: Self::wrap_space_offset(&space, offset),
+                    offset: self.wrap_space_offset(&space, offset),
                     size,
                     is_constant: false,
                     constant_val: 0,

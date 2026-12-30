@@ -3219,6 +3219,40 @@ fn flowthru_export_constructors_preserve_memory_dereference_and_passthrough() {
     );
 }
 
+/// A branch wraps at the end of a 16-bit code space, but one in an object that
+/// the loader put past that end stays next to its instruction.
+#[test]
+fn a_branch_wraps_only_when_its_instruction_is_inside_the_code_space() {
+    for (language, bytes, address, target) in [
+        // AVR, 64 Ki words of 2 bytes: rjmp .+0, brcs .+0
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x100_u64, 0x102_u64),
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x1_fffe, 0),
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x10_0028, 0x10_002a),
+        ("avr8:LE:16:default", [0x00, 0xf0], 0x10_0028, 0x10_002a),
+        // MSP430, 64 KiB: jmp $+2
+        ("TI_MSP430:LE:16:default", [0x00, 0x3c], 0xfffe, 0),
+        (
+            "TI_MSP430:LE:16:default",
+            [0x00, 0x3c],
+            0x10_0028,
+            0x10_002a,
+        ),
+    ] {
+        let frontend = RuntimeSleighFrontend::new_for_language(language).expect(language);
+        let (ops, _) = frontend
+            .decode_and_lift_with_len(&bytes, address)
+            .expect("lift");
+        let branch = ops
+            .iter()
+            .find(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+            .expect("a branch");
+        assert_eq!(
+            branch.inputs[0].offset, target,
+            "{language} {bytes:x?} at {address:#x}: {ops:?}"
+        );
+    }
+}
+
 #[test]
 fn wordsize_two_default_space_scales_inst_start_and_inst_next_in_pattern_expressions() {
     let pdk = compile_test_frontend_by_language("pdk13:LE:16:default");

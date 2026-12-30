@@ -245,7 +245,20 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             // computes its literal's address as a 64-bit sum that relies on it.
             let offset = match target_space.addr_size {
                 size @ 1..=7 if !matches!(&*target_space.name, "const" | "unique") => {
-                    offset % ((1u64 << (size * 8)) * addr_unit)
+                    let modulus = (1u64 << (size * 8)) * addr_unit;
+                    if offset < modulus {
+                        offset
+                    } else {
+                        super::binding_address_use::read_pc();
+                        if self
+                            .compiled
+                            .is_outside_code_space(space_ref.index, self.ctx.address)
+                        {
+                            offset
+                        } else {
+                            offset % modulus
+                        }
+                    }
                 }
                 _ => offset,
             };
